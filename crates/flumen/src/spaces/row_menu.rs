@@ -63,6 +63,8 @@ pub enum NoteItem {
     /// Turns the note's folded question and answer callouts into
     /// flashcards, as one undo step.
     MakeCards,
+    /// The keys sheet, as `Ctrl+/` and `F1` open it.
+    Keys,
 }
 
 /// A tab's menu picked `item` for `space`. The shell hands it to the notes
@@ -109,6 +111,7 @@ impl NoteItem {
             NoteItem::ShowInBar => "Show in notes bar",
             NoteItem::Details => "Note details",
             NoteItem::MakeCards => "Make cards from callouts",
+            NoteItem::Keys => "Keyboard shortcuts",
         }
     }
 
@@ -136,6 +139,7 @@ impl NoteItem {
             NoteItem::ShowInBar => "show-in-bar",
             NoteItem::Details => "details",
             NoteItem::MakeCards => "make-cards",
+            NoteItem::Keys => "keys",
         }
     }
 
@@ -161,6 +165,7 @@ impl NoteItem {
             NoteItem::ShowInBar => "row-menu-show-in-bar",
             NoteItem::Details => "row-menu-details",
             NoteItem::MakeCards => "row-menu-make-cards",
+            NoteItem::Keys => "row-menu-keys",
         }
     }
 }
@@ -450,7 +455,8 @@ impl SpacesPage {
             | NoteItem::OpenWith
             | NoteItem::ShowInBar
             | NoteItem::Details
-            | NoteItem::MakeCards => {
+            | NoteItem::MakeCards
+            | NoteItem::Keys => {
                 self.popover = None;
                 self.pick_note_item(id, item, window, cx);
             }
@@ -528,6 +534,9 @@ impl SpacesPage {
                 }
                 self.canvas_head_open = true;
                 self.open_details(id, true, window, cx);
+            }
+            NoteItem::Keys => {
+                window.dispatch_action(Box::new(crate::key_sheet::ToggleKeys), cx)
             }
             NoteItem::MakeCards => self.edit(cx, |library, now| {
                 library.edit(

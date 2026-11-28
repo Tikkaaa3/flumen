@@ -37,7 +37,7 @@ const PANEL_WIDTH: f32 = 300.;
 /// The width of the panel's labels, so the values line up.
 const LABEL_WIDTH: f32 = 92.;
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
         KeyBinding::new("shift-f10", ShowDetails, Some(LINE)),
         KeyBinding::new("menu", ShowDetails, Some(LINE)),
@@ -306,6 +306,13 @@ impl SpacesPage {
             .when(!passive, |line| {
                 line.hover(move |s| s.text_color(muted).bg(hover))
             })
+            .tooltip(crate::key_sheet::tooltip(
+                "Note details",
+                &[crate::key_sheet::PRESS, crate::key_sheet::Way::Bound(
+                    crate::key_sheet::boxed::<ShowDetails>,
+                    crate::key_sheet::DETAILS_LINE,
+                )],
+            ))
             .child(chevron)
             .child(div().min_w_0().truncate().child(text))
             .child(probe("note-details", self.nth()))

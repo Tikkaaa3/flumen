@@ -1,6 +1,5 @@
 //! A popup list filtered by what is typed in its field: the Space picker of
-//! the Tasks and Focus pages, the Focus page's task picker, and the command
-//! palette. The arrows
+//! the Tasks and Focus pages, and the Focus page's task picker. The arrows
 //! move the pick, `Enter` or a click picks a row, and `Escape` dismisses
 //! it. The page that opens it frames it and decides what a pick does.
 
@@ -27,7 +26,7 @@ const CONTEXT: &str = "Picker";
 /// The most rows a picker lists at once.
 const ROWS: usize = 8;
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
         KeyBinding::new("up", PickUp, Some(CONTEXT)),
         KeyBinding::new("down", PickDown, Some(CONTEXT)),
@@ -48,7 +47,7 @@ pub enum PickKey {
     Lang(CodeLang),
     /// Make a task named after the note the picker links.
     NewTask,
-    /// The command palette's action at this place in its list.
+    /// The row at this place in a list of the caller's own.
     Command(usize),
 }
 

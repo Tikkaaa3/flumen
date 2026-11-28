@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use flumen_model::{
     BlockId, BlockKind, BoxId, CodeLang, Day, HeadingLevel, SpaceId, StrokeId, TasksView,
 };
-use gpui::{App, EntityId, Global};
+use gpui::{App, EntityId, Global, SharedString};
 
 use crate::highlight::Token;
 use crate::ticker::Ring;
@@ -2867,7 +2867,7 @@ pub enum ToolbarEntry {
     Bar(ToolbarSnapshot),
     /// A tooltip as its view drew it, with the note an inert button adds.
     Tip {
-        text: &'static str,
+        text: SharedString,
         note: Option<&'static str>,
     },
     /// A replayed press reached a pane's page: `canvas`, `pages`, or `pdf`.
@@ -2886,7 +2886,7 @@ pub struct ToolbarItemLine {
     pub id: &'static str,
     pub lit: bool,
     pub inert: bool,
-    pub tip: &'static str,
+    pub tip: SharedString,
 }
 
 impl Global for ToolbarReport {}
@@ -2901,7 +2901,7 @@ impl ToolbarReport {
 
     /// Called each time a tooltip draws, which is every frame while it
     /// shows, so a tooltip is kept when it differs from the last one.
-    pub fn tip(cx: &mut App, text: &'static str, note: Option<&'static str>) {
+    pub fn tip(cx: &mut App, text: SharedString, note: Option<&'static str>) {
         if cx.has_global::<ToolbarReport>() {
             cx.global_mut::<ToolbarReport>().keep_tip(text, note);
         }
@@ -2926,7 +2926,7 @@ impl ToolbarReport {
         }
     }
 
-    fn keep_tip(&mut self, text: &'static str, note: Option<&'static str>) {
+    fn keep_tip(&mut self, text: SharedString, note: Option<&'static str>) {
         let tip = ToolbarEntry::Tip { text, note };
         let last = self
             .entries
@@ -2985,17 +2985,17 @@ mod tests {
                 id: "bar-bold",
                 lit,
                 inert: false,
-                tip: "Bold (Ctrl+B)",
+                tip: "Bold (Ctrl+B)".into(),
             }],
         };
         let mut report = ToolbarReport::default();
         report.keep_bar(bar(false));
-        report.keep_tip("Bold (Ctrl+B)", None);
+        report.keep_tip("Bold (Ctrl+B)".into(), None);
         report.keep_bar(bar(false));
-        report.keep_tip("Bold (Ctrl+B)", None);
+        report.keep_tip("Bold (Ctrl+B)".into(), None);
         report.keep_bar(bar(true));
-        report.keep_tip("Bold (Ctrl+B)", None);
-        report.keep_tip("Text", Some("Click in a text box first"));
+        report.keep_tip("Bold (Ctrl+B)".into(), None);
+        report.keep_tip("Text".into(), Some("Click in a text box first"));
         assert_eq!(
             report.lines(),
             [

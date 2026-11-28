@@ -136,7 +136,8 @@ impl Element for DocumentElement {
             lines.controls.extend(editor.fold_controls(&frame, cx));
             lines.bands.extend(editor.face_bands(&frame));
             let tables = editor.table_handles(&frame, focused, cx);
-            if editor.note_grip_nodes(&tables, window) {
+            let grips = editor.note_grip_nodes(&tables);
+            if editor.note_line_nodes(&lines) | grips {
                 let entity = cx.entity();
                 window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
             }

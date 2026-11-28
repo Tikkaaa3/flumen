@@ -29,7 +29,7 @@ actions!(editor, [FindInNote, FindNext, FindPrev]);
 /// The bar's context, which holds its field.
 const CONTEXT: &str = "NoteFind";
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     // A PDF note's marks are an editor in the PDF's pane, which hands these
     // keys on to the PDF's own find.
     cx.bind_keys([

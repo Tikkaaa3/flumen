@@ -36,7 +36,7 @@ use crate::ticker::{Face, FaceState, Ticker, mode_key, state_key, task_titles, t
 
 const CONTEXT: &str = "Focus";
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([KeyBinding::new("escape", Dismiss, Some(CONTEXT))]);
 }
 

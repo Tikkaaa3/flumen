@@ -19,6 +19,7 @@ use super::DocumentEditor;
 use super::layer_menu::{EditorMenu, MenuKind};
 use super::surface::{Frame, PagePoint, PageRect, TableShape, Text, ViewMap};
 use crate::context_menu::MenuRow;
+use crate::key_sheet::{self, Way, boxed};
 use crate::theme::Theme;
 
 /// A grip's long side and its thickness, in window pixels.
@@ -74,15 +75,24 @@ impl Grip {
         }
     }
 
-    /// What a screen reader calls it.
-    fn label(self) -> String {
+    /// What its tooltip and a screen reader call it, and the keys that do
+    /// what it does: Shift+F10 opens the menu a pick opens, and Ctrl+Alt
+    /// and an arrow add a column or a row from the caret's cell.
+    fn named(self) -> (String, Vec<Way>) {
+        let menu = Way::Bound(boxed::<super::LineMenu>, key_sheet::PAGE);
+        let column = Way::Bound(boxed::<super::InsertColumnRight>, key_sheet::PAGE);
+        let row = Way::Bound(boxed::<super::InsertRowBelow>, key_sheet::PAGE);
         match self {
-            Grip::Pick(Part::Col(col)) => format!("Column {}: pick it, or drag to move it", col + 1),
-            Grip::Pick(Part::Row(row)) => format!("Row {}: pick it, or drag to move it", row + 1),
-            Grip::Pick(Part::Whole) => "Whole table: pick it".to_owned(),
-            Grip::AddCol => "Add a column (Ctrl+Alt+Right)".to_owned(),
-            Grip::AddRow => "Add a row (Ctrl+Alt+Down)".to_owned(),
-            Grip::AddRowEnd => "Add a row at the end".to_owned(),
+            Grip::Pick(Part::Col(col)) => {
+                (format!("Pick column {}, or drag to move it", col + 1), vec![menu])
+            }
+            Grip::Pick(Part::Row(at)) => {
+                (format!("Pick row {}, or drag to move it", at + 1), vec![menu])
+            }
+            Grip::Pick(Part::Whole) => ("Pick the whole table".to_owned(), vec![menu]),
+            Grip::AddCol => ("Add a column".to_owned(), vec![column]),
+            Grip::AddRow => ("Add a row".to_owned(), vec![row]),
+            Grip::AddRowEnd => ("Add a row at the end".to_owned(), vec![row]),
         }
     }
 }
@@ -994,23 +1004,23 @@ impl DocumentEditor {
     }
 
     /// The handles shown, as buttons a screen reader finds where they
-    /// paint. They take no pointer: the painted handles do.
-    pub(super) fn table_grip_nodes(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if !window.is_a11y_active() {
-            return vec![];
-        }
+    /// paint, each with its tooltip over where a press takes it. They take
+    /// no press: the painted handles do.
+    pub(super) fn table_grip_nodes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let editor = cx.entity().downgrade();
         // The layer they go in starts where the note's view does.
         let corner = self.view.viewport().origin;
         self.grip_nodes
             .iter()
             .enumerate()
-            .map(|(k, (id, grip, bounds))| {
-                let (editor, id, grip, bounds) = (editor.clone(), *id, *grip, *bounds);
+            .map(|(k, (id, grip, bounds, hit))| {
+                let (editor, id, grip, bounds, hit) = (editor.clone(), *id, *grip, *bounds, *hit);
+                let (name, ways) = grip.named();
                 div()
                     .id(("table-grip-node", k))
                     .role(Role::Button)
-                    .aria_label(grip.label())
+                    .aria_label(key_sheet::tip(&name, &ways, cx))
+                    .tooltip(key_sheet::tooltip(name, &ways))
                     // A screen reader's click does what a press does.
                     .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
                         let _ = editor.update(cx, |editor, cx| {
@@ -1018,27 +1028,24 @@ impl DocumentEditor {
                         });
                     })
                     .absolute()
-                    .left(bounds.left() - corner.x)
-                    .top(bounds.top() - corner.y)
-                    .w(bounds.size.width)
-                    .h(bounds.size.height)
+                    .left(hit.left() - corner.x)
+                    .top(hit.top() - corner.y)
+                    .w(hit.size.width)
+                    .h(hit.size.height)
                     .into_any_element()
             })
             .collect()
     }
 
-    /// Keeps the handles a frame shows for the screen reader's buttons.
+    /// Keeps the handles a frame shows for their buttons and tooltips.
     /// True when they changed, so the next frame renders them, since this
     /// frame rendered before it placed them.
-    pub(super) fn note_grip_nodes(&mut self, shown: &TableHandles, window: &Window) -> bool {
-        let nodes: Vec<(BlockId, Grip, Bounds<Pixels>)> = match window.is_a11y_active() {
-            true => shown
-                .handles
-                .iter()
-                .map(|handle| (handle.id, handle.grip, handle.bounds))
-                .collect(),
-            false => vec![],
-        };
+    pub(super) fn note_grip_nodes(&mut self, shown: &TableHandles) -> bool {
+        let nodes: Vec<(BlockId, Grip, Bounds<Pixels>, Bounds<Pixels>)> = shown
+            .handles
+            .iter()
+            .map(|handle| (handle.id, handle.grip, handle.bounds, handle.hit))
+            .collect();
         let changed = nodes != self.grip_nodes;
         self.grip_nodes = nodes;
         changed

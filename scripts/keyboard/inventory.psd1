@@ -431,7 +431,7 @@
             Name = 'search'
             Seed = '2'
             Actions = @(
-                @{ Page = 'Search'; Action = 'Open the search'; Pointer = 'search-field'
+                @{ Page = 'Search'; Action = 'Open the search'; Pointer = 'search-field', 'notes-search-cap'
                     Keys = 'ctrl-k', 'wait:search-field'
                     Expect = '^search snapshot=\d+ open=true ' }
                 @{ Page = 'Search'; Action = 'Open a result chosen with the arrows'; Pointer = 'search-row'
@@ -443,6 +443,17 @@
                 @{ Page = 'Search'; Action = 'Keep the keys in the search on Tab'; Pointer = @()
                     Keys = 'ctrl-k', 'wait:search-field', 'tab', 'type:See', 'shift-tab', 'type:d'
                     Expect = '^search snapshot=\d+ open=true query="Seed" ' }
+                # M31g: one finder. `>` first lists the commands, Backspace on
+                # the bare `>` goes back to the notes, and Ctrl+P opens it with
+                # the `>` typed; the commands are the palette's.
+                @{ Page = 'Search'; Action = 'Switch the finder to commands'; Pointer = @()
+                    Keys = 'escape', 'ctrl-k', 'wait:search-field', 'type:>', 'wait:palette-field'
+                    Expect = '^search snapshot=\d+ open=true query=">" ' }
+                @{ Page = 'Search'; Action = 'Go back to the notes by Backspace'; Pointer = @()
+                    Keys = 'backspace'
+                    Expect = '^search snapshot=\d+ open=true query="" ' }
+                @{ Page = 'Search'; Action = 'Open the finder on the commands'; Pointer = @()
+                    Keys = 'escape', 'ctrl-p', 'wait:palette-field', 'type:New tab', 'enter', 'wait:new-tab-page' }
             )
         }
         @{
@@ -474,6 +485,31 @@
                 @{ Page = 'Space'; Action = 'Close the note''s details'; Pointer = 'note-details-close'
                     Keys = 'enter'
                     Expect = '^space-tags snapshot=\d+ space="Seeded Space \d" .* focus=details ' }
+            )
+        }
+        @{
+            Name = 'keys-sheet'
+            Actions = @(
+                # Ctrl+/ opens the keys sheet with the keys in its filter, the
+                # page's group first; the note's `...` menu, Settings' Keys row,
+                # and the palette's Keyboard shortcuts open it too.
+                @{ Page = 'Keys sheet'; Action = 'Open the keyboard shortcuts'; Pointer = 'note-menu-keys'
+                    Keys = 'wait:note-name', 'ctrl-/', 'wait:keys-sheet-field'
+                    Expect = '^keys-sheet open=true first="Page" rows=\d+ query="" ' }
+                @{ Page = 'Keys sheet'; Action = 'Find a shortcut by its keys'; Pointer = 'keys-sheet-field'
+                    Keys = 'type:ctrl+b'
+                    Expect = '^keys-sheet open=true .* rows=1 query="ctrl\+b" ' }
+                @{ Page = 'Keys sheet'; Action = 'Walk the shortcuts'; Pointer = @()
+                    Keys = 'ctrl-a', 'type:table', 'down', 'down', 'up', 'wait:keys-sheet-row#1' }
+                @{ Page = 'Keys sheet'; Action = 'Close the keyboard shortcuts'; Pointer = @()
+                    Keys = 'escape'
+                    Expect = '^keys-sheet open=false ' }
+                @{ Page = 'Keys sheet'; Action = 'Open and close them by F1'; Pointer = @()
+                    Keys = 'f1', 'wait:keys-sheet-field', 'f1'
+                    Expect = '^keys-sheet open=false ' }
+                @{ Page = 'Keys sheet'; Action = 'Open them from the palette'; Pointer = @()
+                    Keys = 'ctrl-p', 'wait:palette-field', 'type:Keyboard shortcuts', 'enter', 'wait:keys-sheet-field', 'escape'
+                    Expect = '^keys-sheet open=false '; After = '^palette-run action=key_sheet::ToggleKeys$' }
             )
         }
         @{
@@ -567,6 +603,8 @@
             Reason = 'The walk to Cancel passes it; pressing it restarts Flumen, which check-backup.ps1 covers.' }
         @{ Page = 'Floating mode'; Action = 'The bar''s time, Open Flumen, chips, type list, and timer buttons'; Pointer = 'float-time', 'float-back', 'float-open', 'float-start', 'float-kind', 'float-dest', 'float-due'
             Reason = 'The walks run with --no-companion; check-float.ps1 walks the bar by Tab, Shift+Tab, Enter, and Esc.' }
+        @{ Page = 'Settings'; Action = 'Show the keyboard shortcuts from Settings'; Pointer = 'settings-keys-sheet'
+            Reason = 'A tab stop at the foot of General, below the rows the home walk reaches; Ctrl+/ and F1 are its keys, which the keys-sheet walk drives.' }
     )
     # Actions that stay pointer-only, each with why.
     Exceptions = @(
@@ -619,7 +657,11 @@
         # M31e: the details panel, which the walk opens by its line.
         'note-details-panel',
         # M31f: a table's outline, which a replay hovers to show its handles.
-        'table-band'
+        'table-band',
+        # M31g: the keys sheet's rows, and its line when nothing matches.
+        'keys-sheet-row', 'keys-sheet-empty',
+        # M31g: the finder's commands, which the palette was.
+        'palette', 'palette-field', 'palette-row'
 
     )
 }

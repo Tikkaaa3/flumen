@@ -8,12 +8,13 @@
 use flumen_model::{
     Block, BlockId, BlockKind, CodeLang, Point as Caret, Selected, Selection, TaskId,
 };
-use gpui::{Action, App, Bounds, Context, Pixels, Point, Window};
+use gpui::{Action, AnyElement, App, Bounds, Context, Pixels, Point, Window, div, prelude::*};
 
 use super::DocumentEditor;
 use super::layout::Affinity;
 use super::surface::{ControlLine, Frame, Lines, PagePoint, Text, ViewMap};
 use crate::clock::Clock;
+use crate::key_sheet::{self, Way, boxed};
 use crate::report::{FocusReport, LinesSnapshot, MarkLine};
 use crate::shell::ShowTask;
 use crate::spaces::display_title;
@@ -60,6 +61,27 @@ impl Control {
             Control::Fold { .. } => "callout-fold",
         }
     }
+
+    /// What its tooltip calls it, and the keys that do what it does:
+    /// Shift+F10 presses the control of the caret's line.
+    fn named(self) -> (&'static str, Vec<Way>) {
+        let menu = Way::Bound(boxed::<super::LineMenu>, key_sheet::PAGE);
+        let on_page = |action| Way::Bound(action, key_sheet::PAGE);
+        match self {
+            Control::Track => (
+                "Track as a task",
+                vec![menu, on_page(boxed::<super::TrackLine>)],
+            ),
+            Control::Mark(_) => ("Go to its task", vec![menu]),
+            Control::Capture => ("Capture menu", vec![menu]),
+            Control::Lang(_) => ("Language", vec![menu]),
+            Control::CopyCode { .. } => ("Copy code", vec![]),
+            Control::Cloze { .. } => ("Make a cloze", vec![on_page(boxed::<super::MakeCloze>)]),
+            Control::Look(_) => ("Callout look", vec![menu]),
+            Control::Fold { folded: true } => ("Open the callout", vec![]),
+            Control::Fold { folded: false } => ("Fold the callout", vec![]),
+        }
+    }
 }
 
 /// One line's control, as one frame shows it.
@@ -90,6 +112,42 @@ pub struct LineControls {
 }
 
 impl DocumentEditor {
+    /// Keeps where the line controls a frame shows paint, for their
+    /// tooltips. True when they changed, so the next frame renders them.
+    pub(super) fn note_line_nodes(&mut self, shown: &LineControls) -> bool {
+        let nodes: Vec<(Control, Bounds<Pixels>)> = shown
+            .controls
+            .iter()
+            .map(|control| (control.kind, control.bounds))
+            .collect();
+        let changed = nodes != self.line_nodes;
+        self.line_nodes = nodes;
+        changed
+    }
+
+    /// A tooltip over each line control, "Callout look · Shift+F10". It
+    /// takes no press: the painted control does.
+    pub(super) fn line_tip_nodes(&self) -> Vec<AnyElement> {
+        // The layer they go in starts where the note's view does.
+        let corner = self.view.viewport().origin;
+        self.line_nodes
+            .iter()
+            .enumerate()
+            .map(|(k, (kind, bounds))| {
+                let (name, ways) = kind.named();
+                div()
+                    .id(("line-tip-node", k))
+                    .tooltip(key_sheet::tooltip(name, &ways))
+                    .absolute()
+                    .left(bounds.left() - corner.x)
+                    .top(bounds.top() - corner.y)
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     /// Which lines carry controls: every line of the Inbox, and the
     /// checklist lines of any other Space.
     fn lines(&self) -> Lines {

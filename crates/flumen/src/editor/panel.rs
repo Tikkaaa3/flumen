@@ -1414,7 +1414,7 @@ impl DocumentEditor {
                 .items_center()
                 .h(px(16.))
                 .rounded(px(3.))
-                .tooltip(move |_, cx| cx.new(|_| PanelTip(name)).into())
+                .tooltip(move |_, cx| cx.new(|_| PanelTip(name.into())).into())
                 .child(
                     div()
                         .w_full()
@@ -1461,7 +1461,7 @@ impl DocumentEditor {
         .text_size(px(12.))
         .text_color(theme.text)
         .tooltip(|_, cx| {
-            cx.new(|_| PanelTip("Vary the pen's width with its speed"))
+            cx.new(|_| PanelTip("Vary the pen's width with its speed".into()))
                 .into()
         })
         .child(mark(Mark::Speed, if speed { theme.text } else { theme.muted }))
@@ -1497,17 +1497,21 @@ impl DocumentEditor {
         if self.canvas.is_none() || self.pdf {
             return None;
         }
-        let zoom = icon_button("panel-zoom-to", "Zoom to it (Shift+2)", false, Mark::ZoomTo, theme)
+        // Each named with its keys, from the keys sheet's table and the
+        // live keymap.
+        use crate::key_sheet::{self, Way};
+        let zoom_way = Way::Bound(key_sheet::boxed::<super::ZoomToPick>, key_sheet::SPACE);
+        let zoom = icon_button("panel-zoom-to", key_sheet::tip("Zoom to it", &[zoom_way], cx), false, Mark::ZoomTo, theme)
             .on_click(cx.listener(|editor, _, window, cx| editor.zoom_to_pick(window, cx)));
         let write = self.writable_pick(cx).map(|_| {
-            icon_button("panel-write", "Write (Enter)", false, Mark::Write, theme)
+            icon_button("panel-write", key_sheet::tip("Write", &[key_sheet::ENTER], cx), false, Mark::Write, theme)
                 .on_click(cx.listener(|editor, _, window, cx| editor.canvas_enter(window, cx)))
         });
         let open = self.card_pick(cx).map(|_| {
-            icon_button("panel-open", "Open (Enter)", false, Mark::Open, theme)
+            icon_button("panel-open", key_sheet::tip("Open", &[key_sheet::ENTER], cx), false, Mark::Open, theme)
                 .on_click(cx.listener(|editor, _, window, cx| editor.canvas_enter(window, cx)))
         });
-        let delete = icon_button("panel-delete", "Delete (Delete)", false, Mark::Delete, theme)
+        let delete = icon_button("panel-delete", key_sheet::tip("Delete", &[key_sheet::DELETE], cx), false, Mark::Delete, theme)
             .on_click(cx.listener(|editor, _, window, cx| {
                 editor.delete_picked(window, cx);
             }));
@@ -2117,6 +2121,20 @@ impl DocumentEditor {
         }
     }
 
+    /// A chip's tooltip: its title, and the key that steps it on, which
+    /// works while a connection or a box is picked.
+    fn chip_tip(&self, probe: &str, title: &'static str, cx: &App) -> SharedString {
+        use crate::key_sheet::{self, Way, boxed};
+        let place = self.key_place();
+        let way = match probe {
+            "chip-color" => Some(Way::Bound(boxed::<super::StepTint>, place)),
+            "chip-heads" => Some(Way::Bound(boxed::<super::StepHeads>, place)),
+            "chip-border" => Some(Way::Bound(boxed::<super::StepBorder>, place)),
+            _ => None,
+        };
+        key_sheet::tip(title, way.as_slice(), cx)
+    }
+
     /// A setting's button: its value, and a chevron, which opens its
     /// choices. `ribbon` draws the Ribbon's smaller, framed swatch.
     fn chip(
@@ -2169,7 +2187,8 @@ impl DocumentEditor {
             (true, true) => icons::CHEVRON_UP,
             _ => icons::CHEVRON_DOWN,
         };
-        let title = each.title;
+        let title = self.chip_tip(probe_name, each.title, cx);
+        let tip = title.clone();
         keys::tab_stop(
             keys::keep_keys_on_click(div().id(probe_name)),
             Role::Button,
@@ -2193,7 +2212,7 @@ impl DocumentEditor {
         })
         .when(lit, |chip| chip.bg(theme.selected))
         .when(!lit, |chip| chip.hover(move |s| s.bg(hover)))
-        .tooltip(move |_, cx| cx.new(|_| PanelTip(title)).into())
+        .tooltip(move |_, cx| cx.new(|_| PanelTip(tip.clone())).into())
         .child(shows)
         .child(icons::drawn(
             chevron,
@@ -2287,7 +2306,7 @@ fn buttons() -> gpui::Div {
 }
 
 /// A button's tooltip: its name.
-struct PanelTip(&'static str);
+struct PanelTip(SharedString);
 
 impl Render for PanelTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2301,7 +2320,7 @@ impl Render for PanelTip {
             .bg(theme.chrome)
             .text_color(theme.text)
             .text_size(px(12.))
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
 
@@ -2338,7 +2357,7 @@ fn swatch_button(
         gpui::transparent_black()
     })
     .when(!lit, move |button| button.hover(move |s| s.bg(hover)))
-    .tooltip(move |_, cx| cx.new(|_| PanelTip(name)).into())
+    .tooltip(move |_, cx| cx.new(|_| PanelTip(name.into())).into())
     .child(
         div()
             .flex()
@@ -2374,7 +2393,7 @@ fn swatch_button(
 /// screen reader. A lit one, the setting now, takes the accent colour.
 fn icon_button(
     id: &'static str,
-    name: &'static str,
+    name: impl Into<SharedString>,
     lit: bool,
     icon: Mark,
     theme: &Theme,
@@ -2382,6 +2401,8 @@ fn icon_button(
     let hover = theme.hover;
     // As the toolbar's: quiet until it is the setting now.
     let color = if lit { theme.accent } else { theme.muted };
+    let name: SharedString = name.into();
+    let tip = name.clone();
     keys::tab_stop(
         keys::keep_keys_on_click(div().id(ElementId::Name(format!("{id}-{name}").into()))),
         Role::Button,
@@ -2398,7 +2419,7 @@ fn icon_button(
     .rounded(px(6.))
     .when(lit, |button| button.bg(theme.accent_soft))
     .when(!lit, move |button| button.hover(move |s| s.bg(hover)))
-    .tooltip(move |_, cx| cx.new(|_| PanelTip(name)).into())
+    .tooltip(move |_, cx| cx.new(|_| PanelTip(tip.clone())).into())
     .child(mark(icon, color))
     .child(probe(id, 0))
 }

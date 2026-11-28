@@ -62,12 +62,17 @@ pub(crate) mod tree;
 pub use saved::SavedFilter;
 
 pub use review::ReviewMode;
+// For the keys sheet, which names their keys.
+pub use bar_pick::{TogglePick, TrashPicked};
+pub use details::ShowDetails;
+pub use review::{CloseReview, UndoGrade};
+pub use tags::{DeleteTag, RenameTag};
 pub use row_menu::{NoteItem, NoteMenu};
 use tags::{Carried, Control, Controls, Dismiss, PickerFrom, Popover};
 
 gpui::actions!(spaces, [RenameNote]);
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     tags::bind_keys(cx);
     details::bind_keys(cx);
     review::bind_keys(cx);
@@ -1092,6 +1097,38 @@ impl SpacesPage {
                     .child(self.search.clone())
                     .child(probe("notes-search-field", 0)),
             )
+            // A faint cap for the finder, `Ctrl K` read from the keymap. A
+            // press on it opens the finder; one anywhere else in the field
+            // still filters the bar. It goes while the field holds text.
+            .when(!query_non_empty, |box_el| {
+                use crate::key_sheet::{self, ANYWHERE, Way, boxed};
+                use crate::search::ToggleSearch;
+                let (text, edge) = (theme.text, theme.edge);
+                box_el.children(
+                    key_sheet::cap_text(boxed::<ToggleSearch>, ANYWHERE, cx).map(|keys| {
+                        crate::settings::small_cap(keys, theme)
+                            .id("notes-search-cap")
+                            .relative()
+                            .h(px(16.))
+                            .px(px(4.))
+                            .text_size(px(10.5))
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(text).border_color(edge))
+                            .tooltip(key_sheet::tooltip(
+                                "Find any note",
+                                &[Way::Bound(boxed::<ToggleSearch>, ANYWHERE)],
+                            ))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(ToggleSearch), cx)
+                            })
+                            .child(probe("notes-search-cap", 0))
+                    }),
+                )
+            })
             .when(query_non_empty, |box_el| {
                 box_el.child(
                     div()
@@ -1131,6 +1168,7 @@ impl SpacesPage {
                 cx,
             )
             .aria_expanded(self.filter_open)
+            .tooltip(crate::key_sheet::tooltip("Filter & saved filters", &[]))
             .hover(move |s| s.bg(hover))
             .when(has_filter, |b| {
                 b.bg(theme.accent_soft)
@@ -1165,6 +1203,14 @@ impl SpacesPage {
         let plus = self
             .bar_button(Control::Plus, "notes-new", "New note", GLYPH_ADD, theme, cx)
             .aria_expanded(plus_open)
+            // Ctrl+1 and Ctrl+N make a note page, as the menu's first item does.
+            .tooltip(crate::key_sheet::tooltip(
+                "New note",
+                &[crate::key_sheet::Way::Bound(
+                    crate::key_sheet::boxed::<crate::shell::NewScratch>,
+                    crate::key_sheet::ANYWHERE,
+                )],
+            ))
             .text_size(px(11.))
             .bg(theme.surface)
             .border_color(if plus_open { accent } else { theme.border })
@@ -3699,6 +3745,7 @@ impl SpacesPage {
                     (NoteItem::Export, "note-menu-export"),
                     (NoteItem::Beside, "note-menu-beside"),
                     (NoteItem::ClosePane, "note-menu-close-pane"),
+                    (NoteItem::Keys, "note-menu-keys"),
                 ],
                 &[(NoteItem::Trash, "note-menu-trash")],
             ];

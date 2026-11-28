@@ -41,7 +41,7 @@ const GLYPH_BOARD: &str = "\u{E8C0}";
 
 actions!(board, [CardLeft, CardRight, CardUp, CardDown, DeleteCard]);
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
         KeyBinding::new("ctrl-shift-left", CardLeft, Some(BOARD_CARD)),
         KeyBinding::new("ctrl-shift-right", CardRight, Some(BOARD_CARD)),

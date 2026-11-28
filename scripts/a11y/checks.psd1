@@ -65,7 +65,7 @@
             Has = 'Tab "Tabs"', 'TabItem "Seeded Space 2" selected',
             'Button "Note menu" collapsed', 'Button "Add tag" collapsed', 'Button "Select" on',
             'Button "Note details: Created *" collapsed',
-            'Button "Text"', 'Button "Draw (Ctrl+D)"', 'Button "Undo (Ctrl+Z)"'
+            'Button "Text"', 'Button "Draw · Ctrl+D"', 'Button "Undo · Ctrl+Z"'
             Focus = 'Edit "Page"' }
         # Since M19a the name lives in the tab and, while renamed, in this field.
         @{ Name = 'A note, renamed'; Keys = @('f2', 'wait:note-rename')
@@ -96,7 +96,7 @@
         # M31f: while the caret is in a table its handles are buttons a
         # screen reader finds, each named with what it does.
         @{ Name = 'A table'; Keys = @('escape', 'ctrl-2', 'wait:note-name', 'ctrl-end', 'enter', 'type:|a|b|', 'enter', 'wait:table-add-col')
-            Has = 'Button "Add a column (Ctrl+Alt+Right)"', 'Button "Add a row (Ctrl+Alt+Down)"', 'Button "Whole table: pick it"',
-            'Button "Column 1: pick it, or drag to move it"', 'Button "Row 2: pick it, or drag to move it"' }
+            Has = 'Button "Add a column · Ctrl+Alt+Right"', 'Button "Add a row · Ctrl+Alt+Down"', 'Button "Pick the whole table · Shift+F10"',
+            'Button "Pick column 1, or drag to move it · Shift+F10"', 'Button "Pick row 2, or drag to move it · Shift+F10"' }
     )
 }

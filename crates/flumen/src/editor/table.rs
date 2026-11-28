@@ -24,6 +24,42 @@ impl DocumentEditor {
         (in_table && selection.anchor.block == head.block).then_some(head)
     }
 
+    /// Where the keys are in the editor, as the keys sheet names its key
+    /// contexts: a picked connection or box, a note space with nothing to
+    /// type into, or text, as `render` sets its key context.
+    pub(super) fn key_place(&self) -> crate::key_sheet::Place {
+        use super::pointer::Pointer;
+        use crate::key_sheet as sheet;
+        let no_caret = self.canvas.is_some() && self.selection.is_none();
+        match self.canvas.as_ref().map(|canvas| &canvas.pointer) {
+            Some(Pointer::Line { .. }) if no_caret => sheet::PICKED_LINE,
+            Some(Pointer::Selected { picked })
+                if no_caret && super::connect::lone(picked).is_some() =>
+            {
+                sheet::PICKED_BOX
+            }
+            _ if no_caret => sheet::SPACE,
+            _ => sheet::PAGE,
+        }
+    }
+
+    /// The keys sheet's group for where the caret is: its table, callout,
+    /// or card, else the note space or the page.
+    pub fn keys_group(&self, cx: &App) -> crate::key_sheet::Group {
+        use crate::key_sheet::Group;
+        let kind = self
+            .selection
+            .and_then(|at| self.document(cx).block(at.head.block))
+            .map(|block| block.kind());
+        match kind {
+            Some(kind) if kind.is_table() => Group::Table,
+            Some(flumen_model::BlockKind::Callout(_)) => Group::Callout,
+            Some(flumen_model::BlockKind::Card) => Group::Cards,
+            _ if self.canvas.is_some() => Group::Space,
+            _ => Group::Page,
+        }
+    }
+
     /// Does `op` at the caret's cell. False when the caret isn't in a
     /// table.
     pub(super) fn table_op(

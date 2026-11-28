@@ -76,7 +76,7 @@ function Get-Steps([string]$token) {
     if ($token -like 'advance:*') { return , @{ advance = $token.Substring(8) } }
     if ($token -like 'answer:*') { return , @{ answer = (Join-Path $Data $token.Substring(7)) } }
     if ($token -like 'paste-image:*') { return , @{ paste = @{ image = (Join-Path $images $token.Substring(12)) } } }
-    if ($token -notmatch '^[a-z0-9`,=\-]+$') { throw "not a key: $token" }
+    if ($token -notmatch '^[a-z0-9`,=/\-]+$') { throw "not a key: $token" }
     @(@{ key = $token; gap = 20 }, @{ release = $(if ($token -like "*--") { "-" } else { ($token -split "-")[-1] }) })
 }
 

@@ -1,31 +1,21 @@
-//! `Ctrl+P`: the command palette. It lists the actions that apply where the
-//! keys were when it opened, each with its shortcut, the ones used last
-//! first; typing narrows them, and `Enter` runs one. It lists actions only:
-//! `Ctrl+K` finds notes. It is the one popup picker (`picker.rs`) in a
-//! frame of its own at the top of the window.
+//! `Ctrl+P`: the commands. The finder (`search.rs`) lists them once its
+//! field starts with `>`, and `Ctrl+P` opens it with the `>` typed. They
+//! are the actions that apply where the keys were when it opened, each with
+//! its shortcut, the ones used last first; typing narrows them, and
+//! `Enter` runs one.
 //!
 //! Each entry is a GPUI action. What applies is what the focused element's
 //! dispatch path takes, read before the palette takes the keys, and the
 //! shortcut is that path's binding for the action. Running one gives the
 //! keys back to where they were and dispatches the action there.
 
-use std::rc::Rc;
-
 use flumen_model::{Layout, Page, Review, SpaceId};
-use gpui::{
-    Action, App, Context, Entity, EventEmitter, FocusHandle, Global, KeyBinding, Keystroke,
-    SharedString, Subscription, Window, actions, div, prelude::*, px,
-};
+use gpui::{Action, App, FocusHandle, Global, KeyBinding, SharedString, Window, actions};
 
-use crate::editor::{
-    Bold, CopyCodeBlock, DeletePick, EditLink, FitAll, HighlightText, Italic, Redo, StrikeText,
-    ToggleDraw, ToggleGrid, ToggleSnap, Undo, WritePick, ZoomToPick,
-};
-use crate::picker::{Dismissed, PickKey, PickRow, Picked, Picker};
-use crate::replay::probe;
-use crate::shell::{AppLibrary, Navigate, NewScratch, ShowNotes, StudyDue, ToggleSettings};
+use crate::editor::{ToggleGrid, ToggleSnap};
+use crate::key_sheet::{self, Offer, Way};
+use crate::shell::AppLibrary;
 use crate::spaces::{NoteItem, NoteMenu};
-use crate::theme::Theme;
 
 actions!(
     palette,
@@ -39,12 +29,9 @@ actions!(
     ]
 );
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([KeyBinding::new("ctrl-p", TogglePalette, None)]);
 }
-
-/// How wide the palette is.
-const WIDTH: f32 = 420.;
 
 /// One action the palette offers.
 pub struct Entry {
@@ -95,52 +82,18 @@ impl Note {
     }
 }
 
-/// A key binding as the menus write one, as `Ctrl+Shift+H`.
-fn keys_text(binding: &KeyBinding) -> String {
-    binding
-        .keystrokes()
-        .iter()
-        .map(|keystroke| {
-            let Keystroke { modifiers, key, .. } = keystroke.inner();
-            let mut text = String::new();
-            for (on, name) in [
-                (modifiers.control, "Ctrl+"),
-                (modifiers.alt, "Alt+"),
-                (modifiers.shift, "Shift+"),
-                (modifiers.platform, "Win+"),
-            ] {
-                if on {
-                    text.push_str(name);
-                }
-            }
-            let key = match key.as_str() {
-                "pageup" => "PgUp".to_owned(),
-                "pagedown" => "PgDn".to_owned(),
-                "tab" => "Tab".to_owned(),
-                other if other.len() == 1 => other.to_uppercase(),
-                other => {
-                    let mut chars = other.chars();
-                    chars.next().map_or_else(String::new, |first| {
-                        first.to_uppercase().chain(chars).collect()
-                    })
-                }
-            };
-            text + &key
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// Every action that applies where the keys are now, in the palette's
-/// order: the note's own, then the text's, then the tabs', then the app's.
+/// order: the note's own, then those of the keys sheet's table in its
+/// order, which names them.
 pub fn entries(
     note: Option<Note>,
     focused: Option<&FocusHandle>,
     window: &Window,
     cx: &App,
 ) -> Vec<Entry> {
-    // An action the app takes wherever the keys are, whatever the path.
-    let mut wanted: Vec<(&str, Box<dyn Action>, bool)> = vec![];
+    // An action the app takes wherever the keys are, whatever the path, and
+    // the keys an entry has that are no binding of its own.
+    let mut wanted: Vec<(&str, Box<dyn Action>, bool, Option<String>)> = vec![];
     if let Some(note) = &note {
         let item = |item: NoteItem| -> Box<dyn Action> {
             Box::new(NoteMenu {
@@ -149,13 +102,13 @@ pub fn entries(
             })
         };
         if note.cards {
-            wanted.push(("Study cards", item(NoteItem::Study), true));
+            wanted.push(("Study cards", item(NoteItem::Study), true, None));
         }
         if note.layout != Layout::Pdf {
-            wanted.push(("Export\u{2026}", item(NoteItem::Export), true));
+            wanted.push(("Export\u{2026}", item(NoteItem::Export), true, None));
         }
         if note.layout == Layout::Pages {
-            wanted.push(("Outline", item(NoteItem::Outline), true));
+            wanted.push(("Outline", item(NoteItem::Outline), true, None));
         }
         // A note space's dot grid and snapping, which the canvas takes
         // while it has the keys.
@@ -168,87 +121,46 @@ pub fn entries(
                 true => "Stop snapping to grid",
                 false => "Snap to grid",
             };
-            wanted.push((dots, ToggleGrid.boxed_clone(), false));
-            wanted.push((snap, ToggleSnap.boxed_clone(), false));
-            // The view, and what acts on a pick, which the canvas takes only
-            // while there is one.
-            wanted.push(("Fit", FitAll.boxed_clone(), false));
-            wanted.push(("Zoom to it", ZoomToPick.boxed_clone(), false));
-            wanted.push(("Write", WritePick.boxed_clone(), false));
-            wanted.push(("Open", crate::editor::OpenPick.boxed_clone(), false));
-            wanted.push(("Note card\u{2026}", crate::editor::NoteCardPick.boxed_clone(), false));
-            wanted.push(("Link card\u{2026}", crate::editor::LinkCardForm.boxed_clone(), false));
-            wanted.push(("Delete", DeletePick.boxed_clone(), false));
+            wanted.push((dots, ToggleGrid.boxed_clone(), false, None));
+            wanted.push((snap, ToggleSnap.boxed_clone(), false, None));
         }
-        wanted.push(("Rename note", item(NoteItem::Rename), true));
+        wanted.push(("Rename note", item(NoteItem::Rename), true, None));
         let star = if note.starred { "Unstar note" } else { "Star note" };
-        wanted.push((star, item(NoteItem::Star), true));
-        wanted.push(("Tags\u{2026}", item(NoteItem::Tags), true));
+        wanted.push((star, item(NoteItem::Star), true, None));
+        wanted.push(("Tags\u{2026}", item(NoteItem::Tags), true, None));
         if note.details {
-            wanted.push(("Note details", item(NoteItem::Details), true));
+            wanted.push(("Note details", item(NoteItem::Details), true, None));
         }
-        wanted.push(("Link to a task\u{2026}", item(NoteItem::Link), true));
-        wanted.push(("Open beside", item(NoteItem::Beside), true));
-        wanted.push(("Move to Trash", item(NoteItem::Trash), true));
+        wanted.push(("Link to a task\u{2026}", item(NoteItem::Link), true, None));
+        wanted.push(("Open beside", item(NoteItem::Beside), true, None));
+        wanted.push(("Move to Trash", item(NoteItem::Trash), true, None));
     }
-    // The text's, which apply only while a note's text has the keys.
-    wanted.extend([
-        ("Find in note", crate::editor::FindInNote.boxed_clone(), false),
-        ("Bold", Bold.boxed_clone(), false),
-        ("Italic", Italic.boxed_clone(), false),
-        ("Highlight", HighlightText.boxed_clone(), false),
-        ("Strikethrough", StrikeText.boxed_clone(), false),
-        ("Link\u{2026}", EditLink.boxed_clone(), false),
-        ("Copy code block", CopyCodeBlock.boxed_clone(), false),
-        ("Insert table row above", crate::editor::InsertRowAbove.boxed_clone(), false),
-        ("Insert table row below", crate::editor::InsertRowBelow.boxed_clone(), false),
-        ("Insert table column left", crate::editor::InsertColumnLeft.boxed_clone(), false),
-        ("Insert table column right", crate::editor::InsertColumnRight.boxed_clone(), false),
-        // Before the row and the column, so its whole name picks it first.
-        ("Delete table", crate::editor::DeleteTable.boxed_clone(), false),
-        ("Delete table row", crate::editor::DeleteTableRow.boxed_clone(), false),
-        ("Delete table column", crate::editor::DeleteTableColumn.boxed_clone(), false),
-        ("Step table column alignment", crate::editor::StepColumnAlign.boxed_clone(), false),
-        ("Table header row", crate::editor::ToggleHeaderRow.boxed_clone(), false),
-        ("Move table column left", crate::editor::MoveColumnLeft.boxed_clone(), false),
-        ("Move table column right", crate::editor::MoveColumnRight.boxed_clone(), false),
-        ("Move table row up", crate::editor::MoveRowUp.boxed_clone(), false),
-        ("Move table row down", crate::editor::MoveRowDown.boxed_clone(), false),
-        ("Draw", ToggleDraw.boxed_clone(), false),
-        ("Undo", Undo.boxed_clone(), false),
-        ("Redo", Redo.boxed_clone(), false),
-    ]);
-    wanted.extend([
-        ("Split", crate::tabs::SplitPane.boxed_clone(), true),
-        ("Other pane", crate::tabs::OtherPane.boxed_clone(), true),
-        ("New tab", crate::tabs::NewTab.boxed_clone(), true),
-        ("Close tab", crate::tabs::CloseTab.boxed_clone(), true),
-        ("Reopen closed tab", crate::tabs::ReopenTab.boxed_clone(), true),
-        ("Next tab", crate::tabs::NextTab.boxed_clone(), true),
-        ("Previous tab", crate::tabs::PrevTab.boxed_clone(), true),
-        ("New scratch note", NewScratch.boxed_clone(), true),
-        ("New note page", NewNotePage.boxed_clone(), true),
-        ("New note space", NewNoteSpace.boxed_clone(), true),
-        ("Open a file\u{2026}", OpenAFile.boxed_clone(), true),
-        ("Open a folder\u{2026}", OpenAFolder.boxed_clone(), true),
-        ("Search notes", crate::search::ToggleSearch.boxed_clone(), true),
-        ("Show notes", ShowNotes.boxed_clone(), true),
-        ("Study due cards", StudyDue.boxed_clone(), true),
-        ("Go to Focus", Navigate(Page::Focus).boxed_clone(), true),
-        ("Go to Tasks", Navigate(Page::Tasks).boxed_clone(), true),
-        ("Settings", ToggleSettings.boxed_clone(), true),
-    ]);
+    // The text's, which apply only while a note's text has the keys, what
+    // acts on a pick on a note space, the tabs', and the app's: the keys
+    // sheet's table names each, and says the keys an entry shares with
+    // typing, such as `Enter` writing in a picked box.
+    let keymap = cx.key_bindings();
+    for row in key_sheet::ROWS {
+        let (Some(action), true) = (row.action(), row.offer != Offer::No) else {
+            continue;
+        };
+        let plain = match row.way {
+            Way::Bound(..) => None,
+            way => key_sheet::way_text(&keymap.borrow(), way),
+        };
+        wanted.push((row.name, action(), row.offer == Offer::Always, plain));
+    }
     // One entry that switches to the other style: the tools in hand are
     // not actions, so the palette lists none of them.
     let toolbar = match crate::theme::toolbar_style() {
         crate::theme::ToolbarStyle::Dock => "Toolbar: Ribbon",
         crate::theme::ToolbarStyle::Ribbon => "Toolbar: Dock",
     };
-    wanted.push((toolbar, SwitchToolbar.boxed_clone(), true));
+    wanted.push((toolbar, SwitchToolbar.boxed_clone(), true, None));
     wanted
         .into_iter()
-        .filter(|(_, action, always)| *always || window.is_action_available(&**action, cx))
-        .map(|(name, action, _)| {
+        .filter(|(_, action, always, _)| *always || window.is_action_available(&**action, cx))
+        .map(|(name, action, _, plain)| {
             // The binding as the keys' own context reads it, where the
             // action runs.
             let binding = match focused {
@@ -256,8 +168,8 @@ pub fn entries(
                 None => window.highest_precedence_binding_for_action(&*action),
             };
             let keys = binding
-                .map(|binding| keys_text(&binding))
-                .or_else(|| plain_key(name).map(str::to_owned));
+                .map(|binding| key_sheet::keys_text(&binding))
+                .or(plain);
             Entry {
                 name: name.into(),
                 action,
@@ -265,17 +177,6 @@ pub fn entries(
             }
         })
         .collect()
-}
-
-/// The key of an entry whose key is shared with typing, so no binding of
-/// its own names it: `Enter` writes in a picked box, as it does with no
-/// palette, and `Delete` removes the pick.
-fn plain_key(name: &str) -> Option<&'static str> {
-    match name {
-        "Write" | "Open" => Some("Enter"),
-        "Delete" => Some("Delete"),
-        _ => None,
-    }
 }
 
 /// Whether `name` holds every word of `query`, ignoring case.
@@ -300,112 +201,19 @@ fn listed(entries: &[Entry], recent: &[SharedString], query: &str) -> Vec<usize>
     order
 }
 
-/// What the palette asks of the shell.
-pub enum PaletteEvent {
-    /// `Escape` or a press outside: the keys go back to what had them.
-    Dismissed,
-    /// Run this action where the keys were.
-    Run(Box<dyn Action>),
+/// The places in `entries` the finder lists for `query` typed after its
+/// `>`, the ones run last in this run of the app first.
+pub fn listed_now(entries: &[Entry], query: &str, cx: &App) -> Vec<usize> {
+    let recent = cx.try_global::<Recent>().map_or(&[][..], |r| &r.0[..]);
+    listed(entries, recent, query)
 }
 
-pub struct Palette {
-    picker: Entity<Picker>,
-    restore: Option<FocusHandle>,
-    _subscriptions: [Subscription; 2],
+/// Keeps `name` as the action run last, which the next list puts first.
+pub fn remember(name: &SharedString, cx: &mut App) {
+    let recent = &mut cx.default_global::<Recent>().0;
+    recent.retain(|kept| kept != name);
+    recent.insert(0, name.clone());
 }
-
-impl EventEmitter<PaletteEvent> for Palette {}
-
-impl Palette {
-    /// The palette over `entries`, its field taking the keys from
-    /// `restore`.
-    pub fn new(
-        entries: Vec<Entry>,
-        restore: Option<FocusHandle>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Palette {
-        let entries = Rc::new(entries);
-        let rows = entries.clone();
-        let picker = cx.new(|cx| {
-            Picker::new(
-                "Run an action\u{2026}",
-                "No action has that name here",
-                ("palette-field", "palette-row"),
-                move |query, cx| {
-                    let recent = cx.try_global::<Recent>().map_or(&[][..], |r| &r.0[..]);
-                    listed(&rows, recent, query)
-                        .into_iter()
-                        .map(|ix| PickRow {
-                            key: PickKey::Command(ix),
-                            title: rows[ix].name.clone(),
-                            detail: rows[ix].keys.clone(),
-                            checked: false,
-                        })
-                        .collect::<Vec<_>>()
-                },
-                window,
-                cx,
-            )
-            .wide(WIDTH)
-        });
-        let picked = cx.subscribe(&picker, move |_, _, picked: &Picked, cx| {
-            let PickKey::Command(ix) = picked.key else {
-                return;
-            };
-            let Some(entry) = entries.get(ix) else {
-                return;
-            };
-            let recent = &mut cx.default_global::<Recent>().0;
-            recent.retain(|name| name != &entry.name);
-            recent.insert(0, entry.name.clone());
-            cx.emit(PaletteEvent::Run(entry.action.boxed_clone()));
-        });
-        let dismissed = cx.subscribe(&picker, |_, _, _: &Dismissed, cx| {
-            cx.emit(PaletteEvent::Dismissed)
-        });
-        Palette {
-            picker,
-            restore,
-            _subscriptions: [picked, dismissed],
-        }
-    }
-
-    /// What had the keys when it opened.
-    pub fn restore(&self) -> Option<FocusHandle> {
-        self.restore.clone()
-    }
-}
-
-impl Render for Palette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *cx.global::<Theme>();
-        div()
-            .absolute()
-            .top(px(64.))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id("palette")
-                    .relative()
-                    .occlude()
-                    .p(px(6.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface)
-                    .shadow_md()
-                    .text_size(px(13.))
-                    .child(probe("palette", 0))
-                    .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismissed)))
-                    .child(self.picker.clone()),
-            )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

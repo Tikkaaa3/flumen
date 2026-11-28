@@ -8,6 +8,8 @@ pub mod dates;
 mod plan;
 
 pub use board::card_detail;
+// For the keys sheet, which names their keys.
+pub use board::{CardDown, CardLeft, CardRight, CardUp, DeleteCard};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -67,7 +69,7 @@ const GLYPH_SEARCH: &str = "\u{E721}";
 /// Pushes a day's strip of events once, noting the day as shown.
 type DayStrip<'a> = dyn FnMut(Day, &mut Vec<AnyElement>, &mut HashSet<Day>) + 'a;
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
         KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
         KeyBinding::new("f2", RenameSelected, Some(CONTEXT)),
@@ -1182,17 +1184,21 @@ impl TasksPage {
                 .on_click(cx.listener(move |page, _, _, cx| page.set_view(each, cx)))
         });
         // The app's search, which finds tasks as well as notes.
+        let find_ways = [crate::key_sheet::Way::Bound(
+            crate::key_sheet::boxed::<ToggleSearch>,
+            crate::key_sheet::ANYWHERE,
+        )];
         let search = icon_button(
             "tasks-search".to_owned(),
             GLYPH_SEARCH,
-            "Find a task (Ctrl+K)",
+            crate::key_sheet::tip("Find a task", &find_ways, cx),
             theme,
         )
         .size(px(30.))
         .rounded(px(8.))
         .text_size(px(14.))
         .child(probe("tasks-search", 0))
-        .tooltip(|_, cx| cx.new(|_| TaskTip("Find a task (Ctrl+K)")).into())
+        .tooltip(crate::key_sheet::tooltip("Find a task", &find_ways))
         .cursor_pointer()
         .on_click(|_, window, cx| window.dispatch_action(ToggleSearch.boxed_clone(), cx));
         // The quiet row where a task is typed, at the top of the list.
@@ -1905,7 +1911,7 @@ fn play_button(id: String, name: &'static str, theme: &Theme) -> Stateful<gpui::
 fn icon_button(
     id: String,
     glyph: &'static str,
-    name: &'static str,
+    name: impl Into<SharedString>,
     theme: &Theme,
 ) -> Stateful<gpui::Div> {
     let hover = theme.hover;

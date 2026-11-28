@@ -18,7 +18,8 @@ mod drawn;
 mod element;
 mod embed;
 mod find;
-pub use find::FindInNote;
+pub use find::{FindInNote, FindNext, FindPrev};
+pub(crate) use ink::Tool as DrawTool;
 pub use outline::toggle as toggle_outline;
 pub use painter::{CHIP_PAD, CHIP_RADIUS};
 mod fit;
@@ -133,8 +134,8 @@ const SPACE_KEYS: &str = "Editor && SpaceKeys";
 const AIMING: &str = "Editor && Aiming";
 /// How far `Alt+Left` and `Alt+Right` resize a box or an image, and with
 /// `Shift`.
-const RESIZE_STEP: f32 = 10.;
-const RESIZE_FAR: f32 = 50.;
+pub(crate) const RESIZE_STEP: f32 = 10.;
+pub(crate) const RESIZE_FAR: f32 = 50.;
 /// Shaping all 200 blocks of a 20-page document cold takes about 82 ms, so
 /// a frame measures ahead of the view at most this long.
 const MEASURE_BUDGET: Duration = Duration::from_millis(3);
@@ -306,20 +307,20 @@ actions!(
 /// negative.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = editor, no_json)]
-pub struct Resize(f32);
+pub struct Resize(pub f32);
 
 /// Moves a picked Pages image one block down, or up when false. On a note
 /// space it makes a lone picked text box taller, or shorter when false.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = editor, no_json)]
-pub struct MoveImage(bool);
+pub struct MoveImage(pub bool);
 
 /// Opens the draw row with a shape or line tool, from its letter.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = editor, no_json)]
-pub struct QuickTool(Tool);
+pub struct QuickTool(pub Tool);
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     let context = Some(CONTEXT);
     cx.bind_keys([
         KeyBinding::new("left", Left, context),
@@ -366,8 +367,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-x", Cut, context),
         KeyBinding::new("ctrl-v", Paste, context),
         KeyBinding::new("ctrl-z", Undo, context),
-        KeyBinding::new("ctrl-y", Redo, context),
+        // The later binding is the one the palette and the tooltips show.
         KeyBinding::new("ctrl-shift-z", Redo, context),
+        KeyBinding::new("ctrl-y", Redo, context),
         KeyBinding::new("ctrl-d", ToggleDraw, context),
         KeyBinding::new("escape", LeaveDraw, context),
         KeyBinding::new("ctrl-shift-enter", TrackLine, context),
@@ -624,7 +626,10 @@ pub struct DocumentEditor {
     grip_drag: Option<table_grips::GripDrag>,
     /// The table handles the last frame showed, which a screen reader
     /// finds as buttons where they paint.
-    grip_nodes: Vec<(BlockId, table_grips::Grip, Bounds<Pixels>)>,
+    grip_nodes: Vec<(BlockId, table_grips::Grip, Bounds<Pixels>, Bounds<Pixels>)>,
+    /// The line controls the last frame showed, by where they paint, for
+    /// their tooltips.
+    line_nodes: Vec<(line_control::Control, Bounds<Pixels>)>,
     /// The menu of callout looks, and the toolbar button it opens from.
     looks: callout::Looks,
     /// A note page's middle-click autoscroll, while one runs.
@@ -819,6 +824,7 @@ impl DocumentEditor {
             table_pick: None,
             grip_drag: None,
             grip_nodes: vec![],
+            line_nodes: vec![],
             looks: callout::Looks::new(cx),
             auto: None,
             images,
@@ -2650,7 +2656,7 @@ impl DocumentEditor {
                 })
             }
         });
-        Some(toolbar::cluster(corner, self.pane_mark, None, lift, press, theme))
+        Some(toolbar::cluster(corner, self.pane_mark, None, lift, press, theme, cx))
     }
 
     /// Whether this pane's corner rises above the Dock: only the pane with
@@ -4602,7 +4608,8 @@ impl Render for DocumentEditor {
                 .children(capture_menu)
                 .children(lang_menu)
                 .children(layer_menu)
-                .children(self.table_grip_nodes(window, cx))
+                .children(self.table_grip_nodes(cx))
+                .children(self.line_tip_nodes())
                 .children(look_menu)
                 .children(link_field)
                 .children(link_tip)

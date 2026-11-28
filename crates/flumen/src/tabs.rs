@@ -103,7 +103,7 @@ const NOTES_BAR_WIDTH: &str = "notes_bar_width";
 const SAVED_FILTERS: &str = "saved_filters";
 const NOTES_TREE: &str = "notes_tree";
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
         KeyBinding::new("ctrl-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -1478,7 +1478,14 @@ impl Workspace {
         let plus = div()
             .id("tab-new")
             .role(Role::Button)
-            .aria_label("New tab (Ctrl+T)")
+            .aria_label(crate::key_sheet::tip(
+                "New tab",
+                &[crate::key_sheet::Way::Bound(
+                    crate::key_sheet::boxed::<NewTab>,
+                    crate::key_sheet::ANYWHERE,
+                )],
+                cx,
+            ))
             .relative()
             .flex()
             .flex_none()
@@ -1492,6 +1499,13 @@ impl Workspace {
             .text_size(px(11.))
             .text_color(theme.muted)
             .hover(move |s| s.bg(hover))
+            .tooltip(crate::key_sheet::tooltip(
+                "New tab",
+                &[crate::key_sheet::Way::Bound(
+                    crate::key_sheet::boxed::<NewTab>,
+                    crate::key_sheet::ANYWHERE,
+                )],
+            ))
             .child(GLYPH_ADD)
             .child(probe("tab-new", 0))
             .when(self.dropping == Some(Drop::Gap(count)), |plus| {
@@ -1515,10 +1529,17 @@ impl Workspace {
         let split = div()
             .id("tab-split")
             .role(Role::Button)
-            .aria_label(match split_open {
-                true => "Split off (Ctrl+\\)",
-                false => "Split (Ctrl+\\)",
-            })
+            .aria_label(crate::key_sheet::tip(
+                match split_open {
+                    true => "Split off",
+                    false => "Split",
+                },
+                &[crate::key_sheet::Way::Bound(
+                    crate::key_sheet::boxed::<SplitPane>,
+                    crate::key_sheet::ANYWHERE,
+                )],
+                cx,
+            ))
             .aria_toggled(match split_open {
                 true => gpui::Toggled::True,
                 false => gpui::Toggled::False,
@@ -1532,6 +1553,16 @@ impl Workspace {
             .h_full()
             .hover(move |s| s.bg(hover))
             .when(split_open, |b| b.bg(theme.accent_soft))
+            .tooltip(crate::key_sheet::tooltip(
+                match split_open {
+                    true => "Split off",
+                    false => "Split",
+                },
+                &[crate::key_sheet::Way::Bound(
+                    crate::key_sheet::boxed::<SplitPane>,
+                    crate::key_sheet::ANYWHERE,
+                )],
+            ))
             .child(split_icon(split_color))
             .child(probe("tab-split", 0))
             .cursor_pointer()
@@ -1639,6 +1670,17 @@ impl Workspace {
                 .text_size(px(6.5))
                 .text_color(theme.muted)
                 .hover(move |s| s.bg(hover))
+                // Ctrl+W closes the tab you're in, so only its `x` names it.
+                .tooltip(crate::key_sheet::tooltip(
+                    "Close tab",
+                    match keyed {
+                        true => &[crate::key_sheet::Way::Bound(
+                            crate::key_sheet::boxed::<CloseTab>,
+                            crate::key_sheet::ANYWHERE,
+                        )],
+                        false => &[],
+                    },
+                ))
                 .child(GLYPH_CLOSE)
                 .child(probe("tab-close", ix))
                 .cursor_pointer()

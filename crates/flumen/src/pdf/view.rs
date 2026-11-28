@@ -67,7 +67,7 @@ actions!(
 
 const CONTEXT: &str = "PdfView";
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     let context = Some(CONTEXT);
     // Keys a find field also takes stay with the field while it has them,
     // and so do the keys of the marks' editor, such as a space typed in a
@@ -795,7 +795,7 @@ impl PdfView {
                 view.update(cx, |view, cx| view.press_pane(does, window, cx));
             }
         });
-        crate::editor::cluster(corner, self.pane_mark, save, lift, press, theme)
+        crate::editor::cluster(corner, self.pane_mark, save, lift, press, theme, cx)
     }
 
     fn zoom_by(&mut self, step: f32, cx: &mut Context<Self>) {
@@ -2006,7 +2006,14 @@ impl PdfView {
             keys::tab_stop(
                 div().id("pdf-save").occlude(),
                 Role::Button,
-                "Save to file (Ctrl+S)",
+                crate::key_sheet::tip(
+                    "Save to file",
+                    &[crate::key_sheet::Way::Bound(
+                        crate::key_sheet::boxed::<PdfSave>,
+                        crate::key_sheet::PDF,
+                    )],
+                    cx,
+                ),
                 theme,
             )
             .relative()

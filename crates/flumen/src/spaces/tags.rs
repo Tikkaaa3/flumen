@@ -40,7 +40,7 @@ const FILTER_CHIP: &str = "filter-chip";
 /// A row's `...` with the keys.
 pub(super) const ROW_MORE: &str = "SpaceRowMore";
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
         KeyBinding::new("escape", Dismiss, Some(CONTROLS)),
         KeyBinding::new("f2", RenameTag, Some(CHIP)),

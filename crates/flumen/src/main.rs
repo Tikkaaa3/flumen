@@ -13,6 +13,7 @@ mod float;
 mod focus_page;
 mod highlight;
 mod images;
+mod key_sheet;
 mod keys;
 mod loads;
 mod mcp;
@@ -639,17 +640,7 @@ fn main() {
         .detach();
 
         cx.set_reduce_motion(platform::reduced_motion());
-        keys::bind_keys(cx);
-        text_field::bind_keys(cx);
-        tasks::bind_keys(cx);
-        picker::bind_keys(cx);
-        search::bind_keys(cx);
-        palette::bind_keys(cx);
-        spaces::bind_keys(cx);
-        focus_page::bind_keys(cx);
-        editor::bind_keys(cx);
-        tabs::bind_keys(cx);
-        pdf::bind_keys(cx);
+        keys::bind_all(cx);
         let mcp_allowed = launch.system_wide;
         mcp::McpBridge::init(
             library.clone(),

@@ -51,7 +51,7 @@ pub(super) struct StudyButton {
     pub(super) face: Option<AnyElement>,
 }
 
-pub(super) fn bind_keys(cx: &mut App) {
+pub(super) fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
         KeyBinding::new("escape", CloseReview, Some(CONTEXT)),
         KeyBinding::new("ctrl-z", UndoGrade, Some(CONTEXT)),

@@ -1106,11 +1106,20 @@ impl SettingsPage {
             )
             .into_any_element(),
         ];
+        // Its key, read from the keymap.
+        let grid_detail = match crate::key_sheet::first_keys(
+            crate::key_sheet::boxed::<crate::editor::ToggleGrid>,
+            crate::key_sheet::SPACE,
+            cx,
+        ) {
+            Some(keys) => format!("Faint dots under every note space. {keys} shows or hides them."),
+            None => "Faint dots under every note space.".to_owned(),
+        };
         // Last on the page, so the keys reach every setting above as before.
         let spaces = [
             setting_row(
                 "Dot grid",
-                Some(detail_text("Faint dots under every note space. Ctrl+' shows or hides them.", theme).into_any_element()),
+                Some(detail_text(grid_detail, theme).into_any_element()),
                 dots,
             )
             .into_any_element(),
@@ -1162,10 +1171,36 @@ impl SettingsPage {
             self.move_reminder_row(theme, cx),
             nested(self.move_sound_row(theme, cx), false, false, theme),
         ];
+        // Last again, so the keys reach every setting above as before. Its
+        // keys are read from the live keymap, as the sheet's own rows are.
+        let sheet_keys = crate::key_sheet::way_text(
+            &cx.key_bindings().borrow(),
+            crate::key_sheet::Way::Bound(
+                crate::key_sheet::boxed::<crate::key_sheet::ToggleKeys>,
+                crate::key_sheet::ANYWHERE,
+            ),
+        );
+        let keys_row = [setting_row(
+            "Keyboard shortcuts",
+            Some(detail_text("Every shortcut in one sheet, grouped by where it works.", theme).into_any_element()),
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(10.))
+                .children(sheet_keys.map(|keys| key_caps(&keys, false, false, theme)))
+                .child(
+                    button("settings-keys-sheet", "Show", theme).on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::key_sheet::ToggleKeys), cx)
+                    }),
+                ),
+        )
+        .into_any_element()];
         let mut rows = group("Look", look, false, theme);
         rows.extend(group("Companion", companion_rows, false, theme));
         rows.extend(group("Reminders", reminders, false, theme));
-        rows.extend(group("Note spaces", spaces, true, theme));
+        rows.extend(group("Note spaces", spaces, false, theme));
+        rows.extend(group("Keys", keys_row, true, theme));
         rows
     }
 
@@ -1783,7 +1818,44 @@ pub(crate) fn button(
 
 /// A shortcut such as `Ctrl+Alt+N` as one key cap per key.
 fn key_caps(keys_text: &str, lit: bool, muted: bool, theme: &Theme) -> gpui::Div {
-    let caps = keys_text.split('+').map(|key| {
+    caps_lit(keys_text.split('+').map(str::to_owned), lit, muted, theme)
+}
+
+/// One small faint cap holding a whole shortcut, as `Ctrl K`, for a hint
+/// beside something else: the finder's footer and the notes bar's search.
+pub(crate) fn small_cap(keys: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(18.))
+        .px(px(5.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface)
+        .text_size(px(11.))
+        .line_height(px(14.))
+        .text_color(theme.faint)
+        .child(keys.into())
+}
+
+/// Keys already apart, one cap each, as the keys sheet draws a shortcut.
+pub(crate) fn caps(
+    keys: impl IntoIterator<Item = impl Into<SharedString>>,
+    theme: &Theme,
+) -> gpui::Div {
+    caps_lit(keys, false, false, theme)
+}
+
+fn caps_lit(
+    keys: impl IntoIterator<Item = impl Into<SharedString>>,
+    lit: bool,
+    muted: bool,
+    theme: &Theme,
+) -> gpui::Div {
+    let caps = keys.into_iter().map(|key| {
+        let key: SharedString = key.into();
         div()
             .flex()
             .items_center()
@@ -1796,7 +1868,7 @@ fn key_caps(keys_text: &str, lit: bool, muted: bool, theme: &Theme) -> gpui::Div
             .bg(theme.surface)
             .text_size(px(12.))
             .when(muted, |cap| cap.text_color(theme.muted))
-            .child(key.to_owned())
+            .child(key)
     });
     div()
         .flex()

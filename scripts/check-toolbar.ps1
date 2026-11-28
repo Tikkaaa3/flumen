@@ -52,25 +52,25 @@ function Check([bool]$ok, [string]$what) {
 # The spec's buttons, in order, with the tooltip each must show. The main
 # row has the hand only on a canvas.
 $mainRow = [ordered]@{
-    'bar-select' = 'Select (Esc)'; 'bar-text-tool' = 'Text'; 'bar-new-card' = 'Flashcard (click to place one, or type ?? )'
-    'bar-draw' = 'Draw (Ctrl+D)'; 'bar-image' = 'Image (paste or drag one in)'
+    'bar-select' = 'Select · Esc'; 'bar-text-tool' = 'Text'; 'bar-new-card' = 'Flashcard: click to place one · type ?? and a space'
+    'bar-draw' = 'Draw · Ctrl+D'; 'bar-image' = 'Image: paste or drag one in · Ctrl+V'
 }
 # A note space's main row adds the hand before and the note card after.
-$canvasRow = [ordered]@{ 'bar-hand' = 'Hand (hold Space)' }
+$canvasRow = [ordered]@{ 'bar-hand' = 'Hand · hold Space' }
 foreach ($id in $mainRow.Keys) { $canvasRow[$id] = $mainRow[$id] }
-$canvasRow['bar-note-card'] = 'Note card: show another note here (N)'
+$canvasRow['bar-note-card'] = 'Note card: show another note here · N'
 $textRow = [ordered]@{
-    'bar-text' = 'Paragraph'; 'bar-heading' = 'Heading (type # , ## or ### )'; 'bar-list' = 'List (type - or 1. )'
-    'bar-checklist' = 'Checklist (type [ ] ; Tab moves a line in)'; 'bar-quote' = 'Quote (type > )'
-    'bar-callout' = 'Callout: pick a look'; 'bar-table' = 'Table (type |a|b| then Enter; Tab moves a cell on)'
-    'bar-bold' = 'Bold (Ctrl+B)'; 'bar-italic' = 'Italic (Ctrl+I)'; 'bar-highlight' = 'Highlight (Ctrl+Shift+H, or type ==text==)'
-    'bar-strike' = 'Strikethrough (Ctrl+Shift+X, or type ~~text~~)'; 'bar-link' = 'Link (Ctrl+Shift+K)'; 'bar-code' = 'Code (type ```)'
-    'bar-done' = 'Done (Esc)'
+    'bar-text' = 'Paragraph'; 'bar-heading' = 'Heading · type #, ## or ### and a space'; 'bar-list' = 'List · type - and a space, or type 1. and a space'
+    'bar-checklist' = 'Checklist · type [] or [ ] and a space'; 'bar-quote' = 'Quote · type > and a space'
+    'bar-callout' = 'Callout: pick a look · type !! or > [!note] and a space'; 'bar-table' = 'Table · type |a|b| then Enter'
+    'bar-bold' = 'Bold · Ctrl+B'; 'bar-italic' = 'Italic · Ctrl+I'; 'bar-highlight' = 'Highlight · Ctrl+Shift+H, or type ==text=='
+    'bar-strike' = 'Strikethrough · Ctrl+Shift+X, or type ~~text~~'; 'bar-link' = 'Link · Ctrl+Shift+K'; 'bar-code' = 'Code · type ```'
+    'bar-done' = 'Done · Esc'
 }
 $drawRow = [ordered]@{
-    'bar-pen' = 'Pen (P)'; 'bar-highlighter' = 'Highlighter (H)'; 'bar-eraser' = 'Eraser (E)'; 'bar-stroke-eraser' = 'Stroke eraser (X)'; 'bar-lasso' = 'Lasso (S)'
-    'bar-rectangle' = 'Rectangle (R)'; 'bar-diamond' = 'Diamond (D)'; 'bar-ellipse' = 'Ellipse (O)'; 'bar-line' = 'Line (L)'; 'bar-arrow' = 'Arrow (A)'
-    'bar-done' = 'Done (Esc)'
+    'bar-pen' = 'Pen · P'; 'bar-highlighter' = 'Highlighter · H'; 'bar-eraser' = 'Eraser · E'; 'bar-stroke-eraser' = 'Stroke eraser · X'; 'bar-lasso' = 'Lasso · S'
+    'bar-rectangle' = 'Rectangle · R'; 'bar-diamond' = 'Diamond · D'; 'bar-ellipse' = 'Ellipse · O'; 'bar-line' = 'Line · L'; 'bar-arrow' = 'Arrow · A'
+    'bar-done' = 'Done · Esc'
 }
 $inertNote = 'Click in a text box first'
 $codeNote = 'Code has no formatting'
@@ -314,7 +314,7 @@ $awake = @($codeBars | Where-Object { $b = $_; @($marks | Where-Object { $b.Item
 Check ($codeBars.Count -ge 1 -and $awake.Count -eq 0) "with the caret or the selection in code, Bold and Italic are inert and unlit, after a click on Bold and Ctrl+I too ($($codeBars.Count) bars in code, $($awake.Count) awake)"
 $markLit = @($inCode.Bars | Where-Object { $b = $_; $_.Row -eq 'text' -and @($marks | Where-Object { $b.Items[$_].Lit }).Count -gt 0 })
 Check ($markLit.Count -eq 0) "a selection of empty lines lights no mark button ($($markLit.Count) bars with a mark lit)"
-Check (Test-InOrder @("Bold (Ctrl+B)|$codeNote", "Italic (Ctrl+I)|$codeNote") $inCode.Tips) "a mark button's tooltip in code says code has no formatting ($(@($inCode.Tips) -join ' / '))"
+Check (Test-InOrder @("Bold · Ctrl+B|$codeNote", "Italic · Ctrl+I|$codeNote") $inCode.Tips) "a mark button's tooltip in code says code has no formatting ($(@($inCode.Tips) -join ' / '))"
 $codeLines = @(Space-Lines (Get-Dump $codeDir) 'Marks')
 Check (($codeLines -join ' | ') -ceq 'p [] "" | p [] "" | code:plain [] "let xy"') "the code block takes the typed text with no marks ($($codeLines -join ' | '))"
 

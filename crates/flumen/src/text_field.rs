@@ -47,7 +47,7 @@ const CONTEXT: &str = "TextField";
 /// a single-line field leaves Up and Down to whatever holds it.
 const AREA: &str = "TextArea";
 
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, Some(CONTEXT)),
         KeyBinding::new("delete", Delete, Some(CONTEXT)),

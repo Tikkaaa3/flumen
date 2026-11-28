@@ -6,21 +6,29 @@
 //! it could be take the rows' place, and `Tab`, `Enter`, or a click
 //! completes it. `Shell` draws it over every page and decides what opening
 //! a row does.
+//!
+//! It is one finder for notes and commands: a field that starts with `>`
+//! lists the palette's commands for where the keys were when it opened
+//! (`palette.rs`), and `Ctrl+P` opens it with the `>` typed. Deleting the
+//! `>` goes back to notes. A faint footer points each way.
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use flumen_model::{Layout, SpaceId, TagName, TaskId};
 use flumen_store::{Hit, HitAt, SearchError, Snippet, Writer, query_words, tag_term, typing_tag};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
     KeyBinding, Role, ScrollHandle, SharedString, StyledText, Window, actions, deferred, div,
     prelude::*, px,
 };
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
+use crate::key_sheet;
 use crate::motion;
+use crate::palette::{self, Entry};
 use crate::platform::CAPTION_FONT;
 use crate::replay::probe;
 use crate::report::{FocusReport, SearchRowLine, SearchSnapshot};
@@ -47,6 +55,8 @@ const LIMIT: usize = 20;
 const RECENT: usize = 8;
 const WIDTH: f32 = 560.;
 const ROW_HEIGHT: f32 = 44.;
+/// A command's row, as the palette's were.
+const COMMAND_HEIGHT: f32 = 28.;
 const TAG_ROW_HEIGHT: f32 = 30.;
 const ROW_GAP: f32 = 2.;
 /// The window's title bar, the field, and the panel's padding, which the
@@ -65,7 +75,7 @@ const GLYPH_FOLDER: &str = "\u{E8B7}";
 
 /// `Ctrl+K` toggles the search wherever the keys are in the main window.
 /// The companion's windows stop it at their roots, as they stop `Navigate`.
-pub fn bind_keys(cx: &mut App) {
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
         KeyBinding::new("ctrl-k", ToggleSearch, None),
         KeyBinding::new("up", SearchUp, Some(CONTEXT)),
@@ -93,6 +103,8 @@ pub enum SearchEvent {
     Dismissed,
     /// A row was opened, with the query its hit answered.
     Open(Target, String),
+    /// A command was picked: run it where the keys were.
+    Run(Box<dyn Action>),
 }
 
 /// The searches the field sent and the answer the list shows. Each edit
@@ -216,6 +228,9 @@ pub struct SearchOverlay {
     /// When the overlay opened, for its 120 ms GPU-only fade + vertical settle.
     /// Cleared once settled so zero animation frames run while open or idle.
     opened_at: Option<Instant>,
+    /// The commands that apply where the keys were when it opened, read
+    /// from that dispatch path before the finder took the keys.
+    entries: Rc<Vec<Entry>>,
 }
 
 impl EventEmitter<SearchEvent> for SearchOverlay {}
@@ -227,13 +242,25 @@ impl SearchOverlay {
         library: Entity<AppLibrary>,
         store: Writer,
         restore: Option<FocusHandle>,
+        entries: Vec<Entry>,
+        commands: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| TextField::new("Search Spaces and tasks", cx).compact());
+        let field = cx.new(|cx| {
+            let mut field = TextField::new("Search Spaces and tasks", cx).compact();
+            if commands {
+                field.set_text(">", cx);
+            }
+            field
+        });
         cx.subscribe(&field, |search, _, Edited(text), cx| {
             search.suggest = Suggest::Open { selected: 0 };
-            search.ask(text.to_string(), cx)
+            match text.starts_with('>') {
+                // The commands are listed from what it holds: no search.
+                true => search.show_answer(cx),
+                false => search.ask(text.to_string(), cx),
+            }
         })
         .detach();
         cx.subscribe_in(
@@ -242,7 +269,10 @@ impl SearchOverlay {
             |search, field, _: &Submitted, window, cx| {
                 // The field blurs itself on Enter, so the keys go back to it
                 // unless a row opens now.
-                let opened = !search.complete_tag(None, cx) && search.submit(cx);
+                let opened = match search.in_commands(cx) {
+                    true => search.run_selected(cx),
+                    false => !search.complete_tag(None, cx) && search.submit(cx),
+                };
                 if !opened {
                     window.focus(&field.focus_handle(cx), cx);
                 }
@@ -279,7 +309,58 @@ impl SearchOverlay {
             restore,
             open_on_answer: false,
             opened_at: motion::enabled().then(Instant::now),
+            entries: Rc::new(entries),
         }
+    }
+
+    /// Whether the field starts with `>`, so the finder lists commands.
+    pub fn in_commands(&self, cx: &App) -> bool {
+        self.query(cx).starts_with('>')
+    }
+
+    /// What is typed after the `>`, while the finder lists commands.
+    fn command_query<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        self.query(cx).strip_prefix('>').map(str::trim)
+    }
+
+    /// The commands listed for what is typed after the `>`, by their place
+    /// in `entries`, the ones run last first.
+    fn commands(&self, cx: &App) -> Vec<usize> {
+        match self.command_query(cx) {
+            Some(query) => palette::listed_now(&self.entries, query, cx),
+            None => vec![],
+        }
+    }
+
+    /// `Ctrl+P` and `Ctrl+K` while it is open: the commands, with the `>`
+    /// typed and the caret after it, or the notes, with the field empty.
+    pub fn set_mode(&mut self, commands: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = if commands { ">" } else { "" };
+        self.field.update(cx, |field, cx| field.set_text(text, cx));
+        self.suggest = Suggest::Open { selected: 0 };
+        match commands {
+            true => self.show_answer(cx),
+            false => self.ask(String::new(), cx),
+        }
+        window.focus(&self.field.focus_handle(cx), cx);
+    }
+
+    /// Runs the selected command where the keys were, and keeps it as the
+    /// one run last. Says whether there was one.
+    fn run_selected(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.commands(cx).get(self.selected).copied() else {
+            return false;
+        };
+        self.run(ix, cx);
+        true
+    }
+
+    fn run(&self, ix: usize, cx: &mut Context<Self>) {
+        let Some(entry) = self.entries.get(ix) else {
+            return;
+        };
+        palette::remember(&entry.name, cx);
+        cx.emit(SearchEvent::Run(entry.action.boxed_clone()));
     }
 
     /// What had the keys before the search opened.
@@ -357,7 +438,7 @@ impl SearchOverlay {
     /// The tags the `#tag` being typed at the field's end could be, unless
     /// `Escape` closed them since the last edit.
     fn suggestions(&self, cx: &App) -> Vec<TagName> {
-        if self.suggest == Suggest::Closed {
+        if self.suggest == Suggest::Closed || self.in_commands(cx) {
             return vec![];
         }
         let Some(typing) = typing_tag(self.query(cx)) else {
@@ -403,6 +484,10 @@ impl SearchOverlay {
                 let selected = step(selected, suggestions);
                 self.suggest = Suggest::Open { selected };
                 self.tag_scroll.scroll_to_item(selected);
+            }
+            _ if self.in_commands(cx) => {
+                self.selected = step(self.selected, self.commands(cx).len());
+                self.scroll.scroll_to_item(self.selected);
             }
             _ => {
                 self.selected = step(self.selected, self.listed(cx).len());
@@ -637,17 +722,77 @@ struct Tags {
     selected: usize,
 }
 
+/// What a screen reader hears when the finder switches between notes and
+/// commands: a polite status that names the list.
+fn mode_status(commands: bool) -> impl IntoElement {
+    div()
+        .id("finder-mode")
+        .role(Role::Status)
+        .aria_label(match commands {
+            true => "Commands",
+            false => "Notes and tasks",
+        })
+        .a11y_synthetic_children(|tree| {
+            tree.parent_node().set_live(gpui::accesskit::Live::Polite)
+        })
+        .absolute()
+        .size_0()
+}
+
+/// The faint line at the finder's foot, which points the other way: to the
+/// commands from the notes, and back. Its caps read the keys from the
+/// keymap.
+fn footer(commands: bool, theme: &Theme, cx: &App) -> impl IntoElement {
+    let cap = |keys: SharedString| crate::settings::small_cap(keys, theme);
+    let keys = |action| key_sheet::cap_text(action, key_sheet::ANYWHERE, cx).map(cap);
+    let line = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .mt(px(4.))
+        .mx(px(-6.))
+        .mb(px(-6.))
+        .px(px(12.))
+        .py(px(7.))
+        .border_t_1()
+        .border_color(theme.border)
+        .text_size(px(11.5))
+        .text_color(theme.faint);
+    match commands {
+        false => line
+            .child("Type")
+            .child(cap(">".into()))
+            .child("for commands")
+            .child(div().flex_1())
+            .child("Commands")
+            .children(keys(key_sheet::boxed::<crate::palette::TogglePalette>)),
+        true => line
+            .child("Find a note")
+            .children(keys(key_sheet::boxed::<ToggleSearch>))
+            .child(div().flex_1())
+            .child("or delete the")
+            .child(cap(">".into())),
+    }
+}
+
 /// The tags whose key starts with `typed` without regard to case, then
 /// those whose key merely holds it, each group in the order given.
 /// **Browse...** at the field's right end: the open dialog, as the
 /// **Browse files...** row at the list's end and `Ctrl+O` open it.
+/// Ctrl+O, read from the keymap.
+const BROWSE: &[crate::key_sheet::Way] = &[crate::key_sheet::Way::Bound(
+    crate::key_sheet::boxed::<SearchBrowse>,
+    crate::key_sheet::SEARCH,
+)];
+
 fn browse_button(theme: &Theme, cx: &mut Context<SearchOverlay>) -> impl IntoElement {
     let hover = theme.hover;
     let text = theme.text;
     div()
         .id("search-browse")
         .role(Role::Button)
-        .aria_label("Browse files (Ctrl+O)")
+        .aria_label(crate::key_sheet::tip("Browse files", BROWSE, cx))
         .relative()
         .flex_none()
         .px(px(8.))
@@ -657,10 +802,7 @@ fn browse_button(theme: &Theme, cx: &mut Context<SearchOverlay>) -> impl IntoEle
         .text_color(theme.muted)
         .hover(move |s| s.bg(hover).text_color(text))
         .cursor_pointer()
-        .tooltip(|_, cx| {
-            cx.new(|_| crate::settings::SettingTip("Browse files  Ctrl+O".into()))
-                .into()
-        })
+        .tooltip(crate::key_sheet::tooltip("Browse files", BROWSE))
         .on_click(cx.listener(|search, _, _, cx| search.open(Target::Browse, cx)))
         .child("Browse\u{2026}")
         .child(probe("search-browse", 0))
@@ -885,18 +1027,28 @@ impl Render for SearchOverlay {
             },
             names,
         };
-        let rows = if tags.names.is_empty() {
+        let commands = self.in_commands(cx);
+        let rows = if tags.names.is_empty() && !commands {
             self.listed(cx)
         } else {
             vec![]
         };
-        self.selected = self.selected.min(rows.len().saturating_sub(1));
+        let listed_commands = self.commands(cx);
+        self.selected = match commands {
+            true => self.selected.min(listed_commands.len().saturating_sub(1)),
+            false => self.selected.min(rows.len().saturating_sub(1)),
+        };
         // Browse files... always ends the list, so it says why it holds
         // nothing else.
         let found = rows
             .iter()
             .any(|row| !matches!(row.target, Target::Browse | Target::BrowseFolder));
-        let empty = (!found && tags.names.is_empty()).then(|| self.empty_text());
+        let empty = match commands {
+            true => listed_commands
+                .is_empty()
+                .then(|| "No command has that name here".to_owned()),
+            false => (!found && tags.names.is_empty()).then(|| self.empty_text()),
+        };
         self.observe(&rows, empty.as_deref(), &tags, cx);
         self.time_answer(window, cx);
         let highlight = HighlightStyle {
@@ -980,6 +1132,51 @@ impl Render for SearchOverlay {
                     }))
                     .cursor_pointer()
                     .on_click(cx.listener(move |search, _, _, cx| search.open(target, cx)))
+            })
+            .collect::<Vec<_>>();
+        // The palette's commands, each with its keys, as today's palette
+        // listed them.
+        let command_rows = listed_commands
+            .iter()
+            .enumerate()
+            .filter_map(|(k, ix)| Some((k, *ix, self.entries.get(*ix)?)))
+            .map(|(k, ix, entry)| {
+                let label = match &entry.keys {
+                    Some(keys) => format!("{}, {keys}", entry.name),
+                    None => entry.name.to_string(),
+                };
+                div()
+                    .id(("command-row", k))
+                    .role(Role::ListBoxOption)
+                    .aria_label(label)
+                    .aria_selected(k == self.selected)
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(COMMAND_HEIGHT))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .when(k == self.selected, |row| row.bg(theme.selected))
+                    .when(k != self.selected, |row| row.hover(move |s| s.bg(hover)))
+                    .child(probe("palette-row", k))
+                    .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
+                    .children(entry.keys.clone().map(|keys| {
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child(keys)
+                    }))
+                    .on_mouse_move(cx.listener(move |search, _, _, cx| {
+                        if search.selected != k {
+                            search.selected = k;
+                            cx.notify();
+                        }
+                    }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |search, _, _, cx| search.run(ix, cx)))
             })
             .collect::<Vec<_>>();
         let typed = typing_tag(self.query(cx))
@@ -1066,10 +1263,12 @@ impl Render for SearchOverlay {
                             .flex_1()
                             .min_w_0()
                             .child(self.field.clone())
-                            .child(probe("search-field", 0)),
+                            .child(probe("search-field", 0))
+                            .when(commands, |field| field.child(probe("palette-field", 0))),
                     )
-                    .child(browse_button(&theme, cx)),
+                    .when(!commands, |row| row.child(browse_button(&theme, cx))),
             )
+            .child(mode_status(commands))
             .child(
                 div()
                     .relative()
@@ -1114,6 +1313,32 @@ impl Render for SearchOverlay {
                         .child("Recent"),
                 )
             })
+            .when(commands && !listed_commands.is_empty(), |panel| {
+                panel
+                    .child(
+                        div()
+                            .relative()
+                            .px(px(8.))
+                            .py(px(2.))
+                            .text_size(px(12.))
+                            .text_color(theme.muted)
+                            .child(probe("palette", 0))
+                            .child("Commands"),
+                    )
+                    .child(
+                        div()
+                            .id("command-rows")
+                            .role(Role::ListBox)
+                            .aria_label("Commands")
+                            .flex()
+                            .flex_col()
+                            .gap(px(ROW_GAP))
+                            .max_h(list_height)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .children(command_rows),
+                    )
+            })
             .child(
                 div()
                     .id("search-rows")
@@ -1135,7 +1360,8 @@ impl Render for SearchOverlay {
                     .text_color(theme.muted)
                     .child(probe("search-empty", 0))
                     .child(empty)
-            }));
+            }))
+            .child(footer(commands, &theme, cx));
         let enter = if let Some(started) = self.opened_at {
             if !motion::enabled() {
                 self.opened_at = None;

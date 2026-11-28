@@ -40,7 +40,7 @@ pub(super) const PICK_KEYS: &str = "NotesTreeRow";
 /// while the bar holds the keys, as it does after a click on a row.
 pub(super) const BAR_KEYS: &str = "SpaceControls NotesBar";
 
-pub(super) fn bind_keys(cx: &mut App) {
+pub(super) fn bind_keys(cx: &mut impl crate::keys::Bind) {
     let context = Some("NotesTreeRow && !TextField");
     cx.bind_keys([
         KeyBinding::new("delete", TrashPicked, context),

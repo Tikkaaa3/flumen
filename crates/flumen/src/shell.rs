@@ -103,34 +103,52 @@ enum Rail {
     Page(Page),
 }
 
-/// The rail, top to bottom, with each entry's name, shortcut, and glyph.
-/// `Ctrl+1` to `Ctrl+4` follow this order.
-const RAIL: [(Rail, &str, &str, &str, &str); 4] = [
+/// The rail, top to bottom, with each entry's name, the action its key
+/// runs, and its glyph. `Ctrl+1` to `Ctrl+4` follow this order; the
+/// tooltips read them from the keymap.
+const RAIL: [(Rail, &str, &str, crate::key_sheet::ActionFn, &str); 4] = [
     (
         Rail::Scratch,
         "rail-scratch",
         "Scratch",
-        "Ctrl+1",
+        crate::key_sheet::boxed::<NewScratch>,
         "\u{E70B}",
     ),
     // A notebook: the bulleted list is the editor's list button.
-    (Rail::Notes, "rail-notes", "Notes", "Ctrl+2", "\u{E82D}"),
+    (
+        Rail::Notes,
+        "rail-notes",
+        "Notes",
+        crate::key_sheet::boxed::<ShowNotes>,
+        "\u{E82D}",
+    ),
     // Focus draws the app's mark instead of a glyph; see `rail_focus_mark`.
-    (Rail::Page(Page::Focus), "focus", "Focus", "Ctrl+3", ""),
+    (Rail::Page(Page::Focus), "focus", "Focus", crate::key_sheet::go_focus, ""),
     (
         Rail::Page(Page::Tasks),
         "tasks",
         "Tasks",
-        "Ctrl+4",
+        crate::key_sheet::go_tasks,
         "\u{E9D5}",
     ),
 ];
 
 /// A rail entry's tooltip: its name, and its key in the muted colour, such
-/// as "Notes  Ctrl+2".
+/// as "Notes  Ctrl+2", read from the keymap as it shows.
 struct RailTip {
     name: &'static str,
-    key: &'static str,
+    key: Option<SharedString>,
+}
+
+/// The tooltip of a rail entry whose key runs ction.
+fn rail_tip(
+    name: &'static str,
+    action: crate::key_sheet::ActionFn,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    move |_, cx| {
+        let key = crate::key_sheet::first_keys(action, crate::key_sheet::ANYWHERE, cx);
+        cx.new(|_| RailTip { name, key }).into()
+    }
 }
 
 impl Render for RailTip {
@@ -148,7 +166,7 @@ impl Render for RailTip {
             .text_color(theme.text)
             .text_size(px(11.5))
             .child(self.name)
-            .child(div().text_color(theme.muted).child(self.key))
+            .children(self.key.clone().map(|key| div().text_color(theme.muted).child(key)))
     }
 }
 
@@ -200,15 +218,28 @@ fn rail_focus_mark(color: Hsla, ring: Option<u8>, paused: bool, theme: &Theme) -
     .element()
 }
 
-/// Binds `Ctrl+1` to `Ctrl+4` and `Ctrl+N`, and handles `Navigate` at the
-/// app level. An app-level handler runs wherever focus is, including in the
+/// Handles `Navigate` at the app level; `bind_navigation_keys` binds
+/// `Ctrl+1` to `Ctrl+4`, `Ctrl+N`, and `Ctrl+,`. An app-level handler runs wherever focus is, including in the
 /// rename field and after a focused element leaves the screen, when GPUI
 /// dispatches from the root node and a view's own listeners would be
 /// skipped.
 pub fn bind_navigation(library: Entity<AppLibrary>, cx: &mut App) {
+    cx.on_action(move |Navigate(page): &Navigate, cx| {
+        library.update(cx, |library, cx| {
+            library.navigate(*page);
+            cx.notify();
+        });
+    });
+}
+
+/// The keys `bind_navigation` handles, bound with the rest by
+/// `keys::bind_all`.
+pub fn bind_navigation_keys(cx: &mut impl keys::Bind) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-1", NewScratch, None),
+        // The later binding is the one the rail, the palette, and the
+        // tooltips show, so the rail reads Ctrl+1 to Ctrl+4.
         KeyBinding::new("ctrl-n", NewScratch, None),
+        KeyBinding::new("ctrl-1", NewScratch, None),
         // The key's own action, so the bar it opens takes the keys, as a
         // click on Notes doesn't.
         KeyBinding::new("ctrl-2", ShowNotes, None),
@@ -216,12 +247,6 @@ pub fn bind_navigation(library: Entity<AppLibrary>, cx: &mut App) {
         KeyBinding::new("ctrl-4", Navigate(Page::Tasks), None),
     ]);
     cx.bind_keys([KeyBinding::new("ctrl-,", ToggleSettings, None)]);
-    cx.on_action(move |Navigate(page): &Navigate, cx| {
-        library.update(cx, |library, cx| {
-            library.navigate(*page);
-            cx.notify();
-        });
-    });
 }
 
 /// For the root of a window that is not the main window. `Ctrl+1` to
@@ -237,6 +262,7 @@ pub fn stop_navigation<E: InteractiveElement>(element: E) -> E {
         .on_action(|_: &ToggleSettings, _, _| {})
         .on_action(|_: &ToggleSearch, _, _| {})
         .on_action(|_: &crate::palette::TogglePalette, _, _| {})
+        .on_action(|_: &crate::key_sheet::ToggleKeys, _, _| {})
 }
 
 pub fn open_main_window(
@@ -335,8 +361,9 @@ pub struct Shell {
     settings_switches: u64,
     /// The `Ctrl+K` search, while it is open.
     search: Option<Entity<SearchOverlay>>,
-    /// The command palette, while `Ctrl+P` has it open.
-    palette: Option<Entity<crate::palette::Palette>>,
+
+    /// The keys sheet, while `Ctrl+/` or `F1` has it open.
+    keys_sheet: Option<Entity<crate::key_sheet::KeySheet>>,
     store: Writer,
     save: SaveHealth,
     /// The page shown when the library last changed.
@@ -547,6 +574,7 @@ impl Shell {
         // `Ctrl+P`, app-level as `Ctrl+K` is, and the actions only the
         // palette offers.
         on_shell::<crate::palette::TogglePalette>(shell.clone(), main, Shell::toggle_palette, cx);
+        on_shell::<crate::key_sheet::ToggleKeys>(shell.clone(), main, Shell::toggle_keys, cx);
         on_shell::<crate::palette::NewNotePage>(
             shell.clone(),
             main,
@@ -630,7 +658,8 @@ impl Shell {
             settings_keys_from: None,
             settings_switches: 0,
             search: None,
-            palette: None,
+
+            keys_sheet: None,
             store,
             save: SaveHealth::Saving,
             rail_ring: None,
@@ -663,50 +692,111 @@ impl Shell {
         }
     }
 
-    /// Opens the command palette over what applies where the keys are, or
-    /// closes it and gives the keys back to what had them.
+    /// `Ctrl+P`: the finder with `>` typed, listing the commands that apply
+    /// where the keys are, or, open already, back to them or closed.
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.palette.take() {
-            Some(palette) => restore_focus(palette.read(cx).restore(), window, cx),
+        self.finder(true, window, cx)
+    }
+
+    /// Opens the finder on the notes or on the commands, with the keys in
+    /// its field. Open already on the other list, it switches; open on this
+    /// one, it closes and gives the keys back to what had them. The
+    /// commands are read from the dispatch path of what has the keys,
+    /// before the finder takes them.
+    fn finder(&mut self, commands: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(search) = self.search.clone() {
+            match search.read(cx).in_commands(cx) == commands {
+                true => {
+                    self.search = None;
+                    restore_focus(search.read(cx).restore(), window, cx);
+                }
+                false => search.update(cx, |search, cx| search.set_mode(commands, window, cx)),
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(sheet) = self.keys_sheet.take() {
+            restore_focus(sheet.read(cx).restore(), window, cx);
+        }
+        let note = match self.settings.is_some() {
+            true => None,
+            false => crate::palette::Note::shown(self.library.read(cx)),
+        };
+        let restore = window.focused(cx);
+        let entries = crate::palette::entries(note, restore.as_ref(), window, cx);
+        let (library, store) = (self.library.clone(), self.store.clone());
+        let search = cx.new(|cx| {
+            SearchOverlay::new(library, store, restore, entries, commands, window, cx)
+        });
+        cx.subscribe_in(&search, window, Self::search_event).detach();
+        self.search = Some(search);
+        cx.notify();
+    }
+    /// `Ctrl+/` and `F1`: opens the keys sheet, the group for where the keys
+    /// are first, or closes it and gives the keys back to what had them.
+    fn toggle_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.keys_sheet.take() {
+            Some(sheet) => {
+                restore_focus(sheet.read(cx).restore(), window, cx);
+                if replay::probing(cx) {
+                    println!("keys-sheet open=false unix-ms={}", crate::report::unix_ms());
+                }
+            }
             None => {
                 if let Some(search) = self.search.take() {
                     restore_focus(search.read(cx).restore(), window, cx);
                 }
-                let note = match self.settings.is_some() {
-                    true => None,
-                    false => crate::palette::Note::shown(self.library.read(cx)),
-                };
+                let first = self.keys_group(window, cx);
                 let restore = window.focused(cx);
-                let entries = crate::palette::entries(note, restore.as_ref(), window, cx);
-                let palette =
-                    cx.new(|cx| crate::palette::Palette::new(entries, restore, window, cx));
-                cx.subscribe_in(&palette, window, Self::palette_event)
+                let sheet =
+                    cx.new(|cx| crate::key_sheet::KeySheet::new(first, restore, window, cx));
+                cx.subscribe_in(&sheet, window, Self::keys_sheet_event)
                     .detach();
-                self.palette = Some(palette);
+                self.keys_sheet = Some(sheet);
             }
         }
         cx.notify();
     }
 
-    /// The palette closed: the keys go back, and a picked action runs there.
-    fn palette_event(
+    /// The keys sheet's group for where the keys are: the caret's table,
+    /// callout, or card, the note space or page, the notes bar, the Tasks
+    /// page, or a study session.
+    fn keys_group(&self, window: &Window, cx: &App) -> crate::key_sheet::Group {
+        use crate::key_sheet::Group;
+        let contexts = window.context_stack();
+        let within = |name: &str| contexts.iter().any(|context| context.contains(name));
+        let editor = self.open_editor(cx);
+        // The note's own controls, such as its `...`, are the note's too.
+        let in_note = editor.as_ref().is_some_and(|editor| {
+            editor.focus_handle(cx).contains_focused(window, cx)
+                || (within("SpaceControls") && !within("NotesBar"))
+        });
+        match (editor, in_note) {
+            _ if within("Review") => Group::Cards,
+            _ if within("Tasks") => Group::Tasks,
+            (Some(editor), true) => editor.read(cx).keys_group(cx),
+            _ if within("Editor") => Group::Page,
+            _ if within("NotesBar") || within("SpaceControls") => Group::Notes,
+            _ => Group::General,
+        }
+    }
+
+    /// The keys sheet closed: the keys go back to what had them.
+    fn keys_sheet_event(
         &mut self,
-        palette: &Entity<crate::palette::Palette>,
-        event: &crate::palette::PaletteEvent,
+        sheet: &Entity<crate::key_sheet::KeySheet>,
+        _: &crate::key_sheet::KeySheetEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.palette.as_ref() != Some(palette) {
+        if self.keys_sheet.as_ref() != Some(sheet) {
             return;
         }
-        let restore = palette.read(cx).restore();
-        self.palette = None;
+        let restore = sheet.read(cx).restore();
+        self.keys_sheet = None;
         restore_focus(restore, window, cx);
-        if let crate::palette::PaletteEvent::Run(action) = event {
-            if crate::replay::probing(cx) {
-                println!("palette-run action={}", action.name());
-            }
-            window.dispatch_action(action.boxed_clone(), cx);
+        if replay::probing(cx) {
+            println!("keys-sheet open=false unix-ms={}", crate::report::unix_ms());
         }
         cx.notify();
     }
@@ -721,21 +811,10 @@ impl Shell {
         });
     }
 
-    /// Opens the search with the keys in its field, or closes it and gives
-    /// the keys back to what had them.
+    /// `Ctrl+K`: the finder on the notes, or, open already, back to them or
+    /// closed.
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.search.take() {
-            Some(search) => restore_focus(search.read(cx).restore(), window, cx),
-            None => {
-                let (library, store) = (self.library.clone(), self.store.clone());
-                let restore = window.focused(cx);
-                let search = cx.new(|cx| SearchOverlay::new(library, store, restore, window, cx));
-                cx.subscribe_in(&search, window, Self::search_event)
-                    .detach();
-                self.search = Some(search);
-            }
-        }
-        cx.notify();
+        self.finder(false, window, cx)
     }
 
     fn search_event(
@@ -750,12 +829,23 @@ impl Shell {
         }
         self.search = None;
         cx.notify();
+        // A command runs where the keys were, as the palette's did.
+        if let SearchEvent::Run(action) = event {
+            restore_focus(search.read(cx).restore(), window, cx);
+            if crate::replay::probing(cx) {
+                println!("palette-run action={}", action.name());
+            }
+            window.dispatch_action(action.boxed_clone(), cx);
+            return;
+        }
         // A task or a note opened from the search takes the content area,
         // even the note Settings covered.
         if !matches!(event, SearchEvent::Dismissed) {
             self.close_settings_for_view(cx);
         }
         match event {
+            // Run above.
+            SearchEvent::Run(_) => {}
             SearchEvent::Dismissed => restore_focus(search.read(cx).restore(), window, cx),
             SearchEvent::Open(Target::Browse, _) => {
                 crate::open_file::pick_and_open(self.library.clone(), window, cx);
@@ -940,13 +1030,7 @@ impl Shell {
                         gear.text_color(theme.muted).hover(move |s| s.bg(hover))
                     })
                     .cursor_pointer()
-                    .tooltip(|_, cx| {
-                        cx.new(|_| RailTip {
-                            name: "Settings",
-                            key: "Ctrl+,",
-                        })
-                        .into()
-                    })
+                    .tooltip(rail_tip("Settings", crate::key_sheet::boxed::<ToggleSettings>))
                     .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(window, cx)))
                     .child(GLYPH_SETTINGS),
             )
@@ -1052,7 +1136,8 @@ impl Shell {
             .children(
                 RAIL.into_iter()
                     .enumerate()
-                    .map(|(ix, (entry, id, label, hint, glyph))| {
+                    .map(|(ix, (entry, id, label, action, glyph))| {
+                        let hint = crate::key_sheet::first_keys(action, crate::key_sheet::ANYWHERE, cx);
                         let selected = match entry {
                             Rail::Scratch => false,
                             Rail::Notes => current == Some(None),
@@ -1061,7 +1146,10 @@ impl Shell {
                         div()
                             .id(id)
                             .role(Role::Tab)
-                            .aria_label(format!("{label} ({hint})"))
+                            .aria_label(match &hint {
+                                Some(hint) => format!("{label} ({hint})"),
+                                None => label.to_owned(),
+                            })
                             .aria_selected(selected)
                             .when(entry == Rail::Notes, |item| item.aria_expanded(bar_open))
                             .relative()
@@ -1093,13 +1181,7 @@ impl Shell {
                             // the keys and is lost once that control has
                             // left the screen.
                             .cursor_pointer()
-                            .tooltip(move |_, cx| {
-                                cx.new(|_| RailTip {
-                                    name: label,
-                                    key: hint,
-                                })
-                                .into()
-                            })
+                            .tooltip(rail_tip(label, action))
                             .on_click(cx.listener(move |shell, _, window, cx| match entry {
                                 Rail::Scratch => shell.scratch_from_anywhere(window, cx),
                                 Rail::Notes => shell.toggle_notes(false, window, cx),
@@ -1403,7 +1485,8 @@ impl Render for Shell {
                     ),
             )
             .children(self.search.clone())
-            .children(self.palette.clone())
+
+            .children(self.keys_sheet.clone())
             .child(frame_end())
     }
 }

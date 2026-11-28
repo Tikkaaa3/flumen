@@ -17,7 +17,43 @@ actions!(keys, [FocusNext, FocusPrev]);
 /// `Tab` and `Shift+Tab` do, except in a text field, which keeps them.
 pub const ITEMS: &str = "Items";
 
-pub fn bind_keys(cx: &mut App) {
+/// Where key bindings go: the app's keymap, or a keymap of their own for a
+/// test that reads what the keys sheet and the tooltips would show.
+pub trait Bind {
+    fn bind_keys(&mut self, bindings: impl IntoIterator<Item = KeyBinding>);
+}
+
+impl Bind for App {
+    fn bind_keys(&mut self, bindings: impl IntoIterator<Item = KeyBinding>) {
+        App::bind_keys(self, bindings)
+    }
+}
+
+impl Bind for gpui::Keymap {
+    fn bind_keys(&mut self, bindings: impl IntoIterator<Item = KeyBinding>) {
+        self.add_bindings(bindings)
+    }
+}
+
+/// Every key binding the app has, in the order they bind, which is the
+/// order a later binding wins in.
+pub fn bind_all(cx: &mut impl Bind) {
+    bind_keys(cx);
+    crate::text_field::bind_keys(cx);
+    crate::tasks::bind_keys(cx);
+    crate::picker::bind_keys(cx);
+    crate::search::bind_keys(cx);
+    crate::palette::bind_keys(cx);
+    crate::key_sheet::bind_keys(cx);
+    crate::spaces::bind_keys(cx);
+    crate::focus_page::bind_keys(cx);
+    crate::editor::bind_keys(cx);
+    crate::tabs::bind_keys(cx);
+    crate::pdf::bind_keys(cx);
+    crate::shell::bind_navigation_keys(cx);
+}
+
+pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
         // The editor keeps `Tab` for the text, and `Shift+Tab` leaves it. Bound
         // at the window's root, so a page's own `Tab`, such as the search's,
