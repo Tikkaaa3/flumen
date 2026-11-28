@@ -151,6 +151,17 @@ pub fn glyph(look: CalloutLook) -> Glyph {
     }
 }
 
+/// The icon before a callout's title: its look's, or a check for one a
+/// file names `success`, `check`, or `done`, as an answer often is. Its
+/// colour stays its look's.
+pub fn icon(callout: Callout) -> Glyph {
+    let word = callout.type_name().to_ascii_lowercase();
+    match word.as_str() {
+        "success" | "check" | "done" => icons::CALLOUT_CHECK,
+        _ => glyph(callout.look),
+    }
+}
+
 /// What a screen reader reads for a callout: its look, whether it is
 /// folded, its title, and an open one's body.
 pub fn spoken(callout: Callout, text: &str) -> String {
@@ -285,7 +296,7 @@ impl DocumentEditor {
                 Some(LineControl {
                     block,
                     id,
-                    kind: Control::Look(callout.look),
+                    kind: Control::Look(callout),
                     bounds,
                     hovered: self.pointer.is_some_and(|at| bounds.contains(&at)),
                     pinned: open == Some(id),
@@ -565,6 +576,18 @@ mod tests {
             BlockKind::Callout(Callout::new(CalloutLook::Note))
         );
         assert_eq!(picked_kind(None, Some(success)), BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn an_answer_word_shows_a_check_in_its_looks_colour() {
+        for word in ["success", "check", "done", "Success", "DONE"] {
+            let callout = Callout::of_type(word, true);
+            assert_eq!(callout.look, CalloutLook::Tip, "{word} keeps the green look");
+            assert_eq!(icon(callout), icons::CALLOUT_CHECK, "{word}");
+        }
+        assert_eq!(icon(Callout::new(CalloutLook::Tip)), icons::CALLOUT_TIP);
+        assert_eq!(icon(Callout::of_type("hint", false)), icons::CALLOUT_TIP);
+        assert_eq!(icon(Callout::of_type("faq", false)), icons::CALLOUT_QUESTION);
     }
 
     #[test]

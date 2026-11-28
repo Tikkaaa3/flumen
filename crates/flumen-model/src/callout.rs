@@ -188,10 +188,13 @@ pub fn callout_parts(text: &str) -> (std::ops::Range<u32>, Option<std::ops::Rang
 /// A flashcard a note's callouts read as, by block index: a folded
 /// question callout whose title ends in `?`, its body the answer; or a
 /// paragraph, the question, followed by a folded callout titled Answer or
-/// Solution, its body the answer.
+/// Solution, its body the answer. Code blocks may sit between the
+/// paragraph and the answer: the question asks about them, and they stay
+/// on the page above the card.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CalloutCard {
-    /// The question callout, or the paragraph.
+    /// The question callout, or the paragraph, which may be before code
+    /// blocks that sit above the answer.
     pub question: usize,
     /// The answer callout after a paragraph; `None` for a question callout.
     pub answer: Option<usize>,
@@ -223,15 +226,20 @@ pub fn callout_cards<'a, B: PartialEq>(
             continue;
         }
         let answer = title.trim_end_matches(':').trim().to_ascii_lowercase();
-        let before = ix.checked_sub(1).map(|before| &blocks[before]);
+        // The question is the paragraph right before the answer, or the
+        // nearest one before the code blocks that sit between them.
+        let holder = &blocks[ix].2;
+        let before = (0..ix)
+            .rev()
+            .find(|&before| !(blocks[before].0.is_code() && blocks[before].2 == *holder));
         if matches!(answer.as_str(), "answer" | "solution")
-            && let Some((kind, question, holder)) = before
-            && *kind == BlockKind::Paragraph
-            && !question.trim().is_empty()
-            && *holder == blocks[ix].2
+            && let Some(before) = before
+            && blocks[before].0 == BlockKind::Paragraph
+            && !blocks[before].1.trim().is_empty()
+            && blocks[before].2 == *holder
         {
             found.push(CalloutCard {
-                question: ix - 1,
+                question: before,
                 answer: Some(ix),
             });
         }

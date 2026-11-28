@@ -661,8 +661,9 @@ fn emit_card_shows(
     let Some(page) = shows.and_then(|shows| shows.page.as_ref()) else {
         return;
     };
+    let title = shows.map_or("", |shows| shows.title.as_str());
     let Some(preview) =
-        super::embed::preview_frame(page, column.id, width, column.text, text_system)
+        super::embed::preview_frame(page, title, column.id, width, column.text, text_system)
     else {
         return;
     };
@@ -1124,7 +1125,7 @@ fn emit_callout_title(
     let side = f32::from(super::callout::ICON * style.scale);
     let x = f32::from(origin.x + super::callout::ICON_X * style.scale);
     let y = f32::from(origin.y) + (f32::from(style.line_height) - side) / 2.;
-    let glyph = super::callout::glyph(callout.look);
+    let glyph = super::callout::icon(callout);
     let _ = writeln!(
         svg,
         r#"    <path d="{}" transform="translate({} {}) scale({})" fill="none" stroke="{ink}"{} stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"/>"#,

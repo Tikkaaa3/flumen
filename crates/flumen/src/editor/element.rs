@@ -621,7 +621,9 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
             return paint_cloze(ready, bounds, pressed, theme, window, cx);
         }
         (Control::Fold { folded }, _) => return paint_fold(folded, bounds, pressed, theme, window),
-        (Control::Look(look), _) => return paint_look(look, bounds, pressed, theme, window),
+        (Control::Look(callout), _) => {
+            return paint_look(callout, bounds, pressed, theme, window);
+        }
     };
     let glyph = match control.kind {
         Control::Track | Control::Mark(_) => GLYPH_LINE,
@@ -687,7 +689,7 @@ fn paint_fold(folded: bool, bounds: Bounds<Pixels>, pressed: bool, theme: &Theme
 /// A callout's icon, which the page paints: under the pointer, or while its
 /// menu is open, a tint behind it and the icon again over the tint.
 fn paint_look(
-    look: flumen_model::CalloutLook,
+    callout: flumen_model::Callout,
     bounds: Bounds<Pixels>,
     pressed: bool,
     theme: &Theme,
@@ -697,13 +699,13 @@ fn paint_look(
         return;
     }
     window.paint_quad(fill(bounds, theme.hover).corner_radii(bounds.size.height / 4.));
-    let (_, ink) = super::callout::colors(look, theme);
+    let (_, ink) = super::callout::colors(callout.look, theme);
     let icon = Bounds::new(
         bounds.origin + point(super::callout::ICON_PAD, super::callout::ICON_PAD),
         bounds.size - size(super::callout::ICON_PAD * 2., super::callout::ICON_PAD * 2.),
     );
     let pen = super::icons::Pen::sized(f32::from(icon.size.width));
-    super::icons::paint(super::callout::glyph(look), pen, ink, icon, window);
+    super::icons::paint(super::callout::icon(callout), pen, ink, icon, window);
 }
 
 /// A card's Cloze button: in the accent colour on its soft tint once words

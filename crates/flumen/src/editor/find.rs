@@ -148,6 +148,14 @@ pub fn find_all(doc: &Document, query: &str) -> Vec<Hit> {
     hits
 }
 
+/// Every match of `query` in `doc` that shows: none in `hidden`, the
+/// heading a note page's head stands for.
+fn shown_hits(doc: &Document, query: &str, hidden: Option<flumen_model::BlockId>) -> Vec<Hit> {
+    let mut hits = find_all(doc, query);
+    hits.retain(|hit| Some(hit.block) != hidden);
+    hits
+}
+
 /// The first match at or after `from`, a block's place in reading order
 /// and a byte in it, or the first match when none is after it.
 pub fn first_from(hits: &[Hit], from: (usize, u32)) -> Option<usize> {
@@ -293,11 +301,12 @@ impl DocumentEditor {
     /// Finds the query again and goes to the first match from where the
     /// bar opened.
     fn refind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self.title_block(cx);
         let doc = self.document(cx);
         let Some(find) = &mut self.find else {
             return;
         };
-        let hits = find_all(doc, &find.query);
+        let hits = shown_hits(doc, &find.query, hidden);
         let from = find
             .from
             .and_then(|at| {
@@ -319,6 +328,7 @@ impl DocumentEditor {
     /// Finds the query again after the note changed, keeping the current
     /// match when it is still there, without moving the selection.
     pub(super) fn refresh_find(&mut self, cx: &App) {
+        let hidden = self.title_block(cx);
         let doc = self.document(cx);
         let Some(find) = &mut self.find else {
             return;
@@ -330,7 +340,7 @@ impl DocumentEditor {
             .current
             .and_then(|ix| find.hits.get(ix))
             .map(|hit| (hit.block, hit.range.start));
-        find.hits = find_all(doc, &find.query);
+        find.hits = shown_hits(doc, &find.query, hidden);
         find.rev = doc.rev();
         find.current = was.and_then(|(block, start)| {
             find.hits

@@ -100,7 +100,7 @@ use pointer::Pointer;
 pub use replay::{
     EditorReplay, EditorStep, parse_step as parse_replay_step, step_kind as replay_step_kind,
 };
-pub use surface::card_edge;
+pub use surface::{DETAILS_ROOM, card_edge};
 use surface::{
     Drawable, Frame, InkMark, InkOn, InkOrigin, Landing, Metrics, Overlay, PagePoint, PageRect,
     Placed, PlacedInk, ScrollAnchor, Spot, Surface, Text, ViewMap,
@@ -770,7 +770,7 @@ impl DocumentEditor {
             cx.try_global::<image::ImageFiles>()
                 .map(|files| files.0.clone()),
         );
-        DocumentEditor {
+        let mut editor = DocumentEditor {
             library,
             space,
             focus: cx.focus_handle().tab_stop(true),
@@ -860,7 +860,13 @@ impl DocumentEditor {
             words_fit: true,
             painted_at: None,
             shifted: px(0.),
+        };
+        // A page whose head stands for its first heading opens on the line
+        // after it.
+        if let Some(selection) = editor.selection {
+            editor.selection = Some(editor.past_title(selection, cx));
         }
+        editor
     }
 
     /// Where a note page's name floats on its first sheet, from the
@@ -876,6 +882,51 @@ impl DocumentEditor {
         let at = view.to_window(at);
         let zoom = view.zoom();
         Some((point(at.x - origin.x, at.y - origin.y), width * zoom, zoom))
+    }
+
+    /// A named note page's first block when it is a heading that says the
+    /// note's title, with a line after it: the head's title stands for it,
+    /// so the page leaves it out. It stays in the note, so an export, the
+    /// note's history, agents, and undo see it as it is. `None` on a note
+    /// space or a PDF, for a note named after its first line, and once the
+    /// heading or the title says anything else.
+    pub(super) fn title_block(&self, cx: &App) -> Option<BlockId> {
+        if self.canvas.is_some() {
+            return None;
+        }
+        let library = self.library.read(cx);
+        let space = library.space(self.space)?;
+        if space.auto_title() {
+            return None;
+        }
+        let doc = library.shown(self.space)?;
+        doc.get(1)?;
+        doc.title_heading(space.title()?.as_str())
+    }
+
+    /// `selection` with each end out of the hidden title heading
+    /// (`title_block`): an end there goes to the start of the line after
+    /// it, so no click, key, undo, or find leaves the caret in text that
+    /// isn't shown.
+    fn past_title(&self, selection: Selection, cx: &App) -> Selection {
+        let Some(hidden) = self.title_block(cx) else {
+            return selection;
+        };
+        let doc = self.document(cx);
+        let Some(next) = doc.index_of(hidden).and_then(|ix| doc.get(ix + 1)) else {
+            return selection;
+        };
+        let out = |at: flumen_model::Point| match at.block == hidden {
+            true => flumen_model::Point {
+                block: next.id(),
+                offset: 0,
+            },
+            false => at,
+        };
+        Selection {
+            anchor: out(selection.anchor),
+            head: out(selection.head),
+        }
     }
 
     /// How many lines the head row of tags wrapped to, as the page last
@@ -1205,10 +1256,9 @@ impl DocumentEditor {
         if self.canvas.is_some() {
             return self.prepare_canvas(viewport, mode, window, cx);
         }
-        // A named note's heading and its head row of tags take room on the
-        // first sheet, so naming or tagging a note places the first line
-        // below them. The details text shares the tags' row, or with no
-        // tags floats in the top margin under the name.
+        // A named note's heading, its head row of tags, and its details line
+        // take room on the first sheet, so naming or tagging a note places
+        // the first line below them.
         let (named, has_tags) = self
             .library
             .read(cx)
@@ -1221,6 +1271,15 @@ impl DocumentEditor {
             });
         let tag_rows = if has_tags { self.head_rows } else { 0 };
         self.surface = Surface::a4_headed(named, tag_rows);
+        // The head's title stands for a first heading that says it, which
+        // takes no room, and no caret stays in it.
+        let hidden = self.title_block(cx);
+        if let Some(selection) = self.selection {
+            let kept = self.past_title(selection, cx);
+            if kept != selection {
+                self.selection = Some(kept);
+            }
+        }
         // A pane narrower than the sheet shows it at fit width, from the
         // pane's width in this frame, so a split or a divider drag fits it
         // in the frame that gets the new size.
@@ -1253,7 +1312,7 @@ impl DocumentEditor {
                         id: block.id(),
                         metrics: cards.shown(block, metrics.clone()),
                         marker: *marker,
-                        spare: false,
+                        spare: hidden == Some(block.id()),
                     })
                     .collect(),
             )
@@ -2016,8 +2075,9 @@ impl DocumentEditor {
             .read(cx)
             .shown(self.space)
             .expect("the editor's document stays loaded");
-        // No caret lands in a body a folded callout hides.
-        let selection = motion::shown_selection(doc, selection);
+        // No caret lands in a body a folded callout hides, nor in the
+        // heading a page's head stands for.
+        let selection = self.past_title(motion::shown_selection(doc, selection), cx);
         self.cards.sync(doc, Some(selection));
         self.selection = Some(self.cards.snap(doc, selection));
     }
@@ -2141,7 +2201,7 @@ impl DocumentEditor {
         }
         self.selection = self
             .selection
-            .map(|selection| motion::shown_selection(doc, selection));
+            .map(|selection| self.past_title(motion::shown_selection(doc, selection), cx));
         self.cards.landed(doc, self.selection);
         self.affinity = Affinity::Downstream;
         self.goal_x = None;
@@ -2851,9 +2911,25 @@ impl DocumentEditor {
             return;
         }
         self.begin_input();
+        // The line after the hidden title heading starts the page as shown,
+        // so Backspace at its start never joins it to that heading.
+        let after_title = self.title_block(cx).and_then(|hidden| {
+            let doc = self.document(cx);
+            doc.get(doc.index_of(hidden)? + 1).map(|block| block.id())
+        });
         self.apply(
             |doc, at| {
                 let range = doc.range(at.anchor, at.head)?;
+                if dir == Dir::Back
+                    && range.is_empty()
+                    && at.head.offset == 0
+                    && Some(at.head.block) == after_title
+                    && doc.block(at.head.block).is_some_and(|block| {
+                        block.kind() == BlockKind::Paragraph && block.depth() == 0
+                    })
+                {
+                    return None;
+                }
                 if !range.is_empty() {
                     return Some(Edit::Delete {
                         range,

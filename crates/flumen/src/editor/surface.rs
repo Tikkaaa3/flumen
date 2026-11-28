@@ -203,12 +203,9 @@ struct Paper {
     desk: Pixels,
     /// Room at the top of the first sheet's text for a named note's name.
     head: Pixels,
-    /// Extra room below the note page's title for its head row of tags.
+    /// Extra room below the note page's title for what sits under it: its
+    /// head row of tags, and a named note's details line under that.
     tags: Pixels,
-    /// How far a named note's name rises into the top margin above a head
-    /// row with no tags, which holds only the details text and keeps no
-    /// room of the text's own.
-    lift: Pixels,
 }
 
 /// 210 x 297 mm with 20 mm margins, rounded to whole units.
@@ -223,7 +220,6 @@ const A4: Paper = Paper {
     desk: px(12.),
     head: px(0.),
     tags: px(0.),
-    lift: px(0.),
 };
 
 /// The room a named note's heading takes above its first line, so the
@@ -231,18 +227,16 @@ const A4: Paper = Paper {
 /// after its first line shows only its name, in the top margin.
 const HEAD_ROOM: Pixels = px(26.);
 /// Extra room below the note page's title for its head row when the note
-/// carries tags, so the tags never overlap the first line of text. The
-/// details text follows the last tag in the same row.
+/// carries tags, so the tags never overlap the first line of text.
 pub const TAGS_ROOM: Pixels = px(28.);
 /// Each further line the head row's tags wrap to: a tag's height and the
 /// gap above it.
 const TAG_LINE: Pixels = px(29.);
 /// The most lines of tags the first sheet keeps room for; more overlap.
 const MOST_HEAD_ROWS: usize = 6;
-/// The head row of a named note with no tags, which holds only its details
-/// text: the name rises this far into the top margin to make room for it,
-/// so the first sheet breaks where it did before the details had a line.
-const QUIET_ROW: Pixels = px(20.);
+/// A named note's details line, under its tags or, with none, under its
+/// title: the line and the gap above it.
+pub const DETAILS_ROOM: Pixels = px(28.);
 
 impl Paper {
     fn top(&self, page: usize) -> Pixels {
@@ -300,26 +294,20 @@ impl Surface {
     }
 
     /// A4, with room on the first sheet for the heading when the note is
-    /// named and for its head row of tags below it, `tag_rows` lines of
-    /// them, 0 when the note carries none. A named note with no tags keeps
-    /// its details text in a row that floats in the top margin, the name
-    /// lifted above it.
+    /// named, for its head row of tags below it, `tag_rows` lines of them,
+    /// 0 when the note carries none, and for a named note's details line
+    /// under those.
     pub fn a4_headed(named: bool, tag_rows: usize) -> Surface {
         let head = if named { HEAD_ROOM } else { px(0.) };
         let tags = match tag_rows.min(MOST_HEAD_ROWS) {
             0 => px(0.),
             rows => TAGS_ROOM + TAG_LINE * (rows - 1) as f32,
         };
-        let lift = if named && tag_rows == 0 {
-            QUIET_ROW
-        } else {
-            px(0.)
-        };
+        let details = if named { DETAILS_ROOM } else { px(0.) };
         Surface {
             paper: Paper {
                 head,
-                tags,
-                lift,
+                tags: tags + details,
                 ..A4
             },
         }
@@ -395,8 +383,19 @@ impl Surface {
             if frontier.is_none() && matches!(placed.metrics, Metrics::Estimated { .. }) {
                 frontier = Some((ix, y));
             }
-            let style = placed.style();
             let count = placed.rows();
+            // The heading the head's title stands for takes no room, and
+            // the block after it starts as at a sheet's top.
+            if placed.spare {
+                pieces.push(Piece {
+                    block: ix,
+                    page,
+                    rows: 0..count,
+                    origin: point(paper.margin, y),
+                });
+                continue;
+            }
+            let style = placed.style();
             let units = placed.units();
             let tall = style.pad * 2. + units.iter().map(|(_, h)| *h).sum::<Pixels>();
             if style.whole && !at_top && y + style.before + tall > paper.content_bottom(page) {
@@ -650,9 +649,11 @@ pub struct Placed {
     pub id: BlockId,
     pub metrics: Metrics,
     pub marker: Marker,
-    /// An empty paragraph that holds neither end of the selection and no
-    /// ink, which `place_canvas` gives no room after a card that ends a
-    /// box. Pages place it as any other block.
+    /// On a canvas, an empty paragraph that holds neither end of the
+    /// selection and no ink, which `place_canvas` gives no room after a card
+    /// that ends a box. On Pages, the first heading when it says the note's
+    /// title, which the head shows instead (`Document::title_heading`). It
+    /// takes no room, shows nothing, and takes no click or caret.
     pub spare: bool,
 }
 
@@ -1704,7 +1705,7 @@ impl Frame {
 
     pub fn head(&self) -> Option<(PagePoint, Pixels)> {
         let paper = self.sheets()?.paper;
-        let y = paper.content_top(0) - paper.tags - paper.lift - HEAD_GAP - HEAD_ROW;
+        let y = paper.content_top(0) - paper.tags - HEAD_GAP - HEAD_ROW;
         Some((PagePoint(point(paper.margin, y)), paper.text_width()))
     }
 
@@ -2176,24 +2177,29 @@ impl Frame {
         }
     }
 
-    /// Whether `piece` is a spare line that ends a canvas box, which takes
-    /// no room and no click or ink.
+    /// Whether `piece` is a spare line that ends a canvas box, or the
+    /// heading a note page's head stands for, which takes no room and no
+    /// click or ink.
     fn spare(&self, piece: &Piece) -> bool {
         match &self.ground {
-            Ground::Sheets(_) => false,
+            Ground::Sheets(_) => self.blocks[piece.block].spare,
             Ground::Canvas(columns) => columns[piece.page].spare.contains(&piece.block),
         }
     }
 
     /// The pieces that overlap `top..bottom`, with a code block's padding.
+    /// A page's hidden heading is never among them.
     fn visible(&self, top: Pixels, bottom: Pixels) -> impl Iterator<Item = &Piece> + '_ {
         let first = self.pieces.partition_point(|piece| {
             let pad = self.blocks[piece.block].style().pad;
             piece.origin.y + self.piece_height(piece) + pad < top
         });
-        self.pieces[first..].iter().take_while(move |piece| {
-            piece.origin.y - self.blocks[piece.block].style().pad <= bottom
-        })
+        self.pieces[first..]
+            .iter()
+            .take_while(move |piece| {
+                piece.origin.y - self.blocks[piece.block].style().pad <= bottom
+            })
+            .filter(move |piece| !self.spare(piece))
     }
 
     /// The top of `row` of `block`, from the piece that holds it. A row
@@ -2315,7 +2321,9 @@ impl Frame {
             return None;
         };
         let y = at.0.y;
-        let before = self.pieces.iter().find_map(|piece| {
+        // Never above a page's hidden title heading.
+        let mut shown = self.pieces.iter().filter(|piece| !self.spare(piece));
+        let before = shown.find_map(|piece| {
             let height = self.piece_height(piece);
             if y >= piece.origin.y + height {
                 return None;
@@ -2545,10 +2553,18 @@ impl Frame {
         let to = self
             .pieces
             .partition_point(|piece| piece.block < blocks.end);
-        let pieces = &self.pieces[from..to];
+        // A page's hidden heading is no row to land on. A canvas box's spare
+        // lines still are.
+        let sheets = matches!(self.ground, Ground::Sheets(_));
+        let pieces: Vec<&Piece> = self.pieces[from..to]
+            .iter()
+            .filter(|piece| !(sheets && self.spare(piece)))
+            .collect();
         let y = caret.top() + caret.size.height / 2. + distance;
         let inset = |piece: &Piece| self.blocks[piece.block].style().inset;
-        let Some((piece, row)) = self.nearest_row(pieces.iter(), y, |p| goal_x - inset(p)) else {
+        let Some((piece, row)) =
+            self.nearest_row(pieces.iter().copied(), y, |p| goal_x - inset(p))
+        else {
             return Landing::Start;
         };
         let Some(layout) = self.blocks[piece.block].layout() else {
@@ -3094,6 +3110,7 @@ impl Frame {
                 .filter(|piece| {
                     let pad = self.blocks[piece.block].style().pad;
                     self.settled_block(piece.block)
+                        && !self.spare(piece)
                         && piece.origin.y + self.piece_height(piece) + pad >= top
                         && piece.origin.y - pad <= bottom
                 })
@@ -3822,7 +3839,7 @@ impl Frame {
             size(side, side),
         ));
         let pen = super::icons::Pen::sized(f32::from(rect.size.width));
-        super::icons::paint(super::callout::glyph(callout.look), pen, ink, rect, window);
+        super::icons::paint(super::callout::icon(callout), pen, ink, rect, window);
         if !writing && layout.rows()[0].bytes.is_empty() {
             let words = label(callout.default_title().into(), style.font_size, window);
             let at = Place {
@@ -5247,7 +5264,6 @@ mod tests {
                 desk: px(10.),
                 head: px(0.),
                 tags: px(0.),
-                lift: px(0.),
             },
         }
     }
@@ -6059,12 +6075,10 @@ mod tests {
     fn the_first_sheet_leaves_room_for_the_name() {
         let frame = Surface::a4_named(true).place(placed(vec![paragraph(1), paragraph(60)]));
         let first = frame.first_line().expect("a first line");
-        assert_eq!(first.0.y, px(12. + 76. + 26.));
-        // With no tags the head row holds only the details text, and the
-        // name rises above it into the top margin, so the text keeps the
-        // room it had before the details had a line.
+        assert_eq!(first.0.y, px(12. + 76. + 26. + 28.));
+        // With no tags the details line sits right under the name.
         let (head, width) = frame.head().expect("a head on sheets");
-        assert_eq!(head.0.y + HEAD_ROW + QUIET_ROW + HEAD_GAP, first.0.y);
+        assert_eq!(head.0.y + HEAD_ROW + DETAILS_ROOM + HEAD_GAP, first.0.y);
         assert!(head.0.y > px(12.), "the name stays on the sheet");
         assert_eq!(head.0.x, px(76.));
         assert_eq!(width, px(794. - 76. * 2.));
@@ -6083,21 +6097,47 @@ mod tests {
         assert!(head.0.y > px(12.), "the button stays on the sheet");
 
         // Tags on a note push the first line down by TAGS_ROOM, for one row
-        // of tags with the details text after them, and no more.
+        // of tags, with the details line under them.
         let tagged = Surface::a4_headed(true, 1).place(placed(vec![paragraph(1)]));
         let tagged_first = tagged.first_line().expect("a first line");
         let (tagged_head, _) = tagged.head().expect("a head on sheets");
-        assert_eq!(tagged_first.0.y, px(12. + 76. + 26. + 28.));
-        assert_eq!(tagged_head.0.y + HEAD_ROW + HEAD_GAP + TAGS_ROOM, tagged_first.0.y);
+        assert_eq!(tagged_first.0.y, px(12. + 76. + 26. + 28. + 28.));
+        assert_eq!(
+            tagged_head.0.y + HEAD_ROW + HEAD_GAP + TAGS_ROOM + DETAILS_ROOM,
+            tagged_first.0.y
+        );
+        assert_eq!(
+            Some(tagged_head),
+            frame.head().map(|(head, _)| head),
+            "the name stays put"
+        );
 
         // Tags that wrap to a second line push it down one more line, and
         // the name stays put.
         let wrapped = Surface::a4_headed(true, 2).place(placed(vec![paragraph(1)]));
         let wrapped_first = wrapped.first_line().expect("a first line");
-        assert_eq!(wrapped_first.0.y, px(12. + 76. + 26. + 28. + 29.));
+        assert_eq!(wrapped_first.0.y, px(12. + 76. + 26. + 28. + 29. + 28.));
         assert_eq!(wrapped.head().expect("a head").0.0.y, tagged_head.0.y);
 
-        // A note with no name keeps its head: no details text, no lift.
+        // A first heading that says the title is spare: it takes no room,
+        // shows nothing, and no click or key lands in it.
+        let heading = layout(BlockKind::Heading(flumen_model::HeadingLevel::One), 1);
+        let mut blocks = placed(vec![(heading, Marker::None), paragraph(2), paragraph(1)]);
+        blocks[0].spare = true;
+        let hidden = Surface::a4_named(true).place(blocks);
+        let shown = Surface::a4_named(true).place(placed(vec![paragraph(2), paragraph(1)]));
+        let origins = |frame: &Frame, skip: usize| -> Vec<f32> {
+            frame.pieces[skip..].iter().map(|p| p.origin.y.into()).collect()
+        };
+        assert_eq!(origins(&hidden, 1), origins(&shown, 0), "no room");
+        assert_eq!(hidden.head(), shown.head());
+        let (spot, _) = hidden.hit(hidden.head().expect("a head").0).expect("a hit");
+        assert_eq!(spot.block, 1, "a click over the head lands below it");
+        assert!(hidden.visible(px(0.), px(2000.)).all(|piece| piece.block != 0));
+        let up = hidden.landing(spot, Affinity::Downstream, px(0.), px(-40.), 0..3);
+        assert_eq!(up, Landing::Start, "Up from the first line goes to the start");
+
+        // A note with no name keeps its head: no details line.
         let unnamed_tagged = Surface::a4_headed(false, 1).place(placed(vec![paragraph(1)]));
         let first = unnamed_tagged.first_line().expect("a first line");
         assert_eq!(first.0.y, px(12. + 76. + 28.));

@@ -96,6 +96,13 @@ const HEAD_ROW_GROUP: &str = "note-head-row";
 /// A tag's `×` in the head row, no bigger than the dot it stands in for.
 const UNTAG_SIZE: f32 = 7.;
 
+/// The scale a note's head row draws its tags and details line at, for
+/// a page at `zoom`: the page's own, so at every zoom the row fits the room
+/// the first sheet keeps for it, and no larger than 150%.
+fn head_scale(zoom: f32) -> f32 {
+    zoom.min(1.5)
+}
+
 /// The notes bar's width until its edge is dragged.
 pub const BAR_WIDTH: f32 = 296.;
 /// The notes bar's right edge, which drags to set its width.
@@ -2989,13 +2996,12 @@ impl SpacesPage {
         let inline_add_tag = (!has_tags && !named)
             .then(|| self.heading_add_tag_button(space_id, zoom, true, None, theme, cx))
             .flatten();
-        // One row under the name: the tags, then a titled note's details as
-        // faint text. With no tags it holds only the details, and the name
-        // rises into the top margin above it (`QUIET_ROW`).
+        // Under the name: the tags with the `+`, then a titled note's
+        // details line on a row of its own (`DETAILS_ROOM`).
         let head_row = (has_tags || named)
             .then(|| self.head_row(space, zoom, true, named, theme, window, cx))
             .flatten();
-        let head_height = 32. + if has_tags { 28. + 29. * 5. } else { 28. };
+        let head_height = 32. + 28. + 29. * 5. + 28.;
         let title_row = div()
             .w(width)
             .h(px(32. * zoom))
@@ -3019,7 +3025,8 @@ impl SpacesPage {
                 editor,
                 row,
                 head_height,
-                tag_scale: has_tags.then_some(zoom.clamp(0.75, 1.5)),
+                tag_scale: has_tags.then_some(head_scale(zoom)),
+                details: named,
                 drawn: (width, zoom),
                 page: cx.weak_entity(),
             }
@@ -3116,13 +3123,15 @@ impl SpacesPage {
             .into_any_element()
     }
 
-    /// A note's head row under its title: its tags, then its details as
-    /// faint text when `details`, then the `+` that opens the tag picker
-    /// there. Each tag's `×`, in its dot's place, and the `+` show only
-    /// while the pointer is on the row, or while a control in it has the
-    /// keys by the keyboard or the picker is open. The tags wrap, and the
-    /// details text and the `+` follow the last one. A tag's press shows the
-    /// notes with it in the Notes bar.
+    /// What sits under a note's title. On a page: its tags and the `+` that
+    /// opens the tag picker, wrapping in one row, then, when `details`, the
+    /// faint details line on a row of its own, with the `+` after it when
+    /// there are no tags. On a note space's title chip: one row, the tags,
+    /// then the details text and the `+`. Each tag's `×`, in its dot's
+    /// place, and the `+` show only while the pointer is on the row that
+    /// holds the `+`, or while a control in it has the keys by the keyboard
+    /// or the picker is open. A tag's press shows the notes with it in the
+    /// Notes bar.
     #[allow(clippy::too_many_arguments)]
     fn head_row(
         &mut self,
@@ -3162,7 +3171,7 @@ impl SpacesPage {
         // Whether the `×`s show: the row is awake, or the pointer was on it
         // when the page last drew.
         let shown = awake || (!passive && self.head_hovered == Some(space_id));
-        let scale = zoom.clamp(0.75, 1.5);
+        let scale = head_scale(zoom);
         let pill_h = 24. * scale;
         let text_sz = 12.5 * scale;
         let dot_sz = 7. * scale;
@@ -3291,20 +3300,10 @@ impl SpacesPage {
             theme,
             cx,
         );
-        // The details text and the `+` wrap together, after the last tag.
-        let tail = div()
-            .flex()
-            .items_center()
-            .flex_shrink(1.)
-            .min_w_0()
-            .gap(px(4. * scale))
-            .when(!tags.is_empty(), |tail| tail.ml(px(3. * scale)))
-            .children(details)
-            .children(add);
-        Some(
-            div()
-                .id("note-heading-tags")
-                .group(HEAD_ROW_GROUP)
+        // The row whose pointer wakes the `×`s and the `+`: the tags' row,
+        // or with no tags the row the `+` sits in.
+        let wakes = |row: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>| {
+            row.group(HEAD_ROW_GROUP)
                 .occlude()
                 .when(!passive, |row| {
                     row.on_hover(cx.listener(move |page, hovered: &bool, _, cx| {
@@ -3320,14 +3319,77 @@ impl SpacesPage {
                         page.untag_press = None;
                     }))
                 })
+        };
+        if on_page {
+            // On a page the tags and the `+` wrap in their row, and the
+            // details line has a row of its own under them, with the `+`
+            // after it when there are no tags.
+            let has_tags = !tags.is_empty();
+            let tag_row = has_tags.then(|| {
+                wakes(div().id("note-heading-tags"), cx)
+                    .relative()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .max_w_full()
+                    .gap_x(px(6. * scale))
+                    .gap_y(px(5. * scale))
+                    .mt(px(4. * scale))
+                    .child(probe("note-heading-tags", tags.len()))
+                    .children(pills)
+            });
+            let (tag_row, details_add) = match tag_row {
+                Some(row) => (Some(row.children(add)), None),
+                None => (None, add),
+            };
+            let details_row = div().id("note-details-row");
+            let details_row = match has_tags {
+                true => details_row.occlude(),
+                false => wakes(details_row, cx).child(probe("note-heading-tags", 0)),
+            }
+            .relative()
+            .flex()
+            .items_center()
+            .max_w_full()
+            .min_w_0()
+            .gap(px(4. * scale))
+            .mt(px(6. * scale))
+            .h(px(22. * scale))
+            .children(details.map(|details| {
+                // The chevron lines up with the title's left edge.
+                div().flex().min_w_0().ml(px(-4. * scale)).child(details)
+            }))
+            .children(details_add);
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .max_w_full()
+                    .children(tag_row)
+                    .child(details_row)
+                    .into_any_element(),
+            );
+        }
+        // The details text and the `+` wrap together, after the last tag.
+        let tail = div()
+            .flex()
+            .items_center()
+            .flex_shrink(1.)
+            .min_w_0()
+            .gap(px(4. * scale))
+            .when(!tags.is_empty(), |tail| tail.ml(px(3. * scale)))
+            .children(details)
+            .children(add);
+        Some(
+            wakes(div().id("note-heading-tags"), cx)
                 .relative()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .max_w_full()
                 .gap(px(5. * scale))
-                .when(on_page && !tags.is_empty(), |d| d.mt(px(4. * scale)))
-                .when(!on_page, |d| d.pl(px(8.)))
+                .pl(px(8.))
                 .child(probe("note-heading-tags", tags.len()))
                 .children(pills)
                 .child(tail)
@@ -3374,7 +3436,7 @@ impl SpacesPage {
         if self.passive {
             return None;
         }
-        let scale = zoom.clamp(0.75, 1.5);
+        let scale = head_scale(zoom);
         let picker = self
             .popover
             .as_ref()
@@ -3383,9 +3445,11 @@ impl SpacesPage {
         let typed = picker.as_ref().map(|p| tags::typed_probe(p, cx));
         let (hover, accent) = (theme.hover, theme.accent);
         let handle = self.controls.handle(Control::HeadingTagAdd, cx);
-        // In the head row it is a little lower than a tag, so a row of only
-        // the details text keeps its height when it shows.
-        let tall = if quiet.is_some() { 20. } else { 24. } * scale;
+        // After the last tag it is a round `+` as tall as a tag. After the
+        // details line, with no tags, it is a little lower, so the line
+        // keeps its height when it shows.
+        let round = quiet.is_some() && !show_label;
+        let tall = if quiet.is_some() && !round { 20. } else { 24. } * scale;
         let btn = div()
             .id("note-heading-add-tag")
             // In the head row, the row blocks the mouse, so the pointer on
@@ -3402,18 +3466,21 @@ impl SpacesPage {
             .justify_center()
             .gap(px(3. * scale))
             .h(px(tall))
-            .px(px(if show_label { 8. } else { 6. } * scale))
+            .when(round, |btn| btn.w(px(tall)))
+            .when(!round, |btn| btn.px(px(if show_label { 8. } else { 6. } * scale)))
             .rounded(px(tall * 0.5))
             .when(quiet == Some(false), |btn| {
                 btn.opacity(0.)
                     .group_hover(HEAD_ROW_GROUP, |s| s.opacity(1.))
             })
             .border_1()
-            // In the head row it is bare until the pointer is on it.
-            .border_color(match (picker.is_some(), quiet.is_some()) {
-                (true, _) => accent,
-                (false, true) => gpui::transparent_black(),
-                (false, false) => theme.border.opacity(0.65),
+            // In the head row it shows only while the row is awake, a
+            // thin ring after the tags, bare after the details line.
+            .border_color(match (picker.is_some(), quiet.is_some(), round) {
+                (true, _, _) => accent,
+                (false, true, true) => theme.border,
+                (false, true, false) => gpui::transparent_black(),
+                (false, false, _) => theme.border.opacity(0.65),
             })
             .bg(match (picker.is_some(), quiet.is_some()) {
                 (true, _) => theme.selected,
@@ -4758,6 +4825,9 @@ struct SheetHead {
     /// While the note has tags, the scale its head row's tags are drawn
     /// at, so the row's height tells how many lines they wrapped to.
     tag_scale: Option<f32>,
+    /// Whether the details line sits under the tags, which the height
+    /// leaves out when it counts their lines.
+    details: bool,
     /// The sheet's width and zoom the row was built at, from the frame
     /// before. When the sheet has since changed, as it does while the pane
     /// narrows or widens with the notes bar, the page draws again next
@@ -4829,10 +4899,16 @@ impl gpui::Element for SheetHead {
         );
         let size = self.row.layout_as_root(space, window, cx);
         // Under the name's row, one line of tags is 4 above and 24 tall, and
-        // each further one 5 apart and 24 tall, at the tags' scale. The
-        // first sheet keeps room for as many as there are.
+        // each further one 5 apart and 24 tall, at the tags' scale, with the
+        // details line's 28 under them. The first sheet keeps room for as
+        // many lines as there are.
         if let Some(scale) = self.tag_scale {
-            let below = (f32::from(size.height) - 32. * zoom) / scale;
+            let details = if self.details {
+                f32::from(crate::editor::DETAILS_ROOM)
+            } else {
+                0.
+            };
+            let below = (f32::from(size.height) - 32. * zoom) / scale - details;
             let rows = ((below + 1.) / 29.).round().max(1.) as usize;
             if rows != self.editor.read(cx).head_rows() {
                 let editor = self.editor.clone();

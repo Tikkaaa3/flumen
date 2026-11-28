@@ -2313,6 +2313,36 @@ Second answer line.
     }
 
     #[test]
+    fn a_title_heading_the_page_leaves_out_still_exports_and_reads_back_byte_for_byte() {
+        let md = "# Rust Ownership\n\nWhat moves?\n";
+        let blocks = parse_markdown(md);
+        let doc = page_of(
+            &blocks
+                .iter()
+                .map(|block| (block.kind, block.text.as_str()))
+                .collect::<Vec<_>>(),
+        );
+        let heading = doc.title_heading("Rust Ownership");
+        assert_eq!(heading, doc.get(0).map(|block| block.id()), "the page hides it");
+        let (exported, _) = markdown(&doc, "Rust Ownership", vec![], |_| "png");
+        assert_eq!(exported, md, "the file keeps it");
+        let back: Vec<(BlockKind, String)> = parse_markdown(&exported)
+            .into_iter()
+            .map(|block| (block.kind, block.text))
+            .collect();
+        let first: Vec<(BlockKind, String)> =
+            blocks.into_iter().map(|block| (block.kind, block.text)).collect();
+        assert_eq!(back, first);
+    }
+
+    #[test]
+    fn a_question_with_code_before_its_answer_counts_as_a_card() {
+        let md = "## Card 2\n\nDoes this compile?\n\n```rust\nlet x = 42;\n```\n\n> [!success]- Answer\n> Yes.\n\n---";
+        let blocks = parse_markdown(md);
+        assert_eq!(crate::parsed_callout_cards(&blocks), 1);
+    }
+
+    #[test]
     fn rules_come_in_as_dividers_and_go_out_after_a_blank_line() {
         let md = "One\n\n---\n\n***\n\n___\nTwo\n---";
         let kinds: Vec<BlockKind> = parse_markdown(md).iter().map(|b| b.kind).collect();

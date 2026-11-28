@@ -47,6 +47,9 @@ struct Preview {
     rev: Rev,
     width: f32,
     size: TextSize,
+    /// The card's title, which a first heading that says it leaves out of
+    /// the preview.
+    title: String,
     frame: Rc<Frame>,
 }
 
@@ -213,14 +216,18 @@ pub fn card_face<'a, P: flumen_model::Persist>(
 /// The first blocks of page `doc`, laid out `width` wide at a small text
 /// size, as card box `id` shows them: text only, no images, dividers, or
 /// cards, and at most `PREVIEW_BLOCKS` blocks and about `PREVIEW_CHARS`
-/// characters. `None` for a page with no text.
+/// characters. A first heading that says the card's `title` is left out,
+/// as the note's own page leaves it out under its head. `None` for a page
+/// with no other text.
 pub(super) fn preview_frame(
     doc: &flumen_model::Document,
+    title: &str,
     id: BoxId,
     width: f32,
     text: BoxText,
     text_system: &gpui::WindowTextSystem,
 ) -> Option<Frame> {
+    let hidden = doc.title_heading(title);
     let size = match text.size {
         TextSize::Huge | TextSize::Large => TextSize::Medium,
         _ => TextSize::Small,
@@ -242,8 +249,9 @@ pub(super) fn preview_frame(
         if placed.len() >= PREVIEW_BLOCKS || chars >= PREVIEW_CHARS {
             break;
         }
-        // An image, a divider, or a card paints nothing a preview needs.
-        if block.kind().is_atom() {
+        // An image, a divider, or a card paints nothing a preview needs,
+        // and the card's title already says the heading that repeats it.
+        if block.kind().is_atom() || hidden == Some(block.id()) {
             continue;
         }
         let cut = cut_block(block, PREVIEW_CHARS - chars);
@@ -378,15 +386,16 @@ impl DocumentEditor {
         cx: &mut Context<Self>,
     ) -> CardPaint {
         let face = card_face(self.library.read(cx), self.space, target, &last);
-        let page = face.live_page;
+        let (title, below, look, page) = (face.title, face.below, face.look, face.live_page);
+        let preview = match page {
+            true => self.card_preview(id, target, &title, width, text, window, cx),
+            false => None,
+        };
         CardPaint {
-            title: face.title.into(),
-            below: face.below.map(SharedString::from),
-            look: face.look,
-            preview: match page {
-                true => self.card_preview(id, target, width, text, window, cx),
-                false => None,
-            },
+            title: title.into(),
+            below: below.map(SharedString::from),
+            look,
+            preview,
         }
     }
 
@@ -394,10 +403,12 @@ impl DocumentEditor {
     /// card's small text, read from its document and never from what a
     /// tab shows of its history. A page not in memory yet loads once, and
     /// the card shows its title alone until it has.
+    #[expect(clippy::too_many_arguments, reason = "what one preview is made from")]
     fn card_preview(
         &mut self,
         id: BoxId,
         target: SpaceId,
+        title: &str,
         width: f32,
         text: BoxText,
         window: &mut Window,
@@ -415,11 +426,12 @@ impl DocumentEditor {
             && kept.rev == doc.rev()
             && kept.width == width
             && kept.size == text.size
+            && kept.title == title
         {
             return Some(kept.frame.clone());
         }
         let rev = doc.rev();
-        let Some(frame) = preview_frame(doc, id, width, text, window.text_system()) else {
+        let Some(frame) = preview_frame(doc, title, id, width, text, window.text_system()) else {
             self.card_previews.shown.remove(&id);
             return None;
         };
@@ -431,6 +443,7 @@ impl DocumentEditor {
                 rev,
                 width,
                 size: text.size,
+                title: title.to_owned(),
                 frame: frame.clone(),
             },
         );
@@ -1048,13 +1061,47 @@ mod tests {
         let id = BoxId::from_bytes(&[5; 16]).unwrap();
         // One block far longer than a preview shows.
         let huge = page(&["word ".repeat(20_000)]);
-        let frame = preview_frame(&huge, id, 280., BoxText::default(), &wts).unwrap();
+        let frame = preview_frame(&huge, "", id, 280., BoxText::default(), &wts).unwrap();
         let shaped = frame.layout(0).unwrap();
         let bytes = shaped.rows().last().unwrap().bytes.end as usize;
         assert!(bytes <= PREVIEW_CHARS, "cut within the block: {bytes} bytes shaped");
         // Many short blocks: only the first few are placed.
         let many: Vec<String> = (0..100).map(|n| format!("Line {n}")).collect();
-        let frame = preview_frame(&page(&many), id, 280., BoxText::default(), &wts).unwrap();
+        let frame = preview_frame(&page(&many), "", id, 280., BoxText::default(), &wts).unwrap();
         assert_eq!(frame.len(), PREVIEW_BLOCKS);
+    }
+
+    #[test]
+    fn a_preview_leaves_out_a_first_heading_that_says_the_cards_title() {
+        let wts = text_system();
+        let id = BoxId::from_bytes(&[5; 16]).unwrap();
+        let space = SpaceId::from_bytes(&[3; 16]).unwrap();
+        let block = |n: u8, kind, text: &str| {
+            Block::from_stored(
+                BlockId::from_bytes(&[n; 16]).unwrap(),
+                space,
+                None,
+                OrderKey::from_bytes(vec![n]).unwrap(),
+                kind,
+                text.to_owned(),
+                Marks::plain(text.len() as u32),
+                None,
+            )
+            .unwrap()
+        };
+        let h1 = BlockKind::Heading(flumen_model::HeadingLevel::One);
+        let doc = Document::pages(
+            space,
+            vec![block(1, h1, "Tour note"), block(2, BlockKind::Paragraph, "First line")],
+            vec![],
+        )
+        .unwrap();
+        let shown = |title: &str| {
+            let frame = preview_frame(&doc, title, id, 280., BoxText::default(), &wts).unwrap();
+            (0..frame.len()).map(|ix| frame.id(ix)).collect::<Vec<_>>()
+        };
+        let (heading, line) = (BlockId::from_bytes(&[1; 16]).unwrap(), BlockId::from_bytes(&[2; 16]).unwrap());
+        assert_eq!(shown("tour note"), vec![line], "the title says it once");
+        assert_eq!(shown("Another name"), vec![heading, line]);
     }
 }

@@ -234,7 +234,8 @@ impl EntityInputHandler for DocumentEditor {
                 })
             })
             .unwrap_or(Selection::caret(end));
-        self.selection = Some(super::motion::shown_selection(self.document(cx), selection));
+        let shown = super::motion::shown_selection(self.document(cx), selection);
+        self.selection = Some(self.past_title(shown, cx));
         self.marked = (start != end).then_some((start, end));
         cx.notify();
     }
@@ -303,7 +304,7 @@ impl EntityInputHandler for DocumentEditor {
         ) else {
             return;
         };
-        self.selection = Some(Selection { anchor, head });
+        self.selection = Some(self.past_title(Selection { anchor, head }, cx));
         self.affinity = Affinity::Downstream;
         self.goal_x = None;
         self.typing_marks = None;

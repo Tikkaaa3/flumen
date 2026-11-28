@@ -1477,6 +1477,24 @@ impl Document {
         })
     }
 
+    /// A page's first block when it is a heading that says `title`, on one
+    /// line and in any case: a note page's head shows its title, so the
+    /// page leaves this heading out, as does a note card's preview. It
+    /// stays in the note, so Markdown, history, and agents still see it.
+    /// `None` on a canvas, and when the first block says anything else.
+    pub fn title_heading(&self, title: &str) -> Option<BlockId> {
+        if self.layout != Layout::Pages {
+            return None;
+        }
+        let first = &self.slots.first()?.block;
+        if !matches!(first.kind, BlockKind::Heading(_)) {
+            return None;
+        }
+        let heading = crate::Title::parse(&first.text)?;
+        let title = crate::Title::parse(title)?;
+        (heading.as_str().to_lowercase() == title.as_str().to_lowercase()).then_some(first.id)
+    }
+
     /// `None` only for an empty canvas.
     pub fn end(&self) -> Option<Point> {
         let last = &self.slots.last()?.block;
@@ -1986,6 +2004,40 @@ mod tests {
 
     fn texts(doc: &Document) -> Vec<&str> {
         doc.iter().map(|(block, _)| block.text()).collect()
+    }
+
+    #[test]
+    fn a_first_heading_that_says_the_title_is_the_title_heading() {
+        let h1 = BlockKind::Heading(HeadingLevel::One);
+        let page = |kind, text: &str| {
+            Document::pages(
+                space(),
+                vec![block(1, &[0x80], kind, text), block(2, &[0x88], BlockKind::Paragraph, "b")],
+                vec![],
+            )
+            .unwrap()
+        };
+        let doc = page(h1, "  Rust  Ownership ");
+        assert_eq!(doc.title_heading("rust ownership"), Some(id(1)), "trimmed, any case");
+        assert_eq!(doc.title_heading("Rust"), None, "another name");
+        assert_eq!(doc.title_heading(""), None);
+        let two = BlockKind::Heading(HeadingLevel::Two);
+        assert_eq!(page(two, "Rust Ownership").title_heading("Rust Ownership"), Some(id(1)));
+        assert_eq!(
+            page(BlockKind::Paragraph, "Rust Ownership").title_heading("Rust Ownership"),
+            None,
+            "only a heading"
+        );
+        let later = Document::pages(
+            space(),
+            vec![
+                block(1, &[0x80], BlockKind::Paragraph, "a"),
+                block(2, &[0x88], h1, "Rust Ownership"),
+            ],
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(later.title_heading("Rust Ownership"), None, "only the first block");
     }
 
     #[test]

@@ -2024,6 +2024,10 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                     tx.set_kind(ix, BlockKind::Card);
                     continue;
                 };
+                // With code blocks between the question and its answer, the
+                // card takes the answer's place, so the code stays above it.
+                let past_code = ix + 1 < answer;
+                let after = tx.document().get(answer + 1).map(|block| block.id());
                 let title_end = crate::callout_parts(tx.block(answer).text()).0.end;
                 tx.remove_text(answer, 0..title_end + 1);
                 tx.set_kind(ix, BlockKind::Card);
@@ -2031,6 +2035,10 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 tx.insert_text(ix, len, "\n", MarkSet::EMPTY);
                 let body = tx.remove(answer);
                 tx.append(ix, body);
+                if past_code {
+                    let card = tx.block(ix).id();
+                    tx.move_block(card, after);
+                }
             }
             standalone(at.clone())
         }

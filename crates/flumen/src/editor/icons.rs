@@ -166,6 +166,8 @@ pub const CALLOUT_DANGER: Glyph = glyph("M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM9.
 pub const CALLOUT_QUESTION: Glyph = glyph(
     "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM9.7 9.6a2.4 2.4 0 1 1 3.4 2.2c-.7.3-1.1.9-1.1 1.6v.3M12 16.5v.01",
 );
+/// A callout a file names `success`, `check`, or `done`: a check.
+pub const CALLOUT_CHECK: Glyph = glyph("M4.5 12.8l4.8 4.7L19.5 7.5");
 
 /// How one icon is drawn: its size in pixels, its weight in its 24 units,
 /// and a dash in those units.
@@ -475,6 +477,7 @@ mod tests {
             GRADIENT_RIGHT, GRADIENT_TOP_LEFT, GRADIENT_BOTTOM_LEFT, BOX, ALIGN_LEFT,
             ALIGN_CENTRE, ALIGN_RIGHT, ALIGN_TOP, ALIGN_MIDDLE, ALIGN_BOTTOM, SPREAD_ACROSS,
             SPREAD_DOWN, TEXT_LEFT, TEXT_CENTRE, TEXT_RIGHT, SPEED, CHEVRON_DOWN, CHEVRON_UP,
+            CALLOUT_CHECK,
         ];
         assert_ne!(HIGHLIGHT, HIGHLIGHTER, "highlight and the highlighter differ");
         let at = |x: f32, y: f32| point(px(x), px(y));

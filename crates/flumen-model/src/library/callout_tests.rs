@@ -238,3 +238,40 @@ fn folded_question_and_answer_callouts_become_cards_in_one_step() {
         "nothing left to make"
     );
 }
+
+#[test]
+fn a_question_over_code_becomes_a_card_under_the_code() {
+    let answer = folded(CalloutLook::Tip);
+    let code = BlockKind::Code(crate::CodeLang::Plain);
+    let mut lib = lib_with(&[
+        (P, "Does it compile?"),
+        (code, "let x = 1;"),
+        (code, "let y = x;"),
+        (answer, "Answer\nYes"),
+        (P, "After"),
+        (P, "Not a question"),
+        (H1, "Heading"),
+        (code, "fn main() {}"),
+        (answer, "Answer\nNo pair"),
+    ]);
+    assert_eq!(crate::callout_cards_of(doc(&lib)).len(), 1, "code after a heading pairs with nothing");
+    apply_at(&mut lib, Selected::Nothing, Edit::CardsFromCallouts);
+    assert_eq!(
+        blocks(&lib),
+        vec![
+            (code, "let x = 1;".into()),
+            (code, "let y = x;".into()),
+            (BlockKind::Card, "Does it compile?\nYes".into()),
+            (P, "After".into()),
+            (P, "Not a question".into()),
+            (H1, "Heading".into()),
+            (code, "fn main() {}".into()),
+            (answer, "Answer\nNo pair".into()),
+        ],
+        "the code stays where it is, the card below it"
+    );
+    assert_eq!(id_at(&lib, 2), id(1), "the card keeps the question's block");
+    lib.undo(space_id(), NOW);
+    assert_eq!(blocks(&lib)[0], (P, "Does it compile?".into()), "one undo step");
+    assert_eq!(blocks(&lib)[3], (answer, "Answer\nYes".into()));
+}

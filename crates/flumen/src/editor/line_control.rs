@@ -40,7 +40,7 @@ pub enum Control {
     Cloze { ready: bool },
     /// The icon before a callout's title, in its look: opens the menu of
     /// looks for that callout.
-    Look(flumen_model::CalloutLook),
+    Look(flumen_model::Callout),
     /// At the right of a callout's title: folds its body away, or opens a
     /// `folded` one.
     Fold { folded: bool },

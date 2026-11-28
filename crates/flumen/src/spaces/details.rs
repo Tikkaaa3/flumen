@@ -1,14 +1,14 @@
-//! A note's details: faint text after its tags in the head row,
-//! "Created 2026-11-27 · Edited 2026-11-28 · 2 names · 1 detail", and the
+//! A note's details: a faint line, "Created 2026-11-27 · Edited 2026-11-28
+//! · Also called Rust Flashcards · Linked from 1 note · 1 detail", and the
 //! panel it opens, which floats under it as the Linked panels do and pushes
 //! nothing. The panel lists when the note was made and edited, its other
 //! names (**Also called**), the notes that link to it, and its own details,
-//! each a key and a value, with **Add a detail**. The text leaves out the
-//! notes that link here: the corner's **Linked from** says that.
+//! each a key and a value, with **Add a detail**.
 //!
-//! On a note page the text shares the tags' row at the head of the first
-//! sheet; on a note space it sits in the title chip's row. Like tags, a
-//! change here is no undo step and doesn't move the note's edited time.
+//! On a note page the line has a row of its own under the tags at the head
+//! of the first sheet; on a note space it sits in the title chip's row,
+//! after the tags. Like tags, a change here is no undo step and doesn't
+//! move the note's edited time.
 
 use flumen_model::{Day, Space, SpaceId, Timestamp};
 use gpui::{
@@ -174,18 +174,34 @@ fn notes_count(n: usize) -> String {
     }
 }
 
+/// The most characters the line gives a note's other names before it
+/// shortens them with an ellipsis.
+const NAMES_SHOWN: usize = 48;
+
 /// The parts of a note's details text: when it was made, when it was last
-/// edited if that was another day, and how many other names and details
-/// it has, each only when it applies.
-pub(super) fn line_parts(created: Day, edited: Day, names: usize, details: usize) -> Vec<String> {
+/// edited if that was another day, its other names, how many notes link to
+/// it, and how many details of its own it has, each only when it applies.
+pub(super) fn line_parts(
+    created: Day,
+    edited: Day,
+    names: &[&str],
+    linked: usize,
+    details: usize,
+) -> Vec<String> {
     let mut parts = vec![format!("Created {}", day_text(created))];
     if edited != created {
         parts.push(format!("Edited {}", day_text(edited)));
     }
-    match names {
-        0 => {}
-        1 => parts.push("1 name".to_owned()),
-        n => parts.push(format!("{n} names")),
+    if !names.is_empty() {
+        let all = names.join(", ");
+        let shown = match all.char_indices().nth(NAMES_SHOWN) {
+            Some((at, _)) => format!("{}\u{2026}", all[..at].trim_end().trim_end_matches(',')),
+            None => all,
+        };
+        parts.push(format!("Also called {shown}"));
+    }
+    if linked > 0 {
+        parts.push(format!("Linked from {}", notes_count(linked)));
     }
     match details {
         0 => {}
@@ -232,8 +248,11 @@ impl SpacesPage {
             .focus_visible(ring(theme))
     }
 
-    /// The faint details text in a note's head row, after its tags, at
-    /// `scale`. A press, `Enter`, or `Shift+F10` opens the panel under it.
+    /// A note's faint details line, at `scale`: a small chevron, then the
+    /// details text. On a note page it has a line of its own under the tags;
+    /// on a note space it follows the tags in the title chip. A press,
+    /// `Enter`, or `Shift+F10` opens the panel under it, and the chevron
+    /// turns down while the panel is open.
     pub(super) fn details_line(
         &mut self,
         space: &Space,
@@ -244,16 +263,24 @@ impl SpacesPage {
         let id = space.id();
         // The pane counted the notes that link here as it drew this frame.
         let linked = self.details.linked;
+        let names: Vec<&str> = space.names().iter().map(|name| name.as_str()).collect();
         let parts = line_parts(
             platform::local_day(space.created_at()),
             platform::local_day(space.updated_at()),
-            space.names().len(),
+            &names,
+            linked,
             space.details().len(),
         );
         let text = parts.join(" \u{b7} ");
         let passive = self.passive;
         let open = !passive && self.details.open == Some(id);
-        let (faint, muted) = (theme.faint, theme.muted);
+        let (faint, muted, hover) = (theme.faint, theme.muted, theme.hover);
+        let chevron = div()
+            .flex_none()
+            .w(px(12. * scale))
+            .font_family(CAPTION_FONT)
+            .text_size(px(8. * scale))
+            .child(if open { platform::GLYPH_DOWN } else { platform::GLYPH_RIGHT });
         let line = self
             .details_control(
                 Control::DetailsLine,
@@ -268,14 +295,18 @@ impl SpacesPage {
             .relative()
             .flex()
             .items_center()
+            .gap(px(4. * scale))
             .min_w_0()
             .max_w_full()
             .h(px(20. * scale))
-            .px(px(2.))
-            .rounded(px(4.))
-            .text_size(px(11.5 * scale))
+            .px(px(4. * scale))
+            .rounded(px(5. * scale))
+            .text_size(px(12. * scale))
             .text_color(if open { muted } else { faint })
-            .when(!passive, |line| line.hover(move |s| s.text_color(muted)))
+            .when(!passive, |line| {
+                line.hover(move |s| s.text_color(muted).bg(hover))
+            })
+            .child(chevron)
             .child(div().min_w_0().truncate().child(text))
             .child(probe("note-details", self.nth()))
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
@@ -694,25 +725,29 @@ mod tests {
     fn the_line_says_only_what_applies() {
         let day = |d| Day::from_civil(2026, 11, d).unwrap();
         assert_eq!(
-            line_parts(day(27), day(27), 0, 0),
+            line_parts(day(27), day(27), &[], 0, 0),
             ["Created 2026-11-27"],
             "an edit the same day says nothing more"
         );
         assert_eq!(
-            line_parts(day(27), day(28), 2, 2),
+            line_parts(day(27), day(28), &["Rust Ownership Flashcards"], 1, 0),
             [
                 "Created 2026-11-27",
                 "Edited 2026-11-28",
-                "2 names",
-                "2 details"
+                "Also called Rust Ownership Flashcards",
+                "Linked from 1 note",
             ]
         );
-        assert_eq!(line_parts(day(1), day(1), 1, 1)[1..], ["1 name", "1 detail"]);
-        // The notes that link here are the corner's to say, not the text's.
-        assert!(
-            line_parts(day(1), day(1), 50, 0)
-                .iter()
-                .all(|part| !part.contains("Linked"))
+        assert_eq!(
+            line_parts(day(1), day(1), &["A", "B"], 3, 2)[1..],
+            ["Also called A, B", "Linked from 3 notes", "2 details"]
         );
+        assert_eq!(line_parts(day(1), day(1), &[], 0, 1)[1..], ["1 detail"]);
+        // Many long names are cut short.
+        let long = ["Ownership and borrowing in Rust", "Flashcards about Rust ownership"];
+        let names = &line_parts(day(1), day(1), &long, 0, 0)[1];
+        assert!(names.starts_with("Also called Ownership and borrowing in Rust, Flash"));
+        assert!(names.ends_with('\u{2026}'), "{names}");
+        assert!(names.chars().count() < "Also called ".len() + NAMES_SHOWN + 2);
     }
 }
