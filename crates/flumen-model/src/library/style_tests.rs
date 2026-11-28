@@ -457,6 +457,12 @@ fn a_boxs_text_look_and_border_change_as_one_step_for_every_box_named() {
     set(&mut lib, BoxLookChange::TextColor(PINK));
     set(&mut lib, BoxLookChange::TextAlign(TextAlign::Centre));
     set(&mut lib, BoxLookChange::Border(Some(TEAL)));
+    set(&mut lib, BoxLookChange::Frame(crate::BoxFrame::Plain));
+    let frame = |lib: &Lib, n: u8| doc(lib).textbox(bx(n)).unwrap().frame();
+    assert_eq!(frame(&lib, 2), crate::BoxFrame::Plain);
+    lib.undo(space_id(), NOW);
+    assert_eq!(frame(&lib, 2), crate::BoxFrame::Card, "a box starts as a card");
+    lib.redo(space_id(), NOW);
     let want = BoxText {
         color: PINK,
         size: TextSize::Huge,
@@ -466,6 +472,7 @@ fn a_boxs_text_look_and_border_change_as_one_step_for_every_box_named() {
         assert_eq!(look(&lib, n), want);
         assert_eq!(doc(&lib).textbox(bx(n)).unwrap().border(), Some(TEAL));
     }
+    lib.undo(space_id(), NOW);
     lib.undo(space_id(), NOW);
     assert_eq!(doc(&lib).textbox(bx(2)).unwrap().border(), None);
     lib.undo(space_id(), NOW);
@@ -502,6 +509,7 @@ fn a_boxs_text_look_and_border_change_as_one_step_for_every_box_named() {
     };
     let copy = doc(&lib).textbox(*boxes.first().unwrap()).unwrap();
     assert_eq!(copy.text(), want, "a copy keeps the look of its text");
+    assert_eq!(copy.frame(), crate::BoxFrame::Card, "and its frame");
 }
 
 #[test]
@@ -545,9 +553,11 @@ fn a_new_box_takes_the_text_tool_look_in_the_step_that_starts_it() {
         align: TextAlign::Centre,
     };
     let fill = Some(BoxFill::solid(TEAL));
-    assert!(lib.style_new_box(space_id(), id, text, fill, Some(PINK), NOW));
+    let plain = crate::BoxFrame::Plain;
+    assert!(lib.style_new_box(space_id(), id, (text, plain), fill, Some(PINK), NOW));
     let textbox = doc(&lib).textbox(id).unwrap();
     assert_eq!(textbox.text(), text);
+    assert_eq!(textbox.frame(), plain, "a new box takes the frame last chosen");
     assert_eq!(textbox.fill(), fill);
     assert_eq!(textbox.border(), Some(PINK));
 
@@ -557,7 +567,58 @@ fn a_new_box_takes_the_text_tool_look_in_the_step_that_starts_it() {
         "one undo takes the box away with its look"
     );
     assert!(
-        !lib.style_new_box(space_id(), id, text, fill, None, LATER),
+        !lib.style_new_box(space_id(), id, (text, plain), fill, None, LATER),
         "a box the note lacks is refused"
+    );
+}
+
+#[test]
+fn a_box_is_padded_as_a_card_unless_plain_or_holding_a_card_or_code_alone() {
+    use crate::textbox::{BoxFrame, BoxHolds, BoxLookChange, CARD_PAD, PLAIN_PAD};
+    let card = BlockKind::Card;
+    let mut lib = canvas_with(&[
+        &[(P, "text")],
+        &[(card, "Q
+A"), (P, "")],
+        &[(CODE, "x")],
+        &[(P, "one"), (CODE, "x")],
+    ]);
+    let holds = |lib: &Lib, n: u8| doc(lib).box_holds(bx(n));
+    assert_eq!(
+        [1, 2, 3, 4].map(|n| holds(&lib, n)),
+        [BoxHolds::Text, BoxHolds::Card, BoxHolds::Code, BoxHolds::Text],
+        "a spare line after a card takes no room"
+    );
+    let pad = |lib: &Lib, n: u8| doc(lib).box_pad(bx(n));
+    assert_eq!(pad(&lib, 1), CARD_PAD, "every box starts as a card");
+    assert_eq!(pad(&lib, 2), [0., 0.], "a lone flashcard is its own frame");
+    assert_eq!(pad(&lib, 3), [PLAIN_PAD; 2], "code alone paints plain");
+    assert_eq!(pad(&lib, 4), CARD_PAD);
+    edit(
+        &mut lib,
+        Edit::SetBoxLook {
+            boxes: vec![bx(1)],
+            change: BoxLookChange::Frame(BoxFrame::Plain),
+        },
+    );
+    assert_eq!(pad(&lib, 1), [PLAIN_PAD; 2]);
+    let paste = Paste {
+        boxes: vec![PastedBox {
+            source: bx(1),
+            origin: [900., 0.],
+            group: None,
+            order: 0,
+        }],
+        ..Paste::default()
+    };
+    let Selected::Objects { boxes, .. } = edit(&mut lib, Edit::PasteObjects(paste)) else {
+        panic!("the copy is picked");
+    };
+    let copy = doc(&lib).textbox(*boxes.first().unwrap()).unwrap();
+    assert_eq!(copy.frame(), BoxFrame::Plain, "a copy keeps its frame");
+    assert_eq!(
+        BoxFrame::Card.painted(BoxHolds::Text, true),
+        BoxFrame::Plain,
+        "a box on a PDF paints plain"
     );
 }

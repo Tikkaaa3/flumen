@@ -30,7 +30,8 @@ use super::ink;
 use super::layout::BlockLayout;
 use super::picks::placed_shape;
 use super::surface::{
-    BOX_FILL_ALPHA, CARD_LETTER_SIZE, CARD_LETTER_X, Column, FRAME_FILL_ALPHA, FRAME_RADIUS,
+    BOX_FILL_ALPHA, CARD_LETTER_SIZE, CARD_LETTER_X, CARD_RADIUS, CARD_TINT_ALPHA, Column,
+    FRAME_FILL_ALPHA, FRAME_RADIUS, FRAME_TAB_ALPHA, FRAME_TAB_RADIUS, FRAME_TINT_ALPHA,
     FRAME_TITLE_SIZE, Frame, InkOn, LINE_LABEL_HEIGHT, LINE_LABEL_PAD, LINE_LABEL_SIZE,
     PANEL_RADIUS, PagePoint, PageRect, frame_title_band,
 };
@@ -474,7 +475,9 @@ fn svg_and_bounds(
         while let Some((_, item)) = overlays.next_if(|(seq, _)| *seq < column.seq) {
             emit_overlay(&mut svg, item, &theme);
         }
-        if let Some(fill) = column.fill {
+        if column.card() {
+            emit_card(&mut svg, column, &theme);
+        } else if let Some(fill) = column.fill {
             emit_box_fill(&mut svg, column, fill, &theme);
         }
         emit_column(
@@ -490,16 +493,24 @@ fn svg_and_bounds(
         for &(_, stroke, origin) in &box_strokes[ix] {
             emit_stroke(&mut svg, stroke, origin, &theme);
         }
-        if let Some(tint) = column.border {
+        // A card always has its border, in the theme's colour until it has
+        // one of its own; a plain box only once it has one.
+        let edge = match (column.border, column.card()) {
+            (Some(tint), _) => Some(theme.tint(tint)),
+            (None, true) => Some(theme.border),
+            (None, false) => None,
+        };
+        if let Some(edge) = edge {
             let outline = column.outline();
-            let (stroke_hex, opacity) = hsla_hex(theme.tint(tint));
+            let (stroke_hex, opacity) = hsla_hex(edge);
             let _ = writeln!(
                 svg,
-                r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="3" fill="none" stroke="{stroke_hex}" stroke-width="1"{}/>"#,
+                r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="none" stroke="{stroke_hex}" stroke-width="1"{}/>"#,
                 fmt_f(f32::from(outline.left())),
                 fmt_f(f32::from(outline.top())),
                 fmt_f(f32::from(outline.size.width)),
                 fmt_f(f32::from(outline.size.height)),
+                box_rx(column),
                 stroke_opacity_attr(opacity),
             );
         }
@@ -538,6 +549,43 @@ fn emit_gradient(svg: &mut String, id: &str, dir: GradientDir, from: Hsla, to: H
     format!("url(#{id})")
 }
 
+/// The corner radius of a box's frame, as the canvas paints it: a card's,
+/// or a plain box's thin outline's.
+fn box_rx(column: &Column) -> String {
+    match column.card() {
+        true => fmt_f(f32::from(CARD_RADIUS)),
+        false => "3".to_owned(),
+    }
+}
+
+/// A card's panel under its text: the theme's card fill, then its
+/// background, or its border's colour faintly, as `surface::card_tint`
+/// paints it.
+fn emit_card(svg: &mut String, column: &Column, theme: &Theme) {
+    let outline = column.outline();
+    let rect = |svg: &mut String, paint: String| {
+        let _ = writeln!(
+            svg,
+            r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="{}" {paint}/>"#,
+            fmt_f(f32::from(outline.left())),
+            fmt_f(f32::from(outline.top())),
+            fmt_f(f32::from(outline.size.width)),
+            fmt_f(f32::from(outline.size.height)),
+            box_rx(column),
+        );
+    };
+    let (hex, alpha) = hsla_hex(theme.card);
+    rect(svg, format!(r#"fill="{hex}"{}"#, fill_opacity_attr(alpha)));
+    match (column.fill, column.border) {
+        (Some(fill), _) => emit_box_fill(svg, column, fill, theme),
+        (None, Some(tint)) => {
+            let (hex, alpha) = hsla_hex(theme.tint(tint).opacity(CARD_TINT_ALPHA));
+            rect(svg, format!(r#"fill="{hex}"{}"#, fill_opacity_attr(alpha)));
+        }
+        (None, None) => {}
+    }
+}
+
 /// A box's background under its text, on its outline.
 fn emit_box_fill(svg: &mut String, column: &Column, fill: BoxFill, theme: &Theme) {
     let outline = column.outline();
@@ -555,11 +603,12 @@ fn emit_box_fill(svg: &mut String, column: &Column, fill: BoxFill, theme: &Theme
     };
     let _ = writeln!(
         svg,
-        r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="3" {paint}/>"#,
+        r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="{}" {paint}/>"#,
         fmt_f(f32::from(outline.left())),
         fmt_f(f32::from(outline.top())),
         fmt_f(f32::from(outline.size.width)),
         fmt_f(f32::from(outline.size.height)),
+        box_rx(column),
     );
 }
 
@@ -569,7 +618,17 @@ fn emit_frame(svg: &mut String, art: &FrameArt<'_>, theme: &Theme) {
     let alpha = f32::from(look.opacity) / 100.;
     let rect = art.rect;
     let inside = |color| theme.ink(color).opacity(alpha * FRAME_FILL_ALPHA);
+    let coloured = !matches!(
+        look.stroke,
+        flumen_model::InkColor::Ink | flumen_model::InkColor::Tint(Tint::Text)
+    );
     let fill = match (look.fill, look.shown_gradient()) {
+        // A coloured frame with no fill tints what it holds faintly, as
+        // `surface::frame_tint` paints it.
+        (Fill::None, _) if coloured => {
+            let (hex, a) = hsla_hex(theme.ink(look.stroke).opacity(alpha * FRAME_TINT_ALPHA));
+            format!(r#"fill="{hex}"{}"#, fill_opacity_attr(a))
+        }
         (Fill::None, _) => r#"fill="none""#.to_owned(),
         (_, Some(g)) => {
             let id = format!("frame-{}", art.shape.id());
@@ -596,6 +655,17 @@ fn emit_frame(svg: &mut String, art: &FrameArt<'_>, theme: &Theme) {
         return;
     }
     let band = frame_title_band(rect, Pixels::from(art.title_width));
+    let (tab_hex, tab_a) = hsla_hex(theme.ink(look.stroke).opacity(alpha * FRAME_TAB_ALPHA));
+    let _ = writeln!(
+        svg,
+        r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{tab_hex}"{}/>"#,
+        fmt_f(f32::from(band.left())),
+        fmt_f(f32::from(band.top())),
+        fmt_f(f32::from(band.size.width)),
+        fmt_f(f32::from(band.size.height)),
+        fmt_f(f32::from(FRAME_TAB_RADIUS)),
+        fill_opacity_attr(tab_a),
+    );
     let h = f32::from(LINE_LABEL_HEIGHT);
     let font_size = f32::from(FRAME_TITLE_SIZE);
     let baseline = f32::from(band.top()) + (h + font_size * 0.72) / 2.0;
@@ -2405,7 +2475,9 @@ mod tests {
             "the box's background runs right"
         );
         assert!(svg.contains(">Group &amp; A</text>"), "the frame's title");
-        let frame_at = svg.find(r#"rx="8""#).expect("the frame's rectangle");
+        // A card's corners are 8 too, so the frame is found by its title,
+        // which paints right after its rectangle.
+        let frame_at = svg.find(">Group &amp; A</text>").expect("the frame's title");
         let box_at = svg.find(">Boxed</text>").expect("the box's text");
         let shape_at = svg.find("url(#fill-").unwrap();
         assert!(

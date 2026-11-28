@@ -83,6 +83,7 @@ pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem
         // A PDF note's marks sit on its pages as a note space's do.
         Layout::Canvas | Layout::Pdf => {
             let mut runs: Vec<(Shown, Range<usize>)> = vec![];
+            let labels = flumen_model::shape_labels(document);
             let mut placed = Vec::with_capacity(document.iter().len());
             let spare = super::canvas::spare_lines(document, None);
             for (ix, ((block, _), marker)) in document.iter().zip(markers).enumerate() {
@@ -101,7 +102,14 @@ pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem
                 });
                 match runs.last_mut() {
                     Some((last, run)) if last.id == textbox.id() => run.end = ix + 1,
-                    _ => runs.push((Shown::from(textbox), ix..ix + 1)),
+                    _ => runs.push((
+                        surface::shown_on(
+                            Shown::from(textbox),
+                            document.layout(),
+                            labels.contains(&textbox.id()),
+                        ),
+                        ix..ix + 1,
+                    )),
                 }
             }
             surface::place_canvas(placed, runs)
@@ -140,7 +148,14 @@ pub(crate) fn place_box(
     let blocks = 0..placed.len();
     Some(surface::place_canvas(
         placed,
-        vec![(Shown::from(textbox), blocks)],
+        vec![(
+            surface::shown_on(
+                Shown::from(textbox),
+                document.layout(),
+                flumen_model::label_shape(document, id).is_some(),
+            ),
+            blocks,
+        )],
     ))
 }
 

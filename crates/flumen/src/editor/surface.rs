@@ -12,8 +12,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use flumen_model::{
-    BlockId, BlockKind, BoxFill, BoxId, BoxSide, BoxText, GradientDir, ImageHash, Marker, TagColor,
-    TextBox, Tint, Viewport,
+    BlockId, BlockKind, BoxFill, BoxFrame, BoxHolds, BoxId, BoxSide, BoxText, GradientDir,
+    ImageHash, Marker, TagColor, TextBox, Tint, Viewport, box_pad,
 };
 use gpui::{
     Background, BorderStyle, Bounds, ContentMask, Corners, Edges, Hsla, Path, PathVertex, Pixels,
@@ -62,9 +62,11 @@ const REVEAL_MARGIN: Pixels = px(24.);
 /// A canvas zooms in steps of 2^(1/8), about 9% apart: 2^(k/8) for each k
 /// here, from the first step above 10% to 400%.
 const CANVAS_STEPS: RangeInclusive<i32> = -26..=16;
-/// How far a box's opaque ground reaches past its text, in canvas units,
-/// so a box over another keeps a little space around its own text.
-const BOX_PAD: Pixels = px(4.);
+/// A card's corner radius, in canvas units, so its corners scale with the
+/// zoom.
+pub const CARD_RADIUS: Pixels = px(8.);
+/// How strongly a card's border colour tints it when it has no background.
+pub const CARD_TINT_ALPHA: f32 = 0.13;
 /// Where each side's connection handle sits outside a box, in screen pixels:
 /// the same on every side, past the reach of its resize handles.
 const CONNECTOR_TOP: Pixels = px(19.);
@@ -82,6 +84,12 @@ pub(super) const LINE_LABEL_PAD: Pixels = px(6.);
 pub const BOX_FILL_ALPHA: f32 = 0.22;
 /// How strongly a frame's solid fill shows under what it holds.
 pub const FRAME_FILL_ALPHA: f32 = 0.12;
+/// How faintly a coloured frame with no fill tints what it holds, and how
+/// strongly its colour shows under its title's tab.
+pub const FRAME_TINT_ALPHA: f32 = 0.06;
+pub const FRAME_TAB_ALPHA: f32 = 0.24;
+/// A frame title's tab's corner radius, in page units.
+pub const FRAME_TAB_RADIUS: Pixels = px(6.);
 /// A frame's title, in page units: its size, and how far its band of
 /// `LINE_LABEL_HEIGHT` sits above the frame's top edge.
 pub const FRAME_TITLE_SIZE: Pixels = px(13.);
@@ -107,6 +115,33 @@ pub fn box_background(fill: BoxFill, outline: Bounds<Pixels>, theme: &Theme) -> 
         Some((to, dir)) => gradient(dir, size, color(fill.color), color(to)),
         None => color(fill.color).into(),
     }
+}
+
+/// What tints a card over its own fill, on its `outline`: its background
+/// when it has one, as a plain box's paints, else its border's colour
+/// faintly, else nothing.
+pub fn card_tint(
+    border: Option<Tint>,
+    fill: Option<BoxFill>,
+    outline: Bounds<Pixels>,
+    theme: &Theme,
+) -> Option<Background> {
+    match (fill, border) {
+        (Some(fill), _) => Some(box_background(fill, outline, theme)),
+        (None, Some(tint)) => Some(theme.tint(tint).opacity(CARD_TINT_ALPHA).into()),
+        (None, None) => None,
+    }
+}
+
+/// The faint tint inside a frame with no fill whose edge has a colour of
+/// its own; none for a frame in the text's colour.
+pub fn frame_tint(look: flumen_model::Look, theme: &Theme) -> Option<Background> {
+    let coloured = !matches!(
+        look.stroke,
+        flumen_model::InkColor::Ink | flumen_model::InkColor::Tint(Tint::Text)
+    );
+    let alpha = f32::from(look.opacity) / 100.;
+    coloured.then(|| theme.ink(look.stroke).opacity(alpha * FRAME_TINT_ALPHA).into())
 }
 
 /// A frame as the canvas paints it, under everything else: its rectangle
@@ -402,6 +437,8 @@ pub struct Shown {
     pub border: Option<Tint>,
     pub fill: Option<BoxFill>,
     pub text: BoxText,
+    /// What it is set to: a card or plain. A box on a PDF shows plain.
+    pub frame: BoxFrame,
 }
 
 impl From<&TextBox> for Shown {
@@ -414,7 +451,21 @@ impl From<&TextBox> for Shown {
             border: textbox.border(),
             fill: textbox.fill(),
             text: textbox.text(),
+            frame: textbox.frame(),
         }
+    }
+}
+
+/// `shown` as a note of `layout` shows it: a box on a PDF sits on the
+/// page's own paper, and a shape's `label` on its shape, so each paints
+/// plain whatever it is set to.
+pub fn shown_on(shown: Shown, layout: flumen_model::Layout, label: bool) -> Shown {
+    match layout == flumen_model::Layout::Pdf || label {
+        true => Shown {
+            frame: BoxFrame::Plain,
+            ..shown
+        },
+        false => shown,
     }
 }
 
@@ -467,21 +518,34 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
             y += style.line_height * rows as f32 + style.pad;
         }
         let held = &blocks[run.start..spare.start];
+        let image = held.iter().any(|placed| {
+            placed
+                .layout()
+                .is_some_and(|layout| layout.image().is_some())
+        });
+        let lone_card = held.len() == 1 && held[0].style().whole;
+        let holds = if image {
+            BoxHolds::Image
+        } else if lone_card {
+            BoxHolds::Card
+        } else if held.len() == 1 && held[0].style().mono {
+            BoxHolds::Code
+        } else {
+            BoxHolds::Text
+        };
         columns.push(Column {
             id: textbox.id,
             seq: textbox.seq,
             border: textbox.border,
             fill: textbox.fill,
             text: textbox.text,
+            frame: textbox.frame.painted(holds, false),
+            holds,
             measured: blocks[run.clone()]
                 .iter()
                 .all(|placed| placed.layout().is_some()),
-            image: held.iter().any(|placed| {
-                placed
-                    .layout()
-                    .is_some_and(|layout| layout.image().is_some())
-            }),
-            lone_card: held.len() == 1 && held[0].style().whole,
+            image,
+            lone_card,
             blocks: run,
             spare,
             bounds: Bounds::new(point(x, top), size(px(textbox.width), y - top)),
@@ -626,6 +690,11 @@ pub struct Column {
     pub fill: Option<BoxFill>,
     /// Its text's colour, size, and alignment.
     pub text: BoxText,
+    /// The frame it paints: a card unless it is set plain, holds a card,
+    /// code, or an image alone, or sits on a PDF.
+    pub frame: BoxFrame,
+    /// What it holds, as far as its frame goes.
+    pub holds: BoxHolds,
     /// Its blocks, by index, which are also its pieces.
     pub blocks: Range<usize>,
     /// The spare lines that end it after a card, which take no room, show
@@ -646,14 +715,43 @@ pub struct Column {
 }
 
 impl Column {
-    /// What its border and its pick outline: its bounds with `BOX_PAD` to
-    /// spare, or its bounds alone for an image, so its corner handle sits
-    /// on the outline's corner, and for a lone card, which is the box.
+    /// Its painted frame, where its border and its pick outline go: its
+    /// bounds with `box_pad` around them, a card's padding or a plain box's
+    /// thin outline, or its bounds alone for an image, so its corner handle
+    /// sits on the outline's corner, and for a lone card, which is the box.
     pub fn outline(&self) -> Bounds<Pixels> {
-        if self.image || self.lone_card {
-            self.bounds
+        let [x, y] = box_pad(self.frame, self.holds, false).map(px);
+        let b = self.bounds;
+        Bounds::new(
+            point(b.left() - x, b.top() - y),
+            size(b.size.width + x * 2., b.size.height + y * 2.),
+        )
+    }
+
+    /// Whether it paints as a card.
+    pub fn card(&self) -> bool {
+        self.frame == BoxFrame::Card
+    }
+
+    /// The radius of its frame's corners on screen at `zoom`: a card's
+    /// scale with the zoom, a plain box's thin outline keeps 3 px.
+    pub fn radius(&self, zoom: f32) -> Pixels {
+        match self.card() {
+            true => CARD_RADIUS * zoom,
+            false => px(3.),
+        }
+    }
+
+    /// What a person sees and touches as the box: a card's frame, or a
+    /// plain box's text, whose thin outline sits just outside it. Its
+    /// handles, connection dots, and line controls sit around it, and a
+    /// marquee or a frame holds the box when it holds this. The caret,
+    /// find, and what is stored keep the text's bounds.
+    pub fn touch(&self) -> Bounds<Pixels> {
+        if self.card() {
+            self.outline()
         } else {
-            self.bounds.dilate(BOX_PAD)
+            self.bounds
         }
     }
 }
@@ -1513,7 +1611,7 @@ impl Frame {
         let shown = view.page_bounds();
         let mut boxes: Vec<usize> = (0..self.boxes().len())
             .filter(|&ix| {
-                let b = self.boxes()[ix].bounds;
+                let b = self.boxes()[ix].outline();
                 Bounds::new(b.origin, size(b.size.width + reach, b.size.height)).intersects(&shown)
             })
             .collect();
@@ -1534,7 +1632,7 @@ impl Frame {
     pub fn box_at(&self, at: PagePoint) -> Option<usize> {
         let boxes = self.boxes();
         (0..boxes.len())
-            .filter(|&ix| boxes[ix].bounds.contains(&at.0))
+            .filter(|&ix| boxes[ix].touch().contains(&at.0))
             .max_by_key(|&ix| boxes[ix].seq)
     }
 
@@ -1577,8 +1675,10 @@ impl Frame {
         order.into_iter().find_map(|ix| {
             let b = boxes[ix].bounds;
             // A text box's edges are taken at its outline, where its handles
-            // paint, and reach a little into the text.
+            // paint, and reach a little inside what it shows: into a plain
+            // box's text, or into a card's frame.
             let o = boxes[ix].outline();
+            let t = boxes[ix].touch();
             let rows = o.top() - reach..=o.bottom() + reach;
             let part = if boxes[ix].image {
                 if let Some(handle) = corner(b) {
@@ -1588,9 +1688,9 @@ impl Frame {
                 } else {
                     return None;
                 }
-            } else if near(o.right(), b.right(), at.x, false) && rows.contains(&at.y) {
+            } else if near(o.right(), t.right(), at.x, false) && rows.contains(&at.y) {
                 BoxPart::Handle(Handle::Edge { left: false })
-            } else if near(o.left(), b.left(), at.x, true) && rows.contains(&at.y) {
+            } else if near(o.left(), t.left(), at.x, true) && rows.contains(&at.y) {
                 BoxPart::Handle(Handle::Edge { left: true })
             } else if b.contains(&at) {
                 BoxPart::Text
@@ -1615,7 +1715,7 @@ impl Frame {
             .iter()
             .filter(|column| boxes.contains(&column.id))
             .find_map(|column| {
-                let side = connectors(view.rect(column.bounds))
+                let side = connectors(view.rect(column.touch()))
                     .into_iter()
                     .find(|(_, spot)| {
                         (spot.x - at.x).abs() <= CONNECTOR_REACH
@@ -1633,7 +1733,7 @@ impl Frame {
     /// nearest the pointer when it is.
     pub fn connector_reach(&self, at: PagePoint, view: &ViewMap, id: BoxId) -> Option<BoxSide> {
         let column = self.boxes().iter().find(|column| column.id == id)?;
-        let rect = view.rect(column.bounds);
+        let rect = view.rect(column.touch());
         let zone = Bounds::from_corners(
             point(
                 rect.left() - CONNECTOR_OTHER - CONNECTOR_REACH,
@@ -1648,14 +1748,14 @@ impl Frame {
         let inside = (zone.left()..=zone.right()).contains(&on_screen.x)
             && (zone.top()..=zone.bottom()).contains(&on_screen.y);
         inside.then(|| {
-            super::connect::nearest_side(super::connect::edges(column.bounds), at.coords())
+            super::connect::nearest_side(super::connect::edges(column.touch()), at.coords())
         })
     }
 
     /// Where box `ix`'s four connection handles are drawn in `view`, in
     /// canvas units, for `--report-canvas`.
     pub fn connector_spots(&self, ix: usize, view: &ViewMap) -> [(BoxSide, PagePoint); 4] {
-        connectors(view.rect(self.boxes()[ix].bounds))
+        connectors(view.rect(self.boxes()[ix].touch()))
             .map(|(side, spot)| (side, view.to_page(spot)))
     }
 
@@ -1697,7 +1797,7 @@ impl Frame {
         }
         let ix = self.box_at(at)?;
         let column = &self.boxes()[ix];
-        let edges = super::connect::edges(column.bounds);
+        let edges = super::connect::edges(column.touch());
         (Some(column.id) != from)
             .then(|| (column.id, super::connect::nearest_side(edges, at.coords())))
     }
@@ -1721,7 +1821,7 @@ impl Frame {
             .boxes()
             .iter()
             .filter(|column| picked(column.id))
-            .map(|column| column.bounds)
+            .map(|column| column.touch())
             .chain(ink.into_iter().map(|rect| rect.0));
         let first = bounds.next()?;
         Some(PageRect(
@@ -1751,7 +1851,12 @@ impl Frame {
                     let column = &columns[ix];
                     self.pieces[column.blocks.start..column.spare.start]
                         .iter()
-                        .map(move |piece| (piece, column.bounds.left(), column.bounds.size.width))
+                        .map(move |piece| {
+                            // The control sits right of what the box shows,
+                            // and its band reaches out from its outline.
+                            let right = column.touch().right() - piece.origin.x;
+                            (piece, column.outline().left(), right)
+                        })
                 })
                 .collect(),
         };
@@ -1772,11 +1877,8 @@ impl Frame {
                     size(sheets.paper.size.width, self.piece_height(piece)),
                 ),
                 Ground::Canvas(_) => Bounds::new(
-                    point(left - BOX_PAD, piece.origin.y),
-                    size(
-                        right + gap + side - (left - BOX_PAD),
-                        self.piece_height(piece),
-                    ),
+                    point(left, piece.origin.y),
+                    size(right + gap + side - left, self.piece_height(piece)),
                 ),
             };
             let slot = (piece.rows.end == layout.rows().len()).then(|| {
@@ -2908,7 +3010,17 @@ impl Frame {
                         painted + bare[painted..].partition_point(|ink| ink.seq < boxes[ix].seq);
                     paint_ink(&bare[painted..under], window);
                     painted = under;
-                    if shown[ix]
+                    if shown[ix] && boxes[ix].card() {
+                        let outline = boxes[ix].outline();
+                        let rect = view.rect(outline);
+                        let radius = CARD_RADIUS * view.zoom;
+                        window.paint_quad(fill(rect, theme.card).corner_radii(radius));
+                        if let Some(tint) =
+                            card_tint(boxes[ix].border, boxes[ix].fill, outline, theme)
+                        {
+                            window.paint_quad(fill(rect, tint).corner_radii(radius));
+                        }
+                    } else if shown[ix]
                         && let Some(background) = boxes[ix].fill
                     {
                         let outline = boxes[ix].outline();
@@ -2926,32 +3038,37 @@ impl Frame {
                         images_took = add(images_took, took);
                     }
                     paint_ink(&layers[ix], window);
-                    if let Some(tint) = boxes[ix].border {
-                        paint_border(view.rect(boxes[ix].outline()), theme.tint(tint), window);
+                    let radius = boxes[ix].radius(view.zoom);
+                    let rect = view.rect(boxes[ix].outline());
+                    match (boxes[ix].border, boxes[ix].card() && shown[ix]) {
+                        (Some(tint), _) => paint_border(rect, radius, theme.tint(tint), window),
+                        (None, true) => paint_border(rect, radius, theme.border, window),
+                        (None, false) => {}
                     }
                 }
                 paint_ink(&bare[painted..], window);
                 for ix in order {
-                    let (id, bounds) = (boxes[ix].id, boxes[ix].bounds);
-                    let outline = boxes[ix].outline();
+                    let (id, touch) = (boxes[ix].id, boxes[ix].touch());
+                    let outline = view.rect(boxes[ix].outline());
+                    let radius = boxes[ix].radius(view.zoom);
                     if overlay.marks.outlined.contains(&id) {
-                        paint_border(view.rect(outline), theme.muted.opacity(0.45), window);
+                        paint_border(outline, radius, theme.muted.opacity(0.45), window);
                     }
                     if overlay.marks.picked.contains(&id) {
-                        paint_outline(view.rect(outline), theme, window);
+                        paint_outline(outline, radius, theme, window);
                     }
                     if matches!(overlay.marks.target, Some((target, _)) if target == id) {
-                        paint_outline(view.rect(outline), theme, window);
+                        paint_outline(outline, radius, theme, window);
                     }
                     if overlay.marks.connectors.contains(&id) {
                         let lit = overlay
                             .marks
                             .target
                             .and_then(|(target, side)| side.filter(|_| target == id));
-                        paint_connectors(view.rect(bounds), lit, theme, window);
+                        paint_connectors(view.rect(touch), lit, theme, window);
                     }
                     if overlay.marks.handles.contains(&id) {
-                        paint_box_handles(view.rect(outline), boxes[ix].image, theme, window);
+                        paint_box_handles(outline, boxes[ix].image, theme, window);
                     }
                 }
                 for (spots, lit) in &overlay.marks.shape_handles {
@@ -3006,7 +3123,7 @@ impl Frame {
                 .and_then(|piece| self.face_piece(piece))
         {
             if self.settled_block(at.block) {
-                paint_outline(view.rect(face.frame), theme, window);
+                paint_outline(view.rect(face.frame), px(3.), theme, window);
             }
             return;
         }
@@ -3766,10 +3883,10 @@ fn paint_image_handle(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) 
     );
 }
 
-fn paint_outline(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+fn paint_outline(rect: Bounds<Pixels>, radius: Pixels, theme: &Theme, window: &mut Window) {
     window.paint_quad(quad(
         rect,
-        px(3.),
+        radius,
         transparent_black(),
         px(1.5),
         theme.accent,
@@ -3777,11 +3894,12 @@ fn paint_outline(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
     ));
 }
 
-/// A box's border, in screen pixels at any zoom.
-fn paint_border(rect: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+/// A box's border, in screen pixels at any zoom, its corners rounded by
+/// `radius`.
+fn paint_border(rect: Bounds<Pixels>, radius: Pixels, color: Hsla, window: &mut Window) {
     window.paint_quad(quad(
         rect,
-        px(3.),
+        radius,
         transparent_black(),
         px(1.),
         color,
@@ -3893,6 +4011,9 @@ fn paint_frames(view: &ViewMap, frames: &[FramePaint], text: Text, window: &mut 
         }
         let shaped = label(frame.title.clone(), FRAME_TITLE_SIZE, window);
         let band = frame_title_band(frame.rect, shaped.width);
+        // The title sits on a tab in the frame's colour.
+        let tab = frame.edge.opacity(FRAME_TAB_ALPHA);
+        window.paint_quad(fill(view.rect(band), tab).corner_radii(FRAME_TAB_RADIUS * view.zoom));
         let place = Place {
             origin: view.point(point(band.left() + LINE_LABEL_PAD, band.top())),
             line_height: LINE_LABEL_HEIGHT,
@@ -4983,8 +5104,10 @@ mod tests {
             frame.control_lines(&canvas_view([0., -100.], 2., 800., 600.), Lines::Checks),
             vec![ControlLine {
                 block: 0,
-                bands: vec![rect(96., -50., 434., 2.)],
-                slot: Some(rect(424., -16., 434., -6.)),
+                // From the card's left edge, 16 out from its text, to the
+                // slot, its gap right of the card's right edge at 436.
+                bands: vec![rect(84., -50., 450., 2.)],
+                slot: Some(rect(440., -16., 450., -6.)),
             }]
         );
         assert_eq!(
@@ -4993,13 +5116,13 @@ mod tests {
             "the box is out of view"
         );
         assert_eq!(
-            frame.control_lines(&canvas_view([430., -100.], 2., 800., 600.), Lines::Checks),
+            frame.control_lines(&canvas_view([440., -100.], 2., 800., 600.), Lines::Checks),
             vec![ControlLine {
                 block: 0,
-                bands: vec![rect(96., -50., 434., 2.)],
-                slot: Some(rect(424., -16., 434., -6.)),
+                bands: vec![rect(84., -50., 450., 2.)],
+                slot: Some(rect(440., -16., 450., -6.)),
             }],
-            "the box's edge is just out of view, and its slot is in it"
+            "the card's edge is just out of view, and its slot is in it"
         );
     }
 
@@ -5892,6 +6015,15 @@ mod tests {
     /// A block of a box, and whether it is spare.
     type Held = (Metrics, bool);
 
+    /// `bounds` with a card's padding around them.
+    fn card_outline(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        let [x, y] = flumen_model::CARD_PAD.map(px);
+        Bounds::new(
+            point(bounds.left() - x, bounds.top() - y),
+            size(bounds.size.width + x * 2., bounds.size.height + y * 2.),
+        )
+    }
+
     /// One box at (100, 50), 320 wide, holding `blocks`, each with whether
     /// it is spare.
     fn one_box(blocks: Vec<Held>) -> Frame {
@@ -5983,7 +6115,7 @@ mod tests {
         );
         assert!(!column.lone_card);
         assert_eq!(column.spare, 2..2);
-        assert_eq!(column.outline(), column.bounds.dilate(BOX_PAD));
+        assert_eq!(column.outline(), card_outline(column.bounds), "a card pads its text");
     }
 
     #[test]
@@ -6026,7 +6158,7 @@ mod tests {
             assert_eq!(f32::from(column.bounds.size.height), height, "{what}");
             assert!(!column.lone_card, "{what}");
             assert!(column.spare.is_empty(), "{what}");
-            assert_eq!(column.outline(), column.bounds.dilate(BOX_PAD), "{what}");
+            assert_eq!(column.outline(), card_outline(column.bounds), "{what}");
         }
         let alone = one_box(vec![(line(), true)]);
         assert_eq!(
@@ -6170,9 +6302,11 @@ mod tests {
 
     #[test]
     fn a_point_hits_only_the_box_under_it() {
+        // Plain boxes are hit by their text, as every box was before cards.
+        let plain = |textbox: TextBox| textbox.with_frame(BoxFrame::Plain);
         let (a, b) = (
-            textbox(1, [0., 0.], 200., 1),
-            textbox(2, [150., 10.], 200., 2),
+            plain(textbox(1, [0., 0.], 200., 1)),
+            plain(textbox(2, [150., 10.], 200., 2)),
         );
         let frame = place_canvas(
             placed(vec![paragraph(2), paragraph(1)]),
@@ -6209,10 +6343,64 @@ mod tests {
     }
 
     #[test]
+    fn a_box_on_a_pdf_or_a_shapes_label_paints_plain_as_before() {
+        let a = textbox(1, [0., 0.], 200., 1);
+        for (layout, label, card) in [
+            (flumen_model::Layout::Canvas, false, true),
+            (flumen_model::Layout::Pdf, false, false),
+            (flumen_model::Layout::Canvas, true, false),
+        ] {
+            let shown = shown_on((&a).into(), layout, label);
+            let frame = place_canvas(placed(vec![paragraph(1)]), vec![(shown, 0..1)]);
+            let column = &frame.boxes()[0];
+            assert_eq!(column.card(), card, "{layout:?}, label {label}");
+            if !card {
+                assert_eq!(column.outline(), column.bounds.dilate(px(4.)), "the thin outline");
+                assert_eq!(column.touch(), column.bounds, "touched by its text");
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_is_pressed_moved_and_joined_by_its_frame() {
+        let a = textbox(1, [0., 0.], 200., 1);
+        let frame = place_canvas(placed(vec![paragraph(1)]), vec![((&a).into(), 0..1)]);
+        let column = &frame.boxes()[0];
+        assert!(column.card(), "a box is a card");
+        assert_eq!(
+            PageRect(column.touch()),
+            rect(-16., -12., 216., 38.),
+            "16 at the sides, 12 above and below"
+        );
+        let view = canvas_view([-100., -100.], 1., 800., 600.);
+        let part = |x, y| frame.part_at(at(x, y), &view);
+        let right = Some((0, BoxPart::Handle(Handle::Edge { left: false })));
+        assert_eq!(part(215., 13.), right, "the handle sits on the card's edge");
+        assert_eq!(part(220., 13.), right, "and reaches 5 px past it");
+        assert_eq!(part(222., 13.), None);
+        assert_eq!(part(205., 13.), Some((0, BoxPart::Grip)), "the padding moves the card");
+        assert_eq!(part(100., -8.), Some((0, BoxPart::Grip)));
+        assert_eq!(part(100., 13.), Some((0, BoxPart::Text)));
+        assert_eq!(frame.box_at(at(100., -10.)), Some(0), "a press in the padding is on the box");
+        assert_eq!(frame.box_at(at(100., -14.)), None);
+        let [top, right, ..] = frame.connector_spots(0, &view).map(|(_, at)| at.0);
+        assert_eq!(top.y, px(-12.) - CONNECTOR_TOP, "the dots sit outside the card");
+        assert_eq!(right.x, px(216.) + CONNECTOR_RIGHT);
+        assert_eq!(
+            frame.drop_target(at(100., -10.), &view, None).map(|(_, side)| side),
+            Some(BoxSide::Top),
+            "a line dropped on the padding lands on the box"
+        );
+    }
+
+    #[test]
     fn a_press_finds_the_top_box_handle_grip_or_text_at_any_zoom() {
+        // Plain boxes keep the thin outline and the handles boxes had
+        // before cards.
+        let plain = |textbox: TextBox| textbox.with_frame(BoxFrame::Plain);
         let (a, b) = (
-            textbox(1, [0., 0.], 200., 1),
-            textbox(2, [150., 10.], 200., 2),
+            plain(textbox(1, [0., 0.], 200., 1)),
+            plain(textbox(2, [150., 10.], 200., 2)),
         );
         let frame = place_canvas(
             placed(vec![paragraph(2), paragraph(1)]),

@@ -17,8 +17,12 @@ pub const RECENT_MOST: usize = 8;
 pub struct DrawPrefs {
     pub style: DrawStyle,
     pub recent: Vec<[u8; 3]>,
-    /// Whether note spaces show the dot grid, which what moves snaps to.
-    pub grid: bool,
+    /// Whether note spaces show the dot grid, as they do until it is
+    /// turned off.
+    pub dots: bool,
+    /// Whether what moves on a note space snaps to the grid's spacing,
+    /// which is off until it is turned on.
+    pub snap: bool,
     path: Option<PathBuf>,
 }
 
@@ -33,16 +37,24 @@ pub fn load(path: PathBuf, cx: &mut App) {
         || (DrawStyle::default(), vec![]),
         |value| (style_from(value), recent_from(value)),
     );
-    let grid = saved
-        .as_ref()
-        .and_then(|value| value.get("grid")?.as_bool())
-        .unwrap_or(false);
+    let (dots, snap) = saved.as_ref().map_or((true, false), grid_from);
     cx.set_global(DrawPrefs {
         style,
         recent,
-        grid,
+        dots,
+        snap,
         path: Some(path),
     });
+}
+
+/// Whether the dots show and whether moves snap, from a saved file. A file
+/// from before the two were apart says `grid`, which meant both: whoever
+/// had it on keeps snapping, and everyone gets the dots.
+fn grid_from(value: &Value) -> (bool, bool) {
+    let flag = |key: &str| value.get(key).and_then(Value::as_bool);
+    let dots = flag("dots").unwrap_or(true);
+    let snap = flag("snap").or_else(|| flag("grid")).unwrap_or(false);
+    (dots, snap)
 }
 
 /// The saved style, or the first-run one where none was loaded.
@@ -67,15 +79,27 @@ pub fn save_style(style: DrawStyle, cx: &mut App) {
     update(cx, |prefs| prefs.style = style);
 }
 
-/// Whether note spaces show the dot grid.
-pub fn grid(cx: &App) -> bool {
-    cx.try_global::<DrawPrefs>().is_some_and(|prefs| prefs.grid)
+/// Whether note spaces show the dot grid: yes until it is turned off, and
+/// before the settings are loaded.
+pub fn dots(cx: &App) -> bool {
+    cx.try_global::<DrawPrefs>().is_none_or(|prefs| prefs.dots)
 }
 
 /// Shows or hides the dot grid on every note space, for the next launch
 /// too.
-pub fn set_grid(on: bool, cx: &mut App) {
-    update(cx, |prefs| prefs.grid = on);
+pub fn set_dots(on: bool, cx: &mut App) {
+    update(cx, |prefs| prefs.dots = on);
+}
+
+/// Whether what moves on a note space snaps to the grid.
+pub fn snap(cx: &App) -> bool {
+    cx.try_global::<DrawPrefs>().is_some_and(|prefs| prefs.snap)
+}
+
+/// Turns snapping to the grid on or off on every note space, for the next
+/// launch too.
+pub fn set_snap(on: bool, cx: &mut App) {
+    update(cx, |prefs| prefs.snap = on);
 }
 
 /// Puts `rgb` first among the custom colours.
@@ -128,7 +152,8 @@ fn to_json(prefs: &DrawPrefs) -> Value {
             "opacity": look.opacity,
         },
         "recent": prefs.recent.iter().map(|rgb| flumen_model::hex(*rgb)).collect::<Vec<_>>(),
-        "grid": prefs.grid,
+        "dots": prefs.dots,
+        "snap": prefs.snap,
     })
 }
 
@@ -226,9 +251,27 @@ mod tests {
         DrawPrefs {
             style,
             recent,
-            grid: true,
+            dots: false,
+            snap: true,
             path: None,
         }
+    }
+
+    #[test]
+    fn the_dots_show_and_snapping_is_off_until_changed() {
+        assert_eq!(grid_from(&json!({})), (true, false), "a first run");
+        assert_eq!(
+            grid_from(&json!({ "grid": false })),
+            (true, false),
+            "a file from before the switch was apart gets the dots"
+        );
+        assert_eq!(
+            grid_from(&json!({ "grid": true })),
+            (true, true),
+            "and whoever had the grid on keeps snapping"
+        );
+        let saved = to_json(&prefs(DrawStyle::default(), vec![]));
+        assert_eq!(grid_from(&saved), (false, true), "both survive the file");
     }
 
     #[test]

@@ -11,15 +11,18 @@ use serde_json::{Value, json};
 use super::Bench;
 
 /// Each box's and shape's id and drawn rectangle, from a reply's `nodes`
-/// and `shapes`: `[left, top, right, bottom]`, borders included.
+/// and `shapes`: `[left, top, right, bottom]`, borders included. A box's
+/// frame is a card's, `CARD_PAD` past its text, and its height holds it.
 fn rects(reply: &Value) -> HashMap<String, [i64; 4]> {
+    const PX: i64 = flumen_model::CARD_PAD[0] as i64;
+    const PY: i64 = flumen_model::CARD_PAD[1] as i64;
     let mut out = HashMap::new();
     for node in reply["nodes"].as_array().unwrap() {
         let (x, y) = (node["x"].as_i64().unwrap(), node["y"].as_i64().unwrap());
         let (w, h) = (node["width"].as_i64().unwrap(), node["height"].as_i64().unwrap());
         out.insert(
             node["key"].as_str().unwrap_or(node["id"].as_str().unwrap()).to_owned(),
-            [x - 4, y - 4, x + w + 4, y - 4 + h],
+            [x - PX, y - PY, x + w + PX, y - PY + h],
         );
     }
     for shape in reply["shapes"].as_array().unwrap() {
@@ -453,7 +456,7 @@ fn a_call_that_places_some_boxes_stays_manual() {
         }),
     );
     let r = rects(&made);
-    assert_eq!([r["a"][0], r["a"][1]], [496, 296]);
+    assert_eq!([r["a"][0], r["a"][1]], [484, 288], "its card, 16 and 12 out from 500, 300");
     no_two_meet(&r);
     assert_eq!(made["overlaps"], json!([]), "{made}");
 }

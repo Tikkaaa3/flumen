@@ -1182,8 +1182,8 @@ mod tests {
         let doc = lib.shown(created.space_id).unwrap();
         let frame = place_document(doc, &text_system());
         let row = connect::line_routes(&frame, doc)[0].samples[0][1];
-        // `b`'s border sits 4 units outside its text.
-        let (_, created, crossings) = checked(spec(row + 4. + 4.));
+        // `b`'s card sits 12 units above its text.
+        let (_, created, crossings) = checked(spec(row + 12. + 4.));
         let (line, b) = (created.edge_ids[0].1, created.node_ids[2].1);
         assert_eq!(
             crossings,
@@ -1193,7 +1193,7 @@ mod tests {
                 near: true
             }]
         );
-        let (_, _, crossings) = checked(spec(row + 4. + NEAR + 3.));
+        let (_, _, crossings) = checked(spec(row + 12. + NEAR + 3.));
         assert_eq!(crossings, vec![]);
     }
 

@@ -192,7 +192,11 @@ fn usage() -> ! {
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    // `--never-viewed` anywhere leaves the note spaces never viewed, so
+    // one with content opens fitted; without it each opens where a new
+    // one does, as the checks expect.
+    let never_viewed = std::env::args().any(|arg| arg == "--never-viewed");
+    let mut args = std::env::args().skip(1).filter(|arg| arg != "--never-viewed");
     let (Some(dir), Some(what)) = (args.next(), args.next()) else {
         usage();
     };
@@ -238,6 +242,7 @@ fn main() {
         let n = number(args.next());
         let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
         seed_tree(&mut library, n);
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(30))
             .expect("save the notes");
@@ -252,6 +257,7 @@ fn main() {
     if what == "--notes" {
         let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
         let seeded = seed_notes(&mut library);
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(10))
             .expect("save the notes");
@@ -266,6 +272,7 @@ fn main() {
     if what == "--pdfs" {
         let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
         let seeded = seed_pdfs(&mut library, &dir);
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(10))
             .expect("save the PDFs");
@@ -281,6 +288,7 @@ fn main() {
             Timestamp::from_millis(Timestamp::now().as_millis() - n as i64 * SESSION_EVERY_MS);
         let mut library = Library::open(snapshot, writer.clone(), first);
         let seeded = seed_tasks(&mut library, n, first);
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(30))
             .expect("save the tasks");
@@ -311,6 +319,7 @@ fn main() {
                 "the Inbox's document loads"
             );
         }
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(30))
             .expect("save the captures");
@@ -330,6 +339,7 @@ fn main() {
     if what == "--library" {
         let n = number(args.next());
         let seeded = seed_library(&mut library, n);
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(60))
             .expect("save the library");
@@ -385,6 +395,7 @@ fn main() {
             Timestamp::now(),
         );
         link_canvas(&mut library, id, 300, 20);
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(10))
             .expect("save the canvas");
@@ -409,6 +420,7 @@ fn main() {
         let id = library.create_space(Layout::Canvas, Timestamp::now());
         library.rename_space(id, &format!("{n} shapes in one screen"), Timestamp::now());
         draw_dense_shapes(&mut library, id, n);
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(30))
             .expect("save the canvas");
@@ -419,6 +431,7 @@ fn main() {
 
     if what == "--drawing" {
         let (canvas, pages) = seed_drawing(&mut library);
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(30))
             .expect("save the drawings");
@@ -445,6 +458,7 @@ fn main() {
             library.rename_space(id, &format!("{n} strokes in one screen"), Timestamp::now());
             draw_dense_canvas(&mut library, id, n);
         }
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(10))
             .expect("save the canvas");
@@ -466,6 +480,7 @@ fn main() {
         let n = number(args.next());
         let started = Instant::now();
         let seeded = seed_images(&mut library, &dir.join("images"), n);
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(30))
             .expect("save the images");
@@ -482,6 +497,7 @@ fn main() {
 
     if what == "--export" {
         let (blocks, strokes) = seed_export(&mut library, &dir.join("images"));
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(30))
             .expect("save the export spaces");
@@ -497,6 +513,7 @@ fn main() {
         let id = library.create_space(Layout::Pages, Timestamp::now());
         library.rename_space(id, "Cards", Timestamp::now());
         seed_cards(&mut library, id, n);
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(10))
             .expect("save the cards");
@@ -547,6 +564,7 @@ fn main() {
         }
         draw_strokes(&mut library, id, strokes);
         draw_dense_sheet(&mut library, id, dense);
+        viewed(&mut library, never_viewed);
         writer
             .flush(Duration::from_secs(10))
             .expect("save the document");
@@ -573,10 +591,31 @@ fn main() {
         let id = library.create_space(layout, Timestamp::now());
         library.rename_space(id, &format!("Seeded Space {n}"), Timestamp::now());
     }
+    viewed(&mut library, never_viewed);
     writer
         .flush(Duration::from_secs(10))
         .expect("save the seeded Spaces");
     println!("seeded {count} Spaces, {} active", library.active().count());
+}
+
+/// Gives every note space that has no view yet the one a new note space
+/// opens at, 40 units in from the corner at 100%, as though it had been
+/// opened there, unless `never_viewed`: a note space never viewed opens
+/// fitted to what it holds, which would move what every check expects.
+fn viewed<P: Persist>(library: &mut Library<P>, never_viewed: bool) {
+    if never_viewed {
+        return;
+    }
+    let spaces: Vec<SpaceId> = library
+        .active()
+        .filter(|space| space.layout() == Layout::Canvas)
+        .map(|space| space.id())
+        .filter(|id| library.document(*id).is_some_and(|doc| doc.view().is_none()))
+        .collect();
+    let view = flumen_model::Viewport::new([-40., -40.], 1.).expect("a view");
+    for id in spaces {
+        library.set_view(id, view);
+    }
 }
 
 /// Types `text` at the end of a note page's document, a block per line.

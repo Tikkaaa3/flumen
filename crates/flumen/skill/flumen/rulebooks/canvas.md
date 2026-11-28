@@ -21,7 +21,7 @@ One call, boxes and lines inline, with no positions or sizes. Flumen sizes each 
 
 ## Boxes, shapes, and lines
 
-- A box (`nodes`): Markdown `text`, and a border `color`: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, or `text`. No `color`, no border.
+- A box (`nodes`): Markdown `text` on a card, and a `color` that tints it: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, or `text`.
 - A shape (`shapes`): `kind` `rectangle`, `diamond` (a decision), `ellipse`, or `frame` (a titled area behind what it holds), with a `label`.
 - A line (`edges`): from `fromNode` or `fromShape` to `toNode` or `toShape`, by key, with an arrow at the `to` end and a `label` of a few words. `lineStyle`: `curve` (default), `straight`, or `elbow`.
 - `below`, `rightOf`, `above`, or `leftOf` puts a box or shape beside another, with `gap` (default 60): `{"id": "cache", "text": "Cache", "rightOf": "store"}`.

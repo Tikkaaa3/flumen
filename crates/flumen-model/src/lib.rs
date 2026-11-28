@@ -112,7 +112,7 @@ pub use library::{
     Quick, QuickRefused, QuickTo, RECENT_WINDOW_MS, VersionCard, Refused, Removed, Renamed, SCRATCH_TAG,
     ShapeLabel, Snapshot, SpaceFilter, StoredNoteLink, SpacesView, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS,
     KnownTitles, TagMatch, ToTask, UpdatedCanvas, VaultBody, VaultBuild, VaultFile, VaultImported, code_text, file_title, first_line, label_shape, link_title,
-    parse_allowlist_tag, shape_label,
+    parse_allowlist_tag, shape_label, shape_labels,
 };
 pub use library::TrashedFolder;
 pub use link::{Link, LinkFrom};
@@ -141,7 +141,8 @@ pub use space::{Layout, Lifecycle, Space, Title};
 pub use tag::{TAG_NAME_MAX, Tag, TagColor, TagKey, TagName, TagNameError};
 pub use task::{Line, NoRepeat, Reminder, Task, TaskError, UNTITLED_TASK};
 pub use textbox::{
-    BoxFill, BoxFillChange, BoxLookChange, BoxText, TextAlign, TextBox, TextBoxError, TextSize,
+    BoxFill, BoxFillChange, BoxFrame, BoxHolds, BoxLookChange, BoxText, CARD_PAD, PLAIN_PAD,
+    TextAlign, TextBox, TextBoxError, TextSize, box_pad,
 };
 pub use time::Timestamp;
 pub use timer::{Interval, Phase, Picks, Run, SHORTEST_SESSION_MS, State, Timer};

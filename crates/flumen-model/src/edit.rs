@@ -1432,6 +1432,9 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             for id in boxes {
                 match change {
                     BoxLookChange::Border(border) => tx.set_border(*id, *border),
+                    BoxLookChange::Frame(frame) => {
+                        tx.edit_box(*id, |textbox| textbox.set_frame(*frame));
+                    }
                     _ => tx.edit_box(*id, |textbox| {
                         textbox.set_text(change.applied(textbox.text()));
                     }),

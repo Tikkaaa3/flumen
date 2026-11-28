@@ -505,7 +505,7 @@ impl DocumentEditor {
         );
         for column in frame.boxes() {
             if picked.boxes().contains(&column.id) {
-                let rect = PageRect::of(column.bounds);
+                let rect = PageRect::of(column.touch());
                 add(if placed_moved { rect } else { carried(rect) });
             }
         }
@@ -824,12 +824,12 @@ impl DocumentEditor {
             .boxes()
             .iter()
             .filter(|column| {
-                PageRect::of(column.bounds).grow(8.).contains(at)
+                PageRect::of(column.touch()).grow(8.).contains(at)
                     && !matches!(other, EndAt::Box { textbox, .. } if textbox == column.id)
             })
             .max_by_key(|column| column.seq)
             .map(|column| {
-                let side = super::connect::nearest_side(super::connect::edges(column.bounds), spot);
+                let side = super::connect::nearest_side(super::connect::edges(column.touch()), spot);
                 let end = EndAt::Box {
                     textbox: column.id,
                     side,
@@ -1073,12 +1073,15 @@ impl DocumentEditor {
                 let alpha = f32::from(look.opacity) / 100.;
                 let inside = |color| theme.ink(color).opacity(alpha * FRAME_FILL_ALPHA);
                 let size = [rect.width(), rect.height()].map(f32::from);
-                let fill = (look.fill != Fill::None).then(|| match look.shown_gradient() {
-                    Some(g) => {
-                        surface::gradient(g.dir, size, inside(look.fill_color), inside(g.to))
-                    }
-                    None => inside(look.fill_color).into(),
-                });
+                let fill = match look.fill {
+                    Fill::None => surface::frame_tint(look, theme),
+                    _ => Some(match look.shown_gradient() {
+                        Some(g) => {
+                            surface::gradient(g.dir, size, inside(look.fill_color), inside(g.to))
+                        }
+                        None => inside(look.fill_color).into(),
+                    }),
+                };
                 Some((
                     shape.seq(),
                     FramePaint {

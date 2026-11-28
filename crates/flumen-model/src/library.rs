@@ -1128,7 +1128,7 @@ pub use ai::{
     AiNoteError, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate, CanvasLayer, CanvasLookPatch,
     CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec, CanvasShapeUpdate, CanvasSpec,
     AddedCards, CreatedCanvas, DEFAULT_AI_TAG, InsertAt, LabelAt, MeasureBox, PageEdits, PageOp, ShapeLabel,
-    Removed, UpdatedCanvas, label_shape, parse_allowlist_tag, shape_label,
+    Removed, UpdatedCanvas, label_shape, parse_allowlist_tag, shape_label, shape_labels,
 };
 
 pub use capture::{CaptureFrom, Captured, MoveError, ToTask};

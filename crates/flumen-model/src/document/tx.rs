@@ -1292,16 +1292,23 @@ impl<'d> Tx<'d> {
     }
 
     /// A new box at `origin` holding a copy of the text of `source`, at its
-    /// width, with its border, background, and look of its text, above every other box. An
+    /// width, with its border, background, frame, and look of its text, above every other box. An
     /// image box copies its image. Ink on the source stays with the source.
     pub(crate) fn copy_box(&mut self, source: BoxId, origin: [f32; 2]) -> BoxId {
         let width = self
             .doc
             .textbox(source)
             .map_or(TextBox::NEW_WIDTH, TextBox::width);
-        let (border, fill, text) = self.doc.textbox(source).map_or(
-            (None, None, Default::default()),
-            |textbox| (textbox.border(), textbox.fill(), textbox.text()),
+        let (border, fill, text, frame) = self.doc.textbox(source).map_or(
+            (None, None, Default::default(), Default::default()),
+            |textbox| {
+                (
+                    textbox.border(),
+                    textbox.fill(),
+                    textbox.text(),
+                    textbox.frame(),
+                )
+            },
         );
         let copies: Vec<Copied> = self
             .doc
@@ -1315,6 +1322,7 @@ impl<'d> Tx<'d> {
             textbox.set_border(border);
             textbox.set_fill(fill);
             textbox.set_text(text);
+            textbox.set_frame(frame);
         });
         id
     }

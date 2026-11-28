@@ -141,6 +141,75 @@ impl TextAlign {
     }
 }
 
+/// What frames a box. A card pads its text and paints a rounded panel with
+/// a border around it; plain is the look boxes had before cards. A box that
+/// holds only a flashcard, only code, or only an image, and a box on a PDF,
+/// paints plain whatever this says.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum BoxFrame {
+    #[default]
+    Card,
+    Plain,
+}
+
+impl BoxFrame {
+    pub const ALL: [BoxFrame; 2] = [BoxFrame::Card, BoxFrame::Plain];
+
+    /// The stable name stored in the database.
+    pub fn key(self) -> &'static str {
+        match self {
+            BoxFrame::Card => "card",
+            BoxFrame::Plain => "plain",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<BoxFrame> {
+        BoxFrame::ALL.into_iter().find(|frame| frame.key() == key)
+    }
+
+    /// The frame a box set to this paints, holding `holds`, on a PDF or
+    /// not. A flashcard, code, or an image alone in a box has a frame of
+    /// its own, and a box on a PDF sits on the page's own paper, so each
+    /// paints plain.
+    pub fn painted(self, holds: BoxHolds, pdf: bool) -> BoxFrame {
+        if pdf || holds != BoxHolds::Text {
+            BoxFrame::Plain
+        } else {
+            self
+        }
+    }
+}
+
+/// What a box holds, as far as its frame goes: text, or one flashcard, one
+/// code block, or an image, alone.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum BoxHolds {
+    Text,
+    Card,
+    Code,
+    Image,
+}
+
+/// How far a card's frame reaches past its text at each side, and above
+/// and below, in canvas units.
+pub const CARD_PAD: [f32; 2] = [16., 12.];
+/// How far a plain box's thin outline sits past its text on every side.
+pub const PLAIN_PAD: f32 = 4.;
+
+/// How far a box's painted frame reaches past its text, `[at each side,
+/// above and below]`, in canvas units: what a person sees and touches as
+/// the box. `frame` is what the box is set to. A card pads its text; a
+/// plain box keeps the thin outline boxes always had, and a lone flashcard
+/// or image none, since it is the box. Every count of a box's size, in the
+/// editor and the tools alike, goes through here.
+pub fn box_pad(frame: BoxFrame, holds: BoxHolds, pdf: bool) -> [f32; 2] {
+    match (frame.painted(holds, pdf), holds) {
+        (_, BoxHolds::Card | BoxHolds::Image) => [0., 0.],
+        (BoxFrame::Card, _) => CARD_PAD,
+        (BoxFrame::Plain, _) => [PLAIN_PAD, PLAIN_PAD],
+    }
+}
+
 /// How a box's text looks: its colour, its size, and where its rows sit.
 /// A new box has the text's own colour at Pages' size, on the left.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -169,16 +238,19 @@ pub enum BoxLookChange {
     TextAlign(TextAlign),
     /// The border's colour, or none.
     Border(Option<Tint>),
+    /// Its frame: a card or plain.
+    Frame(BoxFrame),
 }
 
 impl BoxLookChange {
-    /// What `text` becomes with this change. A border leaves it as it is.
+    /// What `text` becomes with this change. A border or a frame leaves it
+    /// as it is.
     pub fn applied(self, text: BoxText) -> BoxText {
         match self {
             BoxLookChange::TextColor(color) => BoxText { color, ..text },
             BoxLookChange::TextSize(size) => BoxText { size, ..text },
             BoxLookChange::TextAlign(align) => BoxText { align, ..text },
-            BoxLookChange::Border(_) => text,
+            BoxLookChange::Border(_) | BoxLookChange::Frame(_) => text,
         }
     }
 }
@@ -214,6 +286,8 @@ pub struct TextBox {
     group: Option<GroupId>,
     /// Whether it is locked in place.
     locked: bool,
+    /// What frames it: a card unless someone picked plain.
+    frame: BoxFrame,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -265,6 +339,7 @@ impl TextBox {
             text: BoxText::default(),
             group: None,
             locked: false,
+            frame: BoxFrame::Card,
         })
     }
 
@@ -298,6 +373,21 @@ impl TextBox {
 
     pub(crate) fn set_text(&mut self, text: BoxText) {
         self.text = text;
+    }
+
+    /// What frames it, as stored. A box that paints plain by rule still
+    /// keeps its own choice.
+    pub fn frame(&self) -> BoxFrame {
+        self.frame
+    }
+
+    /// The same box with this frame, as it was stored.
+    pub fn with_frame(self, frame: BoxFrame) -> TextBox {
+        TextBox { frame, ..self }
+    }
+
+    pub(crate) fn set_frame(&mut self, frame: BoxFrame) {
+        self.frame = frame;
     }
 
     pub fn id(&self) -> BoxId {
@@ -376,6 +466,7 @@ impl TextBox {
             text: BoxText::default(),
             group: None,
             locked: false,
+            frame: BoxFrame::Card,
         }
     }
 

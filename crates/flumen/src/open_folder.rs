@@ -503,6 +503,16 @@ pub fn canvas_spec(
             "group" => {
                 let label = node.get("label").and_then(Value::as_str).unwrap_or("");
                 frames.push((id.clone(), label.to_owned()));
+                // A group keeps its colour as its frame's edge, which tints
+                // what it holds faintly.
+                let color = node
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .and_then(crate::mcp::parse_tint);
+                let look = Look {
+                    stroke: color.map_or(Look::frame().stroke, flumen_model::InkColor::Tint),
+                    ..Look::frame()
+                };
                 frame_shapes.push(CanvasShapeSpec {
                     title: String::new(),
                     key: Some(id.clone()),
@@ -512,7 +522,7 @@ pub fn canvas_spec(
                     width: num("width", 400.).clamp(16., 2. * REACH),
                     height,
                     angle: 0.,
-                    look: Look::default(),
+                    look,
                     layer: None,
                     label: None,
                 });

@@ -11,7 +11,7 @@ use crate::order::OrderKey;
 use crate::shape::Shape;
 use crate::space::Layout;
 use crate::tag::TagColor;
-use crate::textbox::TextBox;
+use crate::textbox::{BoxHolds, TextBox};
 use crate::time::Timestamp;
 use crate::viewport::Viewport;
 
@@ -1056,6 +1056,52 @@ impl Document {
             .take_while(|slot| slot.block.textbox == Some(id))
             .count();
         Some(first..first + len)
+    }
+
+    /// What box `id` holds, for its frame. Empty lines that end a box after
+    /// a flashcard take no room, as the editor places them, so a box with a
+    /// card and its spare lines holds the card alone. Text for a box that
+    /// is gone.
+    pub fn box_holds(&self, id: BoxId) -> BoxHolds {
+        let Some(run) = self.box_blocks(id) else {
+            return BoxHolds::Text;
+        };
+        let blocks: Vec<&Block> = self.slots[run].iter().map(|slot| &slot.block).collect();
+        let spare = |block: &Block| {
+            block.kind == BlockKind::Paragraph
+                && block.is_blank()
+                && self.strokes_in(block.id).next().is_none()
+        };
+        let mut end = blocks.len();
+        while end > 1 && spare(blocks[end - 1]) {
+            end -= 1;
+        }
+        let held = if end < blocks.len() && blocks[end - 1].kind == BlockKind::Card {
+            &blocks[..end]
+        } else {
+            &blocks[..]
+        };
+        match held {
+            [one] => match one.kind {
+                BlockKind::Card => BoxHolds::Card,
+                BlockKind::Code(_) => BoxHolds::Code,
+                BlockKind::Image { .. } => BoxHolds::Image,
+                _ => BoxHolds::Text,
+            },
+            _ => BoxHolds::Text,
+        }
+    }
+
+    /// How far box `id`'s painted frame reaches past its text, `[at each
+    /// side, above and below]`, as `textbox::box_pad` says for what it is
+    /// set to, what it holds, and whether this is a PDF. A shape's label
+    /// sits on its shape, so it paints plain too.
+    pub fn box_pad(&self, id: BoxId) -> [f32; 2] {
+        let frame = match crate::label_shape(self, id) {
+            Some(_) => crate::BoxFrame::Plain,
+            None => self.textbox(id).map(TextBox::frame).unwrap_or_default(),
+        };
+        crate::textbox::box_pad(frame, self.box_holds(id), self.layout == Layout::Pdf)
     }
 
     /// Where a new box goes so that it touches nothing on the canvas: its

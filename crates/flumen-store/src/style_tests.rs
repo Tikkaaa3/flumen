@@ -89,6 +89,7 @@ fn a_background_a_gradient_and_a_frame_come_back_as_they_were_saved() {
         BoxLookChange::TextColor(pink),
         BoxLookChange::TextSize(TextSize::Huge),
         BoxLookChange::TextAlign(TextAlign::Right),
+        BoxLookChange::Frame(flumen_model::BoxFrame::Plain),
     ] {
         let edit = Edit::SetBoxLook {
             boxes: vec![a],
@@ -139,6 +140,11 @@ fn a_background_a_gradient_and_a_frame_come_back_as_they_were_saved() {
         }
     );
     assert_eq!(document.textbox(b).unwrap().text(), BoxText::default());
+    assert_eq!(
+        [a, b].map(|id| document.textbox(id).unwrap().frame()),
+        [flumen_model::BoxFrame::Plain, flumen_model::BoxFrame::Card],
+        "a box is a card until it is set plain"
+    );
     let framed = document.shape(frame).unwrap();
     assert_eq!((framed.kind(), framed.title()), (ShapeKind::Frame, "Plan"));
     let look = document.shape(rect).unwrap().look();

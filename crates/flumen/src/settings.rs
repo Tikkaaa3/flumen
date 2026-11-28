@@ -965,6 +965,33 @@ impl SettingsPage {
             .on_click(move |_, _, cx| theme::set_toolbar_style(each, cx))
         });
         let toolbar = segments("settings-toolbar", "Toolbar", theme).children(styles);
+        // The dot grid on note spaces, and snapping to it, each its own
+        // switch.
+        let grid_switch = |id: &'static str, name: &'static str, on: bool, flip: fn(bool, &mut App)| {
+            keys::tab_stop(div().id(id), Role::Switch, name, theme)
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .relative()
+                .flex_none()
+                .child(probe(id, 0))
+                .child(crate::focus_page::switch(on, theme))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    flip(!on, cx);
+                    window.refresh();
+                })
+        };
+        let dots = grid_switch(
+            "settings-dots",
+            "Dot grid",
+            crate::editor::dots_shown(cx),
+            crate::editor::set_dots,
+        );
+        let snap = grid_switch(
+            "settings-snap",
+            "Snap to grid",
+            crate::editor::snapping(cx),
+            crate::editor::set_snap,
+        );
         let companion_switch = keys::tab_stop(
             div().id("settings-companion"),
             Role::Switch,
@@ -1079,6 +1106,21 @@ impl SettingsPage {
             )
             .into_any_element(),
         ];
+        // Last on the page, so the keys reach every setting above as before.
+        let spaces = [
+            setting_row(
+                "Dot grid",
+                Some(detail_text("Faint dots under every note space. Ctrl+' shows or hides them.", theme).into_any_element()),
+                dots,
+            )
+            .into_any_element(),
+            setting_row(
+                "Snap to grid",
+                Some(detail_text("What you move on a note space lines up with the dots.", theme).into_any_element()),
+                snap,
+            )
+            .into_any_element(),
+        ];
         let companion_rows = [
             setting_row(
                 "Floating companion",
@@ -1122,7 +1164,8 @@ impl SettingsPage {
         ];
         let mut rows = group("Look", look, false, theme);
         rows.extend(group("Companion", companion_rows, false, theme));
-        rows.extend(group("Reminders", reminders, true, theme));
+        rows.extend(group("Reminders", reminders, false, theme));
+        rows.extend(group("Note spaces", spaces, true, theme));
         rows
     }
 

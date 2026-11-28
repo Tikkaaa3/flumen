@@ -286,7 +286,7 @@ impl DocumentEditor {
                 .enabled(cx.read_from_clipboard().is_some()),
                 MenuRow::new(
                     "menu-grid",
-                    match super::draw_prefs::grid(cx) {
+                    match super::draw_prefs::dots(cx) {
                         true => "Hide dot grid",
                         false => "Show dot grid",
                     },

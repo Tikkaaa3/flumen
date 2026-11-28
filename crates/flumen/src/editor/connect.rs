@@ -1132,7 +1132,7 @@ impl DocumentEditor {
             .boxes()
             .iter()
             .find(|column| column.id == others[next])
-            .map(|column| column.bounds);
+            .map(|column| column.touch());
         if let Some(canvas) = &mut self.canvas {
             canvas.pointer = Pointer::Aiming {
                 from,
@@ -1162,7 +1162,7 @@ impl DocumentEditor {
                 .boxes()
                 .iter()
                 .find(|column| column.id == id)
-                .map(|column| edges(column.bounds))
+                .map(box_edges)
         };
         let (Some(a), Some(b)) = (bounds_of(from), bounds_of(target)) else {
             return;

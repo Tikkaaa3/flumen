@@ -6,13 +6,14 @@
 //! small buttons, one per setting, each opening its choices in a popover,
 //! above the Dock or beside what is picked; the Ribbon shows them on its
 //! third line. They are a picked text box's only toolbar: its text's
-//! colour, size, and alignment, its background, and its border.
+//! colour, size, and alignment, and its colour, whose More shows its
+//! background, its border, and its frame.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use flumen_model::{
-    BoxFill, BoxFillChange, BoxId, BoxLookChange, BoxText, Dash, Edit, Fill, Gradient, GradientDir, Head,
+    BoxFill, BoxFillChange, BoxFrame, BoxId, BoxLookChange, BoxText, Dash, Edit, Fill, Gradient, GradientDir, Head,
     InkColor, InkWidth, LineStyle, Look, LookChange, Rough, ShapeKind, TagColor, TextAlign, TextSize, Tint,
     second_color,
 };
@@ -100,6 +101,10 @@ pub struct Panel {
     /// The setting whose choices are open: in the Dock's popover, or on the
     /// Ribbon's third line for a colour, by its button's probe.
     open: Option<&'static str>,
+    /// What the settings were of when a box's Colour showed More, which
+    /// adds its background, border, and frame until they are of something
+    /// else.
+    more: Option<SharedString>,
     /// What the settings were of last, so the open choices close when that
     /// changes.
     of: SharedString,
@@ -160,13 +165,15 @@ pub(super) struct Settings {
     near: Option<Bounds<Pixels>>,
 }
 
-/// The look of a box not yet typed: its text, and the background and
-/// border it starts with.
+/// The look of a box not yet typed: its text, and the background, border,
+/// and frame it starts with. The frame is the one last chosen, for a
+/// picked box too.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 struct NextBox {
     text: BoxText,
     fill: Option<Tint>,
     border: Option<Tint>,
+    frame: BoxFrame,
 }
 
 struct Custom {
@@ -481,14 +488,18 @@ impl DocumentEditor {
         if picked.is_none() && self.draw.is_none() {
             self.panel.custom = None;
             if self.text_tool_on() {
+                let of: SharedString = "Next box".into();
+                let more = self.panel.more.as_ref() == Some(&of);
                 return Some(Settings {
-                    of: "Next box".into(),
-                    sections: self.next_box_sections(theme, cx),
+                    of,
+                    sections: self.next_box_sections(more, theme, cx),
                     near: None,
                 });
             }
             return None;
         }
+        let of = self.settings_of(picked.as_ref(), typing, cx);
+        let more = self.panel.more.as_ref() == Some(&of);
         let shown = self.shown(picked.as_ref(), cx);
         if shown.is_none() && picked.is_none() {
             self.panel.custom = None;
@@ -556,8 +567,7 @@ impl DocumentEditor {
         }
         if let Some(picked) = &picked {
             rows.extend(self.text_rows(picked, theme, cx));
-            rows.extend(self.background_rows(picked, theme, cx));
-            rows.extend(self.border_row(picked, theme, cx));
+            rows.extend(self.colour_rows(picked, &of, more, theme, cx));
             rows.extend(self.pick_rows(picked, theme, cx));
         }
         if rows.is_empty() {
@@ -568,7 +578,7 @@ impl DocumentEditor {
             .filter(|_| self.canvas.is_some() && !self.pdf)
             .and_then(|picked| self.pick_on_screen(picked, cx));
         Some(Settings {
-            of: self.settings_of(picked.as_ref(), typing, cx),
+            of,
             sections: rows,
             near,
         })
@@ -655,11 +665,24 @@ impl DocumentEditor {
     }
 
     /// The rows for the next box typed: its text's colour, size, and
-    /// alignment, its background, and its border.
-    fn next_box_sections(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Section> {
+    /// alignment, and its colour, whose More adds its background, border,
+    /// and frame.
+    fn next_box_sections(&self, more: bool, theme: &Theme, cx: &mut Context<Self>) -> Vec<Section> {
         let next = self.panel.next;
         let set = |change, cx: &mut Context<Self>| next_click(change, cx);
         let mut rows = text_rows_with(next.text, &set, theme, cx);
+        let colour = |tint: Option<Tint>, cx: &mut Context<Self>| -> OnClick {
+            Box::new(cx.listener(move |editor, _, _, cx| {
+                editor.panel.next.border = tint;
+                editor.panel.next.fill = None;
+                cx.notify();
+            }))
+        };
+        let more_click = more_click("Next box".into(), more, cx);
+        rows.push(colour_row_with(next.border, &colour, more, more_click, theme, cx));
+        if !more {
+            return rows;
+        }
         let none = swatch_button(
             "panel-bg-none",
             0,
@@ -691,6 +714,7 @@ impl DocumentEditor {
             )
         });
         rows.push(border_row_with(next.border, &set, theme, cx));
+        rows.push(frame_row_with(next.frame, &set, theme, cx));
         rows
     }
 
@@ -704,7 +728,7 @@ impl DocumentEditor {
         let (space, now) = (self.space, crate::clock::Clock::now(cx));
         let fill = next.fill.map(BoxFill::solid);
         self.library.update(cx, |library, _| {
-            library.style_new_box(space, textbox, next.text, fill, next.border, now)
+            library.style_new_box(space, textbox, (next.text, next.frame), fill, next.border, now)
         });
     }
 
@@ -1034,6 +1058,91 @@ impl DocumentEditor {
         rows
     }
 
+    /// A picked box's Colour: none or one of nine, which its border takes
+    /// and its fill follows, and More, which adds its background, border,
+    /// and, for a box that holds text, its frame.
+    fn colour_rows(
+        &self,
+        picked: &Picked,
+        of: &SharedString,
+        more: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<Section> {
+        let doc = self.document(cx);
+        let boxes: Vec<BoxId> = picked
+            .boxes()
+            .iter()
+            .copied()
+            .filter(|id| doc.textbox(*id).is_some())
+            .collect();
+        let Some(border) = boxes.first().and_then(|id| doc.textbox(*id)).map(|tb| tb.border())
+        else {
+            return vec![];
+        };
+        let colour = |tint: Option<Tint>, cx: &mut Context<Self>| -> OnClick {
+            let boxes = boxes.clone();
+            Box::new(cx.listener(move |editor, _, window, cx| {
+                editor.set_box_colour(boxes.clone(), tint, window, cx)
+            }))
+        };
+        let more_click = more_click(of.clone(), more, cx);
+        let mut rows = vec![colour_row_with(border, &colour, more, more_click, theme, cx)];
+        if more {
+            rows.extend(self.background_rows(picked, theme, cx));
+            rows.extend(self.border_row(picked, theme, cx));
+            rows.extend(self.frame_row(picked, theme, cx));
+        }
+        rows
+    }
+
+    /// The frame of the picked boxes that hold text, lit from the first of
+    /// them: a card or plain.
+    fn frame_row(&self, picked: &Picked, theme: &Theme, cx: &mut Context<Self>) -> Option<Section> {
+        let boxes = self.text_boxes(picked, cx);
+        let frame = self.document(cx).textbox(*boxes.first()?)?.frame();
+        let set = |change, cx: &mut Context<Self>| look_click(boxes.clone(), change, cx);
+        Some(frame_row_with(frame, &set, theme, cx))
+    }
+
+    /// Gives `boxes` the colour `tint`, or none: their border takes it and
+    /// their background goes, so the card's tint follows the colour, as one
+    /// undo step.
+    fn set_box_colour(
+        &mut self,
+        boxes: Vec<BoxId>,
+        tint: Option<Tint>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = self.document(cx);
+        let filled: Vec<BoxId> = boxes
+            .iter()
+            .copied()
+            .filter(|id| doc.textbox(*id).is_some_and(|tb| tb.fill().is_some()))
+            .collect();
+        let border = Edit::SetBoxLook {
+            boxes,
+            change: BoxLookChange::Border(tint),
+        };
+        let at = self.canvas_selected();
+        let edit = match filled.is_empty() {
+            true => border,
+            false => Edit::Many {
+                edits: vec![
+                    border,
+                    Edit::SetBoxFill {
+                        boxes: filled,
+                        change: BoxFillChange::Color(None),
+                    },
+                ],
+                selected: at.clone(),
+            },
+        };
+        self.begin_input();
+        self.commit(at, edit, window, cx);
+    }
+
     /// The picked boxes that hold text, which an image box doesn't.
     fn text_boxes(&self, picked: &Picked, cx: &App) -> Vec<BoxId> {
         let doc = self.document(cx);
@@ -1105,6 +1214,9 @@ impl DocumentEditor {
             }
             _ => (vec![], vec![]),
         };
+        if let BoxLookChange::Frame(frame) = change {
+            self.panel.next.frame = frame;
+        }
         self.begin_input();
         let at = self.canvas_selected();
         if !self.commit(at, Edit::SetBoxLook { boxes, change }, window, cx) {
@@ -1552,10 +1664,91 @@ fn next_click(change: BoxLookChange, cx: &mut Context<DocumentEditor>) -> OnClic
         let next = &mut editor.panel.next;
         match change {
             BoxLookChange::Border(border) => next.border = border,
+            BoxLookChange::Frame(frame) => next.frame = frame,
             _ => next.text = change.applied(next.text),
         }
         cx.notify();
     }))
+}
+
+/// The Colour row's More, which shows or hides the rest of a box's look
+/// for the settings of `of`.
+fn more_click(of: SharedString, more: bool, cx: &mut Context<DocumentEditor>) -> OnClick {
+    Box::new(cx.listener(move |editor, _, _, cx| {
+        editor.panel.more = (!more).then(|| of.clone());
+        cx.notify();
+    }))
+}
+
+/// A box's Colour: none, or one of the nine, lit at `border`, each handing
+/// its colour to `colour`, then More, which `more` says is open.
+fn colour_row_with(
+    border: Option<Tint>,
+    colour: &dyn Fn(Option<Tint>, &mut Context<DocumentEditor>) -> OnClick,
+    more: bool,
+    more_click: OnClick,
+    theme: &Theme,
+    cx: &mut Context<DocumentEditor>,
+) -> Section {
+    let none = swatch_button(
+        "panel-color-none",
+        0,
+        "No colour",
+        theme.raised,
+        border.is_none(),
+        Some(mark(Mark::Nothing, theme.muted)),
+        theme,
+    )
+    .on_click(colour(None, cx))
+    .into_any_element();
+    let colours: Vec<AnyElement> = palette()
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (tint, _, label))| {
+            let lit = border == Some(tint);
+            swatch_button("panel-color", ix, label, theme.tint(tint), lit, None, theme)
+                .on_click(colour(Some(tint), cx))
+                .into_any_element()
+        })
+        .collect();
+    let (name, icon) = match more {
+        true => ("Less", Mark::More { open: true }),
+        false => ("More: background, border, and frame", Mark::More { open: false }),
+    };
+    let more = icon_button("panel-color-more", name, more, icon, theme).on_click(more_click);
+    let chip = border.map_or(Chip::Mark(Mark::Nothing), |tint| Chip::Dot(theme.tint(tint)));
+    Section {
+        colours: true,
+        ..section(
+            "chip-color",
+            "Colour",
+            chip,
+            buttons().child(none).children(colours).child(more),
+        )
+    }
+}
+
+/// A box's frame: a card or plain, lit at `frame`, each button handing its
+/// change to `set`.
+fn frame_row_with(
+    frame: BoxFrame,
+    set: &dyn Fn(BoxLookChange, &mut Context<DocumentEditor>) -> OnClick,
+    theme: &Theme,
+    cx: &mut Context<DocumentEditor>,
+) -> Section {
+    let options: [(BoxFrame, &'static str, &'static str); 2] = [
+        (BoxFrame::Card, "Card", "panel-frame-card"),
+        (BoxFrame::Plain, "Plain", "panel-frame-plain"),
+    ];
+    let row: Vec<AnyElement> = options
+        .into_iter()
+        .map(|(each, name, id)| {
+            icon_button(id, name, each == frame, Mark::Frame(each), theme)
+                .on_click(set(BoxLookChange::Frame(each), cx))
+                .into_any_element()
+        })
+        .collect();
+    section("chip-frame", "Frame", Chip::Mark(Mark::Frame(frame)), buttons().children(row))
 }
 
 /// A button that sets the next box's background.
@@ -2191,6 +2384,10 @@ enum Mark {
     TextAlign(TextAlign),
     /// The pen's width following its speed.
     Speed,
+    /// More of a setting, shown or not.
+    More { open: bool },
+    /// A box's frame.
+    Frame(BoxFrame),
 }
 
 /// The drawn icon and pen for `icon`, from the toolbar's one set.
@@ -2243,6 +2440,10 @@ fn glyph_of(icon: Mark) -> Option<(Glyph, Pen)> {
         Mark::TextAlign(TextAlign::Centre) => (icons::TEXT_CENTRE, pen),
         Mark::TextAlign(TextAlign::Right) => (icons::TEXT_RIGHT, pen),
         Mark::Speed => (icons::SPEED, pen),
+        Mark::More { open: false } => (icons::CHEVRON_DOWN, pen),
+        Mark::More { open: true } => (icons::CHEVRON_UP, pen),
+        Mark::Frame(BoxFrame::Card) => (icons::CARD_FRAME, pen),
+        Mark::Frame(BoxFrame::Plain) => (icons::PLAIN_FRAME, pen),
         Mark::Letters(_) => return None,
     })
 }

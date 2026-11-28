@@ -1203,20 +1203,9 @@ fn moved_end(
 /// nodes using their measured outer heights. Returns an empty Vec when layout
 /// has no node-on-node overlaps.
 pub fn detect_node_overlaps(doc: &Document, heights: &HashMap<BoxId, f32>) -> Vec<Value> {
-    const BOX_PAD: f32 = 4.0;
     let mut rects: Vec<(BoxId, [f32; 4])> = doc
         .boxes()
-        .filter_map(|b| {
-            let h = heights.get(&b.id()).copied()?;
-            let [x, y] = b.origin();
-            let w = b.width();
-            // `heights` already reflects `Column::outline()` height; expand X
-            // by BOX_PAD to match visual borders and keep Y aligned with top.
-            Some((
-                b.id(),
-                [x - BOX_PAD, y - BOX_PAD, x + w + BOX_PAD, y - BOX_PAD + h],
-            ))
-        })
+        .filter_map(|b| Some((b.id(), node_frame(doc, b, heights)?)))
         .collect();
     rects.sort_by_key(|(id, _)| *id);
 
@@ -1242,6 +1231,16 @@ pub fn detect_node_overlaps(doc: &Document, heights: &HashMap<BoxId, f32>) -> Ve
     overlaps
 }
 
+/// Where node `b`'s painted frame sits, as `[left, top, right, bottom]`:
+/// its text's origin and width with the frame's padding around them, and
+/// its measured outer height, which already holds that padding.
+fn node_frame(doc: &Document, b: &TextBox, heights: &HashMap<BoxId, f32>) -> Option<[f32; 4]> {
+    let h = heights.get(&b.id()).copied()?;
+    let [x, y] = b.origin();
+    let [px, py] = doc.box_pad(b.id());
+    Some([x - px, y - py, x + b.width() + px, y - py + h])
+}
+
 /// The nodes a filled shape paints over: a shape later in the one paint
 /// order whose box meets the node's, so its fill covers the node's text.
 /// Each comes back as a warning naming both, with the way out.
@@ -1258,12 +1257,11 @@ pub fn detect_hidden_nodes(doc: &Document, heights: &HashMap<BoxId, f32>) -> Vec
         let ([x, y], [w, h]) = (shape.at(), shape.size());
         let (x, y) = (origin[0] + x, origin[1] + y);
         for node in doc.boxes().filter(|node| node.seq() < shape.seq()) {
-            let Some(height) = heights.get(&node.id()).copied() else {
+            let Some([nl, nt, nr, nb]) = node_frame(doc, node, heights) else {
                 continue;
             };
-            let [nx, ny] = node.origin();
-            let ox = (x + w).min(nx + node.width()) - x.max(nx);
-            let oy = (y + h).min(ny + height) - y.max(ny);
+            let ox = (x + w).min(nr) - x.max(nl);
+            let oy = (y + h).min(nb) - y.max(nt);
             if ox > 1.0 && oy > 1.0 {
                 hidden.push(json!({
                     "node": node.id().to_string(),

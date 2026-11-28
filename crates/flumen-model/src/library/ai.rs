@@ -2377,6 +2377,15 @@ pub fn shape_label(doc: &Document, shape: ShapeId) -> Option<BoxId> {
         .map(TextBox::id)
 }
 
+/// Every box that is a shape's label, found once for a whole note: a label
+/// sits on its shape and paints plain.
+pub fn shape_labels(doc: &Document) -> HashSet<BoxId> {
+    doc.shapes()
+        .filter(|shape| shape.group().is_some())
+        .filter_map(|shape| shape_label(doc, shape.id()))
+        .collect()
+}
+
 /// How far below the top inside edge a top label sits.
 const LABEL_TOP: f32 = 12.;
 
@@ -2625,14 +2634,14 @@ impl<P: Persist> Library<P> {
     }
 
     /// Gives the box `id`, just started by typing, the look the text tool
-    /// was set to before it existed: its text, and a background and border
-    /// when they are set. It joins the step that started the box, as
-    /// `fit_box` does, so one undo removes the box with its look.
+    /// was set to before it existed: its text and frame, and a background
+    /// and border when they are set. It joins the step that started the
+    /// box, as `fit_box` does, so one undo removes the box with its look.
     pub fn style_new_box(
         &mut self,
         space: SpaceId,
         id: BoxId,
-        text: BoxText,
+        (text, frame): (BoxText, crate::BoxFrame),
         fill: Option<BoxFill>,
         border: Option<Tint>,
         now: Timestamp,
@@ -2654,7 +2663,10 @@ impl<P: Persist> Library<P> {
             return false;
         }
         let mut tx = Tx::new(&mut loaded.document, now);
-        tx.edit_box(id, |textbox| textbox.set_text(text));
+        tx.edit_box(id, |textbox| {
+            textbox.set_text(text);
+            textbox.set_frame(frame);
+        });
         if fill.is_some() {
             tx.set_box_fill(id, fill);
         }

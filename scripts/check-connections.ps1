@@ -118,11 +118,14 @@ $dir = Join-Path $Data 'space'
 & "$examples\seed.exe" $dir --canvas 3 | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 
-# Where the seed put its three boxes, in the view's pixels.
+# Where the seed put its three boxes, in the view's pixels. Each is a card,
+# whose frame reaches 16 units past its text at the sides and 12 above and
+# below, and its handles sit around that frame.
 $first = @(Invoke-Flumen 'look' @())[-1]
+$padX = 16; $padY = 12
 $view = { param($b) [pscustomobject]@{
-        Left = ($b.X - $first.X) * $first.Zoom; Top = ($b.Y - $first.Y) * $first.Zoom
-        Right = ($b.X + $b.W - $first.X) * $first.Zoom; Bottom = ($b.Y + $b.H - $first.Y) * $first.Zoom
+        Left = ($b.X - $padX - $first.X) * $first.Zoom; Top = ($b.Y - $padY - $first.Y) * $first.Zoom
+        Right = ($b.X + $b.W + $padX - $first.X) * $first.Zoom; Bottom = ($b.Y + $b.H + $padY - $first.Y) * $first.Zoom
         MidX = ($b.X + $b.W / 2 - $first.X) * $first.Zoom; MidY = ($b.Y + $b.H / 2 - $first.Y) * $first.Zoom
     } }
 $a = & $view ($first.Boxes | Where-Object Seq -eq 0)
@@ -217,7 +220,8 @@ Check ($made.Count -eq 1 -and $made[0].From -eq 0 -and $made[0].To -eq 1 -and $m
 $dir = $mainDir
 
 # 2. Move one box by its grip, resize the other by its edge, and type in the first.
-$grip = @($a.MidX, ($a.Top - 7))
+# The card's padding above its text is its grip.
+$grip = @($a.MidX, ($a.Top + 6))
 $edge = @($b.Right, $b.MidY)
 $steps = @(
     (Key 'escape'); (Move-To $grip[0] $grip[1]); (Down $grip[0] $grip[1]); (Move-To ($grip[0] + 20) ($grip[1] + 30)); (Up ($grip[0] + 30) ($grip[1] + 45))

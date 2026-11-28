@@ -76,6 +76,7 @@ use capture::Captures;
 pub use capture::MoveCapture;
 use card_face::CardFaces;
 pub use draw_prefs::load as load_draw_prefs;
+pub use draw_prefs::{dots as dots_shown, set_dots, set_snap, snap as snapping};
 pub use drawings::{ArtKind, ArtPaint, MarkArt, Record, drawings, pdf_art};
 use element::DocumentElement;
 pub use image::ImageFiles;
@@ -249,6 +250,7 @@ actions!(
         UngroupPick,
         LockPick,
         ToggleGrid,
+        ToggleSnap,
         MakeCloze,
         CopyStyle,
         PasteStyle,
@@ -633,6 +635,13 @@ impl DocumentEditor {
             Layout::Canvas | Layout::Pdf => (None, Some(Canvas::open(document.view()))),
         };
         let pdf = document.layout() == Layout::Pdf;
+        // A PDF's pane sets its view, so it is never fitted to its marks.
+        let canvas = canvas.map(|mut canvas| {
+            if pdf {
+                canvas.fit_first = canvas::FitFirst::Off;
+            }
+            canvas
+        });
         crate::report::LIVE_EDITORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _activation = cx.observe_window_activation(window, |editor, window, cx| {
             if !window.is_window_active() && editor.loaded(cx) {
@@ -1754,7 +1763,7 @@ impl DocumentEditor {
                 .and_then(|(id, done)| Some((frame.index_of(id)?, done))),
             check_pops,
             bare: self.pdf,
-            grid: self.grid_step(cx),
+            grid: self.dot_step(cx),
         }
     }
 
@@ -3992,6 +4001,7 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &UngroupPick, w, cx| e.ungroup_pick(w, cx)))
             .on_action(cx.listener(|e, _: &LockPick, w, cx| e.lock_pick(w, cx)))
             .on_action(cx.listener(|e, _: &ToggleGrid, _, cx| e.toggle_grid(cx)))
+            .on_action(cx.listener(|e, _: &ToggleSnap, _, cx| e.toggle_snap(cx)))
             .on_action(cx.listener(|e, _: &MakeCloze, w, cx| e.make_cloze(w, cx)))
             .on_action(cx.listener(|e, _: &CopyStyle, _, cx| e.copy_style(cx)))
             .on_action(cx.listener(|e, _: &PasteStyle, w, cx| e.paste_style(w, cx)))

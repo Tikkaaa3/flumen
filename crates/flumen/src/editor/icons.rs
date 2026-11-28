@@ -115,6 +115,11 @@ pub const GRADIENT_RIGHT: Glyph = glyph("M5 5h14v14H5zM8.5 12h7M12.5 9l3 3-3 3")
 pub const GRADIENT_TOP_LEFT: Glyph = glyph("M5 5h14v14H5zM8.5 8.5l7 7M15.5 11v4.5H11");
 pub const GRADIENT_BOTTOM_LEFT: Glyph = glyph("M5 5h14v14H5zM8.5 15.5l7-7M11 8.5h4.5V13");
 pub const BOX: Glyph = glyph("M5 5h14v14H5z");
+/// A box's frame: a card, its text in a rounded panel, or plain text.
+pub const CARD_FRAME: Glyph = glyph(
+    "M7 5h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3zM8 10.5h8M8 14h5",
+);
+pub const PLAIN_FRAME: Glyph = glyph("M5 8h14M5 12h14M5 16h9");
 pub const ALIGN_LEFT: Glyph = glyph("M4.5 4v16M7.5 7h11v4h-11zM7.5 14h7v4h-7z");
 pub const ALIGN_CENTRE: Glyph = glyph("M12 4v16M6.5 7h11v4h-11zM8.5 14h7v4h-7z");
 pub const ALIGN_RIGHT: Glyph = glyph("M19.5 4v16M5.5 7h11v4h-11zM9.5 14h7v4h-7z");

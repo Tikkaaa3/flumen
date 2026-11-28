@@ -270,6 +270,10 @@ fn print_connections(document: &Document) {
                 text.align.key()
             );
         }
+        // Only a plain box prints its frame, since a card is the default.
+        if textbox.frame() != flumen_model::BoxFrame::default() {
+            println!("frame {} {}", textbox.seq(), textbox.frame().key());
+        }
     }
     let seq = |id| document.textbox(id).map_or(0, |textbox| textbox.seq());
     let mut connections: Vec<_> = document.connections().collect();

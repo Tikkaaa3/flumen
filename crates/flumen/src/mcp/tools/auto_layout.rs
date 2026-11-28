@@ -38,9 +38,6 @@ use crate::shell::AppLibrary;
 pub(super) const MAX_ITEMS: usize = 600;
 pub(super) const MAX_LINES: usize = 3000;
 
-/// How far a box's drawn border sits outside its origin and width, as the
-/// overlap check counts it.
-const BOX_PAD: f32 = 4.;
 
 /// The layout fields of a call.
 #[derive(Debug)]
@@ -419,6 +416,10 @@ struct Entry {
     target: Target,
     /// Where it is drawn now, top-left and size.
     rect: [f32; 4],
+    /// How far a box's frame reaches past its stored origin, so the place
+    /// the layout gives the frame is written back as the text's. Zero for
+    /// a shape.
+    pad: [f32; 2],
     moves: bool,
 }
 
@@ -453,11 +454,14 @@ pub(super) fn prepare(
     let mut rels: Vec<Option<Rel>> = Vec::new();
     let mut of_box: HashMap<BoxId, usize> = HashMap::new();
     let mut of_shape: HashMap<ShapeId, usize> = HashMap::new();
+    // A box is laid out by its painted frame, as the overlap check counts
+    // it; its height already holds the frame's padding.
     let box_rect = |id: BoxId| -> Option<[f32; 4]> {
         let tb = doc.textbox(id)?;
         let [x, y] = tb.origin();
+        let [px, py] = doc.box_pad(id);
         let h = dry.heights.get(&id).copied().unwrap_or(40.);
-        Some([x - BOX_PAD, y - BOX_PAD, tb.width() + 2. * BOX_PAD, h])
+        Some([x - px, y - py, tb.width() + 2. * px, h])
     };
     let shape_rect = |id: ShapeId| -> Option<[f32; 4]> {
         let shape = doc.shape(id)?;
@@ -476,6 +480,7 @@ pub(super) fn prepare(
         entries.push(Entry {
             target: Target::NewNode(ix),
             rect,
+            pad: doc.box_pad(*id),
             moves: asks.rel.is_some() || (auto && !asks.placed),
         });
         rels.push(asks.rel);
@@ -487,6 +492,7 @@ pub(super) fn prepare(
         entries.push(Entry {
             target: Target::NewShape(ix),
             rect,
+            pad: [0., 0.],
             moves: asks.rel.is_some() || (auto && !asks.placed),
         });
         rels.push(asks.rel);
@@ -546,6 +552,7 @@ pub(super) fn prepare(
         entries.push(Entry {
             target: Target::Box(id),
             rect,
+            pad: doc.box_pad(id),
             moves,
         });
         rels.push(asks.rel);
@@ -582,6 +589,7 @@ pub(super) fn prepare(
         entries.push(Entry {
             target: Target::Shape(id),
             rect,
+            pad: [0., 0.],
             moves,
         });
         rels.push(asks.rel);
@@ -768,7 +776,7 @@ pub(super) fn place(ops: &mut CanvasOps, placing: &Placing, result: &LayoutResul
         match entry.target {
             Target::NewNode(ix) => {
                 if let Some(spec) = ops.add_nodes.get_mut(ix) {
-                    (spec.x, spec.y) = (x + BOX_PAD, y + BOX_PAD);
+                    (spec.x, spec.y) = (x + entry.pad[0], y + entry.pad[1]);
                 }
             }
             Target::NewShape(ix) => {
@@ -777,7 +785,7 @@ pub(super) fn place(ops: &mut CanvasOps, placing: &Placing, result: &LayoutResul
                 }
             }
             Target::Box(id) => {
-                let (x, y) = (Some(x + BOX_PAD), Some(y + BOX_PAD));
+                let (x, y) = (Some(x + entry.pad[0]), Some(y + entry.pad[1]));
                 match ops.update_nodes.iter_mut().find(|upd| upd.id == id) {
                     Some(upd) => (upd.x, upd.y) = (x, y),
                     None => ops.update_nodes.push(CanvasNodeUpdate {

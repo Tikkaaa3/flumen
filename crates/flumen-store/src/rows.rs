@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroU32;
 
 use flumen_model::{
-    Block, BlockId, BlockKind, BoxFill, BoxId, BoxSide, CardSchedule, Change, CodeLang, Companion,
-    ConnectionId, Dash, Day, Document, End, EndAt, Ending, Fill, FocusSession, Gradient,
+    Block, BlockId, BlockKind, BoxFill, BoxFrame, BoxId, BoxSide, CardSchedule, Change, CodeLang,
+    Companion, ConnectionId, Dash, Day, Document, End, EndAt, Ending, Fill, FocusSession, Gradient,
     GradientDir, GroupId, Head, HeadingLevel, IconOffset, IconPlace, Image, ImageFit, ImageHash,
     ImageWidth, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line, LineStyle, Link,
     LinkFrom, LinkId, Look, Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey, Page, PdfFile,
@@ -516,8 +516,8 @@ commit_statements! {
                      grp = excluded.grp";
     STROKE_DELETE = "DELETE FROM stroke WHERE id = ?1";
     TEXTBOX_UPSERT = "INSERT INTO textbox (id, space, x, y, width, seq, border, grp, text_color,
-                     text_size, text_align)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     text_size, text_align, frame)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT (id) DO UPDATE SET
                      x = excluded.x,
                      y = excluded.y,
@@ -527,7 +527,8 @@ commit_statements! {
                      grp = excluded.grp,
                      text_color = excluded.text_color,
                      text_size = excluded.text_size,
-                     text_align = excluded.text_align";
+                     text_align = excluded.text_align,
+                     frame = excluded.frame";
     TEXTBOX_DELETE = "DELETE FROM textbox WHERE id = ?1";
     TEXTBOX_FILL_UPSERT = "INSERT INTO textbox_fill (textbox, color, gradient, gradient_to)
                  VALUES (?1, ?2, ?3, ?4)
@@ -954,6 +955,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 textbox.text().color.key(),
                 textbox.text().size.key(),
                 textbox.text().align.key(),
+                textbox.frame().key(),
             ])?;
             write_lock(
                 conn,
@@ -2804,7 +2806,7 @@ fn load_boxes(conn: &Connection, space: SpaceId) -> Result<Vec<TextBox>, String>
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, x, y, width, seq, border, grp, fill.color, fill.gradient,
-                 fill.gradient_to, text_color, text_size, text_align
+                 fill.gradient_to, text_color, text_size, text_align, frame
              FROM textbox LEFT JOIN textbox_fill AS fill ON fill.textbox = textbox.id
              WHERE space = ?1 ORDER BY seq, id",
         )
@@ -2867,12 +2869,14 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
         align: TextAlign::from_key(&key(12)?)
             .ok_or_else(|| bad("unknown text alignment".into()))?,
     };
+    let frame = BoxFrame::from_key(&key(13)?).ok_or_else(|| bad("unknown frame".into()))?;
     TextBox::from_stored(id, space, [x as f32, y as f32], width as f32, seq)
         .map(|textbox| {
             textbox
                 .with_border(border)
                 .with_fill(fill)
                 .with_text(text)
+                .with_frame(frame)
                 .with_group(group)
         })
         .map_err(|e| bad(format!("{e:?}")))

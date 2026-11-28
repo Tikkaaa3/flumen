@@ -162,14 +162,20 @@ impl DocumentEditor {
         f32::from(self.view.page_length(px(SNAP_REACH)))
     }
 
-    /// The dot grid's spacing while it shows on a note space.
+    /// The grid's spacing while what moves on a note space snaps to it.
     pub(super) fn grid_step(&self, cx: &App) -> Option<f32> {
-        (self.canvas.is_some() && draw_prefs::grid(cx)).then_some(GRID)
+        (self.canvas.is_some() && draw_prefs::snap(cx)).then_some(GRID)
+    }
+
+    /// The dot grid's spacing while it shows on a note space. A PDF's pages
+    /// show none.
+    pub(super) fn dot_step(&self, cx: &App) -> Option<f32> {
+        (self.canvas.is_some() && !self.pdf && draw_prefs::dots(cx)).then_some(GRID)
     }
 
     /// The boxes of the boxes and shapes in view, apart from `picked`'s,
-    /// which a drag snaps to: a text box by its text's bounds, as the box
-    /// around a pick takes it.
+    /// which a drag snaps to: a text box by what it shows, a card's frame
+    /// or a plain box's text, as the box around a pick takes it.
     fn snap_targets(&self, frame: &Frame, picked: &Picked, cx: &App) -> Vec<Edges> {
         let view = connect::edges(self.view.page_bounds());
         let seen = |[l, t, r, b]: Edges| {
@@ -184,7 +190,7 @@ impl DocumentEditor {
             .boxes()
             .iter()
             .filter(|column| !picked.boxes().contains(&column.id))
-            .map(|column| connect::edges(column.bounds));
+            .map(|column| connect::edges(column.touch()));
         let shapes = doc
             .shapes()
             .filter(|shape| !picked.shapes().contains(&shape.id()))
@@ -304,8 +310,18 @@ impl DocumentEditor {
         if self.canvas.is_none() {
             return;
         }
-        let on = !draw_prefs::grid(cx);
-        draw_prefs::set_grid(on, cx);
+        let on = !draw_prefs::dots(cx);
+        draw_prefs::set_dots(on, cx);
+        cx.notify();
+    }
+
+    /// Turns snapping to the grid on or off on every note space.
+    pub(super) fn toggle_snap(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.canvas.is_none() {
+            return;
+        }
+        let on = !draw_prefs::snap(cx);
+        draw_prefs::set_snap(on, cx);
         cx.notify();
     }
 

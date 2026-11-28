@@ -496,6 +496,25 @@ pub fn resize_shift(handle: Handle, start: f32, width: f32, aspect: f32) -> [f32
     [dx, dy]
 }
 
+/// How far what a person sees of a box reaches past its text on the left
+/// and the right: `[l, r]` are the edges of its `touch` rectangle, a card's
+/// frame or a plain box's text, as the frame shows it `was` wide with its
+/// origin at `x` plus `shown_dx`. A resize snaps and shows its guide by
+/// that edge, so a card lines up by its frame, as a move does.
+pub fn touch_pads([l, _, r, _]: [f32; 4], x: f32, shown_dx: f32, was: f32) -> (f32, f32) {
+    (x + shown_dx - l, r - (x + shown_dx + was))
+}
+
+/// Where the moving edge of a resize to `width` sits, by what a person sees
+/// of the box: past the text by `pads`, with the right edge of the text at
+/// `right` for a left handle and its origin at `x` for a right one.
+pub fn resize_edge(left: bool, x: f32, right: f32, width: f32, (pad_l, pad_r): (f32, f32)) -> f32 {
+    match left {
+        true => right - width - pad_l,
+        false => x + width + pad_r,
+    }
+}
+
 impl Reshape {
     /// Where a frame shows a box: carried along by a move in progress, or
     /// at the width a resize in progress has dragged it to.
@@ -915,7 +934,7 @@ impl DocumentEditor {
             let boxes = frame
                 .boxes()
                 .iter()
-                .filter(|column| rect.holds(column.bounds))
+                .filter(|column| rect.holds(column.touch()))
                 .map(|column| column.id)
                 .collect();
             let strokes = OnScreen::new(doc, &frame, &self.view, &mut self.inks)
@@ -1681,9 +1700,11 @@ impl DocumentEditor {
                 // fitted one is, may stay that narrow.
                 let least = widths.start().min(start);
                 let clamp = |width: f32| width.clamp(least, *widths.end());
+                // A card snaps and shows its guide by its frame, as a move
+                // and `snap_targets` take it; its padding comes out below.
                 let column = self.frame.as_ref().and_then(|frame| {
                     let column = frame.boxes().iter().find(|column| column.id == textbox)?;
-                    Some(super::connect::edges(column.bounds))
+                    Some(super::connect::edges(column.touch()))
                 });
                 let origin = self.document(cx).textbox(textbox).map(TextBox::origin);
                 let mut dx = at.coords()[0] - from;
@@ -1697,13 +1718,11 @@ impl DocumentEditor {
                 // frame shows the box as the last move left it, `was` wide.
                 if let (Some([l, t, r, b]), Some([x, _])) = (column, origin) {
                     let [shown_dx, _] = resize_shift(handle, start, was, aspect);
-                    let (pad_l, pad_r) = (x + shown_dx - l, r - (x + shown_dx + was));
+                    let pads = touch_pads([l, t, r, b], x, shown_dx, was);
+                    let (pad_l, pad_r) = pads;
                     let right = x + start;
                     let one = Picked::single(textbox);
-                    let edge_x = match left {
-                        true => right - width - pad_l,
-                        false => x + width + pad_r,
-                    };
+                    let edge_x = resize_edge(left, x, right, width, pads);
                     let edge = PagePoint::new(edge_x, (t + b) / 2.);
                     let free = event.modifiers.alt;
                     let snapped = self.snapped_handle(&one, edge, [true, false], free, cx);
@@ -1811,7 +1830,7 @@ impl DocumentEditor {
                         let boxes = frame
                             .boxes()
                             .iter()
-                            .filter(|column| rect.holds(column.bounds))
+                            .filter(|column| rect.holds(column.touch()))
                             .map(|column| column.id)
                             .collect();
                         let doc = self
@@ -2069,7 +2088,7 @@ impl DocumentEditor {
             .boxes()
             .iter()
             .filter(|column| {
-                let b = column.bounds;
+                let b = column.touch();
                 let edges = [b.left(), b.top(), b.right(), b.bottom()].map(f32::from);
                 ink::half_inside(
                     &loop_points,
@@ -2298,7 +2317,7 @@ impl DocumentEditor {
             });
             return;
         }
-        let (id, bounds) = (boxes[next].id, boxes[next].bounds);
+        let (id, bounds) = (boxes[next].id, boxes[next].touch());
         self.set_pointer(Pointer::Selected {
             picked: Picked::single(id),
         });
@@ -2692,6 +2711,20 @@ fn released(by: PanBy, then: Rest) -> Pointer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resize_snaps_a_card_by_its_frame_and_a_plain_box_by_its_text() {
+        // A card 200 wide at x 100, its frame 16 past its text each side.
+        let card = touch_pads([84., 0., 316., 50.], 100., 0., 200.);
+        assert_eq!(card, (16., 16.));
+        assert_eq!(resize_edge(false, 100., 300., 240., card), 356., "right: the frame's edge");
+        assert_eq!(resize_edge(true, 100., 300., 240., card), 44., "left: the frame's edge");
+        let plain = touch_pads([100., 0., 300., 50.], 100., 0., 200.);
+        assert_eq!(plain, (0., 0.), "a plain box by its text, as before");
+        assert_eq!(resize_edge(false, 100., 300., 240., plain), 340.);
+        // A left-handle drag already under way shows the box moved left.
+        assert_eq!(touch_pads([44., 0., 316., 50.], 100., -40., 240.), (16., 16.));
+    }
     use gpui::{point, px};
 
     fn bx(n: u8) -> BoxId {

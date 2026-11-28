@@ -17,7 +17,10 @@ use gpui::{
     SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 
-use crate::editor::{Bold, EditLink, HighlightText, Italic, Redo, StrikeText, ToggleDraw, Undo};
+use crate::editor::{
+    Bold, EditLink, HighlightText, Italic, Redo, StrikeText, ToggleDraw, ToggleGrid, ToggleSnap,
+    Undo,
+};
 use crate::picker::{Dismissed, PickKey, PickRow, Picked, Picker};
 use crate::replay::probe;
 use crate::shell::{AppLibrary, Navigate, NewScratch, ShowNotes, StudyDue, ToggleSettings};
@@ -145,6 +148,20 @@ pub fn entries(
         }
         if note.layout == Layout::Pages {
             wanted.push(("Outline", item(NoteItem::Outline), true));
+        }
+        // A note space's dot grid and snapping, which the canvas takes
+        // while it has the keys.
+        if note.layout == Layout::Canvas {
+            let dots = match crate::editor::dots_shown(cx) {
+                true => "Hide dot grid",
+                false => "Show dot grid",
+            };
+            let snap = match crate::editor::snapping(cx) {
+                true => "Stop snapping to grid",
+                false => "Snap to grid",
+            };
+            wanted.push((dots, ToggleGrid.boxed_clone(), false));
+            wanted.push((snap, ToggleSnap.boxed_clone(), false));
         }
         wanted.push(("Rename note", item(NoteItem::Rename), true));
         let star = if note.starred { "Unstar note" } else { "Star note" };

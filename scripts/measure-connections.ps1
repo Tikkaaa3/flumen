@@ -31,9 +31,10 @@ if ($seeded -notmatch 'hub seq=(\d+) at (-?[\d.]+),(-?[\d.]+) width=([\d.]+)') {
 $hubSeq = $Matches[1]
 $hubX = [double]::Parse($Matches[2], $invariant); $hubY = [double]::Parse($Matches[3], $invariant); $hubW = [double]::Parse($Matches[4], $invariant)
 
-# A new canvas opens at 100% with its origin 40 px in from the view's corner.
-# A touchpad pan brings the hub's top to 120 px down the view, wherever the
-# seed put it, and its grip is the band just above that.
+# The seed gives the canvas the view a new one opens at: 100%, with its
+# origin 40 px in from the view's corner. A touchpad pan brings the hub's
+# text to 120 px down the view, wherever the seed put it, and its grip is
+# the card's padding just above that, 12 units tall.
 $panX = 200 - ($hubX + 40)
 $panY = 120 - ($hubY + 40)
 $grip = @((200 + $hubW / 2), (120 - 7))

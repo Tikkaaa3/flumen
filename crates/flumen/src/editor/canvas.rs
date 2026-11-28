@@ -87,6 +87,10 @@ pub struct Canvas {
     /// canvas landing on a search hit snaps directly instead of sliding from
     /// an unrelated initial corner.
     painted: bool,
+    /// Whether the view is still being fitted to what the canvas holds: a
+    /// note space never viewed. An empty one keeps its inset, and a PDF's
+    /// pane sets its own view.
+    pub fit_first: FitFirst,
     /// Ctrl+wheel notches that don't make a whole zoom step yet, as a
     /// high-resolution wheel or a touchpad sends them.
     notches: f32,
@@ -105,6 +109,41 @@ pub struct Canvas {
     pub guides: Vec<super::snap::Guide>,
 }
 
+/// How a note space never viewed is fitted to what it holds as it opens.
+/// The first paint fits it by what is known then, and each paint after
+/// fits it again while its text is still being measured, so a box whose
+/// text wraps is counted at its real height. A pan or a zoom in between
+/// stops it, as does the last block measured.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FitFirst {
+    Off,
+    /// Not fitted yet.
+    Waiting,
+    /// Fitted to this view, with text still to measure.
+    Fitted(CanvasView),
+}
+
+impl FitFirst {
+    /// Whether to fit the view again now that it is `now`: before the first
+    /// fit, and while nothing has moved it from the last.
+    pub fn wants(self, now: CanvasView) -> bool {
+        match self {
+            FitFirst::Off => false,
+            FitFirst::Waiting => true,
+            FitFirst::Fitted(fitted) => fitted == now,
+        }
+    }
+
+    /// What comes after a fit to `view` of a frame that is `measured` or
+    /// not, or after finding nothing to fit.
+    pub fn after(view: Option<CanvasView>, measured: bool) -> FitFirst {
+        match view {
+            Some(view) if !measured => FitFirst::Fitted(view),
+            _ => FitFirst::Off,
+        }
+    }
+}
+
 impl Canvas {
     pub fn open(saved: Option<Viewport>) -> Canvas {
         Canvas {
@@ -116,6 +155,10 @@ impl Canvas {
             save: None,
             tween: None,
             painted: false,
+            fit_first: match saved {
+                None => FitFirst::Waiting,
+                Some(_) => FitFirst::Off,
+            },
             notches: 0.,
             pinch_from: None,
             placed: None,
@@ -274,6 +317,7 @@ impl DocumentEditor {
     fn placing<'a>(&mut self, document: &'a Document, reshape: &Reshape) -> Placing<'a> {
         let blocks: Vec<(&Block, Rev)> = document.iter().collect();
         let mut runs: Vec<(Shown, Range<usize>)> = vec![];
+        let labels = flumen_model::shape_labels(document);
         for (ix, (block, _)) in blocks.iter().enumerate() {
             let textbox = block
                 .textbox()
@@ -281,7 +325,14 @@ impl DocumentEditor {
                 .expect("every block of a canvas is in a box it holds");
             match runs.last_mut() {
                 Some((last, run)) if last.id == textbox.id() => run.end = ix + 1,
-                _ => runs.push((reshape.shown(textbox), ix..ix + 1)),
+                _ => runs.push((
+                    surface::shown_on(
+                        reshape.shown(textbox),
+                        document.layout(),
+                        labels.contains(&textbox.id()),
+                    ),
+                    ix..ix + 1,
+                )),
             }
         }
         let mut rooms = vec![surface::box_room(px(0.), Default::default()); blocks.len()];
@@ -401,6 +452,15 @@ impl DocumentEditor {
             ),
         };
         let mut shaped = 0;
+        // A note space never viewed opens fitted to what it holds, once the
+        // pane's size is known at its first paint, by what is known then; it
+        // is fitted again below once more of its text is measured.
+        let foot = self.foot_room();
+        if mode == PrepareMode::Paint
+            && let Some(fitted) = self.fit_first_view(document, &frame, viewport, foot, false)
+        {
+            view = fitted;
+        }
         let caret = self.selection.and_then(|selection| {
             let at = selection.head;
             Some(Spot {
@@ -480,6 +540,11 @@ impl DocumentEditor {
                 shaped += ahead;
                 frame = Rc::new(placing.place(&self.cards));
             }
+        }
+        if mode == PrepareMode::Paint
+            && let Some(fitted) = self.fit_first_view(document, &frame, viewport, foot, true)
+        {
+            view = fitted;
         }
         let pending = !frame.measured();
 
@@ -814,6 +879,36 @@ impl DocumentEditor {
         });
     }
 
+    /// Fits a note space never viewed to what `frame` holds, keeping clear
+    /// of `foot`, while `FitFirst` wants it, and returns the view then.
+    /// With `last`, this paint's fit is its final one when the frame is
+    /// measured; before that, a paint's first fit leaves it waiting.
+    fn fit_first_view(
+        &mut self,
+        document: &flumen_model::Document,
+        frame: &Frame,
+        viewport: Bounds<Pixels>,
+        foot: Pixels,
+        last: bool,
+    ) -> Option<surface::ViewMap> {
+        let canvas = self.canvas.as_mut()?;
+        if !canvas.fit_first.wants(canvas.view) {
+            canvas.fit_first = FitFirst::Off;
+            return None;
+        }
+        let Some(bounds) = super::canvas_export::content_bounds(document, frame) else {
+            canvas.fit_first = FitFirst::Off;
+            return None;
+        };
+        let clear = Bounds::new(
+            viewport.origin,
+            gpui::size(viewport.size.width, (viewport.size.height - foot).max(px(1.))),
+        );
+        canvas.view.fit(bounds.bounds(), clear);
+        canvas.fit_first = FitFirst::after(Some(canvas.view), last && frame.measured());
+        Some(canvas.view.map(viewport))
+    }
+
     /// The pane column's Fit: shows everything on the canvas (boxes,
     /// drawings, shapes, and lines) at the largest step that holds it all,
     /// never above 100%. An empty canvas goes to 100%.
@@ -911,6 +1006,29 @@ impl DocumentEditor {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod fit_first_tests {
+    use super::*;
+
+    #[test]
+    fn a_never_viewed_note_space_is_fitted_until_measured_or_moved() {
+        let fitted = CanvasView::open(None);
+        let moved = CanvasView::open(flumen_model::Viewport::new([10., 20.], 2.));
+        assert!(FitFirst::Waiting.wants(fitted), "the first paint fits");
+        assert_eq!(
+            FitFirst::after(Some(fitted), false),
+            FitFirst::Fitted(fitted),
+            "text still to measure keeps fitting"
+        );
+        assert!(FitFirst::Fitted(fitted).wants(fitted), "the next paint fits again");
+        assert!(!FitFirst::Fitted(fitted).wants(moved), "a pan or a zoom stops it");
+        assert_eq!(FitFirst::after(Some(fitted), true), FitFirst::Off, "measured, it stops");
+        assert_eq!(FitFirst::after(None, false), FitFirst::Off, "an empty note space keeps its inset");
+        assert!(!FitFirst::Off.wants(fitted));
+        assert_ne!(fitted, moved);
     }
 }
 

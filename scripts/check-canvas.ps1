@@ -214,7 +214,10 @@ $seeded = & "$examples\seed.exe" (Join-Path $Data 'seed') --canvas 200 --strokes
 if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 "seed: $seeded"
 $dumped = Read-DumpCanvas (Get-Dump (Join-Path $Data 'seed'))
-Check ($dumped.Boxes.Count -eq 200 -and $dumped.Strokes -eq 500 -and $null -eq $dumped.View) 'the seed is 200 boxes and 500 strokes, never viewed'
+# The seed gives each note space the view a new one opens at, so a note
+# space with content isn't fitted, which `--never-viewed` checks below.
+$seedView = $dumped.View
+Check ($dumped.Boxes.Count -eq 200 -and $dumped.Strokes -eq 500 -and $seedView -and $seedView.X -eq -40 -and $seedView.Y -eq -40 -and $seedView.Zoom -eq 1) 'the seed is 200 boxes and 500 strokes, viewed where a new note space opens'
 
 $moves = @(
     @{ wheel = 3 }
@@ -239,7 +242,7 @@ $snaps = $run.Snapshots
 "snapshots:"; $snaps | ForEach-Object { "  $($_.Line)" }
 Check ($run.Steps.Count -eq $moves.Count + 1) "the replay ran all $($moves.Count) steps and quit"
 $first = $snaps[0]
-Check ((Near $first.X -40) -and (Near $first.Y -40) -and $first.Zoom -eq 1 -and $first.Pointer -eq 'idle' -and $first.Count -eq 200) "a canvas never viewed opens at 100% with its origin 40 px in from the corner, no pan running ($($first.Line))"
+Check ((Near $first.X -40) -and (Near $first.Y -40) -and $first.Zoom -eq 1 -and $first.Pointer -eq 'idle' -and $first.Count -eq 200) "a canvas viewed at 100% with its origin 40 px in from the corner opens there, no pan running ($($first.Line))"
 
 $boxes = $run.Sets[0]
 Check ($run.Sets.Count -eq 1) "the boxes printed once: panning and zooming never reshaped one ($($run.Sets.Count) sets)"
@@ -333,7 +336,22 @@ $still = New-Data 'still'; Invoke-Interrupted $still $pan 1200
 $view = (Read-DumpCanvas (Get-Dump $still)).View
 Check ($view -and $view.X -eq -40 -and $view.Y -eq 116 -and $view.Zoom -eq 1) "a view still for 500 ms is saved: killed 1200 ms after a pan, the file holds it ($($view.X),$($view.Y) at $($view.Zoom))"
 $early = New-Data 'early'; Invoke-Interrupted $early $pan 150
-Check ($null -eq (Read-DumpCanvas (Get-Dump $early)).View) 'a view moving less than 500 ms ago waits: killed 150 ms after a pan, the file holds no view'
+$kept = (Read-DumpCanvas (Get-Dump $early)).View
+Check ($kept -and $kept.X -eq -40 -and $kept.Y -eq -40) "a view moving less than 500 ms ago waits: killed 150 ms after a pan, the file holds the one before it ($($kept.X),$($kept.Y))"
+
+# A note space never viewed opens fitted to what it holds, below 100% for
+# the seed's 200 boxes, with every box in the view; an empty one keeps its
+# inset at 100%.
+$fresh = Join-Path $Data 'fresh'
+& "$examples\seed.exe" $fresh --canvas 200 --never-viewed | Out-Null
+$fit = Invoke-Flumen $fresh (Save-Replay 'fresh' @() -quitAfter 300)
+$f = $fit.Snapshots[0]
+$outside = @($fit.Sets[0] | Where-Object { $_.X -lt $f.X -or $_.Y -lt $f.Y -or ($_.X + $_.Width) -gt ($f.X + $f.W / $f.Zoom) -or ($_.Y + $_.Height) -gt ($f.Y + $f.H / $f.Zoom) })
+Check ($f.Zoom -lt 1 -and $f.Count -eq 200 -and $outside.Count -eq 0) "a note space never viewed opens fitted to what it holds ($($f.Line); $($outside.Count) boxes outside)"
+$blankFresh = Join-Path $Data 'blank-fresh'
+& "$examples\seed.exe" $blankFresh --canvas 0 --never-viewed | Out-Null
+$b0 = (Invoke-Flumen $blankFresh (Save-Replay 'blank-fresh' @() -quitAfter 300)).Snapshots[0]
+Check ((Near $b0.X -40) -and (Near $b0.Y -40) -and $b0.Zoom -eq 1) "an empty note space never viewed keeps its inset at 100% ($($b0.Line))"
 $closed = New-Data 'closed'; Invoke-Interrupted $closed $pan 150 -Close
 $view = (Read-DumpCanvas (Get-Dump $closed)).View
 Check ($view -and $view.X -eq -40 -and $view.Y -eq 116) "closing the window 150 ms after a pan saves the view at once ($($view.X),$($view.Y))"
