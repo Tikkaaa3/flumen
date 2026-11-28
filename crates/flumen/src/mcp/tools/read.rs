@@ -205,6 +205,19 @@ async fn read_one<H: Host>(host: &mut H, call: &Call, args: &Value, raw: &str) -
             obj.insert("tags".into(), json!(shown_tags(lib, meta, call.tag())));
             obj.insert("changed".into(), json!(stamp(meta.updated_at())));
             obj.insert("created".into(), json!(stamp(meta.created_at())));
+            // Its other names and its own details, when it has them.
+            if !meta.names().is_empty() {
+                let names: Vec<&str> = meta.names().iter().map(|n| n.as_str()).collect();
+                obj.insert("also_called".into(), json!(names));
+            }
+            if !meta.details().is_empty() {
+                let details: Map<String, Value> = meta
+                    .details()
+                    .iter()
+                    .map(|d| (d.key().to_owned(), json!(d.value())))
+                    .collect();
+                obj.insert("details".into(), Value::Object(details));
+            }
         }
         let images = match meta.layout() {
             Layout::Pages => {

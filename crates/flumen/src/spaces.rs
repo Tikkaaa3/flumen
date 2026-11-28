@@ -47,6 +47,7 @@ use crate::ticker::{mode_key, task_titles};
 mod ai_share;
 mod bar_pick;
 mod bar_tree;
+mod details;
 mod export;
 mod filter_strip;
 mod review;
@@ -68,6 +69,7 @@ gpui::actions!(spaces, [RenameNote]);
 
 pub fn bind_keys(cx: &mut App) {
     tags::bind_keys(cx);
+    details::bind_keys(cx);
     review::bind_keys(cx);
     bar_pick::bind_keys(cx);
     // `F2`, a double-click on the tab, a click on a note page's name, and
@@ -214,6 +216,8 @@ pub struct SpacesPage {
     linked_open: HashSet<SpaceId>,
     /// The notes whose Linked from list is open, for the session.
     linked_from_open: HashSet<SpaceId>,
+    /// The details panel under a note's details line, and its fields.
+    details: details::Details,
     /// Where the caret goes once this note's editor is open.
     landing: Option<(SpaceId, Landing)>,
     /// The open note's or multi-note card review, while its overlay shows.
@@ -437,6 +441,7 @@ impl SpacesPage {
             }
         })
         .detach();
+        let details = details::Details::new(window, cx);
         let mut page = SpacesPage {
             library,
             title,
@@ -454,6 +459,7 @@ impl SpacesPage {
             tasks,
             linked_open: HashSet::new(),
             linked_from_open: HashSet::new(),
+            details,
             landing: None,
             reviewing: None,
             review_orphan_images: Vec::new(),
@@ -2493,6 +2499,7 @@ impl SpacesPage {
         let open = count > 0 && self.linked_open.contains(&id);
         let linked_from = self.library.read(cx).linked_from(id);
         let from_open = !linked_from.is_empty() && !open && self.linked_from_open.contains(&id);
+        self.details.linked = linked_from.len();
         if !passive {
             FocusReport::observe_linked(
                 cx,
@@ -2850,6 +2857,8 @@ impl SpacesPage {
                     return Some(self.folded_canvas_head(space, named, top, room, theme, cx));
                 }
                 let tag_strip = self.heading_tags(space, 1.0, false, theme, cx);
+                // In the title chip, so it keeps no room on the canvas.
+                let details_line = self.details_line(space, 1.0, false, theme, cx);
                 let fold = (!renaming_now).then(|| {
                     let hover = theme.hover;
                     keys::keep_keys_on_click(div().id("canvas-head-fold"))
@@ -2894,6 +2903,7 @@ impl SpacesPage {
                                 .children(fold),
                         )
                         .children(tag_strip)
+                        .child(details_line)
                         .into_any_element(),
                 );
             }
@@ -2969,7 +2979,15 @@ impl SpacesPage {
         let tags_below = has_tags
             .then(|| self.heading_tags(space, zoom, true, theme, cx))
             .flatten();
-        let head_height = if has_tags { 64. } else { 32. };
+        // A titled note's details line, under its tags, in the room the
+        // sheet keeps for it (`DETAILS_ROOM`).
+        let details_line = named.then(|| self.details_line(space, zoom, true, theme, cx));
+        let head_height = match (has_tags, named) {
+            (true, true) => 84.,
+            (true, false) => 64.,
+            (false, true) => 52.,
+            (false, false) => 32.,
+        };
         let title_row = div()
             .w(width)
             .h(px(32. * zoom))
@@ -2988,6 +3006,7 @@ impl SpacesPage {
             .items_start()
             .child(title_row)
             .children(tags_below)
+            .children(details_line)
             .into_any_element();
         Some(
             SheetHead {
@@ -4498,6 +4517,8 @@ impl SpacesPage {
             "picker".to_owned()
         } else if self.title.focus_handle(cx).is_focused(window) {
             "title".to_owned()
+        } else if let Some(field) = self.details_focus(window, cx) {
+            field.to_owned()
         } else if self
             .open_editor(cx)
             .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
@@ -4528,6 +4549,12 @@ impl SpacesPage {
                 )
             }),
             focus,
+            names: space.names().iter().map(|n| n.as_str().to_owned()).collect(),
+            details: space
+                .details()
+                .iter()
+                .map(|d| format!("{}: {}", d.key(), d.value()))
+                .collect(),
         };
         FocusReport::observe_space_tags(cx, snapshot);
     }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     CanvasNodeSpec, CanvasShapeSpec, CanvasSpec, Look, ShapeKind, VaultBody, VaultFile,
-    hash_tags, parse_markdown, split_front_matter, vault_markdown,
+    hash_tags, parse_markdown, vault_markdown,
 };
 
 fn now() -> Timestamp {
@@ -15,7 +15,8 @@ fn rough(_: &Document, _: crate::BoxId) -> [f32; 2] {
 }
 
 fn page(path: &str, markdown: &str) -> VaultFile {
-    let (body, mut tags) = split_front_matter(markdown);
+    let (body, front) = crate::read_front_matter(markdown);
+    let mut tags = front.tags.clone();
     let blocks = parse_markdown(body);
     for tag in hash_tags(&blocks) {
         if !tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
@@ -25,6 +26,8 @@ fn page(path: &str, markdown: &str) -> VaultFile {
     VaultFile {
         path: path.into(),
         tags,
+        names: front.names_for(""),
+        details: front.details,
         body: VaultBody::Page(blocks),
     }
 }
@@ -63,6 +66,8 @@ fn a_folder_comes_in_with_its_folders_tags_and_links() {
         VaultFile {
             path: "Board.canvas".into(),
             tags: vec![],
+            names: vec![],
+            details: vec![],
             body: VaultBody::Canvas {
                 spec: CanvasSpec {
                     nodes: vec![CanvasNodeSpec {
@@ -281,4 +286,60 @@ fn a_folder_deleted_while_it_comes_in_stops_the_rest() {
     assert!(lib.import_vault_step(&mut build, &rough, &[], now(), 1));
     let made = build.into_made();
     assert_eq!((made.notes.len(), made.stopped), (1, 3));
+}
+
+#[test]
+fn front_matter_gives_a_folder_note_its_other_names_and_details() {
+    let mut lib: Library<Vec<Vec<Change>>> =
+        Library::open(Snapshot::default(), vec![], Timestamp::from_millis(1000));
+    let files = vec![
+        page(
+            "Trip.md",
+            "---
+title: Summer trip
+aliases: [Holiday, trip]
+status: draft
+tags: [travel]
+---
+Body",
+        ),
+        page("Home.md", "See [[Holiday]] and [[Summer trip]]."),
+    ];
+    let made = lib.import_vault("Vault", files, &rough, &[], now());
+    let (trip, home) = (made.notes[0], made.notes[1]);
+    assert_eq!(title_of(&lib, trip), "Trip", "the file's name stays the title");
+    let space = lib.space(trip).unwrap();
+    let names: Vec<&str> = space.names().iter().map(|n| n.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Summer trip", "Holiday"],
+        "the title: first, and an alias that is the title left out"
+    );
+    let details: Vec<(&str, &str)> = space.details().iter().map(|d| (d.key(), d.value())).collect();
+    assert_eq!(details, [("status", "draft")]);
+    assert_eq!(space.tags().len(), 1);
+    assert_eq!(
+        links_in(&lib, home),
+        [("Holiday".to_owned(), trip), ("Summer trip".to_owned(), trip)],
+        "a link by another name finds the note"
+    );
+}
+
+#[test]
+fn a_title_wins_over_another_name_in_a_folder_and_in_the_library() {
+    let mut lib: Library<Vec<Vec<Change>>> =
+        Library::open(Snapshot::default(), vec![], Timestamp::from_millis(1000));
+    let held = lib.create_space(Layout::Pages, Timestamp::from_millis(1000));
+    lib.rename_space(held, "Plan", Timestamp::from_millis(1001));
+    let files = vec![
+        page("Other.md", "---\naliases: [Plan, Roadmap]\n---\nBody"),
+        page("Home.md", "See [[Plan]] and [[Roadmap]]."),
+    ];
+    let made = lib.import_vault("Vault", files, &rough, &[], now());
+    let (other, home) = (made.notes[0], made.notes[1]);
+    assert_eq!(
+        links_in(&lib, home),
+        [("Plan".to_owned(), held), ("Roadmap".to_owned(), other)],
+        "the held note's title beats the new file's other name"
+    );
 }

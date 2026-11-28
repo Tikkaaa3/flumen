@@ -368,7 +368,11 @@ pub(crate) struct NoteNames {
 
 /// A note a `[[Title]]` may name.
 struct Named {
+    /// Its title, empty for an untitled note found by its other names.
     title: String,
+    /// Its other names, **Also called**, which a link finds it by after
+    /// every title.
+    names: Vec<String>,
     created: Timestamp,
     id: SpaceId,
     /// Its folders from the top down; empty at the top level, or when the
@@ -383,22 +387,38 @@ struct Named {
 /// folders from the top down, and its path key.
 pub(crate) type NearNote<'a> = (&'a Space, Vec<FolderId>, String);
 
+impl Named {
+    /// `space` as a link may name it, `None` when it has neither a title
+    /// nor another name to find it by.
+    fn of(space: &Space, folders: Vec<FolderId>, path: String) -> Option<Named> {
+        let names: Vec<String> = space
+            .names()
+            .iter()
+            .map(|name| name.as_str().to_owned())
+            .collect();
+        let title = space.title().map(|title| title.as_str().to_owned());
+        if title.is_none() && names.is_empty() {
+            return None;
+        }
+        Some(Named {
+            title: title.unwrap_or_default(),
+            names,
+            created: space.created_at(),
+            id: space.id(),
+            folders,
+            path,
+        })
+    }
+}
+
 impl NoteNames {
-    /// The titles of `notes`. An untitled note has no name to find it by.
+    /// The titles and other names of `notes`. An untitled note with no
+    /// other name has no name to find it by.
     pub(crate) fn of<'a>(notes: impl Iterator<Item = &'a Space>) -> NoteNames {
         NoteNames {
             held: vec![],
             titled: notes
-                .filter_map(|space| {
-                    let title = space.title()?.as_str().to_owned();
-                    Some(Named {
-                        title,
-                        created: space.created_at(),
-                        id: space.id(),
-                        folders: vec![],
-                        path: String::new(),
-                    })
-                })
+                .filter_map(|space| Named::of(space, vec![], String::new()))
                 .collect(),
             near: None,
             here_path: None,
@@ -416,16 +436,7 @@ impl NoteNames {
         NoteNames {
             held: vec![],
             titled: notes
-                .filter_map(|(space, folders, path)| {
-                    let title = space.title()?.as_str().to_owned();
-                    Some(Named {
-                        title,
-                        created: space.created_at(),
-                        id: space.id(),
-                        folders,
-                        path,
-                    })
-                })
+                .filter_map(|(space, folders, path)| Named::of(space, folders, path))
                 .collect(),
             near: Some(here),
             here_path: Some(here_path),
@@ -448,28 +459,46 @@ impl NoteNames {
 
     /// The note `title` names: a link the note already holds by that text,
     /// else the note with exactly that title, else the one whose title is
-    /// it but for case. For an import, of two with one title the older
+    /// it but for case, else one of whose other names is it exactly, then
+    /// but for case. For an import, of two with one title the older
     /// wins, so the same import always links the same note. For an AI
     /// app's write, a `Folder/Title` path is tried first, from the note's
     /// folder and then from the top, and of two with one title the nearer
     /// wins: one in the same folder, then in the closest folder above it,
     /// then in the closest other folder; the older when they are as near.
     pub(crate) fn find(&self, title: &str) -> Option<SpaceId> {
+        self.find_titled(title).or_else(|| self.find_called(title))
+    }
+
+    /// [`find`](Self::find) by links held, paths, and titles alone, so a
+    /// caller can try titles from elsewhere before any other name.
+    pub(crate) fn find_titled(&self, title: &str) -> Option<SpaceId> {
         if let Some((_, id)) = self.held.iter().find(|(text, _)| text == title) {
             return Some(*id);
         }
         if let Some(id) = self.by_path(title) {
             return Some(id);
         }
-        let best = |same: &dyn Fn(&str) -> bool| {
-            self.titled
-                .iter()
-                .filter(|named| same(&named.title))
-                .min_by_key(|named| (self.distance(named), named.created, named.id))
-                .map(|named| named.id)
-        };
         let lower = title.to_lowercase();
-        best(&|name| name == title).or_else(|| best(&|name| name.to_lowercase() == lower))
+        let titled = |named: &Named| !named.title.is_empty();
+        self.best(&|named| titled(named) && named.title == title)
+            .or_else(|| self.best(&|named| titled(named) && named.title.to_lowercase() == lower))
+    }
+
+    /// [`find`](Self::find) by other names alone: exact, then but for case.
+    pub(crate) fn find_called(&self, title: &str) -> Option<SpaceId> {
+        let lower = title.to_lowercase();
+        self.best(&|named| named.names.iter().any(|n| n == title))
+            .or_else(|| self.best(&|named| named.names.iter().any(|n| n.to_lowercase() == lower)))
+    }
+
+    /// The nearest, then oldest, note `same` keeps.
+    fn best(&self, same: &dyn Fn(&Named) -> bool) -> Option<SpaceId> {
+        self.titled
+            .iter()
+            .filter(|named| same(named))
+            .min_by_key(|named| (self.distance(named), named.created, named.id))
+            .map(|named| named.id)
     }
 
     /// How far `named` is from the note being written, nearest first; all

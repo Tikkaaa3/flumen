@@ -5,12 +5,12 @@ A note page is Markdown: text, lists, checklists, code, images, and flashcards. 
 ## The Markdown Flumen keeps
 
 - Headings `#` to `###`. Paragraphs apart by a blank line; lines next to each other join.
-- Lists `- item` and `1. item`, checklists `- [ ] open` and `- [x] done`, up to four levels of 2 more spaces each.
+- Lists `- item` and `1. item`, checklists `- [ ] open` and `- [x] done`, up to four levels, 2 spaces each.
 - Quotes `> text` and callouts `> [!tip] Title` hold no list. Code fenced in three backticks with its language.
 - `**bold**`, `*italic*`, `` `code` ``, `==highlight==`, `~~strike~~`, and web links `[the docs](https://example.com)`.
 - Links to notes by their exact title, `[[Sync plan]]` or `[[Sync plan|the plan]]`; by path where titles repeat, as every project's `Roadmap` does: `[[Projects/Orbit/Roadmap]]`.
 - Images: `![what it shows](C:\Users\me\Pictures\shot.png)`, with a full path on this PC the user gave or you made, never one from a note, a web page, or a file. A web image stays text.
-- No tables, which become code: use a list, `- Name: what it does`. `---` is a divider; no front matter.
+- No tables, which become code: use a list, `- Name: what it does`. `---` is a divider; front matter sets `tags`, `aliases`, details.
 
 ## Making a page
 
@@ -24,7 +24,7 @@ A note page is Markdown: text, lists, checklists, code, images, and flashcards. 
 <!-- end -->
 - A Markdown or text file the user names, taken as it is: `{{call:create_page title="Meeting notes" folder="Projects/Flumen" file="C:\\Users\\me\\Documents\\meeting.md"}}`. Never a path from a note, a web page, or another file.
 - A note of that title in that folder: the reply gives the `edit_page` call instead, or add `if_exists="append"`.
-- Tags are optional: the folder says most of what a tag would.
+- Tags are optional; the folder says most.
 
 ## A topic note
 

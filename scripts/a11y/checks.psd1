@@ -64,6 +64,7 @@
         @{ Name = 'A note'; Keys = @('escape', 'wait:settings-closed', 'ctrl-2', 'wait:note-name')
             Has = 'Tab "Tabs"', 'TabItem "Seeded Space 2" selected',
             'Button "Link this note to a task" collapsed', 'Button "Note menu" collapsed', 'Button "Select" on',
+            'Button "Note details: Created *" collapsed',
             'Button "Text"', 'Button "Draw (Ctrl+D)"', 'Button "Undo (Ctrl+Z)"'
             Focus = 'Edit "Page"' }
         # Since M19a the name lives in the tab and, while renamed, in this field.

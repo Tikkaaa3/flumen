@@ -410,6 +410,14 @@ fn main() {
             Layout::Canvas => println!("space {:?} canvas", title(space)),
             Layout::Pdf => unreachable!("printed above"),
         }
+        // Its other names and details, only when it has some, so the lines
+        // scripts match for every other note stay as they were.
+        for name in space.names() {
+            println!("name {:?}", name.as_str());
+        }
+        for detail in space.details() {
+            println!("detail {:?} {:?}", detail.key(), detail.value());
+        }
 
         if let Some(view) = document.view() {
             let [x, y] = view.corner();

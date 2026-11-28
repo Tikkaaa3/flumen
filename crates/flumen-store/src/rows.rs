@@ -21,7 +21,7 @@ use flumen_model::{
 };
 use flumen_model::{Card, Column, ColumnId, Label, LabelId, decode_steps, encode_steps};
 use flumen_model::{Completion, CompletionId, Estimate, Markup, MarkupKind, PdfMarks, Repeat};
-use flumen_model::{Folder, FolderId};
+use flumen_model::{Detail, Folder, FolderId};
 use flumen_model::{LinkSpan, LinkTarget, MAX_DEPTH, StoredNoteLink, WebUrl};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -465,6 +465,10 @@ commit_statements! {
     SPACE_DELETE = "DELETE FROM space WHERE id = ?1";
     SPACE_TAGS_CLEAR = "DELETE FROM space_tag WHERE space = ?1";
     SPACE_TAG_INSERT = "INSERT INTO space_tag (space, tag) VALUES (?1, ?2)";
+    SPACE_NAMES_CLEAR = "DELETE FROM space_name WHERE space = ?1";
+    SPACE_NAME_INSERT = "INSERT INTO space_name (space, ord, name) VALUES (?1, ?2, ?3)";
+    SPACE_DETAILS_CLEAR = "DELETE FROM space_detail WHERE space = ?1";
+    SPACE_DETAIL_INSERT = "INSERT INTO space_detail (space, ord, key, value) VALUES (?1, ?2, ?3, ?4)";
     UI_UPSERT = "INSERT INTO ui_state (id, page, open_space, tasks_view, tasks_board)
                  VALUES (1, ?1, ?2, ?3, ?4)
                  ON CONFLICT (id) DO UPDATE SET
@@ -847,6 +851,24 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             let mut carry = conn.prepare_cached(SPACE_TAG_INSERT)?;
             for tag in space.tags() {
                 carry.execute(params![space.id().to_bytes(), tag.to_bytes()])?;
+            }
+            // Its other names and details, rewritten with it, as its tags.
+            conn.prepare_cached(SPACE_NAMES_CLEAR)?
+                .execute(params![space.id().to_bytes()])?;
+            let mut name = conn.prepare_cached(SPACE_NAME_INSERT)?;
+            for (ord, title) in space.names().iter().enumerate() {
+                name.execute(params![space.id().to_bytes(), ord as i64, title.as_str()])?;
+            }
+            conn.prepare_cached(SPACE_DETAILS_CLEAR)?
+                .execute(params![space.id().to_bytes()])?;
+            let mut detail = conn.prepare_cached(SPACE_DETAIL_INSERT)?;
+            for (ord, held) in space.details().iter().enumerate() {
+                detail.execute(params![
+                    space.id().to_bytes(),
+                    ord as i64,
+                    held.key(),
+                    held.value()
+                ])?;
             }
         }
         Change::Ui(ui) => {
@@ -1531,8 +1553,14 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         .map_err(sql_error)?;
     let mut rows = stmt.query([]).map_err(sql_error)?;
     let mut spaces = vec![];
+    let (mut names, mut details) = load_space_names(conn)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
-        spaces.push(space_from_row(row, &mut carried)?);
+        let space = space_from_row(row, &mut carried)?;
+        let id = space.id();
+        spaces.push(space.with_names(
+            names.remove(&id).unwrap_or_default(),
+            details.remove(&id).unwrap_or_default(),
+        ));
     }
     if !spaces.iter().any(Space::is_inbox) {
         return Err(corrupt("space: the Inbox has no row".into()));
@@ -2032,6 +2060,61 @@ fn load_space_tags(
         carried.entry(space).or_default().insert(tag);
     }
     Ok(carried)
+}
+
+/// Each note's other names and details, in their order. A row that doesn't
+/// parse is `Corrupt`.
+#[expect(clippy::type_complexity, reason = "two maps, read together")]
+fn load_space_names(
+    conn: &Connection,
+) -> Result<(BTreeMap<SpaceId, Vec<Title>>, BTreeMap<SpaceId, Vec<Detail>>), OpenError> {
+    let space_of = |row: &Row, table: &str| -> Result<SpaceId, OpenError> {
+        let raw: Vec<u8> = row
+            .get(0)
+            .map_err(|e| corrupt(format!("{table}: {e}")))?;
+        id_from(&raw, || format!("{table}: space"))
+    };
+    let named = rows_of(
+        conn,
+        "SELECT space, name FROM space_name ORDER BY space, ord",
+        |row| {
+            let space = space_of(row, "space_name")?;
+            let text: String = row
+                .get(1)
+                .map_err(|e| corrupt(format!("space_name: {e}")))?;
+            let name = Title::from_stored(&text).ok_or_else(|| {
+                corrupt(format!(
+                    "space_name: space {space}: {text:?} is not trimmed single-line text"
+                ))
+            })?;
+            Ok((space, name))
+        },
+    )?;
+    let held = rows_of(
+        conn,
+        "SELECT space, key, value FROM space_detail ORDER BY space, ord",
+        |row| {
+            let space = space_of(row, "space_detail")?;
+            let column = |e: rusqlite::Error| corrupt(format!("space_detail: {e}"));
+            let key: String = row.get(1).map_err(column)?;
+            let value: String = row.get(2).map_err(column)?;
+            let detail = Detail::from_stored(&key, &value).ok_or_else(|| {
+                corrupt(format!(
+                    "space_detail: space {space}: {key:?} is not a detail's key"
+                ))
+            })?;
+            Ok((space, detail))
+        },
+    )?;
+    let mut names: BTreeMap<SpaceId, Vec<Title>> = BTreeMap::new();
+    for (space, name) in named {
+        names.entry(space).or_default().push(name);
+    }
+    let mut details: BTreeMap<SpaceId, Vec<Detail>> = BTreeMap::new();
+    for (space, detail) in held {
+        details.entry(space).or_default().push(detail);
+    }
+    Ok((names, details))
 }
 
 fn rows_of<T>(

@@ -30,6 +30,11 @@ pub struct VaultFile {
     pub path: String,
     /// The tags its front matter and its text name.
     pub tags: Vec<String>,
+    /// Its other names, as its front matter's `aliases:` and a `title:`
+    /// other than its file's name give them.
+    pub names: Vec<String>,
+    /// The details its front matter gives, each a key and a value.
+    pub details: Vec<(String, String)>,
     pub body: VaultBody,
 }
 
@@ -73,9 +78,27 @@ pub struct KnownTitles(NoteNames);
 struct Paths {
     by_path: HashMap<String, SpaceId>,
     by_name: HashMap<String, (usize, SpaceId)>,
+    /// Each new note's other names, lowercased, the first file's of two.
+    by_alias: HashMap<String, SpaceId>,
 }
 
 impl Paths {
+    /// The note `raw` names among the new files, by path or name, then
+    /// among the notes Flumen held by title, then by the new files' other
+    /// names, and last by the held notes' other names: every title wins
+    /// over every other name.
+    fn resolve(&self, others: &NoteNames, raw: &str) -> Option<SpaceId> {
+        self.find(raw)
+            .or_else(|| others.find_titled(raw))
+            .or_else(|| self.find_alias(raw))
+            .or_else(|| others.find_called(raw))
+    }
+
+    fn find_alias(&self, raw: &str) -> Option<SpaceId> {
+        let target = wiki_target(raw).to_lowercase();
+        self.by_alias.get(&target).copied()
+    }
+
     fn find(&self, raw: &str) -> Option<SpaceId> {
         let target = wiki_target(raw).to_lowercase();
         if target.is_empty() {
@@ -113,6 +136,16 @@ struct BuiltNote {
     path: String,
     tags: Vec<String>,
     body: BuiltBody,
+}
+
+/// The other names and details a file gives its note, as the note keeps
+/// them.
+fn give_card(space: &mut Space, names: &[String], details: &[(String, String)]) {
+    let names = super::details::other_names(space.title(), names.iter().map(String::as_str));
+    space.set_names(names);
+    space.set_details(super::details::details_of(
+        details.iter().map(|(key, value)| (key.as_str(), value.as_str())),
+    ));
 }
 
 enum BuiltBody {
@@ -177,6 +210,7 @@ impl VaultBuild {
         let mut paths = Paths {
             by_path: HashMap::new(),
             by_name: HashMap::new(),
+            by_alias: HashMap::new(),
         };
         let mut spaces = Vec::with_capacity(files.len());
         for file in &files {
@@ -189,7 +223,14 @@ impl VaultBuild {
                 space.set_title(Some(title), now);
             }
             space.set_auto_title(false);
+            give_card(&mut space, &file.names, &file.details);
             let id = space.id();
+            for name in space.names() {
+                paths
+                    .by_alias
+                    .entry(name.as_str().to_lowercase())
+                    .or_insert(id);
+            }
             let key = path_key(&file.path);
             let depth = key.matches('/').count();
             let name = key.rsplit('/').next().unwrap_or(&key).to_owned();
@@ -201,7 +242,7 @@ impl VaultBuild {
             spaces.push(space);
         }
         let others = others.0;
-        let resolve = |title: &str| paths.find(title).or_else(|| others.find(title));
+        let resolve = |title: &str| paths.resolve(&others, title);
         let notes = files
             .into_iter()
             .zip(spaces)
@@ -389,7 +430,7 @@ impl<P: Persist> Library<P> {
                 id
             }
         };
-        let resolve = |title: &str| build.paths.find(title).or_else(|| build.others.find(title));
+        let resolve = |title: &str| build.paths.resolve(&build.others, title);
         let mut taken = 0;
         while taken < most {
             let Some(note) = build.notes.pop_front() else {

@@ -143,7 +143,10 @@ pub use shape::{
     Dash, FRAME_TITLE, Fill, Gradient, GradientDir, Group, Look, Rough, Shape, ShapeError,
     ShapeKind, clean_frame_title, second_color,
 };
-pub use space::{Layout, Lifecycle, Space, Title};
+pub use space::{
+    DETAILS_MAX, Detail, KEY_CHARS_MAX, Layout, Lifecycle, NAME_CHARS_MAX, NAMES_MAX, Space, Title,
+    VALUE_CHARS_MAX,
+};
 pub use tag::{TAG_NAME_MAX, Tag, TagColor, TagKey, TagName, TagNameError};
 pub use task::{Line, NoRepeat, Reminder, Task, TaskError, UNTITLED_TASK};
 pub use textbox::{
@@ -153,5 +156,8 @@ pub use textbox::{
 pub use time::Timestamp;
 pub use timer::{Interval, Phase, Picks, Run, SHORTEST_SESSION_MS, State, Timer};
 pub use ui::{Page, TasksView, UiState};
-pub use vault::{front_matter, hash_tags, is_front_matter, split_front_matter, wiki_target};
+pub use vault::{
+    FrontMatter, RESERVED_KEYS, front_matter, hash_tags, is_front_matter, read_front_matter,
+    split_front_matter, wiki_target,
+};
 pub use viewport::Viewport;

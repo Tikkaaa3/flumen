@@ -269,3 +269,49 @@ fn a_file_with_runs_of_spaces_in_a_title_and_a_tag_name_still_opens() {
         "and so does a tag name"
     );
 }
+
+#[test]
+fn other_names_and_details_come_back_in_order_and_leave_the_edited_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let (writer, snapshot) = open(&path);
+    let mut library = Library::open(snapshot, writer.clone(), t(1000));
+    let a = library.create_space(Layout::Pages, t(1000));
+    library.rename_space(a, "Trip plan", t(1001));
+    let edited = library.space(a).unwrap().updated_at();
+    library
+        .set_space_names(a, &["Holiday", " holiday ", "trip PLAN", "", "Summer  trip"])
+        .unwrap();
+    library
+        .set_space_details(a, &[("status", "draft"), (" ", "dropped"), ("due", " 2026-12-01 ")])
+        .unwrap();
+    assert_eq!(
+        library.space(a).unwrap().updated_at(),
+        edited,
+        "as a tag, a name or a detail doesn't move the edited time"
+    );
+    assert!(library.set_space_names(SpaceId::INBOX, &["x"]).is_err());
+    drop((library, writer));
+
+    let (writer, snapshot) = open(&path);
+    let mut library = Library::open(snapshot, writer.clone(), t(2000));
+    let space = library.space(a).unwrap();
+    let names: Vec<&str> = space.names().iter().map(|n| n.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Holiday", "Summer trip"],
+        "a twin, the title, and a blank one left out"
+    );
+    let details: Vec<(&str, &str)> = space
+        .details()
+        .iter()
+        .map(|d| (d.key(), d.value()))
+        .collect();
+    assert_eq!(details, [("status", "draft"), ("due", "2026-12-01")]);
+    library.set_space_names(a, &[]).unwrap();
+    drop((library, writer));
+    let (_writer, snapshot) = open(&path);
+    let library = Library::open(snapshot, _writer, t(3000));
+    assert!(library.space(a).unwrap().names().is_empty());
+    assert_eq!(library.space(a).unwrap().details().len(), 2);
+}

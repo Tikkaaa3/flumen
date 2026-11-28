@@ -152,10 +152,12 @@ fn remove_stale(dir: &Path, assets: &[Asset]) {
 }
 
 /// Exports `doc` and `drawings` to `md_path` and its sibling `<name> files/`
-/// folder, reading image extensions and bytes from `images`.
+/// folder, reading image extensions and bytes from `images`. `front` goes
+/// first: the note's front matter, or nothing.
 pub fn export_markdown(
     md_path: &Path,
     doc: &Document,
+    front: &str,
     drawings: Vec<Drawing>,
     images: &ImageStore,
 ) -> io::Result<()> {
@@ -165,7 +167,7 @@ pub fn export_markdown(
         .unwrap_or("Untitled");
     let (md, assets) =
         flumen_model::export::markdown(doc, stem, drawings, |hash| images.sniff_ext(hash));
-    write_markdown(md_path, &md, &assets, |hash| images.read(hash))
+    write_markdown(md_path, &format!("{front}{md}"), &assets, |hash| images.read(hash))
 }
 
 /// Exports a note space to `canvas_path`, a JSON Canvas file, with its images
@@ -493,6 +495,7 @@ mod tests {
         export_markdown(
             &md_path,
             &doc,
+            "",
             vec![Drawing {
                 after: Some(id(1)),
                 png: drawing_bytes.clone(),

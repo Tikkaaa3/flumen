@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use flumen_model::{
     CanvasNodeSpec, CanvasSpec, DEFAULT_AI_TAG, Document, ImportNote, SpaceId, VaultBuild,
-    hash_tags, parse_canvas_markdown, parse_cards_tsv, parse_markdown_report, split_front_matter,
+    FrontMatter, hash_tags, parse_canvas_markdown, parse_cards_tsv, parse_markdown_report,
+    read_front_matter,
 };
 use gpui::{
     App, Entity, Global, InteractiveElement, IntoElement, ParentElement, Role,
@@ -660,16 +661,23 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
             .strip_prefix('\u{feff}')
             .unwrap_or(&text)
             .replace("\r\n", "\n");
-        // A Markdown file's front matter is dropped but for its tags, and
-        // `#tags` in its text tag the note too.
-        let (body, mut tags) = match plain {
-            true => (text.as_str(), vec![]),
-            false => split_front_matter(&text),
+        // A Markdown file's front matter gives the note its tags, its other
+        // names (`aliases`, and a `title:` other than the file's name), and
+        // its details; a nested value is left out with a note. `#tags` in
+        // its text tag the note too.
+        let (body, front) = match plain {
+            true => (text.as_str(), FrontMatter::default()),
+            false => read_front_matter(&text),
         };
-        let (blocks, notes) = match plain {
+        let (blocks, mut notes) = match plain {
             true => (parse_canvas_markdown(body), vec![]),
             false => parse_markdown_report(body),
         };
+        for note in &mut notes {
+            note.line += front.lines;
+        }
+        notes.splice(0..0, front.notes());
+        let mut tags = front.tags.clone();
         for tag in hash_tags(&blocks) {
             if !tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
                 tags.push(tag);
@@ -678,12 +686,12 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
         // Folded question and answer callouts are left as they are, and the
         // notice offers to make them flashcards.
         let cards = flumen_model::parsed_callout_cards(&blocks);
-        Ok((blocks, notes, tags, cards))
+        Ok((blocks, notes, tags, cards, front))
     });
     cx.spawn(async move |cx| {
         let parsed = read.await;
         cx.update(|cx| {
-            let (blocks, notes, tags, cards) = match parsed {
+            let (blocks, notes, tags, cards, front) = match parsed {
                 Ok(parsed) => parsed,
                 Err(error) => return say(format!("{name} can't be opened: {error}."), cx),
             };
@@ -691,7 +699,17 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
             let withheld = withheld_tags(cx);
             let withheld: Vec<&str> = withheld.iter().map(String::as_str).collect();
             let (space, left_off) = library.update(cx, |library, cx| {
-                let made = library.import_page(Some(&stem(&name)), blocks, &tags, &withheld, now);
+                let title = stem(&name);
+                let made = library.import_page(Some(&title), blocks, &tags, &withheld, now);
+                let names = front.names_for(&title);
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                let details: Vec<(&str, &str)> = front
+                    .details
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str()))
+                    .collect();
+                let _ = library.set_space_names(made.0, &names);
+                let _ = library.set_space_details(made.0, &details);
                 cx.notify();
                 made
             });

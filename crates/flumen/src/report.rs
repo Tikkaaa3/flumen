@@ -1690,8 +1690,14 @@ pub struct SpaceTagsSnapshot {
     /// The tag picker's query and its rows, each with whether it shows
     /// checked, while it is open.
     pub picker: Option<(String, Vec<(String, bool)>)>,
-    /// As `SpacesSnapshot::focus`, with `title`, `editor`, and `picker`.
+    /// As `SpacesSnapshot::focus`, with `title`, `editor`, and `picker`,
+    /// and the details panel's fields, `details-name`, `details-add`, and
+    /// `details-value`.
     pub focus: String,
+    /// Its other names and its details, each `key: value`, which a line of
+    /// their own shows when there are any.
+    pub names: Vec<String>,
+    pub details: Vec<String>,
 }
 
 /// The open Inbox as one frame drew it.
@@ -2205,6 +2211,14 @@ impl FocusReport {
                 s.focus,
                 s.tags,
             ));
+            if !s.names.is_empty() || !s.details.is_empty() {
+                lines.push(format!(
+                    "space-details snapshot={} names={:?} details={:?} unix-ms={at}",
+                    n + 1,
+                    s.names,
+                    s.details,
+                ));
+            }
             for (ix, (title, checked)) in s.picker.iter().flat_map(|(_, rows)| rows).enumerate() {
                 lines.push(format!(
                     "tag-pick ix={ix} title={title:?} checked={checked}"
@@ -3702,6 +3716,8 @@ mod tests {
                 tags: vec![],
                 picker: None,
                 focus: "editor".into(),
+                names: vec![],
+                details: vec![],
             },
         ));
         report.space_tags.push((
@@ -3719,6 +3735,8 @@ mod tests {
                     ],
                 )),
                 focus: "picker".into(),
+                names: vec![],
+                details: vec![],
             },
         ));
         assert_eq!(

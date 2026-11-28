@@ -57,6 +57,9 @@ pub enum NoteItem {
     /// A tab's **Show in notes bar**, which opens the folders down to the
     /// note and picks its row.
     ShowInBar,
+    /// The panel under the note's details line: when it was made and
+    /// edited, its other names, and its own details.
+    Details,
     /// Turns the note's folded question and answer callouts into
     /// flashcards, as one undo step.
     MakeCards,
@@ -104,6 +107,7 @@ impl NoteItem {
             NoteItem::Locate => "Locate",
             NoteItem::OpenWith => "Open with\u{2026}",
             NoteItem::ShowInBar => "Show in notes bar",
+            NoteItem::Details => "Note details",
             NoteItem::MakeCards => "Make cards from callouts",
         }
     }
@@ -130,6 +134,7 @@ impl NoteItem {
             NoteItem::Locate => "locate",
             NoteItem::OpenWith => "open-with",
             NoteItem::ShowInBar => "show-in-bar",
+            NoteItem::Details => "details",
             NoteItem::MakeCards => "make-cards",
         }
     }
@@ -154,6 +159,7 @@ impl NoteItem {
             NoteItem::Locate => "row-menu-locate",
             NoteItem::OpenWith => "row-menu-open-with",
             NoteItem::ShowInBar => "row-menu-show-in-bar",
+            NoteItem::Details => "row-menu-details",
             NoteItem::MakeCards => "row-menu-make-cards",
         }
     }
@@ -443,6 +449,7 @@ impl SpacesPage {
             | NoteItem::Locate
             | NoteItem::OpenWith
             | NoteItem::ShowInBar
+            | NoteItem::Details
             | NoteItem::MakeCards => {
                 self.popover = None;
                 self.pick_note_item(id, item, window, cx);
@@ -513,6 +520,15 @@ impl SpacesPage {
             }
             NoteItem::Link => self.open_link_picker(id, false, window, cx),
             NoteItem::ShowInBar => self.show_in_bar(id, cx),
+            // The note shows, with its details panel open under the line and
+            // the keys in its first field. A note space's title chip opens.
+            NoteItem::Details => {
+                if self.library.read(cx).ui().open_space() != Some(id) {
+                    self.edit(cx, |library, now| library.open_space(id, now));
+                }
+                self.canvas_head_open = true;
+                self.open_details(id, true, window, cx);
+            }
             NoteItem::MakeCards => self.edit(cx, |library, now| {
                 library.edit(
                     id,

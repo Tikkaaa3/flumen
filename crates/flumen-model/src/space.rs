@@ -49,6 +49,61 @@ pub(crate) fn is_stored_line(text: &str) -> bool {
     !text.is_empty() && text.trim() == text && !text.chars().any(char::is_control)
 }
 
+/// The most other names a note keeps.
+pub const NAMES_MAX: usize = 50;
+/// The most details a note keeps.
+pub const DETAILS_MAX: usize = 100;
+/// The most characters of another name, of a detail's key, and of its value.
+pub const NAME_CHARS_MAX: usize = 200;
+pub const KEY_CHARS_MAX: usize = 100;
+pub const VALUE_CHARS_MAX: usize = 1000;
+
+/// `text` cut to at most `max` characters, trimmed again.
+pub(crate) fn cut_chars(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => text[..at].trim_end().to_owned(),
+        None => text.to_owned(),
+    }
+}
+
+/// One of a note's own details: a key, one line, and its value, one line
+/// that may be empty, as `status: draft`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Detail {
+    key: Title,
+    value: String,
+}
+
+impl Detail {
+    /// A typed key and value, each through `one_line` and cut to
+    /// `KEY_CHARS_MAX` and `VALUE_CHARS_MAX` characters. `None` when the
+    /// key is blank.
+    pub fn parse(key: &str, value: &str) -> Option<Detail> {
+        Some(Detail {
+            key: Title::parse(&cut_chars(&one_line(key), KEY_CHARS_MAX))?,
+            value: cut_chars(&one_line(value), VALUE_CHARS_MAX),
+        })
+    }
+
+    /// A detail as a file holds it, kept exactly. `None` when the key
+    /// breaks the stored rule or the value holds a control character.
+    pub fn from_stored(key: &str, value: &str) -> Option<Detail> {
+        let key = Title::from_stored(key)?;
+        (!value.chars().any(char::is_control)).then(|| Detail {
+            key,
+            value: value.to_owned(),
+        })
+    }
+
+    pub fn key(&self) -> &str {
+        self.key.as_str()
+    }
+
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
 impl Title {
     /// Typed text as a title, through `one_line`. Returns `None` when
     /// nothing is left.
@@ -98,6 +153,12 @@ pub struct Space {
     /// The folder of the notes bar's tree it sits in, or `None` at the top
     /// level.
     folder: Option<FolderId>,
+    /// Its other names, **Also called**, which links and search find it
+    /// by, in the order it shows them. None is its title or another's twin
+    /// but for case.
+    names: Vec<Title>,
+    /// Its own details, each a key and a value, in the order it shows them.
+    details: Vec<Detail>,
 }
 
 impl Space {
@@ -136,6 +197,8 @@ impl Space {
             tags,
             auto_title: false,
             folder: None,
+            names: vec![],
+            details: vec![],
         })
     }
 
@@ -152,6 +215,40 @@ impl Space {
     /// The same Space in `folder`, as its row says.
     pub fn with_folder(self, folder: Option<FolderId>) -> Space {
         Space { folder, ..self }
+    }
+
+    /// The same Space with its other names and details, as its rows say.
+    /// The Inbox takes none.
+    pub fn with_names(self, names: Vec<Title>, details: Vec<Detail>) -> Space {
+        match self.is_inbox() {
+            true => self,
+            false => Space {
+                names,
+                details,
+                ..self
+            },
+        }
+    }
+
+    /// Its other names, **Also called**, in order.
+    pub fn names(&self) -> &[Title] {
+        &self.names
+    }
+
+    /// Its own details, in order.
+    pub fn details(&self) -> &[Detail] {
+        &self.details
+    }
+
+    /// True when they changed. Like a tag, an other name or a detail
+    /// doesn't move `updated_at`.
+    pub(crate) fn set_names(&mut self, names: Vec<Title>) -> bool {
+        std::mem::replace(&mut self.names, names) != self.names
+    }
+
+    /// True when they changed.
+    pub(crate) fn set_details(&mut self, details: Vec<Detail>) -> bool {
+        std::mem::replace(&mut self.details, details) != self.details
     }
 
     /// The folder it sits in, or `None` at the top level.
@@ -236,6 +333,8 @@ impl Space {
             tags: BTreeSet::new(),
             auto_title: true,
             folder: None,
+            names: vec![],
+            details: vec![],
         }
     }
 

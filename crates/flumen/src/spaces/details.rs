@@ -1,0 +1,729 @@
+//! A note's details: one quiet line under its tags, "Created 2026-11-27 ·
+//! Edited 2026-11-28 · Also called Holiday · Linked from 1 note", and the
+//! panel it opens, which floats under it as the Linked panels do and pushes
+//! nothing. The panel lists when the note was made and edited, its other
+//! names (**Also called**), the notes that link to it, and its own details,
+//! each a key and a value, with **Add a detail**.
+//!
+//! On a note page the line sits under the tags at the head of the first
+//! sheet, which keeps `DETAILS_ROOM` for it; on a note space it sits in the
+//! title chip and keeps nothing. Like tags, a change here is no undo step
+//! and doesn't move the note's edited time.
+
+use flumen_model::{Day, Space, SpaceId, Timestamp};
+use gpui::{
+    AnyElement, App, BoxShadow, ClickEvent, Context, Entity, Focusable, KeyBinding, Role,
+    SharedString, Stateful, Window, actions, div, point, prelude::*, px,
+};
+
+use super::SpacesPage;
+use super::tags::Control;
+
+use crate::platform::{self, CAPTION_FONT, GLYPH_CLOSE};
+use crate::replay::probe;
+use crate::text_field::{Cancelled, Submitted, TextField};
+use crate::theme::Theme;
+
+actions!(spaces, [ShowDetails]);
+
+/// The details line with the keys, where `Shift+F10` opens its panel as
+/// `Enter` does.
+const LINE: &str = "NoteDetailsLine";
+/// The panel's width, as the Linked panel's.
+const PANEL_WIDTH: f32 = 300.;
+/// How many other names the line names; it counts the rest.
+const LINE_NAMES: usize = 3;
+/// The width of the panel's labels, so the values line up.
+const LABEL_WIDTH: f32 = 92.;
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("shift-f10", ShowDetails, Some(LINE)),
+        KeyBinding::new("menu", ShowDetails, Some(LINE)),
+    ]);
+}
+
+/// The panel's state: which note it is open for, and its fields.
+pub(super) struct Details {
+    /// The note whose panel is open.
+    pub(super) open: Option<SpaceId>,
+    /// **Add a name**.
+    name: Entity<TextField>,
+    /// **Add a detail**, as `status: draft`.
+    add: Entity<TextField>,
+    /// A detail's value while it is changed.
+    edit: Entity<TextField>,
+    /// The detail `edit` changes, by place.
+    editing: Option<usize>,
+    /// How many notes link to the note the pane draws, as it counted them
+    /// this frame, for the line.
+    pub(super) linked: usize,
+}
+
+impl Details {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<SpacesPage>) -> Details {
+        let name = cx.new(|cx| {
+            TextField::new("Add a name\u{2026}", cx)
+                .named("Add a name")
+                .compact()
+                .placeholder_size(12.5)
+        });
+        let add = cx.new(|cx| {
+            TextField::new("Add a detail, as status: draft", cx)
+                .named("Add a detail")
+                .compact()
+                .placeholder_size(12.5)
+        });
+        let edit = cx.new(|cx| TextField::new("Value", cx).named("Value").compact());
+        // `Enter` adds what is typed, and the field keeps the keys for the
+        // next one.
+        cx.subscribe_in(&name, window, |page, field, _: &Submitted, window, cx| {
+            let text = field.read(cx).text().trim().to_owned();
+            if let Some(id) = page.details.open
+                && !text.is_empty()
+            {
+                page.edit(cx, |library, _| {
+                    let _ = library.add_space_name(id, &text);
+                });
+                field.update(cx, |field, cx| field.set_text("", cx));
+                window.focus(&field.focus_handle(cx), cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&add, window, |page, field, _: &Submitted, window, cx| {
+            let text = field.read(cx).text().trim().to_owned();
+            let (key, value) = text.split_once(':').unwrap_or((&text, ""));
+            let (key, value) = (key.trim().to_owned(), value.trim().to_owned());
+            if let Some(id) = page.details.open
+                && !key.is_empty()
+            {
+                page.edit(cx, |library, _| {
+                    let _ = library.add_space_detail(id, &key, &value);
+                });
+                field.update(cx, |field, cx| field.set_text("", cx));
+                window.focus(&field.focus_handle(cx), cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&edit, window, |page, field, _: &Submitted, window, cx| {
+            let value = field.read(cx).text().trim().to_owned();
+            if let (Some(id), Some(place)) = (page.details.open, page.details.editing.take()) {
+                page.edit(cx, |library, _| {
+                    let _ = library.set_space_detail_value(id, place, &value);
+                });
+                page.controls.focus(Control::DetailEdit(place), window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        for field in [&name, &add] {
+            cx.subscribe_in(field, window, |page, field, _: &Cancelled, window, cx| {
+                // `Esc` clears what is typed, and in an empty field closes
+                // the panel.
+                match field.read(cx).text().is_empty() {
+                    true => page.close_details(true, window, cx),
+                    false => {
+                        field.update(cx, |field, cx| field.set_text("", cx));
+                        window.focus(&field.focus_handle(cx), cx);
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.subscribe_in(&edit, window, |page, _, _: &Cancelled, window, cx| {
+            if let Some(place) = page.details.editing.take() {
+                page.controls.focus(Control::DetailEdit(place), window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        Details {
+            open: None,
+            name,
+            add,
+            edit,
+            editing: None,
+            linked: 0,
+        }
+    }
+}
+
+/// A day as the line writes it, `2026-11-27`.
+fn day_text(day: Day) -> String {
+    let (y, m, d) = day.civil();
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// A moment as the panel writes it, `2026-11-27 14:05`.
+fn moment_text(at: Timestamp) -> String {
+    let local = platform::local_time(at);
+    format!(
+        "{} {:02}:{:02}",
+        day_text(local.day),
+        local.hour,
+        local.minute
+    )
+}
+
+fn notes_count(n: usize) -> String {
+    match n {
+        1 => "1 note".to_owned(),
+        n => format!("{n} notes"),
+    }
+}
+
+/// The parts of a note's details line: when it was made, when it was last
+/// edited if that was another day, its other names, how many notes link to
+/// it, and how many details it has, each only when it applies.
+pub(super) fn line_parts(
+    created: Day,
+    edited: Day,
+    names: &[&str],
+    more: usize,
+    linked: usize,
+    details: usize,
+) -> Vec<String> {
+    let mut parts = vec![format!("Created {}", day_text(created))];
+    if edited != created {
+        parts.push(format!("Edited {}", day_text(edited)));
+    }
+    match more {
+        _ if names.is_empty() => {}
+        0 => parts.push(format!("Also called {}", names.join(", "))),
+        n => parts.push(format!("Also called {} and {n} more", names.join(", "))),
+    }
+    if linked > 0 {
+        parts.push(format!("Linked from {}", notes_count(linked)));
+    }
+    match details {
+        0 => {}
+        1 => parts.push("1 detail".to_owned()),
+        n => parts.push(format!("{n} details")),
+    }
+    parts
+}
+
+/// The focus ring a control shows while the keys reach it, as
+/// `keys::tab_stop` draws one.
+fn ring(theme: &Theme) -> impl Fn(gpui::StyleRefinement) -> gpui::StyleRefinement + 'static {
+    let accent = theme.accent;
+    move |s| {
+        s.shadow(vec![BoxShadow {
+            color: accent,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset: false,
+        }])
+    }
+}
+
+impl SpacesPage {
+    /// A control of the details line or its panel, which takes the keys by
+    /// its own handle, as the tag controls do, and acts on `Enter`.
+    fn details_control(
+        &mut self,
+        control: Control,
+        id: impl Into<gpui::ElementId>,
+        role: Role,
+        label: impl Into<SharedString>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let handle = self.controls.handle(control, cx);
+        div()
+            .id(id)
+            .track_focus(&handle)
+            .role(role)
+            .aria_label(label)
+            .cursor_pointer()
+            .focus_visible(ring(theme))
+    }
+
+    /// The line under a titled note's tags, `zoom` its page's zoom. A press,
+    /// `Enter`, or `Shift+F10` opens the panel under it.
+    pub(super) fn details_line(
+        &mut self,
+        space: &Space,
+        zoom: f32,
+        on_page: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = space.id();
+        // The pane counted the notes that link here as it drew this frame.
+        let linked = self.details.linked;
+        // The first few names; the line says how many more.
+        let names: Vec<&str> = space
+            .names()
+            .iter()
+            .take(LINE_NAMES)
+            .map(|n| n.as_str())
+            .collect();
+        let more = space.names().len().saturating_sub(LINE_NAMES);
+        let parts = line_parts(
+            platform::local_day(space.created_at()),
+            platform::local_day(space.updated_at()),
+            &names,
+            more,
+            linked,
+            space.details().len(),
+        );
+        let text = parts.join(" \u{b7} ");
+        let passive = self.passive;
+        let open = !passive && self.details.open == Some(id);
+        let scale = zoom.clamp(0.75, 1.5);
+        let (muted, hover_text) = (theme.muted, theme.text);
+        let line = self
+            .details_control(
+                Control::DetailsLine,
+                "note-details",
+                Role::Button,
+                format!("Note details: {}", parts.join(", ")),
+                theme,
+                cx,
+            )
+            .key_context(LINE)
+            .aria_expanded(open)
+            .relative()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .max_w_full()
+            .h(px(if on_page { 20. * zoom } else { 20. }))
+            .px(px(2.))
+            .rounded(px(4.))
+            .text_size(px(if on_page { 11.5 * scale } else { 11.5 }))
+            .text_color(if open { hover_text } else { muted })
+            .when(!passive, |line| {
+                line.hover(move |s| s.text_color(hover_text))
+            })
+            .child(div().min_w_0().truncate().child(text))
+            .child(probe("note-details", self.nth()))
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default();
+            })
+            .on_action(cx.listener(move |page, _: &ShowDetails, window, cx| {
+                page.open_details(id, true, window, cx);
+            }))
+            .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                if page.passive {
+                    return;
+                }
+                if page.details.open == Some(id) {
+                    page.close_details(false, window, cx);
+                } else {
+                    let by_key = matches!(event, ClickEvent::Keyboard(_));
+                    page.open_details(id, by_key, window, cx);
+                }
+            }));
+        let panel = open.then(|| self.details_panel(space, linked, theme, cx));
+        div()
+            .relative()
+            .flex()
+            .max_w_full()
+            .min_w_0()
+            .when(!on_page, |d| d.pl(px(6.)))
+            .child(line)
+            .children(
+                panel.map(|panel| div().absolute().top_full().left_0().pt(px(4.)).child(panel)),
+            )
+            .into_any_element()
+    }
+
+    /// Opens the panel for `id`, and with `focus` gives its first field the
+    /// keys. The Linked panels close, so one panel floats at a time.
+    pub(super) fn open_details(
+        &mut self,
+        id: SpaceId,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.details.open = Some(id);
+        self.details.editing = None;
+        self.linked_open.remove(&id);
+        self.linked_from_open.remove(&id);
+        if focus {
+            let field = self.details.name.focus_handle(cx);
+            window.focus(&field, cx);
+        }
+        cx.notify();
+    }
+
+    /// Which of the panel's fields has the keys, as the report names it.
+    pub(super) fn details_focus(&self, window: &Window, cx: &App) -> Option<&'static str> {
+        [
+            (&self.details.name, "details-name"),
+            (&self.details.add, "details-add"),
+            (&self.details.edit, "details-value"),
+        ]
+        .into_iter()
+        .find(|(field, _)| field.focus_handle(cx).is_focused(window))
+        .map(|(_, name)| name)
+    }
+
+    /// Closes the panel, and with `refocus` gives the line the keys.
+    pub(super) fn close_details(
+        &mut self,
+        refocus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.details.open.take().is_none() {
+            return;
+        }
+        self.details.editing = None;
+        if refocus {
+            self.controls.focus(Control::DetailsLine, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The rows under the line: Created, Edited, Linked from, Also called
+    /// with **Add a name**, and the note's own details with **Add a detail**.
+    fn details_panel(
+        &mut self,
+        space: &Space,
+        linked: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = space.id();
+        let hover = theme.hover;
+        let label = |text: &'static str| {
+            div()
+                .flex_none()
+                .w(px(LABEL_WIDTH))
+                .text_color(theme.muted)
+                .child(text)
+        };
+        let row = || {
+            div()
+                .flex()
+                .items_center()
+                .min_h(px(26.))
+                .px(px(8.))
+                .gap(px(6.))
+                .text_size(px(12.5))
+        };
+        // A small `x` that takes one thing off, faint until its row is
+        // under the pointer or it has the keys.
+        let remove_button = |page: &mut SpacesPage,
+                             control: Control,
+                             element: SharedString,
+                             what: String,
+                             group: SharedString,
+                             cx: &mut Context<SpacesPage>| {
+            page.details_control(
+                control,
+                element,
+                Role::Button,
+                format!("Remove {what}"),
+                theme,
+                cx,
+            )
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(20.))
+            .rounded(px(5.))
+            .font_family(CAPTION_FONT)
+            .text_size(px(8.))
+            .text_color(theme.faint)
+            .group_hover(group, |s| s.text_color(theme.muted))
+            .hover(move |s| s.bg(hover))
+            .child(GLYPH_CLOSE)
+        };
+        let close = self
+            .details_control(
+                Control::DetailsClose,
+                "note-details-close",
+                Role::Button,
+                "Close note details",
+                theme,
+                cx,
+            )
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(6.))
+            .font_family(CAPTION_FONT)
+            .text_size(px(10.))
+            .text_color(theme.muted)
+            .hover(move |s| s.bg(hover))
+            .child(GLYPH_CLOSE)
+            .child(probe("note-details-close", 0))
+            .on_click(cx.listener(|page, _, window, cx| page.close_details(true, window, cx)));
+        let mut rows: Vec<AnyElement> = vec![
+            row()
+                .child(label("Created"))
+                .child(moment_text(space.created_at()))
+                .into_any_element(),
+            row()
+                .child(label("Edited"))
+                .child(moment_text(space.updated_at()))
+                .into_any_element(),
+        ];
+        if linked > 0 {
+            let link = self
+                .details_control(
+                    Control::DetailsLinkedFrom,
+                    "note-details-linked-from",
+                    Role::Link,
+                    format!("Linked from {}. Show them", notes_count(linked)),
+                    theme,
+                    cx,
+                )
+                .relative()
+                .px(px(2.))
+                .rounded(px(4.))
+                .text_color(theme.link)
+                .hover(|s| s.underline())
+                .child(notes_count(linked))
+                .child(probe("note-details-linked-from", 0))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.close_details(false, window, cx);
+                    page.linked_from_open.insert(id);
+                    page.linked_open.remove(&id);
+                    cx.notify();
+                }));
+            rows.push(
+                row()
+                    .child(label("Linked from"))
+                    .child(link)
+                    .into_any_element(),
+            );
+        }
+        rows.push(rule(theme));
+        // Also called: each name with its `x`, then the field that adds one.
+        let names: Vec<String> = space
+            .names()
+            .iter()
+            .map(|n| n.as_str().to_owned())
+            .collect();
+        let mut name_rows: Vec<AnyElement> = vec![];
+        for (k, name) in names.iter().enumerate() {
+            let group: SharedString = format!("details-name-{k}").into();
+            let remove = remove_button(
+                self,
+                Control::DetailNameRemove(k),
+                format!("note-details-name-remove-{k}").into(),
+                format!("the name {name}"),
+                group.clone(),
+                cx,
+            )
+            .child(probe("note-details-name-remove", k))
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.edit(cx, |library, _| {
+                    let _ = library.remove_space_name(id, k);
+                });
+                page.controls.focus(Control::DetailsClose, window, cx);
+            }));
+            name_rows.push(
+                row()
+                    .id(SharedString::from(format!("note-details-name-{k}")))
+                    .group(group)
+                    .child(label(if k == 0 { "Also called" } else { "" }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(2.))
+                            .truncate()
+                            .child(name.clone()),
+                    )
+                    .child(remove)
+                    .into_any_element(),
+            );
+        }
+        name_rows.push(
+            row()
+                .child(label(if names.is_empty() { "Also called" } else { "" }))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.details.name.clone())
+                        .child(probe("note-details-name-field", 0)),
+                )
+                .into_any_element(),
+        );
+        rows.extend(name_rows);
+        rows.push(rule(theme));
+        // The note's own details: each key and value, the value changed by
+        // its press, and a field that adds one.
+        let editing = self.details.editing;
+        for (k, detail) in space.details().iter().enumerate() {
+            let group: SharedString = format!("details-row-{k}").into();
+            let key = detail.key().to_owned();
+            let value = detail.value().to_owned();
+            let shown: AnyElement = match editing == Some(k) {
+                true => div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.details.edit.clone())
+                    .into_any_element(),
+                false => {
+                    let shown_value = value.clone();
+                    self.details_control(
+                        Control::DetailEdit(k),
+                        SharedString::from(format!("note-details-edit-{k}")),
+                        Role::Button,
+                        format!("{key}: {value}. Change it"),
+                        theme,
+                        cx,
+                    )
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(2.))
+                    .rounded(px(4.))
+                    .hover(move |s| s.bg(hover))
+                    .child(div().truncate().child(if shown_value.is_empty() {
+                        SharedString::from("\u{2014}")
+                    } else {
+                        shown_value.into()
+                    }))
+                    .child(probe("note-details-edit", k))
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        let value = value.clone();
+                        page.details.editing = Some(k);
+                        page.details.edit.update(cx, |field, cx| {
+                            field.set_text(&value, cx);
+                            field.select_whole(cx);
+                        });
+                        let field = page.details.edit.focus_handle(cx);
+                        window.focus(&field, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+                }
+            };
+            let remove = remove_button(
+                self,
+                Control::DetailRemove(k),
+                format!("note-details-remove-{k}").into(),
+                format!("the detail {key}"),
+                group.clone(),
+                cx,
+            )
+            .child(probe("note-details-remove", k))
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.details.editing = None;
+                page.edit(cx, |library, _| {
+                    let _ = library.remove_space_detail(id, k);
+                });
+                page.controls.focus(Control::DetailsClose, window, cx);
+            }));
+            rows.push(
+                row()
+                    .id(SharedString::from(format!("note-details-row-{k}")))
+                    .group(group)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(LABEL_WIDTH))
+                            .text_color(theme.muted)
+                            .truncate()
+                            .child(detail.key().to_owned()),
+                    )
+                    .child(shown)
+                    .child(remove)
+                    .into_any_element(),
+            );
+        }
+        rows.push(
+            row()
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.details.add.clone())
+                        .child(probe("note-details-add-field", 0)),
+                )
+                .into_any_element(),
+        );
+        crate::motion::popover_enter(
+            div()
+                .id("note-details-panel")
+                .occlude()
+                .relative()
+                .flex()
+                .flex_col()
+                .w(px(PANEL_WIDTH))
+                .max_h(px(420.))
+                .overflow_y_scroll()
+                .gap(px(1.))
+                .p(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface)
+                .shadow_lg()
+                .text_color(theme.text)
+                .child(probe("note-details-panel", 0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .pl(px(8.))
+                        .pb(px(2.))
+                        .child(div().text_size(px(13.)).child("Note details"))
+                        .child(close),
+                )
+                .children(rows),
+            "note-details-enter",
+            -4.,
+        )
+    }
+}
+
+/// A thin line between the panel's groups.
+fn rule(theme: &Theme) -> AnyElement {
+    div()
+        .mx(px(8.))
+        .my(px(3.))
+        .h(px(1.))
+        .bg(theme.border)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_line_says_only_what_applies() {
+        let day = |d| Day::from_civil(2026, 11, d).unwrap();
+        assert_eq!(
+            line_parts(day(27), day(27), &[], 0, 0, 0),
+            ["Created 2026-11-27"],
+            "an edit the same day says nothing more"
+        );
+        assert_eq!(
+            line_parts(day(27), day(28), &["Holiday", "Trip"], 0, 1, 2),
+            [
+                "Created 2026-11-27",
+                "Edited 2026-11-28",
+                "Also called Holiday, Trip",
+                "Linked from 1 note",
+                "2 details"
+            ]
+        );
+        assert_eq!(
+            line_parts(day(1), day(1), &[], 0, 3, 1)[1..],
+            ["Linked from 3 notes", "1 detail"]
+        );
+        assert_eq!(
+            line_parts(day(1), day(1), &["A", "B", "C"], 47, 0, 0)[1],
+            "Also called A, B, C and 47 more"
+        );
+    }
+}

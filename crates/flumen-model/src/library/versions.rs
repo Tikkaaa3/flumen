@@ -14,8 +14,8 @@ use crate::tag::TagName;
 use crate::time::Timestamp;
 
 /// What a version holds of a note besides its document: its name, its
-/// folder, and its tags, so restoring the version before a rename, a move,
-/// or a tag change undoes it.
+/// folder, its tags, and its other names and details, so restoring the
+/// version before a rename, a move, or a tag change undoes it.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct VersionCard {
     /// The note's own name, `None` for a note with none.
@@ -26,6 +26,11 @@ pub struct VersionCard {
     pub folder: Option<FolderId>,
     /// The names of the tags it carried.
     pub tags: Vec<String>,
+    /// Its other names, `None` for a version kept before versions held
+    /// them, which leaves the note's as they are.
+    pub names: Option<Vec<String>>,
+    /// Its details, each a key and a value, `None` as for `names`.
+    pub details: Option<Vec<(String, String)>>,
 }
 
 /// Each preview's revisions start this far past the last one's, and the
@@ -143,8 +148,8 @@ impl<P: Persist> Library<P> {
         true
     }
 
-    /// Puts an active note's name, folder, and tags back as `card` holds
-    /// them, after `restore_version` brought its document back. A folder
+    /// Puts an active note's name, folder, tags, other names, and details
+    /// back as `card` holds them, after `restore_version` brought its document back. A folder
     /// that is gone leaves the note where it is; a tag that is gone is made
     /// again. Not an undo step: these changes never are.
     ///
@@ -203,6 +208,17 @@ impl<P: Persist> Library<P> {
         }
         for name in &wanted {
             let _ = self.tag_space(space, name, now);
+        }
+        if let Some(names) = &card.names {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let _ = self.set_space_names(space, &names);
+        }
+        if let Some(details) = &card.details {
+            let details: Vec<(&str, &str)> = details
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            let _ = self.set_space_details(space, &details);
         }
     }
 }

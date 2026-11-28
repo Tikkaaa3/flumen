@@ -193,3 +193,37 @@ fn a_version_keeps_its_images_and_goes_with_its_note_for_good() {
         .unwrap();
     assert_eq!(left, 0, "deleted for good, its history goes");
 }
+
+#[test]
+fn a_version_keeps_other_names_and_details_and_a_restore_brings_them_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let (writer, snapshot) = open(&path);
+    let mut library = Library::open(snapshot, writer.clone(), t(1000));
+    let note = library.save_scratch("trip", t(1000)).unwrap();
+    library.set_space_names(note, &["Holiday"]).unwrap();
+    library.set_space_details(note, &[("status", "draft")]).unwrap();
+    writer.keep_version(note);
+    let first = versions(&writer, note);
+    assert_eq!(first.len(), 1);
+
+    // A change to the names alone is a change a version keeps.
+    library.set_space_names(note, &["Summer trip"]).unwrap();
+    library.set_space_details(note, &[]).unwrap();
+    writer.keep_version(note);
+    assert_eq!(versions(&writer, note).len(), 2);
+
+    let (old, card) =
+        block_on(writer.read_version_card(note, first[0].id, Layout::Pages)).unwrap();
+    let card = card.expect("the version holds the card");
+    assert_eq!(card.names, Some(vec!["Holiday".to_owned()]));
+    assert_eq!(card.details, Some(vec![("status".to_owned(), "draft".to_owned())]));
+    assert!(library.restore_version(note, &old, t(3000)));
+    library.restore_card(note, &card, "ai", t(3000));
+    let space = library.space(note).unwrap();
+    assert_eq!(
+        space.names().iter().map(|n| n.as_str()).collect::<Vec<_>>(),
+        ["Holiday"]
+    );
+    assert_eq!(space.details().len(), 1);
+}

@@ -1447,3 +1447,41 @@ fn read_shows_a_link_with_its_own_words_by_the_path_the_tools_take() {
     );
     bench.assert_nothing_private();
 }
+
+#[test]
+fn front_matter_gives_a_new_page_its_names_tags_and_details_and_a_read_shows_them() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_page",
+        json!({
+            "title": "Trip plan",
+            "folder": "Plans",
+            "markdown": "---\ntitle: Summer trip\naliases: [Holiday]\ntags: [travel]\nstatus: draft\nwho:\n  lead: Ann\n---\nPack light.",
+        }),
+    );
+    assert_eq!(
+        made["converted"][0]["line"], 6,
+        "the nested value is noted by its line: {made}"
+    );
+    let note = id_of(&made);
+    let read = bench.ok("read", json!({ "note": "Plans/Trip plan", "detail": "full" }));
+    assert_eq!(read["markdown"], "Pack light.\n", "no code block of front matter: {read}");
+    assert_eq!(read["also_called"], json!(["Summer trip", "Holiday"]));
+    assert_eq!(read["details"], json!({ "status": "draft" }));
+    assert!(read["tags"].as_array().unwrap().iter().any(|t| t == "travel"), "{read}");
+    // A link by another name finds the note.
+    let linking = bench.ok(
+        "create_page",
+        json!({ "title": "Packing", "folder": "Plans", "markdown": "See [[Holiday]]." }),
+    );
+    let found = bench.host.lib(|lib| {
+        let doc = lib.document(id_of(&linking)).unwrap();
+        doc.iter()
+            .flat_map(|(b, _)| b.marks().links().iter().filter_map(|l| l.target.note()).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(found, [note]);
+    // A plain read leaves them out.
+    let plain = bench.ok("read", json!({ "note": "Plans/Trip plan" }));
+    assert!(plain.get("also_called").is_none() && plain.get("details").is_none());
+}

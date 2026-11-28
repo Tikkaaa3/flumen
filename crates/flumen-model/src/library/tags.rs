@@ -256,7 +256,7 @@ impl<P: Persist> Library<P> {
     }
 
     /// Only an active Space other than the Inbox takes a tag or a star.
-    fn check_taggable(&self, space: SpaceId) -> Result<(), Refused> {
+    pub(super) fn check_taggable(&self, space: SpaceId) -> Result<(), Refused> {
         match self.spaces.get(&space) {
             Some(space) if space.is_active() && !space.is_inbox() => Ok(()),
             _ => Err(Refused),

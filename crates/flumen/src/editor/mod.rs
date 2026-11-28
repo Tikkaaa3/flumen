@@ -1152,8 +1152,9 @@ impl DocumentEditor {
         if self.canvas.is_some() {
             return self.prepare_canvas(viewport, mode, window, cx);
         }
-        // A named note's heading and tags strip take room on the first sheet,
-        // so naming or tagging a note places the first line below them.
+        // A named note's heading, tags strip, and details line take room on
+        // the first sheet, so naming or tagging a note places the first line
+        // below them. Every named note shows its details line.
         let (named, has_tags) = self
             .library
             .read(cx)
@@ -1164,7 +1165,7 @@ impl DocumentEditor {
                     !space.tags().is_empty(),
                 )
             });
-        self.surface = Surface::a4_headed(named, has_tags);
+        self.surface = Surface::a4_headed(named, has_tags, named);
         // A pane narrower than the sheet shows it at fit width, from the
         // pane's width in this frame, so a split or a divider drag fits it
         // in the frame that gets the new size.

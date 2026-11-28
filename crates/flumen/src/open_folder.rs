@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use flumen_model::{
-    CanvasShapeSpec, CanvasSpec, Image, Look, ParsedBlock, ShapeKind, VaultBody, VaultFile, WebUrl,
-    hash_tags, parse_canvas_markdown, parse_markdown_report, split_front_matter,
+    CanvasShapeSpec, CanvasSpec, FrontMatter, Image, Look, ParsedBlock, ShapeKind, VaultBody,
+    VaultFile, WebUrl, hash_tags, parse_canvas_markdown, parse_markdown_report, read_front_matter,
 };
 use flumen_store::ImageStore;
 use serde_json::{Map, Value, json};
@@ -606,6 +606,10 @@ pub fn count_files(root: &Path) -> usize {
 
 /// Reads folder `root` into the notes it holds. Runs on a background thread:
 /// it reads files and stores images, and touches nothing else.
+/// What a file gives its note besides its body: its tags, its other names,
+/// and its details.
+type Card = (Vec<String>, Vec<String>, Vec<(String, String)>);
+
 pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
     let mut left_out = vec![];
     let found = walk(root, &mut left_out);
@@ -619,7 +623,8 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
     // The notes, and which images a note shows, which then make no note of
     // their own.
     let mut shown_images: Vec<bool> = vec![false; found.len()];
-    let mut notes: Vec<(usize, Vec<String>, VaultBody)> = vec![];
+    // Each note: its file, its tags, other names, and details, and its body.
+    let mut notes: Vec<(usize, Card, VaultBody)> = vec![];
     for (ix, file) in found.iter().enumerate() {
         let from = folder_of(&file.rel);
         if file.kind != FileKind::Image && !stored.budget.take(&file.path) {
@@ -635,10 +640,19 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
                     }
                 };
                 let markdown = file.kind == FileKind::Markdown;
-                let (body, mut tags) = match markdown {
-                    true => split_front_matter(&text),
-                    false => (text.as_str(), vec![]),
+                // Front matter's tags tag the note, its aliases and a
+                // `title:` other than the file's name are its other names
+                // (the note drops one that is its title), and its other
+                // keys its details. A nested value is left out, and the
+                // file counts as changed.
+                let (body, front) = match markdown {
+                    true => read_front_matter(&text),
+                    false => (text.as_str(), FrontMatter::default()),
                 };
+                let mut tags = front.tags.clone();
+                let names = front.names_for("");
+                let details = front.details.clone();
+                let nested = !front.left_out.is_empty();
                 let mut blocks: Vec<ParsedBlock> = vec![];
                 let mut notes_seen = false;
                 for piece in pieces(body, from, &index, &found) {
@@ -657,13 +671,13 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
                         }
                     }
                 }
-                changed += notes_seen as usize;
+                changed += (notes_seen || nested) as usize;
                 for tag in hash_tags(&blocks) {
                     if !tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
                         tags.push(tag);
                     }
                 }
-                notes.push((ix, tags, VaultBody::Page(blocks)));
+                notes.push((ix, (tags, names, details), VaultBody::Page(blocks)));
             }
             FileKind::Canvas => {
                 let parsed = read_text(&file.path).and_then(|text| {
@@ -691,7 +705,7 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
                 };
                 let mut lost = vec![];
                 match canvas_spec(&value, &mut find, &mut lost) {
-                    Ok((spec, frames)) => notes.push((ix, vec![], VaultBody::Canvas { spec, frames })),
+                    Ok((spec, frames)) => notes.push((ix, Card::default(), VaultBody::Canvas { spec, frames })),
                     Err(why) => lost.push(format!("{} ({why})", file.rel)),
                 }
                 left_out.extend(lost);
@@ -728,7 +742,7 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
         };
         notes.push((
             ix,
-            vec![],
+            Card::default(),
             VaultBody::Canvas {
                 spec,
                 frames: vec![],
@@ -744,9 +758,11 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
     notes.sort_by_key(|(ix, ..)| *ix);
     let files = notes
         .into_iter()
-        .map(|(ix, tags, body)| VaultFile {
+        .map(|(ix, (tags, names, details), body)| VaultFile {
             path: found[ix].rel.clone(),
             tags,
+            names,
+            details,
             body,
         })
         .collect();

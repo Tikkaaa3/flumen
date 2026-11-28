@@ -121,6 +121,14 @@ pub(super) enum Control {
     ShareConfirm,
     /// An item of the menu for the picked rows, by place.
     PickItem(usize),
+    /// A note's details line, and its panel's close, Linked from, and
+    /// each other name's and detail's buttons, by place.
+    DetailsLine,
+    DetailsClose,
+    DetailsLinkedFrom,
+    DetailNameRemove(usize),
+    DetailEdit(usize),
+    DetailRemove(usize),
 }
 
 impl Control {
@@ -212,6 +220,12 @@ impl Control {
             Control::ShareCancel => "share-cancel".into(),
             Control::ShareConfirm => "share-confirm".into(),
             Control::PickItem(k) => format!("pick-item:{k}"),
+            Control::DetailsLine => "details".into(),
+            Control::DetailsClose => "details-close".into(),
+            Control::DetailsLinkedFrom => "details-linked-from".into(),
+            Control::DetailNameRemove(k) => format!("details-name-remove:{k}"),
+            Control::DetailEdit(k) => format!("details-edit:{k}"),
+            Control::DetailRemove(k) => format!("details-remove:{k}"),
         }
     }
 }
@@ -794,6 +808,8 @@ impl SpacesPage {
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.share_ask.is_some() {
             self.answer_share(false, window, cx);
+        } else if self.details.open.is_some() {
+            self.close_details(true, window, cx);
         } else if self.popover.is_some() {
             self.close_popover(true, window, cx);
         } else if self.filter_open {

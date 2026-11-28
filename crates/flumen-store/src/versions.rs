@@ -7,10 +7,12 @@
 //! the same `load_document` over it, so a version comes back exactly as the
 //! note would load, and a column a later migration adds takes its default.
 //!
-//! The blob holds the note's card too (its name, folder, and tags, see
-//! [`CARD_TABLES`]), so a rename, a move, or a tag change is a change a
-//! version keeps, and restoring the version before it undoes it. A version
-//! kept before Flumen kept cards has none, and restores the document only.
+//! The blob holds the note's card too (its name, folder, tags, other names,
+//! and details, see [`CARD_TABLES`]), so a rename, a move, or a tag change
+//! is a change a version keeps, and restoring the version before it undoes
+//! it. A version kept before Flumen kept cards has none, and restores the
+//! document only; one kept before cards held other names and details
+//! leaves the note's as they are.
 
 use std::collections::{BTreeSet, HashSet};
 use std::io::{Read, Write};
@@ -166,8 +168,8 @@ const TABLES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The note's card, read like a table: its name, folder, and the names of
-/// its tags, each in a fixed order. They are no document tables, so reading
+/// The note's card, read like a table: its name, folder, the names of its
+/// tags, and its other names and details, each in a fixed order. They are no document tables, so reading
 /// a version back never fills them; [`card_of`] reads them instead. Tags go
 /// by name, since a tag that no note carries any more is removed.
 const CARD_TABLES: &[(&str, &str)] = &[
@@ -180,12 +182,27 @@ const CARD_TABLES: &[(&str, &str)] = &[
         "SELECT tag.name FROM space_tag JOIN tag ON tag.id = space_tag.tag
          WHERE space_tag.space = ?1 ORDER BY tag.name, tag.id",
     ),
+    (
+        "note_name",
+        "SELECT name FROM space_name WHERE space = ?1 ORDER BY ord",
+    ),
+    (
+        "note_detail",
+        "SELECT key, value FROM space_detail WHERE space = ?1 ORDER BY ord",
+    ),
 ];
 
 /// What of a note's card a version keeps, to tell when a change to the
 /// note's row changed it: its name, whether that follows the first line,
-/// its folder, and its tags.
-pub(crate) type CardKey = (Option<String>, bool, Option<FolderId>, BTreeSet<TagId>);
+/// its folder, its tags, and its other names and details.
+pub(crate) type CardKey = (
+    Option<String>,
+    bool,
+    Option<FolderId>,
+    BTreeSet<TagId>,
+    Vec<String>,
+    Vec<(String, String)>,
+);
 
 pub(crate) fn card_key(space: &Space) -> CardKey {
     (
@@ -193,6 +210,16 @@ pub(crate) fn card_key(space: &Space) -> CardKey {
         space.auto_title(),
         space.folder(),
         space.tags().clone(),
+        space
+            .names()
+            .iter()
+            .map(|name| name.as_str().to_owned())
+            .collect(),
+        space
+            .details()
+            .iter()
+            .map(|detail| (detail.key().to_owned(), detail.value().to_owned()))
+            .collect(),
     )
 }
 
@@ -217,7 +244,21 @@ pub(crate) fn stored_card_key(
         .query_map(params![space.to_bytes()], |row| row.get::<_, Vec<u8>>(0))?
         .filter_map(|id| id.ok().and_then(|id| TagId::from_bytes(&id)))
         .collect();
-    Ok(Some((title, auto_title, folder, tags)))
+    let mut stmt =
+        conn.prepare_cached("SELECT name FROM space_name WHERE space = ?1 ORDER BY ord")?;
+    let names = stmt
+        .query_map(params![space.to_bytes()], |row| row.get::<_, String>(0))?
+        .filter_map(Result::ok)
+        .collect();
+    let mut stmt = conn
+        .prepare_cached("SELECT key, value FROM space_detail WHERE space = ?1 ORDER BY ord")?;
+    let details = stmt
+        .query_map(params![space.to_bytes()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(Some((title, auto_title, folder, tags, names, details)))
 }
 
 /// `load_document` reads a canvas's view too. A version holds none, so its
@@ -541,11 +582,43 @@ fn card_of(tables: &[Table]) -> Option<Option<VersionCard>> {
             _ => return None,
         }
     }
+    // A version kept before cards held other names and details has
+    // neither table.
+    let names = match rows("note_name") {
+        None => None,
+        Some(rows) => {
+            let mut names = vec![];
+            for row in rows {
+                match row.as_slice() {
+                    [Value::Text(name)] => names.push(name.clone()),
+                    _ => return None,
+                }
+            }
+            Some(names)
+        }
+    };
+    let details = match rows("note_detail") {
+        None => None,
+        Some(rows) => {
+            let mut details = vec![];
+            for row in rows {
+                match row.as_slice() {
+                    [Value::Text(key), Value::Text(value)] => {
+                        details.push((key.clone(), value.clone()))
+                    }
+                    _ => return None,
+                }
+            }
+            Some(details)
+        }
+    };
     Some(Some(VersionCard {
         title,
         auto_title,
         folder,
         tags,
+        names,
+        details,
     }))
 }
 
@@ -828,8 +901,34 @@ mod tests {
                 auto_title: false,
                 folder: None,
                 tags: vec!["plan".into()],
-            }))
+                names: None,
+                details: None,
+            })),
+            "a card kept before other names and details holds neither"
         );
+        let names = (
+            "note_name".to_owned(),
+            vec!["name".to_owned()],
+            vec![vec![Value::Text("Plan".into())]],
+        );
+        let details = (
+            "note_detail".to_owned(),
+            vec!["key".to_owned(), "value".to_owned()],
+            vec![vec![Value::Text("status".into()), Value::Text("draft".into())]],
+        );
+        let named = note(vec![Value::Null, Value::Integer(1), Value::Null]);
+        let card = card_of(&[doc.clone(), named.clone(), names, details]).flatten();
+        assert_eq!(card.as_ref().and_then(|c| c.names.clone()), Some(vec!["Plan".into()]));
+        assert_eq!(
+            card.and_then(|c| c.details),
+            Some(vec![("status".into(), "draft".into())])
+        );
+        let bad = (
+            "note_detail".to_owned(),
+            vec!["key".to_owned()],
+            vec![vec![Value::Integer(1)]],
+        );
+        assert_eq!(card_of(&[doc.clone(), named, bad]), None);
         let broken = note(vec![Value::Integer(3), Value::Integer(0), Value::Null]);
         assert_eq!(card_of(&[doc, broken]), None);
     }

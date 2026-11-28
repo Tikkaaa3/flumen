@@ -1102,6 +1102,7 @@ mod board;
 mod calendars;
 mod capture;
 mod companion;
+mod details;
 mod focus;
 mod folder_trash;
 mod folders;

@@ -272,7 +272,7 @@ impl SpacesPage {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        let (document, tags, cards) = {
+        let (document, card, cards) = {
             let library = self.library.read(cx);
             let Some(document) = library.document(space.id()).cloned() else {
                 return self.finish(
@@ -289,10 +289,22 @@ impl SpacesPage {
                 .filter_map(|id| library.tag(*id))
                 .map(|tag| tag.name().as_str().to_owned())
                 .collect();
+            // Front matter only for a note with other names or details, so
+            // every other export stays as it was.
+            let front = match space.names().is_empty() && space.details().is_empty() {
+                true => String::new(),
+                false => {
+                    let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+                    let names: Vec<&str> = space.names().iter().map(|n| n.as_str()).collect();
+                    let details: Vec<(&str, &str)> =
+                        space.details().iter().map(|d| (d.key(), d.value())).collect();
+                    flumen_model::front_matter(&tags, &names, &details)
+                }
+            };
             // What the note's cards show, read now, since the picture is
             // drawn off the window's thread.
             let cards = crate::editor::card_shows(library, &document, |_| true);
-            (document, tags, cards)
+            (document, Card { tags, front }, cards)
         };
         if format == ExportFormat::CardsTsv
             && !document
@@ -310,7 +322,7 @@ impl SpacesPage {
         let text_system = cx.text_system().clone();
         let title = display_title(&space).to_string();
         let started = Instant::now();
-        let writing = write(document, tags, cards, format, path.clone(), images, text_system, cx);
+        let writing = write(document, card, cards, format, path.clone(), images, text_system, cx);
         cx.spawn(async move |page, cx| {
             let result = writing.await;
             let _ = page.update(cx, |page, cx| {
@@ -554,12 +566,19 @@ fn export_path(path: PathBuf, extension: &str) -> Result<PathBuf, String> {
     Ok(candidate)
 }
 
+/// What an export writes of a note besides its document: its tags, for
+/// flashcards, and its front matter, for Markdown.
+struct Card {
+    tags: Vec<String>,
+    front: String,
+}
+
 /// Writes the requested format on the background executor using `flumen-store`'s
 /// atomic staging/write flow so failed exports never clobber existing files.
 #[expect(clippy::too_many_arguments, reason = "what one export writes from")]
 fn write(
     document: Document,
-    tags: Vec<String>,
+    card: Card,
     cards: crate::editor::CardsShown,
     format: ExportFormat,
     path: PathBuf,
@@ -580,7 +599,7 @@ fn write(
                             png: drawing.png,
                         })
                         .collect();
-                flumen_store::export_markdown(&path, &document, drawings, &images)
+                flumen_store::export_markdown(&path, &document, &card.front, drawings, &images)
             }
             ExportFormat::Svg(background) => {
                 let text_system = WindowTextSystem::new(text_system);
@@ -602,7 +621,7 @@ fn write(
                     .iter()
                     .map(|(block, _)| block)
                     .filter(|b| b.kind() == BlockKind::Card && b.has_text())
-                    .map(|b| (b, tags.clone()))
+                    .map(|b| (b, card.tags.clone()))
                     .collect();
                 let tsv = export_cards_tsv(&cards);
                 flumen_store::write_atomic(&path, tsv.as_bytes())

@@ -214,7 +214,9 @@ impl<P: Persist> Library<P> {
                     || (!raw_query.starts_with('#')
                         && space
                             .title()
-                            .is_some_and(|title| title.as_str().to_lowercase().contains(&raw_query)))
+                            .into_iter()
+                            .chain(space.names())
+                            .any(|name| name.as_str().to_lowercase().contains(&raw_query)))
                     || space.tags().iter().any(|tag_id| {
                         self.tags
                             .get(*tag_id)
@@ -397,6 +399,8 @@ impl<P: Persist> Library<P> {
             // row a removal would race.
             && space.auto_title()
             && space.title().is_none()
+            && space.names().is_empty()
+            && space.details().is_empty()
             && space.layout() == Layout::Pages
             && self.is_scratch(id)
             // Keep notes linked to any task or any finished session; an

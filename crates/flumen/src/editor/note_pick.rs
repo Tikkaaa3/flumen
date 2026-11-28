@@ -100,8 +100,9 @@ impl DocumentEditor {
         }
     }
 
-    /// The rows for what is typed: the notes whose name holds it, the one
-    /// used last first, and then the row that makes one of that name.
+    /// The rows for what is typed: the notes whose title or one of whose
+    /// other names holds it, the one used last first, and then the row that
+    /// makes one of that name.
     fn note_rows(&self, cx: &gpui::App) -> Vec<Row> {
         let Some(query) = self.note_query(cx) else {
             return vec![];
@@ -114,7 +115,11 @@ impl DocumentEditor {
             .recent_where(ROWS, |space: &Space| {
                 space.id() != here
                     && !space.is_inbox()
-                    && link_title(space).to_lowercase().contains(&lower)
+                    && (link_title(space).to_lowercase().contains(&lower)
+                        || space
+                            .names()
+                            .iter()
+                            .any(|name| name.as_str().to_lowercase().contains(&lower)))
             })
             .into_iter()
             .map(|space| Row::Note {

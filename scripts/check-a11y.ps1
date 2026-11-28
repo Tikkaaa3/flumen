@@ -127,7 +127,9 @@ function Test-Element($tree, [string]$want) {
     $states = @(@($Matches[3] -split ' ') + @($Matches[4]) | Where-Object { $_ })
     @($tree | Where-Object {
             $e = $_
-            $e.Type -eq $type -and $e.Name -eq $name -and -not @($states | Where-Object { $_ -notin $e.States })
+            # A `*` in the name stands for any text, as a date the run makes.
+            $named = if ($name.Contains('*')) { $e.Name -like $name } else { $e.Name -eq $name }
+            $e.Type -eq $type -and $named -and -not @($states | Where-Object { $_ -notin $e.States })
         }).Count -gt 0
 }
 

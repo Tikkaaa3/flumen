@@ -16,6 +16,7 @@
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --notes
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --tree <n>
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --pdfs
+//! cargo run --release -p flumen-store --example seed -- <data-dir> --details [canvas]
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --note-cards
 //!
 //! The first form adds `count` titled Spaces. The second adds one Pages Space
@@ -543,6 +544,43 @@ fn main() {
             count(BlockKind::is_code),
             document.iter().len()
         );
+        return;
+    }
+
+    // A note page and a note space with other names, details, and a tag,
+    // and a page that links to the first, which opens last, or with
+    // `canvas` the note space.
+    if what == "--details" {
+        let open_board = args.next().as_deref() == Some("canvas");
+        let now = Timestamp::now();
+        let page = library.create_space(Layout::Pages, now);
+        library.rename_space(page, "Trip plan", now);
+        sample::write_document(&mut library, page, 1);
+        library
+            .tag_space(page, &flumen_model::TagName::parse("travel").expect("a tag"), now)
+            .expect("tag the page");
+        library
+            .set_space_names(page, &["Holiday", "Summer trip"])
+            .expect("name the page");
+        library
+            .set_space_details(page, &[("status", "draft"), ("owner", "Ann")])
+            .expect("detail the page");
+        let board = library.create_space(Layout::Canvas, now);
+        library.rename_space(board, "Trip board", now);
+        write_canvas(&mut library, board, 6);
+        library.set_space_names(board, &["Route map"]).expect("name the board");
+        library
+            .set_space_details(board, &[("stage", "sketch")])
+            .expect("detail the board");
+        let blocks = flumen_model::parse_markdown("See [[Holiday]] for the dates.");
+        let (linking, _) = library.import_page(Some("Packing"), blocks, &[], &[], now);
+        let _ = linking;
+        library.open_space(if open_board { board } else { page }, now);
+        viewed(&mut library, never_viewed);
+        writer
+            .flush(Duration::from_secs(10))
+            .expect("save the notes");
+        println!("seeded details: Trip plan, Trip board, and Packing");
         return;
     }
 

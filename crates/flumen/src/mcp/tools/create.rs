@@ -192,7 +192,7 @@ fn same_title(
 pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_write(&call.settings)?;
     let title = title_arg(args, "title")?;
-    let tags = tag_names(args, "tags")?;
+    let mut tags = tag_names(args, "tags")?;
     // A preference is a line in a Preferences note, not a note of its own.
     if str_arg(args, "kind").map(str::trim) == Some("preference") {
         return jobs::preference(host, call, args).await;
@@ -308,9 +308,26 @@ pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value
             },
         },
     };
-    let (blocks, converted) = page_blocks(host, &markdown)
+    // Front matter at the top gives the page its tags, its other names
+    // (`aliases`, and a `title:` other than its title), and its details.
+    let (markdown, front) = match flumen_model::read_front_matter(&markdown) {
+        (_, front) if front.lines == 0 => (markdown, front),
+        (body, front) => (body.to_owned(), front),
+    };
+    for raw in &front.tags {
+        if let Some(name) = flumen_model::parse_allowlist_tag(raw)
+            && !tags.iter().any(|seen| seen.key() == name.key())
+        {
+            tags.push(name);
+        }
+    }
+    let (blocks, mut converted) = page_blocks(host, &markdown)
         .await
         .map_err(|why| format!("markdown: {why}"))?;
+    for note in &mut converted {
+        note.line += front.lines;
+    }
+    converted.splice(0..0, front.notes());
     check_markdown_cards(&blocks).map_err(|why| format!("markdown: {why}"))?;
     let mut warnings = cards_without_answers(&blocks);
     let now = host.now();
@@ -348,6 +365,7 @@ pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value
                 now,
             )
             .map_err(|err| note_error(err, "markdown"))?;
+            give_front(lib, twin, &front);
             // The call's tags go on the note it added to.
             for name in &tags {
                 lib.tag_space(twin, name, now).map_err(|_| {
@@ -381,6 +399,7 @@ pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value
         let (id, block_ids) = lib
             .create_ai_page_in(title, blocks, folder, &call.scope, &tags, now)
             .map_err(|err| note_error(err, "folder"))?;
+        give_front(lib, id, &front);
         let mut out = created(lib, call, id, args);
         out.insert("blocks".into(), json!(block_ids.len()));
         if let Some(doc) = lib.document(id) {
@@ -427,6 +446,33 @@ pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value
         jobs::auto_log(host, call, args, within, &what, &mut out).await;
     }
     Ok(text(Value::Object(out)))
+}
+
+/// Puts what `front` says on `note` beside what it holds: its other names
+/// after the note's own, and its details, one with a key the note has in
+/// that one's place. A `title:` that isn't the note's title is another name.
+fn give_front(lib: &mut AppLibrary, note: SpaceId, front: &flumen_model::FrontMatter) {
+    let Some(space) = lib.space(note) else {
+        return;
+    };
+    let title = flumen_model::link_title(space);
+    let mut names: Vec<String> = space.names().iter().map(|n| n.as_str().to_owned()).collect();
+    names.extend(front.names_for(&title));
+    let mut details: Vec<(String, String)> = space
+        .details()
+        .iter()
+        .map(|d| (d.key().to_owned(), d.value().to_owned()))
+        .collect();
+    for (key, value) in &front.details {
+        match details.iter_mut().find(|(own, _)| own.eq_ignore_ascii_case(key)) {
+            Some(held) => held.1 = value.clone(),
+            None => details.push((key.clone(), value.clone())),
+        }
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let details: Vec<(&str, &str)> = details.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let _ = lib.set_space_names(note, &names);
+    let _ = lib.set_space_details(note, &details);
 }
 
 /// What a create reply starts with: the new note's path and id, and each

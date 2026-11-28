@@ -206,6 +206,8 @@ struct Paper {
     head: Pixels,
     /// Extra room below the note page's title for its tag pills strip.
     tags: Pixels,
+    /// Room under the tags for a named note's details line.
+    details: Pixels,
 }
 
 /// 210 x 297 mm with 20 mm margins, rounded to whole units.
@@ -220,6 +222,7 @@ const A4: Paper = Paper {
     desk: px(12.),
     head: px(0.),
     tags: px(0.),
+    details: px(0.),
 };
 
 /// The room a named note's heading takes above its first line, so the
@@ -229,6 +232,10 @@ const HEAD_ROOM: Pixels = px(26.);
 /// Extra room below the note page's title for its tag pills strip when the
 /// note carries tags, so the tags never overlap the first line of text.
 pub const TAGS_ROOM: Pixels = px(28.);
+/// Room under a named note's tags for its details line: when it was made
+/// and edited, its other names, and the notes that link to it. Text near
+/// the first sheet's foot moves down a line for it.
+pub const DETAILS_ROOM: Pixels = px(20.);
 
 impl Paper {
     fn top(&self, page: usize) -> Pixels {
@@ -237,7 +244,7 @@ impl Paper {
 
     fn content_top(&self, page: usize) -> Pixels {
         let head = if page == 0 {
-            self.head + self.tags
+            self.head + self.tags + self.details
         } else {
             px(0.)
         };
@@ -282,16 +289,23 @@ impl Surface {
     /// named.
     #[cfg(test)]
     pub fn a4_named(named: bool) -> Surface {
-        Self::a4_headed(named, false)
+        Self::a4_headed(named, false, false)
     }
 
     /// A4, with room on the first sheet for the heading when the note is
-    /// named and for the tag pills strip below it when the note carries tags.
-    pub fn a4_headed(named: bool, has_tags: bool) -> Surface {
+    /// named, for the tag pills strip below it when the note carries tags,
+    /// and for the details line below those when it shows one.
+    pub fn a4_headed(named: bool, has_tags: bool, has_details: bool) -> Surface {
         let head = if named { HEAD_ROOM } else { px(0.) };
         let tags = if has_tags { TAGS_ROOM } else { px(0.) };
+        let details = if has_details { DETAILS_ROOM } else { px(0.) };
         Surface {
-            paper: Paper { head, tags, ..A4 },
+            paper: Paper {
+                head,
+                tags,
+                details,
+                ..A4
+            },
         }
     }
 
@@ -1634,7 +1648,7 @@ impl Frame {
 
     pub fn head(&self) -> Option<(PagePoint, Pixels)> {
         let paper = self.sheets()?.paper;
-        let y = paper.content_top(0) - paper.tags - HEAD_GAP - HEAD_ROW;
+        let y = paper.content_top(0) - paper.tags - paper.details - HEAD_GAP - HEAD_ROW;
         Some((PagePoint(point(paper.margin, y)), paper.text_width()))
     }
 
@@ -4951,6 +4965,7 @@ mod tests {
                 desk: px(10.),
                 head: px(0.),
                 tags: px(0.),
+                details: px(0.),
             },
         }
     }
@@ -5783,11 +5798,25 @@ mod tests {
 
         // Tags on a note push the first line down by TAGS_ROOM while keeping
         // the title at the same vertical position on the sheet.
-        let tagged = Surface::a4_headed(true, true).place(placed(vec![paragraph(1)]));
+        let tagged = Surface::a4_headed(true, true, false).place(placed(vec![paragraph(1)]));
         let tagged_first = tagged.first_line().expect("a first line");
         let (tagged_head, _) = tagged.head().expect("a head on sheets");
         assert_eq!(tagged_first.0.y, px(12. + 76. + 26. + 28.));
         assert_eq!(tagged_head.0.y + HEAD_ROW + HEAD_GAP + TAGS_ROOM, tagged_first.0.y);
+
+        // The details line under the tags pushes it down 20 more, and the
+        // title still stays put.
+        let detailed = Surface::a4_headed(true, true, true).place(placed(vec![paragraph(1)]));
+        let detailed_first = detailed.first_line().expect("a first line");
+        let (detailed_head, _) = detailed.head().expect("a head on sheets");
+        assert_eq!(detailed_first.0.y, px(12. + 76. + 26. + 28. + 20.));
+        assert_eq!(detailed_head.0.y, tagged_head.0.y);
+        let untagged = Surface::a4_headed(true, false, true).place(placed(vec![paragraph(1)]));
+        assert_eq!(
+            untagged.first_line().expect("a first line").0.y,
+            px(12. + 76. + 26. + 20.)
+        );
+        assert_eq!(untagged.head().expect("a head").0.0.y, tagged_head.0.y);
     }
 
     fn a4(blocks: Vec<(Metrics, Marker)>) -> Frame {

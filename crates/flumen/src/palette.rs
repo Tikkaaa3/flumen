@@ -66,6 +66,9 @@ pub struct Note {
     pub layout: Layout,
     pub starred: bool,
     pub cards: bool,
+    /// Whether it shows a details line: a note page with a title of its
+    /// own, or a note space.
+    pub details: bool,
 }
 
 impl Note {
@@ -83,6 +86,11 @@ impl Note {
             cards: library
                 .document(space.id())
                 .is_some_and(|doc| Review::cards(doc).next().is_some()),
+            details: match space.layout() {
+                Layout::Pages => !space.auto_title() && space.title().is_some(),
+                Layout::Canvas => true,
+                Layout::Pdf => false,
+            },
         })
     }
 }
@@ -176,6 +184,9 @@ pub fn entries(
         let star = if note.starred { "Unstar note" } else { "Star note" };
         wanted.push((star, item(NoteItem::Star), true));
         wanted.push(("Tags\u{2026}", item(NoteItem::Tags), true));
+        if note.details {
+            wanted.push(("Note details", item(NoteItem::Details), true));
+        }
         wanted.push(("Link to a task\u{2026}", item(NoteItem::Link), true));
         wanted.push(("Open beside", item(NoteItem::Beside), true));
         wanted.push(("Move to Trash", item(NoteItem::Trash), true));

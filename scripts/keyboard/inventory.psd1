@@ -406,6 +406,37 @@
             )
         }
         @{
+            Name = 'details'
+            Seed = '2'
+            Actions = @(
+                # Back from the note's text: the Dock's five tools, the `...`, then
+                # the details line. Its panel opens with the keys in Add a name; a
+                # detail is typed as `key: value`; its value changes by a press, and
+                # each `x` removes.
+                @{ Page = 'Space'; Action = 'Open the note''s details'; Pointer = 'note-details'
+                    Keys = 'wait:note-name', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:note-details-panel'
+                    Expect = '^space-tags snapshot=\d+ space="Seeded Space \d" .* focus=details-name ' }
+                @{ Page = 'Space'; Action = 'Give the note another name'; Pointer = 'note-details-name-field'
+                    Keys = 'type:Holiday', 'enter'
+                    Expect = '^space-details snapshot=\d+ names=\["Holiday"\] details=\[\] ' }
+                @{ Page = 'Space'; Action = 'Add a detail'; Pointer = 'note-details-add-field'
+                    Keys = 'tab', 'type:status: draft', 'enter'
+                    Expect = '^space-details snapshot=\d+ names=\["Holiday"\] details=\["status: draft"\] ' }
+                @{ Page = 'Space'; Action = 'Change a detail'; Pointer = 'note-details-edit'
+                    Keys = 'shift-tab', 'shift-tab', 'enter', 'ctrl-a', 'type:done', 'enter'
+                    Expect = '^space-details snapshot=\d+ names=\["Holiday"\] details=\["status: done"\] ' }
+                @{ Page = 'Space'; Action = 'Remove a detail'; Pointer = 'note-details-remove'
+                    Keys = 'tab', 'enter'
+                    Expect = '^space-details snapshot=\d+ names=\["Holiday"\] details=\[\] ' }
+                @{ Page = 'Space'; Action = 'Remove another name'; Pointer = 'note-details-name-remove'
+                    Keys = 'tab', 'enter'
+                    Expect = '^space-tags snapshot=\d+ space="Seeded Space \d" .* focus=details-close ' }
+                @{ Page = 'Space'; Action = 'Close the note''s details'; Pointer = 'note-details-close'
+                    Keys = 'enter'
+                    Expect = '^space-tags snapshot=\d+ space="Seeded Space \d" .* focus=details ' }
+            )
+        }
+        @{
             Name = 'long-list'
             Seed = '25'
             Actions = @(
@@ -542,7 +573,9 @@
         'calendar-link', 'calendar-add', 'calendar-refused', 'google-sign-in', 'google-cancel', 'google-sync',
         'google-sign-out', 'google-calendar', 'google-problem',
         'storage-summary', 'storage-copy', 'pdf-view', 'pdf-ready', 'pdf-missing', 'pdf-message', 'pdf-confirm', 'pdf-notice',
-        'pdf-find-count', 'pdf-app-notice', 'pdf-app-notice-details'
+        'pdf-find-count', 'pdf-app-notice', 'pdf-app-notice-details',
+        # M31e: the details panel, which the walk opens by its line.
+        'note-details-panel'
 
     )
 }

@@ -2,10 +2,11 @@
 //! file in a new folder inside the one picked, for other apps and for
 //! keeping. A note page is a `.md` file and a note space a `.canvas` file,
 //! each in a subfolder for its Flumen folder; images and kept PDFs go once
-//! each into one `files` folder at the top; tags are a `tags:` line in a
-//! page's front matter, and links to notes `[[Title]]`, or
-//! `[[Title|text]]` when their text is another. Ink, card schedules, and
-//! tasks stay in the backup only.
+//! each into one `files` folder at the top; tags, other names (`aliases:`),
+//! and details are a page's front matter, and links to notes `[[Title]]`, or
+//! `[[Title|text]]` when their text is another. Ink, card schedules,
+//! tasks, and a note space's other names and details stay in the backup
+//! only: a JSON Canvas file has no place for a note's own fields.
 //!
 //! What to write is read from the library on the UI thread; documents not
 //! in memory load on the storage thread, and the files are written on the
@@ -37,6 +38,10 @@ pub struct NoteOut {
     /// Its file name without the extension, free in its folder.
     stem: String,
     tags: Vec<String>,
+    /// Its other names and details, which its front matter holds beside
+    /// its tags.
+    names: Vec<String>,
+    details: Vec<(String, String)>,
     /// Its document, when it is in memory.
     doc: Option<Document>,
     /// A kept PDF's file in the data folder.
@@ -155,6 +160,12 @@ pub fn plan(library: &AppLibrary, data_dir: &Path) -> Plan {
             dir,
             stem,
             tags,
+            names: space.names().iter().map(|n| n.as_str().to_owned()).collect(),
+            details: space
+                .details()
+                .iter()
+                .map(|d| (d.key().to_owned(), d.value().to_owned()))
+                .collect(),
             doc: library.document(space.id()).cloned(),
             pdf,
         });
@@ -309,7 +320,14 @@ pub async fn run(
                 let (md, assets) =
                     vault_markdown(&doc, &format!("{up}{FILES}"), &titles, |h| images.sniff_ext(h));
                 let tags: Vec<&str> = note.tags.iter().map(String::as_str).collect();
-                (format!("{}{md}", front_matter(&tags)), assets, "md")
+                let names: Vec<&str> = note.names.iter().map(String::as_str).collect();
+                let details: Vec<(&str, &str)> = note
+                    .details
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str()))
+                    .collect();
+                let front = front_matter(&tags, &names, &details);
+                (format!("{front}{md}"), assets, "md")
             }
         };
         let file = dir.join(format!("{}.{ext}", note.stem));

@@ -200,6 +200,9 @@ pub struct SearchOverlay {
     store: Writer,
     field: Entity<TextField>,
     searches: Searches,
+    /// The notes one of whose other names holds every word of the shown
+    /// answer's query, each with that name, found once as the answer came.
+    called: Vec<(SpaceId, SharedString)>,
     undrawn: Option<Undrawn>,
     selected: usize,
     scroll: ScrollHandle,
@@ -267,6 +270,7 @@ impl SearchOverlay {
             store,
             field,
             searches: Searches::default(),
+            called: vec![],
             undrawn: None,
             selected: 0,
             scroll: ScrollHandle::new(),
@@ -300,6 +304,7 @@ impl SearchOverlay {
             let reply = reply.await;
             let _ = search.update(cx, |search, cx| {
                 if search.searches.answer(seq, text.clone(), reply) {
+                    search.called = called_for(search.library.read(cx), &text);
                     search.undrawn = Some(Undrawn {
                         query: text,
                         typed,
@@ -452,8 +457,38 @@ impl SearchOverlay {
                 })
                 .collect(),
             Shown::Failed { .. } | Shown::UnknownTag { .. } => vec![],
-            Shown::Hits { hits, .. } => hits
-                .iter()
+            Shown::Hits { hits, .. } => {
+                // The file's index holds titles and text, so a note found by
+                // one of its other names comes from the library, first: found
+                // once as the answer came, so a frame reads no names.
+                let called: Vec<Row> = self
+                    .called
+                    .iter()
+                    .filter_map(|(id, name)| {
+                        let space = library
+                            .space(*id)
+                            .filter(|space| space.is_active() && !space.is_inbox())?;
+                        Some((space, name))
+                    })
+                    .filter(|(space, _)| {
+                        !hits.iter().any(|hit| {
+                            matches!(hit, Hit::Space { space: found, at: HitAt::Title, .. } if *found == space.id())
+                        })
+                    })
+                    .map(|(space, name)| Row {
+                                kind: Kind::of_space(space.id(), space.layout()),
+                                target: Target::Space {
+                                    space: space.id(),
+                                    at: HitAt::Title,
+                                },
+                                id: space.id().to_string(),
+                                title: Marked::plain(display_title(space)),
+                                detail: Marked::plain(format!("Also called {name}").into()),
+                                snippet: None,
+                    })
+                    .collect();
+                let mut rows = called;
+                rows.extend(hits.iter()
                 .filter_map(|hit| match hit {
                     Hit::Space { space, at, snippet } => {
                         // The Inbox's text stays in the file until M19 moves it
@@ -505,8 +540,12 @@ impl SearchOverlay {
                             snippet: Some(snippet.clone()),
                         })
                     }
-                })
-                .collect(),
+                }));
+                // A note found by another name and in its text shows once.
+                let mut seen = std::collections::HashSet::new();
+                rows.retain(|row| seen.insert(row.id.clone()));
+                rows
+            }
         }
     }
 
@@ -774,6 +813,31 @@ fn marked_text(snippet: &Snippet) -> String {
 /// The byte offset of the first word of `text` that begins with a word of
 /// `query`, without regard to case or diacritics, as the store matches
 /// them. Words are runs of letters and digits.
+/// The notes one of whose other names holds every word of `query`, with
+/// that name, the one used last first; none for a `#tag` query.
+fn called_for(library: &AppLibrary, query: &str) -> Vec<(SpaceId, SharedString)> {
+    if query.contains('#') {
+        return vec![];
+    }
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    library
+        .notes_called(query)
+        .into_iter()
+        .take(RECENT)
+        .map(|space| {
+            let name = space
+                .names()
+                .iter()
+                .find(|name| {
+                    let name = name.as_str().to_lowercase();
+                    words.iter().all(|word| name.contains(word.as_str()))
+                })
+                .map_or("", |name| name.as_str());
+            (space.id(), SharedString::from(name.to_owned()))
+        })
+        .collect()
+}
+
 pub fn first_match(text: &str, query: &str) -> Option<usize> {
     let wanted: Vec<String> = words(query).map(|(_, word)| fold(word)).collect();
     words(text)
