@@ -114,6 +114,7 @@ pub use library::{
     KnownTitles, TagMatch, ToTask, UpdatedCanvas, VaultBody, VaultBuild, VaultFile, VaultImported, code_text, file_title, first_line, label_shape, link_title,
     parse_allowlist_tag, shape_label,
 };
+pub use library::TrashedFolder;
 pub use link::{Link, LinkFrom};
 pub use markdown_import::{
     ImportNote, ParsedBlock, WEB_IMAGE_BECAME, link_note_titles, parse_canvas_markdown,

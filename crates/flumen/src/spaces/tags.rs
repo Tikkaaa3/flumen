@@ -17,6 +17,7 @@ use gpui::{
     prelude::*, px,
 };
 
+use super::bar_pick::Pick;
 use super::row_menu::NoteItem;
 use super::{Notice, SpacesPage, TOGGLES, display_title};
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
@@ -118,6 +119,8 @@ pub(super) enum Control {
     /// shared folder asks.
     ShareCancel,
     ShareConfirm,
+    /// An item of the menu for the picked rows, by place.
+    PickItem(usize),
 }
 
 impl Control {
@@ -156,6 +159,7 @@ impl Control {
                 | Control::ConfirmDelete
                 | Control::RowItem(_)
                 | Control::FolderItem(_)
+                | Control::PickItem(_)
         )
     }
 
@@ -207,6 +211,7 @@ impl Control {
             Control::EmptyTrashCancel => "empty-trash-cancel".into(),
             Control::ShareCancel => "share-cancel".into(),
             Control::ShareConfirm => "share-confirm".into(),
+            Control::PickItem(k) => format!("pick-item:{k}"),
         }
     }
 }
@@ -327,6 +332,14 @@ pub(super) enum Popover {
         field: Entity<TextField>,
         _blur: Subscription,
     },
+    /// The menu for every picked row, at the picked row it opened on.
+    PickMenu(Pick),
+    /// The tag or folder picker that menu opened, acting on every pick.
+    PickPicker {
+        picker: Entity<Picker>,
+        at: Pick,
+        tags: bool,
+    },
 }
 
 impl Popover {
@@ -422,6 +435,9 @@ impl Popover {
             }
             Popover::SaveFilter { at: None, .. } => "save-filter".into(),
             Popover::SaveFilter { at: Some(k), .. } => format!("saved-filter-name:{k}"),
+            Popover::PickMenu(_) => "pick-menu".into(),
+            Popover::PickPicker { tags: true, .. } => "pick-tags".into(),
+            Popover::PickPicker { tags: false, .. } => "pick-move".into(),
         }
     }
 }
@@ -721,13 +737,23 @@ impl SpacesPage {
                 ..
             } => None,
             Popover::Manage => Some(Control::Manage),
-            Popover::FolderMenu(_) | Popover::FolderRename { .. } => None,
+            Popover::FolderMenu(_)
+            | Popover::FolderRename { .. }
+            | Popover::PickMenu(_)
+            | Popover::PickPicker { .. } => None,
             Popover::SaveFilter { at: None, .. } => Some(Control::SaveFilter),
             Popover::SaveFilter { at: Some(k), .. } => Some(Control::Saved(*k)),
             Popover::Menu(tag) | Popover::Rename { tag, .. } | Popover::Delete(tag) => {
                 Some(Control::Chip(*tag))
             }
         };
+        // The picks' menu and pickers hand the keys back to the bar, where
+        // the picks are, so a `Delete` after `Esc` trashes them and never
+        // reaches the open note.
+        if by_key && matches!(popover, Popover::PickMenu(_) | Popover::PickPicker { .. }) {
+            window.focus(&self.list_focus, cx);
+            return;
+        }
         let home = self.keys_home(cx);
         if by_key {
             match (back, home) {
@@ -745,7 +771,9 @@ impl SpacesPage {
         // the closed picker's or field's would keep them.
         let field = popover.field().map(|field| field.focus_handle(cx));
         let picker = match popover {
-            Popover::Picker { picker, .. } | Popover::Link { picker, .. } => Some(picker),
+            Popover::Picker { picker, .. }
+            | Popover::Link { picker, .. }
+            | Popover::PickPicker { picker, .. } => Some(picker),
             _ => None,
         };
         cx.defer_in(window, move |page, window, cx| {

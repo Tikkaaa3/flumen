@@ -151,4 +151,10 @@ impl Folder {
         self.touch(now);
         self.deleted_at = Some(self.updated_at);
     }
+
+    /// Brings a deleted folder back.
+    pub(crate) fn undelete(&mut self, now: Timestamp) {
+        self.touch(now);
+        self.deleted_at = None;
+    }
 }

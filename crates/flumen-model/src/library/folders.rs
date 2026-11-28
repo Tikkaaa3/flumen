@@ -2,7 +2,7 @@
 //! putting a note in one.
 
 use super::{Change, Library, Persist, Refused};
-use crate::folder::{Folder, folder_name};
+use crate::folder::{FOLDER_NAME_MAX, Folder, folder_name};
 use crate::id::{FolderId, SpaceId};
 use crate::time::Timestamp;
 
@@ -96,13 +96,20 @@ impl<P: Persist> Library<P> {
     }
 
     /// A name for a new folder in `parent`: `name`, or `name 2`, `name 3`,
-    /// ... when a folder there already has it.
+    /// ... when a folder there already has it. A long name is cut short
+    /// before its number, so it never grows past [`FOLDER_NAME_MAX`], which
+    /// the store would refuse to load.
     pub fn free_folder_name(&self, parent: Option<FolderId>, name: &str) -> String {
         if self.sibling_named(parent, name, None).is_none() {
             return name.to_owned();
         }
         (2..)
-            .map(|n| format!("{name} {n}"))
+            .map(|n| {
+                let number = format!(" {n}");
+                let room = FOLDER_NAME_MAX.saturating_sub(number.chars().count());
+                let base: String = name.chars().take(room).collect();
+                format!("{}{number}", base.trim_end())
+            })
             .find(|name| self.sibling_named(parent, name, None).is_none())
             .expect("some number is free")
     }
@@ -217,6 +224,21 @@ impl<P: Persist> Library<P> {
                 if free != name {
                     folder.rename(free, now);
                 }
+                folder.set_parent(parent, now);
+                batch.push(Change::Folder(folder.clone()));
+            }
+        }
+        // A folder in the Trash it held moves up too, keeping its name, so a
+        // deleted folder never stays the parent of one: the Trash then
+        // tells a trashed folder from a deleted one by what points to it.
+        let trashed: Vec<FolderId> = self
+            .folders
+            .values()
+            .filter(|folder| !folder.is_live() && folder.parent() == Some(id) && folder.id() != id)
+            .map(Folder::id)
+            .collect();
+        for child in trashed {
+            if let Some(folder) = self.folders.get_mut(&child) {
                 folder.set_parent(parent, now);
                 batch.push(Change::Folder(folder.clone()));
             }

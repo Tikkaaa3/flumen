@@ -361,14 +361,14 @@ impl<P: Persist> Library<P> {
         if note.is_inbox() || !sight.tag.is_some_and(|tag| note.tags().contains(&tag)) {
             return false;
         }
-        let folder = self.space_folder(note.id());
         if !sight.strict {
             return true;
         }
-        match (sight.project, folder) {
-            (Some(project), Some(folder)) => self.folder_within(folder, project),
-            _ => false,
-        }
+        // Through the folders it sits in as stored, so a note in a folder
+        // in the Trash is still in its project.
+        sight
+            .project
+            .is_some_and(|project| self.stored_within(note, project))
     }
 
     /// `sees` for one note under `scope`.

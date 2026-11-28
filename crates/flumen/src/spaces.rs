@@ -45,6 +45,7 @@ use crate::theme::Theme;
 use crate::ticker::{mode_key, task_titles};
 
 mod ai_share;
+mod bar_pick;
 mod bar_tree;
 mod export;
 mod filter_strip;
@@ -54,6 +55,7 @@ mod row_menu;
 pub(crate) mod saved;
 mod tags;
 mod text_hits;
+mod trash_folders;
 pub(crate) mod tree;
 
 pub use saved::SavedFilter;
@@ -67,6 +69,7 @@ gpui::actions!(spaces, [RenameNote]);
 pub fn bind_keys(cx: &mut App) {
     tags::bind_keys(cx);
     review::bind_keys(cx);
+    bar_pick::bind_keys(cx);
     // `F2`, a double-click on the tab, a click on a note page's name, and
     // the `...` menu's Rename all turn the name into the rename field.
     // Not on the Tasks page or a tag chip, whose F2 renames what they hold,
@@ -237,14 +240,28 @@ pub struct SpacesPage {
     flash_folder: Option<flumen_model::FolderId>,
     /// The folder whose Delete was pressed once and waits for the second.
     folder_delete_armed: Option<flumen_model::FolderId>,
+    /// The folder in the Trash whose Delete for good was pressed once.
+    trash_folder_armed: Option<flumen_model::FolderId>,
     flash_token: u64,
     /// The token of the notice line that offers Undo.
     undo_token: u64,
     /// The brief notice the toast last showed, and its timer's token.
     toast_seen: Option<String>,
     toast_token: u64,
-    /// The note whose folders the tree last opened.
+    /// The open note the tree last scrolled to.
     revealed: Option<SpaceId>,
+    /// The note **Show in notes bar** waits to scroll to, once its folders
+    /// open.
+    show_pending: Option<SpaceId>,
+    /// The folder that shows with the open note hidden in it, marked.
+    hidden_open: Option<flumen_model::FolderId>,
+    /// The tree's rows as last drawn, for a `Shift`+click's range.
+    tree_rows: Rc<[tree::Row]>,
+    /// The notes and folders picked with `Ctrl`+click and `Shift`+click.
+    picks: bar_pick::Picks,
+    /// When the last `Ctrl` or `Shift` press on a tree row came, for the
+    /// report's pick timing.
+    pick_pressed: Option<(std::time::Instant, std::time::Duration)>,
     /// One tab stop per folder.
     folder_keys: HashMap<flumen_model::FolderId, FocusHandle>,
     /// The saved filter under the pointer, which shows its `x`.
@@ -450,11 +467,17 @@ impl SpacesPage {
             flash: HashSet::new(),
             flash_folder: None,
             folder_delete_armed: None,
+            trash_folder_armed: None,
             flash_token: 0,
             undo_token: 0,
             toast_seen: None,
             toast_token: 0,
             revealed: None,
+            show_pending: None,
+            hidden_open: None,
+            tree_rows: Rc::from([]),
+            picks: bar_pick::Picks::default(),
+            pick_pressed: None,
             folder_keys: HashMap::new(),
             saved_hover: None,
             manage_color: None,
@@ -766,6 +789,30 @@ impl SpacesPage {
     /// The bar: its top row, the search field and filter panel while they
     /// are open, any notice, then a row per note.
     pub fn bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Under `--report-focus`, a pick's timing: its press handler, from
+        // the press to the bar's render that shows it, and that render.
+        let pressed = if self.picks.take_changed() {
+            self.pick_pressed.take()
+        } else {
+            None
+        };
+        let started = std::time::Instant::now();
+        let bar = self.bar_inner(window, cx);
+        if let Some((pressed, handler)) = pressed
+            && cx.has_global::<FocusReport>()
+        {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.;
+            println!(
+                "pick-timing handler-ms={:.2} press-to-render-ms={:.1} render-ms={:.1}",
+                ms(handler),
+                ms(started.duration_since(pressed)),
+                ms(started.elapsed())
+            );
+        }
+        bar
+    }
+
+    fn bar_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
         let library = self.library.read(cx);
         self.controls.forget_gone(library);
@@ -814,7 +861,18 @@ impl SpacesPage {
                 self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
             }
         }
-        let empty = ids.is_empty().then(|| self.empty_text(library));
+        // The Trash's folders, each one row for all it holds, while nothing
+        // but the Trash narrows the list.
+        let trash_folders = if self.filter.trash && !self.filter.narrows_beyond_trash() {
+            library.trashed_folders()
+        } else {
+            Vec::new()
+        };
+        let empty = (ids.is_empty() && trash_folders.is_empty()).then(|| self.empty_text(library));
+        // Picks belong to the tree: the Trash and the flat list let go of them.
+        if !self.shows_tree() && !self.picks.is_empty() {
+            self.picks.clear();
+        }
         self.drawn.clear();
         if self.popover.as_ref().and_then(Popover::row).is_some()
             || matches!(self.controls.focused(window), Some(Control::RowMore(_)))
@@ -846,9 +904,18 @@ impl SpacesPage {
         let (list_head, list) = if self.shows_tree() {
             self.tree_view(&ids, empty, &theme, cx)
         } else if self.filter.trash {
+            let folders = self.trash_folder_rows(&trash_folders, &theme, window, cx);
+            let list = self.list(ids, empty, &theme, cx);
             (
                 self.trash_header(trashed_count, &theme, cx),
-                self.list(ids, empty, &theme, cx),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .children(folders)
+                    .child(list)
+                    .into_any_element(),
             )
         } else {
             (
@@ -868,11 +935,32 @@ impl SpacesPage {
             .when(self.list_focus.is_focused(window), |bar| {
                 bar.child(probe("spaces-list-keys", 0))
             })
-            .key_context(tags::CONTROLS)
+            // `SpaceControls`, and `NotesBar` for the picks' `Delete`.
+            .key_context(bar_pick::BAR_KEYS)
             .on_action(cx.listener(|page, _: &FocusNext, window, cx| page.walk(true, window, cx)))
             .on_action(cx.listener(|page, _: &FocusPrev, window, cx| page.walk(false, window, cx)))
+            // Only while the bar itself holds the keys, as after a click on a
+            // row: a control in it with the keys, such as a saved filter,
+            // hears its own `Delete`.
+            .on_action(cx.listener(|page, _: &bar_pick::TrashPicked, window, cx| {
+                if page.list_focus.is_focused(window)
+                    && !page.picks.is_empty()
+                    && page.popover.is_none()
+                    && page.share_ask.is_none()
+                {
+                    page.trash_picks(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
                 if page.auto.take().is_some() {
+                    cx.notify();
+                    return;
+                }
+                // Esc lets go of the picked rows before it leaves the bar.
+                if page.popover.is_none() && page.share_ask.is_none() && !page.picks.is_empty() {
+                    page.picks.clear();
                     cx.notify();
                     return;
                 }
@@ -1929,7 +2017,7 @@ impl SpacesPage {
             };
             let tip = TrashTip {
                 title: row.title.clone(),
-                kind,
+                kind: kind.into(),
                 place,
                 deleted: row.trashed_at.map(platform::local_day),
                 left,
@@ -4046,7 +4134,7 @@ fn days_left(at: Timestamp, today: flumen_model::Day) -> i64 {
 #[derive(Clone)]
 struct TrashTip {
     title: SharedString,
-    kind: &'static str,
+    kind: SharedString,
     place: Option<String>,
     deleted: Option<flumen_model::Day>,
     left: Option<i64>,
@@ -4057,7 +4145,7 @@ impl Render for TrashTip {
         let theme = cx.global::<Theme>();
         let what = match &self.place {
             Some(place) => format!("{} \u{b7} was in {place}", self.kind),
-            None => self.kind.to_owned(),
+            None => self.kind.to_string(),
         };
         let when = self.deleted.zip(self.left).map(|(day, left)| {
             let gone = day.plus(TRASH_RETENTION_DAYS as i32);
@@ -4231,7 +4319,17 @@ fn listed<P: flumen_model::Persist>(
 impl SpacesPage {
     /// The notes the bar lists now.
     fn listed(&self, library: &AppLibrary) -> Rc<[SpaceId]> {
-        listed(&self.filter, self.changed_by_ai.as_ref(), library)
+        let ids = listed(&self.filter, self.changed_by_ai.as_ref(), library);
+        // A note that went to the Trash with its folder is in that
+        // folder's row, unless a search or filter looks for notes.
+        if self.filter.trash && !self.filter.narrows_beyond_trash() {
+            return ids
+                .iter()
+                .copied()
+                .filter(|id| library.trash_folder_of(*id).is_none())
+                .collect();
+        }
+        ids
     }
 
     /// Whether anything but the order narrows what the bar lists.
@@ -4324,7 +4422,7 @@ impl SpacesPage {
     fn walk(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(
             self.popover,
-            Some(Popover::Picker { .. } | Popover::Link { .. })
+            Some(Popover::Picker { .. } | Popover::Link { .. } | Popover::PickPicker { .. })
         ) {
             return;
         }
@@ -4462,12 +4560,26 @@ impl SpacesPage {
                 .unwrap_or("-".to_owned())
         };
         let filter = &self.filter;
+        // The tree's picks, by name, so a replay can check them each step.
+        let picks: Vec<String> = self
+            .picks
+            .items()
+            .iter()
+            .map(|pick| match pick {
+                bar_pick::Pick::Note(id) => library
+                    .space(*id)
+                    .map_or("?".to_owned(), |s| display_title(s).to_string()),
+                bar_pick::Pick::Folder(id) => library
+                    .folder(*id)
+                    .map_or("?".to_owned(), |f| format!("{}/", f.name())),
+            })
+            .collect();
         let snapshot = SpacesSnapshot {
             trash: filter.trash,
             trashed: library.trashed().count(),
             sort: filter.sort.key(),
             filter: format!(
-                "kind={} favorites={} scratch={} query={:?}",
+                "kind={} favorites={} scratch={} query={:?} tree-picks={picks:?}",
                 match filter.kind {
                     None => "-",
                     Some(Layout::Pages) => "pages",

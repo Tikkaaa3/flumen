@@ -54,6 +54,9 @@ pub enum NoteItem {
     Locate,
     /// Windows' **Open with** for a PDF's file.
     OpenWith,
+    /// A tab's **Show in notes bar**, which opens the folders down to the
+    /// note and picks its row.
+    ShowInBar,
 }
 
 /// A tab's menu picked `item` for `space`. The shell hands it to the notes
@@ -97,6 +100,7 @@ impl NoteItem {
             NoteItem::SaveCopy => "Save a copy\u{2026}",
             NoteItem::Locate => "Locate",
             NoteItem::OpenWith => "Open with\u{2026}",
+            NoteItem::ShowInBar => "Show in notes bar",
         }
     }
 
@@ -121,6 +125,7 @@ impl NoteItem {
             NoteItem::SaveCopy => "save-copy",
             NoteItem::Locate => "locate",
             NoteItem::OpenWith => "open-with",
+            NoteItem::ShowInBar => "show-in-bar",
         }
     }
 
@@ -143,6 +148,7 @@ impl NoteItem {
             NoteItem::SaveCopy => "row-menu-save-copy",
             NoteItem::Locate => "row-menu-locate",
             NoteItem::OpenWith => "row-menu-open-with",
+            NoteItem::ShowInBar => "row-menu-show-in-bar",
         }
     }
 }
@@ -429,7 +435,8 @@ impl SpacesPage {
             | NoteItem::Save
             | NoteItem::SaveCopy
             | NoteItem::Locate
-            | NoteItem::OpenWith => {
+            | NoteItem::OpenWith
+            | NoteItem::ShowInBar => {
                 self.popover = None;
                 self.pick_note_item(id, item, window, cx);
             }
@@ -498,6 +505,7 @@ impl SpacesPage {
                 self.pick_row_item(id, item, false, window, cx);
             }
             NoteItem::Link => self.open_link_picker(id, false, window, cx),
+            NoteItem::ShowInBar => self.show_in_bar(id, cx),
             // The note shows, with its versions beside it.
             NoteItem::History => {
                 self.edit(cx, |library, now| library.open_space(id, now));

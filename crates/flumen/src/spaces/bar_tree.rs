@@ -11,10 +11,12 @@ use std::time::Duration;
 use flumen_model::{AiTagging, FolderId, Layout, NoteFilter, Page, SpaceId};
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, Focusable,
-    MouseButton, Role, SharedString, Toggled, Window, div, prelude::*, px, uniform_list,
+    MouseButton, Role, ScrollStrategy, SharedString, Toggled, Window, div, prelude::*, px,
+    uniform_list,
 };
 
 use super::ai_share::{self, ShareMove};
+use super::bar_pick::{self, PICK_KEYS, Pick, TogglePick, TrashPicked, Trashed};
 use super::tags::{self, Control, Popover};
 use super::text_hits::HitRow;
 use super::tree::{self, Row};
@@ -163,6 +165,22 @@ pub(super) enum TreeUndo {
         folder: FolderId,
         tagging: AiTagging,
     },
+    /// A folder the picks' **Stop sharing with AI** stopped sharing.
+    Unshare {
+        folder: FolderId,
+        tagging: AiTagging,
+    },
+    /// The AI tag the picks' **Share with AI** put on a note, or their
+    /// **Stop sharing** took off: `added` says which.
+    NoteTag { space: SpaceId, added: bool },
+    /// Every step of one action on the picks, each put back, the last
+    /// first.
+    Many(Vec<TreeUndo>),
+    /// What one Delete of the picked rows sent to the Trash.
+    Trash(Trashed),
+    /// Not an undo: a move of the picks that waits on "Share ... with AI
+    /// apps?", which does it once answered.
+    MoveAll { picks: Vec<Pick>, target: Target },
 }
 
 /// Where a drop lands: in a folder, or at the top level.
@@ -196,7 +214,7 @@ impl SpacesPage {
     }
 
     /// Opens `folder` and every folder it sits in.
-    fn open_down_to(&self, folder: Option<FolderId>, cx: &mut Context<Self>) {
+    pub(super) fn open_down_to(&self, folder: Option<FolderId>, cx: &mut Context<Self>) {
         let mut ids = Vec::new();
         let library = self.library.read(cx);
         let mut at = folder;
@@ -218,23 +236,94 @@ impl SpacesPage {
         });
     }
 
-    /// Opens the folders down to the open note, once each time another
-    /// note opens.
-    fn reveal_open(&mut self, cx: &mut Context<Self>) {
+    /// Keeps the tree in step with the open note without opening a folder:
+    /// when another note opens, or **Show in notes bar** waits on one, its
+    /// row scrolls into view if it shows. A note a closed folder hides
+    /// marks the nearest folder that shows instead.
+    fn reveal_open(&mut self, ids: &[SpaceId], rows: &[Row], cx: &mut Context<Self>) {
         let ui = self.library.read(cx).ui();
         let open = ui.open_space().filter(|_| ui.page() == Page::Spaces);
-        if open == self.revealed {
-            return;
+        let row_of = |id: SpaceId| {
+            rows.iter()
+                .position(|row| matches!(row, Row::Note { id: at, .. } if *at == id))
+        };
+        if open != self.revealed {
+            self.revealed = open;
+            if let Some(ix) = open.and_then(row_of) {
+                self.tree_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            }
         }
-        self.revealed = open;
-        if let Some(id) = open {
-            let folder = self.library.read(cx).space_folder(id);
-            self.open_down_to(folder, cx);
+        if let Some(id) = self.show_pending {
+            let library = self.library.read(cx);
+            let tree_open = &self.workspace.read(cx).tree().open;
+            // Whether a folder down to it is still closed: its folders open
+            // a frame after the menu asks.
+            let mut closed = false;
+            let mut at = library.space_folder(id);
+            for _ in 0..256 {
+                let Some(folder) = at else {
+                    break;
+                };
+                closed |= !tree_open.contains(&folder);
+                at = library.folder(folder).and_then(|f| f.parent());
+            }
+            if let Some(ix) = row_of(id) {
+                self.tree_scroll.scroll_to_item(ix, ScrollStrategy::Center);
+                self.show_pending = None;
+            } else if !closed || !ids.contains(&id) {
+                self.show_pending = None;
+            }
         }
+        self.hidden_open = open
+            .filter(|id| ids.contains(id) && row_of(*id).is_none())
+            .and_then(|id| {
+                let library = self.library.read(cx);
+                let mut at = library.space_folder(id);
+                let mut steps = 0;
+                while let Some(folder) = at {
+                    if rows
+                        .iter()
+                        .any(|row| matches!(row, Row::Folder { id, .. } if *id == folder))
+                    {
+                        return Some(folder);
+                    }
+                    steps += 1;
+                    if steps > 256 {
+                        break;
+                    }
+                    at = library.folder(folder).and_then(|f| f.parent());
+                }
+                None
+            });
+    }
+
+    /// **Show in notes bar**: opens the bar and the folders down to note
+    /// `id`, picks it, and scrolls to it. A filter that hides it goes.
+    pub(super) fn show_in_bar(&mut self, id: SpaceId, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
+        let listed = self.listed(self.library.read(cx)).contains(&id);
+        if self.filter.trash || !listed {
+            self.clear_filters();
+            self.filter.trash = false;
+            self.filter.query.clear();
+            self.search.update(cx, |field, cx| field.set_text("", cx));
+        }
+        let folder = self.library.read(cx).space_folder(id);
+        self.open_down_to(folder, cx);
+        self.picks.only(Pick::Note(id));
+        self.popover = None;
+        self.show_pending = Some(id);
+        cx.notify();
     }
 
     /// Lights up a moved note or folder a moment.
-    fn flash(&mut self, note: Option<SpaceId>, folder: Option<FolderId>, cx: &mut Context<Self>) {
+    pub(super) fn flash(
+        &mut self,
+        note: Option<SpaceId>,
+        folder: Option<FolderId>,
+        cx: &mut Context<Self>,
+    ) {
         self.flash = note.into_iter().collect();
         self.flash_folder = folder;
         self.flash_token += 1;
@@ -252,7 +341,7 @@ impl SpacesPage {
         .detach();
     }
 
-    fn place_name(&self, folder: Option<FolderId>, cx: &App) -> String {
+    pub(super) fn place_name(&self, folder: Option<FolderId>, cx: &App) -> String {
         match folder {
             Some(id) => self.library.read(cx).folder_path(id).replace('/', " / "),
             None => "the top level".to_owned(),
@@ -261,7 +350,7 @@ impl SpacesPage {
 
     /// Puts note `id` in `target`, and offers Undo. Into a shared folder,
     /// a note AI apps don't see asks first.
-    fn move_note_to(
+    pub(super) fn move_note_to(
         &mut self,
         id: SpaceId,
         target: Target,
@@ -327,7 +416,7 @@ impl SpacesPage {
     /// itself or a folder inside it, nor beside one of its name. Into a
     /// shared folder, a folder that holds a note AI apps don't see asks
     /// first.
-    fn move_folder_to(
+    pub(super) fn move_folder_to(
         &mut self,
         id: FolderId,
         target: Target,
@@ -468,6 +557,31 @@ impl SpacesPage {
                     .folder(*folder)
                     .map(|f| (f.name().to_owned(), *before, false))
             }
+            // Putting back several asks once, for the first that would.
+            TreeUndo::Many(moves) => {
+                let notes = moves
+                    .iter()
+                    .filter(|each| matches!(each, TreeUndo::Note { .. }))
+                    .count();
+                let words = bar_pick::count_words(notes, moves.len() - notes);
+                moves
+                    .iter()
+                    .find_map(|each| match each {
+                        TreeUndo::Note { space, before, .. }
+                            if ai_share::note_move_shares(library, *space, *before, &scope) =>
+                        {
+                            Some(*before)
+                        }
+                        TreeUndo::Folder { folder, before, .. }
+                            if !ai_share::folder_move_shares(library, *folder, *before, &scope)
+                                .is_empty() =>
+                        {
+                            Some(*before)
+                        }
+                        _ => None,
+                    })
+                    .map(|before| (words, before, false))
+            }
             _ => None,
         };
         if let Some((name, Some(into), note)) = asks {
@@ -515,6 +629,33 @@ impl SpacesPage {
                     let _ = library.undo_folder_shared(folder, false, &tagging, now);
                 });
             }
+            // Each step with its own recorded tag changes, the last first.
+            TreeUndo::Many(steps) => {
+                let notes: Vec<SpaceId> = steps
+                    .iter()
+                    .filter_map(|step| match step {
+                        TreeUndo::Note { space, .. } => Some(*space),
+                        _ => None,
+                    })
+                    .collect();
+                let folder = steps.iter().find_map(|step| match step {
+                    TreeUndo::Folder { folder, .. } => Some(*folder),
+                    _ => None,
+                });
+                let undo = TreeUndo::Many(steps);
+                self.edit(cx, |library, now| bar_pick::undo_on(library, &undo, now));
+                self.flash(None, folder, cx);
+                self.flash = notes.into_iter().collect();
+            }
+            TreeUndo::Unshare { .. } | TreeUndo::NoteTag { .. } => {
+                self.edit(cx, |library, now| bar_pick::undo_on(library, &undo, now));
+            }
+            TreeUndo::Trash(trashed) => {
+                self.edit(cx, |library, now| {
+                    bar_pick::untrash_all(library, &trashed, now)
+                });
+            }
+            TreeUndo::MoveAll { picks, target } => self.move_picks_now(picks, target, cx),
         }
         cx.notify();
     }
@@ -921,11 +1062,11 @@ impl SpacesPage {
                 if let Tab::Note(id) = drag.tab
                     && drag.from_row
                 {
-                    page.move_note_to(id, None, window, cx);
+                    page.drop_on(Pick::Note(id), None, true, window, cx);
                 }
             }))
             .on_drop(cx.listener(|page, drag: &FolderDrag, window, cx| {
-                page.move_folder_to(drag.id, None, window, cx);
+                page.drop_on(Pick::Folder(drag.id), None, true, window, cx);
             }))
     }
 
@@ -939,7 +1080,6 @@ impl SpacesPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> (AnyElement, AnyElement) {
-        self.reveal_open(cx);
         let filtered = self.narrows();
         let (folders, notes) = {
             let library = self.library.read(cx);
@@ -962,6 +1102,20 @@ impl SpacesPage {
         };
         let open = self.workspace.read(cx).tree().open.clone();
         let rows: Rc<[Row]> = tree::rows(&folders, &notes, &open, filtered).into();
+        self.reveal_open(ids, &rows, cx);
+        // Picks whose rows went, by a filter or a closed folder, let go,
+        // but not while Show in notes bar waits on its folders.
+        if self.show_pending.is_none()
+            && self.picks.keep_shown(&rows)
+            && self.picks.len() < 2
+            && matches!(
+                self.popover,
+                Some(Popover::PickMenu(_) | Popover::PickPicker { .. })
+            )
+        {
+            self.popover = None;
+        }
+        self.tree_rows = rows.clone();
         let shown_folders = if filtered {
             rows.iter()
                 .filter(|r| matches!(r, Row::Folder { .. }))
@@ -1094,15 +1248,24 @@ impl SpacesPage {
                 .into_any_element(),
         };
         let shared = ai_share::folder_mark(self.library.read(cx), id);
-        let label = match shared {
+        let mut label = match shared {
             Some(_) => format!("{name}, {}, shared with AI apps", notes_word(count)),
             None => format!("{name}, {}", notes_word(count)),
         };
+        // A closed folder that hides the open note says so by its glyph,
+        // in the accent, and its tooltip.
+        let holds_open = self.hidden_open == Some(id);
+        if holds_open {
+            label.push_str(", holds the open note");
+        }
+        let pick = Pick::Folder(id);
+        let picked = self.picks.contains(pick);
+        let pick_popup = self.pick_popup(pick, 24. + depth as f32 * INDENT, theme, cx);
         let mark = shared
             .map(|shared| ai_share::mark(format!("tree-folder-ai-{id}").into(), &shared, theme));
         let drag = FolderDrag {
             id,
-            name: name.clone(),
+            name: self.drag_name(pick, name.clone()),
         };
         let line = crate::keys::tab_stop(
             div().id(SharedString::from(format!("tree-folder-{id}"))),
@@ -1112,6 +1275,7 @@ impl SpacesPage {
         )
         .track_focus(&keys)
         .aria_expanded(open)
+        .aria_selected(picked)
         .relative()
         .flex()
         .items_center()
@@ -1125,8 +1289,14 @@ impl SpacesPage {
         .cursor_pointer()
         .when(menu_open, |line| line.bg(theme.selected))
         .when(flash && !menu_open, |line| line.bg(accent_soft))
+        .when(picked, |line| line.bg(theme.selection))
         .hover(move |s| s.bg(hover))
+        .when(holds_open, |line| {
+            line.tooltip(|_, cx| cx.new(|_| IconTip("Holds the open note")).into())
+        })
         .child(probe("tree-folder", ix))
+        .when(picked, |line| line.child(probe("tree-picked", ix)))
+        .when(holds_open, |line| line.child(probe("tree-holds-open", ix)))
         .child(
             div()
                 .flex_none()
@@ -1141,7 +1311,7 @@ impl SpacesPage {
                 .flex_none()
                 .font_family(CAPTION_FONT)
                 .text_size(px(12.))
-                .text_color(theme.muted)
+                .text_color(if holds_open { accent } else { theme.muted })
                 .child(if open {
                     GLYPH_FOLDER_OPEN
                 } else {
@@ -1167,14 +1337,15 @@ impl SpacesPage {
         })
         .on_drop(cx.listener(move |page, drag: &NoteDrag, window, cx| {
             if let Tab::Note(note) = drag.tab {
-                page.move_note_to(note, Some(id), window, cx);
+                page.drop_on(Pick::Note(note), Some(id), drag.from_row, window, cx);
             }
         }))
         .on_drop(cx.listener(move |page, drag: &FolderDrag, window, cx| {
-            page.move_folder_to(drag.id, Some(id), window, cx);
+            page.drop_on(Pick::Folder(drag.id), Some(id), true, window, cx);
         }))
         .when(renaming.is_none(), |line| {
             line.on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                page.plain_click(pick, cx);
                 if event.click_count() == 2 {
                     page.start_folder_rename(id, window, cx);
                 } else {
@@ -1185,20 +1356,61 @@ impl SpacesPage {
                 MouseButton::Right,
                 cx.listener(move |page, _, window, cx| {
                     window.prevent_default();
-                    page.open_folder_menu(id, window, cx);
+                    if !page.right_click_picks(pick, window, cx) {
+                        page.open_folder_menu(id, window, cx);
+                    }
                 }),
             )
             .on_drag(drag, |drag, _, _, cx| {
                 cx.new(|_| FolderGhost(drag.name.clone()))
             })
         });
-        div()
+        // A click gives the keys to the bar, as a note row's does, so the
+        // folder clicked never holds them for a `Delete` meant for the picks.
+        let line = self.row_stop(line, cx);
+        self.pick_keys(pick, renaming.is_none(), div(), cx)
             .relative()
             .px(px(6.))
             .py(px(1.))
             .child(line)
             .children(popup)
+            .children(pick_popup)
             .into_any_element()
+    }
+
+    /// Row `pick`'s `Delete`, which sends every pick to the Trash while it
+    /// is one of them and does nothing otherwise, and its `Ctrl+Space`,
+    /// which picks it or lets it go.
+    fn pick_keys(
+        &self,
+        pick: Pick,
+        picks_on_press: bool,
+        row: gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        row.key_context(PICK_KEYS)
+            // `Ctrl` and `Shift` pick on the press, before the row's drag,
+            // click, or menu can hear it: see `press_picks`. A row being
+            // renamed keeps its presses for the field.
+            .when(picks_on_press, |row| {
+                row.capture_any_mouse_down(cx.listener(
+                    move |page, event: &gpui::MouseDownEvent, window, cx| {
+                        if page.press_picks(pick, event, window, cx) {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+            })
+            .on_action(cx.listener(move |page, _: &TrashPicked, _, cx| {
+                if page.picks.contains(pick) && page.popover.is_none() && page.share_ask.is_none() {
+                    page.trash_picks(cx);
+                }
+            }))
+            .on_action(cx.listener(move |page, _: &TogglePick, _, cx| {
+                page.picks.toggle(pick);
+                cx.notify();
+            }))
     }
 
     fn tree_note(
@@ -1242,7 +1454,10 @@ impl SpacesPage {
         };
         let mark = shared
             .map(|shared| ai_share::mark(format!("tree-note-ai-{id}").into(), &shared, theme));
-        let drag_name = row.title.clone();
+        let pick = Pick::Note(id);
+        let picked = self.picks.contains(pick);
+        let drag_name = self.drag_name(pick, row.title.clone());
+        let pick_popup = self.pick_popup(pick, 24. + depth as f32 * INDENT, theme, cx);
         let keys = self.row_keys(id, cx);
         let renaming = self.row_rename_field(id);
         let title = match renaming.clone() {
@@ -1284,12 +1499,14 @@ impl SpacesPage {
                     name,
                     theme,
                 )
-                .track_focus(&keys),
+                .track_focus(&keys)
+                .aria_selected(picked || open),
                 cx,
             )
             .group(super::row_menu::ROW_GROUP)
             .relative()
             .child(probe("tree-note", ix))
+            .when(picked, |line| line.child(probe("tree-picked", ix)))
             .flex()
             .items_center()
             .gap(px(5.))
@@ -1301,6 +1518,7 @@ impl SpacesPage {
             .border_color(gpui::transparent_black())
             .when(open, |line| line.bg(theme.selected))
             .when(flash && !open, |line| line.bg(accent_soft))
+            .when(picked, |line| line.bg(theme.selection))
             .hover(move |s| s.bg(hover))
             .child(
                 div()
@@ -1336,12 +1554,13 @@ impl SpacesPage {
                 if let Tab::Note(note) = drag.tab
                     && note != id
                 {
-                    page.move_note_to(note, folder, window, cx);
+                    page.drop_on(Pick::Note(note), folder, drag.from_row, window, cx);
                 }
             }))
             .on_drop(cx.listener(move |page, drag: &FolderDrag, window, cx| {
-                page.move_folder_to(drag.id, folder, window, cx);
+                page.drop_on(Pick::Folder(drag.id), folder, true, window, cx);
             }));
+        let picks_on_press = renaming.is_none();
         let line = match renaming {
             Some(_) => line,
             None => {
@@ -1356,18 +1575,27 @@ impl SpacesPage {
                         MouseButton::Right,
                         cx.listener(move |page, _, window, cx| {
                             window.prevent_default();
-                            page.open_row_menu(id, window, cx)
+                            if !page.right_click_picks(pick, window, cx) {
+                                page.open_row_menu(id, window, cx)
+                            }
                         }),
                     )
                     .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |page, _, window, cx| page.open_note(id, window, cx)),
-                    )
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        page.plain_click(pick, cx);
+                        page.open_note(id, window, cx)
+                    }))
                     .on_drag(drag, move |drag, _, _, cx| {
                         crate::tabs::start_drag(&workspace, drag, cx)
                     })
             }
         };
-        div().px(px(6.)).py(px(1.)).child(line).into_any_element()
+        self.pick_keys(pick, picks_on_press, div(), cx)
+            .relative()
+            .px(px(6.))
+            .py(px(1.))
+            .child(line)
+            .children(pick_popup)
+            .into_any_element()
     }
 }

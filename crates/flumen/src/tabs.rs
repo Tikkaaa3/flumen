@@ -1846,6 +1846,7 @@ impl Workspace {
         }
         if let Some(note) = tab.note() {
             let items: &[(NoteItem, &'static str)] = &[
+                (NoteItem::ShowInBar, "tab-menu-show-in-bar"),
                 (NoteItem::Rename, "tab-menu-rename"),
                 (NoteItem::Star, "tab-menu-star"),
                 (NoteItem::History, "tab-menu-history"),

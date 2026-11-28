@@ -42,7 +42,8 @@
 //! window's own dispatch, so GPUI's hit test picks the handler; `clicks`
 //! sends that many presses and releases, counting up, as a double-click
 //! does, of the left button or of the one `button` names, `left` or
-//! `right`. `hover` sends only the move. `scroll` sends the move, then a
+//! `right`. With `"mods": "ctrl" | "shift" | "ctrl-shift"` a click holds
+//! those keys through one left click. `hover` sends only the move. `scroll` sends the move, then a
 //! wheel turn of `notches` notches of three lines there, down when
 //! positive, to whatever scrolls under it, or with `"shift": true`
 //! sideways, right when positive, as Windows reports `Shift`+wheel. `drag`
@@ -53,6 +54,8 @@
 //! the pointer `by` logical pixels `[dx, dy]` in eight steps a frame apart,
 //! and lets go; the pointer stays where it is on the screen, so a window
 //! that moves or grows under the press sees it where a real one would be.
+//! `"mods"` holds keys through it, as a click's does: a press with a small
+//! `by` and a hold is a hand's click, frames apart from down to up.
 //! With `"away": true` the companion's bar also hears it lost the
 //! foreground right after the press, as Windows may tell it when the disc
 //! is clicked, before the release.
@@ -257,10 +260,13 @@ enum Event {
     Blur,
     /// The probe, how many presses, and the button.
     Click(ProbeAt, usize, MouseButton),
+    /// A click with keys held, from a click step's `"mods"`: `ctrl`,
+    /// `shift`, or `ctrl-shift`.
+    ModClick(ProbeAt, Modifiers),
     Hover(ProbeAt),
     /// Presses at the probe, holds for the ms, moves by the logical pixels,
     /// and lets go.
-    Press(ProbeAt, [f32; 2], u64, bool),
+    Press(ProbeAt, [f32; 2], u64, bool, Modifiers),
     /// A probe, the notches, and whether `Shift` is held.
     Scroll(ProbeAt, f32, bool),
     /// Drags from one probe to another, `dx` pixels right of its centre.
@@ -318,7 +324,7 @@ impl Event {
             Event::Export(..) => "export",
             Event::Answer(..) => "answer",
             Event::Blur => "blur",
-            Event::Click(..) => "click",
+            Event::Click(..) | Event::ModClick(..) => "click",
             Event::Hover(_) => "hover",
             Event::Press(..) => "press",
             Event::Scroll(..) => "scroll",
@@ -355,8 +361,9 @@ impl Event {
             Event::Backup(..) => &["window", "nowait"],
             Event::Export(..) | Event::Answer(..) => &["background"],
             Event::Click(..) => &["nth", "clicks", "button", "window"],
+            Event::ModClick(..) => &["nth", "mods", "window"],
             Event::Hover(_) | Event::Wait(_) => &["nth", "window"],
-            Event::Press(..) => &["nth", "by", "ms", "away", "window"],
+            Event::Press(..) => &["nth", "by", "ms", "away", "mods", "window"],
             Event::Scroll(..) => &["nth", "notches", "shift", "window"],
             Event::Drag(..) => &["nth", "to", "to_nth", "dx"],
             Event::Os(OsEvent::TrayMenu(_), _) => &["expect", "item"],
@@ -456,6 +463,8 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         Event::Answer(parse_answer(path, "answer")?, parse_backdrop(step)?)
     } else if step.get("blur").is_some() {
         Event::Blur
+    } else if step.get("click").is_some() && step.get("mods").is_some() {
+        Event::ModClick(probe("click")?, parse_mods(step)?)
     } else if step.get("click").is_some() {
         let clicks = step.get("clicks").map_or(Some(1), Value::as_u64);
         let clicks = clicks
@@ -486,7 +495,13 @@ fn parse_step(step: &Value) -> Result<Step, String> {
             .get("away")
             .map_or(Some(false), Value::as_bool)
             .ok_or("away must be true or false")?;
-        Event::Press(probe("press")?, [by[0] as f32, by[1] as f32], hold, away)
+        Event::Press(
+            probe("press")?,
+            [by[0] as f32, by[1] as f32],
+            hold,
+            away,
+            parse_mods(step)?,
+        )
     } else if step.get("scroll").is_some() {
         let notches = step["notches"].as_f64().ok_or("notches must be a number")?;
         let shift = match step.get("shift") {
@@ -581,6 +596,23 @@ fn parse_backdrop(step: &Value) -> Result<Option<CanvasBackground>, String> {
             .ok_or_else(|| "background must be light, dark, or transparent".into()),
         Some(None) => Err("background must be a name".into()),
     }
+}
+
+/// A step's `"mods"`, the keys a click or a press holds: `ctrl`, `shift`,
+/// or `ctrl-shift`, or none.
+fn parse_mods(step: &Value) -> Result<Modifiers, String> {
+    let (control, shift) = match step.get("mods").map(Value::as_str) {
+        None => (false, false),
+        Some(Some("ctrl")) => (true, false),
+        Some(Some("shift")) => (false, true),
+        Some(Some("ctrl-shift")) => (true, true),
+        _ => return Err("mods must be ctrl, shift, or ctrl-shift".into()),
+    };
+    Ok(Modifiers {
+        control,
+        shift,
+        ..Modifiers::default()
+    })
 }
 
 fn parse_answer(picked: &Value, kind: &str) -> Result<PathAnswer, String> {
@@ -771,6 +803,8 @@ pub fn register_probe(
 thread_local! {
     /// Set while the replay dispatches its own mouse events.
     static INJECTING: Cell<bool> = const { Cell::new(false) };
+    /// The keys a `"mods"` click holds while it runs.
+    static HELD: Cell<Modifiers> = Cell::new(Modifiers::default());
 }
 
 /// The first child of a window's root. It forgets the window's last frame
@@ -1104,6 +1138,12 @@ async fn one_step(
             window.blur(cx);
             Ok(())
         }),
+        Event::ModClick(probe, mods) => on(target, cx, |window, cx| {
+            HELD.with(|held| held.set(mods));
+            let clicked = click(&probe, 1, MouseButton::Left, window, cx);
+            HELD.with(|held| held.set(Modifiers::default()));
+            clicked
+        }),
         Event::Click(probe, clicks, button) => on(target, cx, |window, cx| {
             click(&probe, clicks, button, window, cx)
         }),
@@ -1136,7 +1176,9 @@ async fn one_step(
             INJECTING.with(|injecting| injecting.set(false));
             Ok(())
         }),
-        Event::Press(probe, by, hold, away) => press_step(target, &probe, by, hold, away, cx).await,
+        Event::Press(probe, by, hold, away, mods) => {
+            press_step(target, &probe, by, hold, away, mods, cx).await
+        }
         Event::Wait(probe) => wait_for(target, &probe, cx).await,
         Event::Drag(from, to, dx) => drag_step(&from, &to, dx, cx).await,
         Event::Advance(by) => {
@@ -1513,7 +1555,7 @@ fn pointer(
     INJECTING.with(|injecting| injecting.set(true));
     let this = window.window_handle().window_id();
     cx.global_mut::<Probes>().point(this, at);
-    let modifiers = Modifiers::default();
+    let modifiers = HELD.with(Cell::get);
     window.dispatch_event(
         PlatformInput::MouseMove(MouseMoveEvent {
             position: at,
@@ -1683,9 +1725,9 @@ async fn press_step(
     by: [f32; 2],
     hold: u64,
     away: bool,
+    modifiers: Modifiers,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
-    let modifiers = Modifiers::default();
     let (start, origin) = on(target, cx, |window, cx| {
         let at = probe_centre(probe, window, cx)?;
         INJECTING.with(|injecting| injecting.set(true));

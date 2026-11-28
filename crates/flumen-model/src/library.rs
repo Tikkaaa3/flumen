@@ -528,16 +528,27 @@ impl<P: Persist> Library<P> {
         self.commit(batch);
     }
 
-    /// Returns a trashed Space to the list. It does not reopen it.
+    /// Returns a trashed Space to the list. It does not reopen it. A note
+    /// whose folder went to the Trash with it brings that folder, and the
+    /// ones above it trashed with it, back too, so it lands where it was.
+    /// When that puts it outside every shared folder, a tag sharing gave it
+    /// comes off, as a move out does; brought back inside one, it takes it.
     pub fn restore_space(&mut self, id: SpaceId, now: Timestamp) {
+        let trashed = match self.spaces.get(&id).map(Space::lifecycle) {
+            Some(Lifecycle::Trashed { at }) => at,
+            _ => return,
+        };
+        let shared = self.shared_before([id]);
         let mut batch = vec![];
         self.change(id, &mut batch, |space| {
-            if space.is_active() {
-                return false;
-            }
             space.restore(now);
             true
         });
+        self.commit(batch);
+        let folder = self.spaces.get(&id).and_then(Space::folder);
+        self.revive_folder_chain(folder, trashed, now);
+        let mut batch = vec![];
+        self.follow_shared(shared, now, &mut batch);
         self.commit(batch);
     }
 
@@ -1092,6 +1103,7 @@ mod calendars;
 mod capture;
 mod companion;
 mod focus;
+mod folder_trash;
 mod folders;
 mod links;
 mod note_links;
@@ -1121,6 +1133,7 @@ pub use ai::{
 
 pub use capture::{CaptureFrom, Captured, MoveError, ToTask};
 pub use focus::{Blocked, Chime};
+pub use folder_trash::TrashedFolder;
 pub use folders::AI_FOLDER;
 use links::Links;
 pub use note_links::{LinkedFrom, NoteLinkState, StoredNoteLink, link_title};

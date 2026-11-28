@@ -128,12 +128,11 @@ impl<P: Persist> Library<P> {
         self.ai_tagging = AiTagging::default();
     }
 
-    /// Whether `note` sits in a folder shared with AI apps, at any depth.
+    /// Whether `note` sits in a folder shared with AI apps, at any depth,
+    /// through folders in the Trash too, so a note in a trashed folder
+    /// still follows the folders it sits in.
     fn in_shared_folder(&self, note: &Space) -> bool {
-        !note.is_inbox()
-            && self
-                .space_folder(note.id())
-                .is_some_and(|folder| self.folder_shared(folder))
+        !note.is_inbox() && self.stored_shared(note)
     }
 
     /// Puts the AI tag on every note in a shared folder, trashed ones too,
@@ -156,15 +155,12 @@ impl<P: Persist> Library<P> {
     }
 
     /// The notes in `folder` or below it, trashed ones too, never the Inbox.
+    /// A note in a folder in the Trash counts by the folders it sits in as
+    /// stored, as `space_folder` skips a deleted folder.
     fn notes_below(&self, folder: FolderId) -> Vec<SpaceId> {
         self.spaces
             .values()
-            .filter(|note| {
-                !note.is_inbox()
-                    && self
-                        .space_folder(note.id())
-                        .is_some_and(|at| self.folder_within(at, folder))
-            })
+            .filter(|note| !note.is_inbox() && self.stored_within(note, folder))
             .map(Space::id)
             .collect()
     }
