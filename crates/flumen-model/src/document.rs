@@ -43,6 +43,9 @@ pub enum BlockKind {
     /// A line of a quote, drawn with a bar down its left. Quotes don't
     /// nest and hold no list.
     Quote,
+    /// A divider: a line across the column. Its text and marks are empty,
+    /// and the caret sits before it.
+    Divider,
     /// Its text and marks are empty. On a canvas it is the only block of
     /// its box, with `ImageFit::Box`. On Pages it has `ImageFit::Own`.
     Image {
@@ -58,6 +61,12 @@ impl BlockKind {
 
     pub fn is_image(self) -> bool {
         matches!(self, BlockKind::Image { .. })
+    }
+
+    /// A block that holds no text and is kept whole: an image or a divider.
+    /// Text never merges into or out of one.
+    pub fn is_atom(self) -> bool {
+        matches!(self, BlockKind::Image { .. } | BlockKind::Divider)
     }
 
     /// Only these kinds hold `'\n'` in their text. Text with `'\n'` that
@@ -158,6 +167,7 @@ pub enum BlockError {
     MarksInCode,
     MarksDontTileText,
     TextInImage,
+    TextInDivider,
 }
 
 impl Block {
@@ -183,6 +193,9 @@ impl Block {
         }
         if kind.is_image() && !(text.is_empty() && marks.len() == 0) {
             return Err(BlockError::TextInImage);
+        }
+        if kind == BlockKind::Divider && !(text.is_empty() && marks.len() == 0) {
+            return Err(BlockError::TextInDivider);
         }
         if marks.len() as usize != text.len()
             || marks
@@ -292,10 +305,11 @@ impl Block {
 
     /// No text and no image: what an empty line and an empty box lack.
     /// Whether the block holds nothing: no text, or for a card only the
-    /// line between its empty question and answer. An image is never blank.
+    /// line between its empty question and answer. An image or a divider
+    /// is never blank.
     pub fn is_blank(&self) -> bool {
         match self.kind {
-            BlockKind::Image { .. } => false,
+            BlockKind::Image { .. } | BlockKind::Divider => false,
             BlockKind::Card => self.text.bytes().all(|b| b == b'\n'),
             _ => self.text.is_empty(),
         }
@@ -336,7 +350,7 @@ impl Block {
             self.kind.is_multiline() || !text.contains('\n'),
             "only code and cards hold a line break"
         );
-        debug_assert!(!self.kind.is_image(), "an image holds no text");
+        debug_assert!(!self.kind.is_atom(), "an image or a divider holds no text");
         let set = if self.kind.is_code() {
             MarkSet::EMPTY
         } else {
@@ -360,8 +374,8 @@ impl Block {
     /// Text appended to a code block loses its marks.
     fn append(&mut self, text: String, marks: Marks) {
         debug_assert!(
-            text.is_empty() || !self.kind.is_image(),
-            "an image holds no text"
+            text.is_empty() || !self.kind.is_atom(),
+            "an image or a divider holds no text"
         );
         let marks = if self.kind.is_code() {
             Marks::plain(text.len() as u32)
@@ -381,6 +395,10 @@ impl Block {
         debug_assert!(
             self.kind.is_image() == kind.is_image(),
             "a block never turns into an image or out of one"
+        );
+        debug_assert!(
+            kind != BlockKind::Divider || self.text.is_empty(),
+            "empty a block before it becomes a divider"
         );
         if kind != BlockKind::Card {
             self.color = None;

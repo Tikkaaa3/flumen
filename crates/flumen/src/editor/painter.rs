@@ -8,11 +8,11 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, FontId, GlyphId, Hsla, Pixels, Point, StrikethroughStyle, UnderlineStyle, Window, fill,
-    point, px, size,
+    Bounds, Corners, FontId, GlyphId, Hsla, Pixels, Point, StrikethroughStyle, UnderlineStyle,
+    Window, fill, point, px, size,
 };
 
-use super::layout::RowInk;
+use super::layout::{Chip, RowInk};
 
 /// Where a row paints: the top-left of its line box in window pixels, its
 /// line height in page units, and the page-to-window scale.
@@ -79,13 +79,38 @@ pub fn highlight(
     }
 }
 
-pub fn backgrounds(row: &RowInk, at: Place, color: Hsla, window: &mut Window) {
-    for x in &row.backgrounds {
+/// How far an inline code chip reaches past its text at each true end, and
+/// how round those ends are, in page units.
+pub const CHIP_PAD: Pixels = px(3.);
+pub const CHIP_RADIUS: Pixels = px(3.);
+
+/// The span of inline code a chip covers on its row, from the text's left
+/// edge: its text, `CHIP_PAD` wider at each true end, and its top and
+/// height from the line box's top, as tall as a highlight.
+pub fn chip_box(row: &RowInk, chip: &Chip, font_size: Pixels) -> (Range<Pixels>, Pixels, Pixels) {
+    let pad = |open: bool| if open { px(0.) } else { CHIP_PAD };
+    let x = chip.x.start - pad(chip.from_before)..chip.x.end + pad(chip.to_next);
+    (x, row.baseline - font_size * 0.95, font_size * 1.25)
+}
+
+/// Inline code behind a row, as rounded chips. A chip that wraps is
+/// square where it goes on to the next row or comes from the one before.
+pub fn chips(row: &RowInk, font_size: Pixels, at: Place, color: Hsla, window: &mut Window) {
+    let zoom = at.zoom;
+    for chip in &row.backgrounds {
+        let (x, top, height) = chip_box(row, chip, font_size);
         let bounds = Bounds::new(
-            point(at.origin.x + x.start * at.zoom, at.origin.y),
-            size((x.end - x.start) * at.zoom, at.line_height * at.zoom),
+            point(at.origin.x + x.start * zoom, at.origin.y + top * zoom),
+            size((x.end - x.start) * zoom, height * zoom),
         );
-        window.paint_quad(fill(bounds, color));
+        let round = |open: bool| if open { px(0.) } else { CHIP_RADIUS * zoom };
+        let corners = Corners {
+            top_left: round(chip.from_before),
+            bottom_left: round(chip.from_before),
+            top_right: round(chip.to_next),
+            bottom_right: round(chip.to_next),
+        };
+        window.paint_quad(fill(bounds, color).corner_radii(corners));
     }
 }
 

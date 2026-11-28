@@ -1431,6 +1431,66 @@ fn list_depth_quotes_and_links_come_back_and_a_bad_row_is_corrupt() {
 }
 
 #[test]
+fn a_divider_comes_back_and_a_divider_row_on_another_kind_is_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let pages = library.create_space(Layout::Pages, Timestamp::now());
+    let first = library.document(pages).unwrap().start().unwrap();
+    let range = |library: &Library<flumen_store::Writer>, a: Point, b: Point| {
+        library.document(pages).unwrap().range(a, b).unwrap()
+    };
+    let r = range(&library, first, first);
+    let edit = Edit::Insert {
+        range: r,
+        text: "x\n---".into(),
+        marks: MarkSet::EMPTY,
+        by: InsertBy::Paste,
+    };
+    library.edit(pages, Selection::caret(first).into(), edit, Timestamp::now());
+    let ids: Vec<_> = library
+        .document(pages)
+        .unwrap()
+        .iter()
+        .map(|(b, _)| b.id())
+        .collect();
+    let end = Point {
+        block: ids[1],
+        offset: 3,
+    };
+    let r = range(&library, end, end);
+    let edit = Edit::Break { range: r };
+    library.edit(pages, Selection::caret(end).into(), edit, Timestamp::now());
+    writer.flush(Duration::from_secs(2)).unwrap();
+    let written = blocks_of(library.document(pages).unwrap());
+    assert_eq!(
+        written.iter().map(|b| b.kind()).collect::<Vec<_>>(),
+        vec![BlockKind::Paragraph, BlockKind::Divider, BlockKind::Paragraph]
+    );
+    drop((library, writer));
+    let (writer, _) = start(path.clone()).wait().unwrap();
+    let loaded = block_on(writer.load_document(pages, Layout::Pages)).unwrap();
+    assert_eq!(blocks_of(&loaded), written, "the divider");
+    drop(writer);
+
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE block SET kind = 'h1' WHERE id = ?1",
+        [ids[1].to_bytes()],
+    )
+    .unwrap();
+    drop(conn);
+    assert_eq!(
+        start(path.clone()).wait().map(|_| ()),
+        Err(OpenError::Corrupt {
+            reason: format!("block {}: a divider row on a Heading(One)", ids[1])
+        }),
+        "read at startup as the open note"
+    );
+}
+
+#[test]
 fn a_note_link_comes_back_counts_in_linked_from_and_a_bad_token_is_corrupt() {
     use flumen_model::{LinkTarget, StoredNoteLink};
     let dir = tempfile::tempdir().unwrap();

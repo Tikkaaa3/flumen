@@ -241,6 +241,12 @@
                 @{ Page = 'Space'; Action = 'Choose a code block''s language'; Pointer = 'code-label', 'code-picker-field', 'code-picker-item'
                     Keys = 'shift-f10', 'wait:code-picker-field', 'type:rust', 'enter'
                     Dump = '^code:rust \[\] "let x = 1;"$' }
+                # The caret is in the block, so its Copy shows; the palette's
+                # Copy code block is its key. A replay copies to its own
+                # clipboard, which it prints.
+                @{ Page = 'Space'; Action = 'Copy a code block'; Pointer = 'code-copy'
+                    Keys = 'ctrl-p', 'wait:palette-field', 'type:Copy code block', 'enter'
+                    Expect = '^clipboard-copy chars=10 text="let x = 1;"$' }
             )
         }
         @{
@@ -476,7 +482,7 @@
             Reason = 'Their keys are Ctrl+1, Ctrl+N, Ctrl+2, and Tab and Enter in the bar and the note''s floating controls and menu, and F2, which check-notes.ps1 and check-tags.ps1 drive; this inventory catches up with them in M19.' }
         @{ Page = 'PDF'; Action = 'Open a PDF, its pane''s buttons, Storage''s Remove, and Delete for good'
             Pointer = 'new-tab-pdf', 'new-pdf', 'storage-remove', 'row-menu-keep-copy', 'row-delete', 'pdf-zoom-in', 'pdf-zoom-out', 'pdf-fit',
-            'pdf-keep-copy', 'pdf-locate', 'pdf-remove', 'pdf-confirm-use', 'pdf-confirm-cancel', 'pdf-find-close', 'pdf-app-notice-close'
+            'pdf-keep-copy', 'pdf-locate', 'pdf-remove', 'pdf-confirm-use', 'pdf-confirm-cancel', 'pdf-find-close', 'pdf-app-notice-close', 'pdf-app-notice-show'
             Reason = 'They are tab stops, and the PDF pane''s keys are Ctrl+F, Ctrl+C, Ctrl+A, Ctrl+= and Ctrl+-, and Ctrl+0. check-pdfs.ps1 drives them; this inventory catches up with them in M19.' }
         @{ Page = 'Focus'; Action = 'A session''s small timer, its message, and the buttons that change a countdown'
             Pointer = 'session-timer', 'session-add', 'session-dismiss', 'focus-time-less', 'focus-time-more'
@@ -493,7 +499,7 @@
         'calendar-link', 'calendar-add', 'calendar-refused', 'google-sign-in', 'google-cancel', 'google-sync',
         'google-sign-out', 'google-calendar', 'google-problem',
         'storage-summary', 'storage-copy', 'pdf-view', 'pdf-ready', 'pdf-missing', 'pdf-message', 'pdf-confirm', 'pdf-notice',
-        'pdf-find-count', 'pdf-app-notice'
+        'pdf-find-count', 'pdf-app-notice', 'pdf-app-notice-details'
 
     )
 }

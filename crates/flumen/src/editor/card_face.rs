@@ -226,6 +226,9 @@ impl CardFaces {
 
     /// What a screen reader reads for a block: a face's side, or the text.
     pub fn spoken(&self, block: &Block) -> String {
+        if block.kind() == BlockKind::Divider {
+            return "Divider".to_owned();
+        }
         if block.kind() != BlockKind::Card || self.editing == Some(block.id()) {
             return block.text().to_owned();
         }

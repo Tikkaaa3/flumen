@@ -72,6 +72,7 @@ fn kind(kind: BlockKind) -> String {
         BlockKind::Check { done: true } => "done",
         BlockKind::Card => "card",
         BlockKind::Quote => "quote",
+        BlockKind::Divider => "divider",
         BlockKind::Code(lang) => return format!("code:{}", lang.key()),
         BlockKind::Image { image, fit } => {
             let fit = match fit {

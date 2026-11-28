@@ -18,6 +18,7 @@ mod element;
 mod find;
 pub use find::FindInNote;
 pub use outline::toggle as toggle_outline;
+pub use painter::{CHIP_PAD, CHIP_RADIUS};
 mod fit;
 pub mod icons;
 mod image;
@@ -265,6 +266,7 @@ actions!(
         StepTint,
         StepHeads,
         StepBorder,
+        CopyCodeBlock,
     ]
 );
 
@@ -389,6 +391,46 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("l", QuickTool(Tool::Line), Some(TOOL_KEYS)),
     ]);
     find::bind_keys(cx);
+}
+
+/// What the corner's word count was counted from: the document as it was,
+/// and the selection.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct WordsKey {
+    rev: flumen_model::Rev,
+    previewing: bool,
+    selection: Option<Selection>,
+}
+
+/// A note page's words, and the selection's while there is one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Words {
+    all: usize,
+    selected: Option<usize>,
+}
+
+impl std::fmt::Display for Words {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let noun = if self.all == 1 { "word" } else { "words" };
+        let all = grouped(self.all);
+        match self.selected {
+            Some(selected) => write!(f, "{} of {all} {noun}", grouped(selected)),
+            None => write!(f, "{all} {noun}"),
+        }
+    }
+}
+
+/// `n` with a comma between each three digits, as `2,000`.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (ix, c) in digits.chars().enumerate() {
+        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Paint may spend the measuring budgets and take a drag-scroll step. A
@@ -595,6 +637,12 @@ pub struct DocumentEditor {
     /// The page the view is at on a note page, as the last frame laid it
     /// out, which the pane's corner shows.
     page_now: Option<surface::PageNumber>,
+    /// The note page's words, and the selection's while there is one, as
+    /// the pane's corner says them, kept until the document or the
+    /// selection changes, since the corner is built several times a frame.
+    words_now: Option<(WordsKey, Words)>,
+    /// Whether the words fit in the corner, as the last frame found.
+    words_fit: bool,
     /// Where the last frame painted the note, so the note stays still on
     /// screen as the Ribbon's lines come and go above it, and how far they
     /// have moved the view's top down so far.
@@ -733,6 +781,8 @@ impl DocumentEditor {
             pane_mark: None,
             in_history: false,
             page_now: None,
+            words_now: None,
+            words_fit: true,
             painted_at: None,
             shifted: px(0.),
         }
@@ -1739,6 +1789,12 @@ impl DocumentEditor {
                 .filter(|(block, _)| block.kind() == BlockKind::Quote)
                 .filter_map(|(block, _)| frame.index_of(block.id()))
                 .collect(),
+            dividers: self
+                .document(cx)
+                .iter()
+                .filter(|(block, _)| block.kind() == BlockKind::Divider)
+                .filter_map(|(block, _)| frame.index_of(block.id()))
+                .collect(),
             styled: self
                 .document(cx)
                 .iter()
@@ -2240,20 +2296,91 @@ impl DocumentEditor {
             false => format!("{:.0}%", self.view.zoom() * 100.),
         };
         toolbar::Corner {
-            page: self.page_now.map(|page| page.to_string().into()),
+            page: self.page_label().map(Into::into),
             zoom: zoom.into(),
             undo: true,
             pdf: false,
         }
     }
 
-    /// Keeps the page the view is at for the pane's corner, and draws the
-    /// corner again when it changes.
+    /// What the pane's corner says on a note page: "Page 1 of 2 · 164
+    /// words", or "12 of 164 words" while a selection holds some. In the
+    /// Dock the words show only where they fit: where they alone would
+    /// raise the corner above the Dock, it says the page alone, and the
+    /// note's `...` menu still counts them.
+    pub fn page_label(&self) -> Option<String> {
+        self.page_text(self.words_fit)
+    }
+
+    fn page_text(&self, words: bool) -> Option<String> {
+        let page = self.page_now?;
+        Some(match self.words_now.as_ref().map(|(_, w)| w).filter(|_| words) {
+            Some(words) => format!("{page} \u{b7} {words}"),
+            None => page.to_string(),
+        })
+    }
+
+    /// Whether the words fit in the corner: always with the Ribbon and in
+    /// History, which have no Dock, and in the Dock unless they alone
+    /// would raise the corner over it.
+    fn words_fit(&self, cx: &App) -> bool {
+        if crate::theme::ribbon() || self.in_history || self.words_now.is_none() {
+            return true;
+        }
+        let lifts = |words: bool| {
+            let corner = toolbar::Corner {
+                page: self.page_text(words).map(Into::into),
+                ..self.corner()
+            };
+            self.cluster_lifts(&corner, cx)
+        };
+        !lifts(true) || lifts(false)
+    }
+
+    /// Keeps the page the view is at for the pane's corner, with the
+    /// note's words, and draws the corner again when either changes. The
+    /// words are counted again only when the document or the selection
+    /// changed.
     fn note_page(&mut self, page: Option<surface::PageNumber>, cx: &mut Context<Self>) {
-        if self.page_now != page {
-            self.page_now = page;
+        let words = page.is_some().then(|| self.count_words(cx));
+        let before = (self.page_now, self.words_now.as_ref().map(|(_, w)| *w), self.words_fit);
+        self.page_now = page;
+        self.words_now = words;
+        self.words_fit = self.words_fit(cx);
+        if before != (self.page_now, self.words_now.as_ref().map(|(_, w)| *w), self.words_fit) {
             cx.notify();
         }
+    }
+
+    /// The note's words and the selection's, from the last count while
+    /// nothing they come from changed.
+    fn count_words(&self, cx: &App) -> (WordsKey, Words) {
+        let library = self.library.read(cx);
+        let doc = self.document(cx);
+        let key = WordsKey {
+            rev: doc.rev(),
+            previewing: library.previewing(self.space),
+            selection: self.selection.filter(|s| !s.is_caret()),
+        };
+        if let Some((kept, words)) = &self.words_now
+            && *kept == key
+        {
+            return (key, *words);
+        }
+        use unicode_segmentation::UnicodeSegmentation;
+        let all = match &self.words_now {
+            Some((kept, words)) if kept.rev == key.rev && kept.previewing == key.previewing => {
+                words.all
+            }
+            _ => doc
+                .iter()
+                .map(|(block, _)| block.text().unicode_words().count())
+                .sum(),
+        };
+        let selected = self
+            .selected_text(cx)
+            .map(|text| text.unicode_words().count());
+        (key, Words { all, selected })
     }
 
     /// The room at the pane's foot that whatever opens near the bottom
@@ -4003,6 +4130,13 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &ToggleGrid, _, cx| e.toggle_grid(cx)))
             .on_action(cx.listener(|e, _: &ToggleSnap, _, cx| e.toggle_snap(cx)))
             .on_action(cx.listener(|e, _: &MakeCloze, w, cx| e.make_cloze(w, cx)))
+            // Only while the caret is in a code block, so the palette
+            // offers it only there.
+            .when_some(self.caret_code_block(cx), |el, block| {
+                el.on_action(
+                    cx.listener(move |e, _: &CopyCodeBlock, _, cx| e.copy_code_block(block, cx)),
+                )
+            })
             .on_action(cx.listener(|e, _: &CopyStyle, _, cx| e.copy_style(cx)))
             .on_action(cx.listener(|e, _: &PasteStyle, w, cx| e.paste_style(w, cx)))
             .on_action(cx.listener(|e, _: &TrackLine, _, cx| e.toggle_tracked(cx)))

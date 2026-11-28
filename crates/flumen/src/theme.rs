@@ -361,6 +361,8 @@ pub struct Syntax {
     pub type_: Hsla,
     pub function: Hsla,
     pub constant: Hsla,
+    pub operator: Hsla,
+    pub punctuation: Hsla,
 }
 
 impl Global for Theme {}
@@ -408,6 +410,8 @@ impl Theme {
                 type_: rgb(0x1d6b78).into(),
                 function: rgb(0x2b5aa8).into(),
                 constant: rgb(0xa8402e).into(),
+                operator: rgb(0x9a3f66).into(),
+                punctuation: rgb(0x5c6670).into(),
             },
             dark: false,
             hue: Accent::Red,
@@ -455,6 +459,8 @@ impl Theme {
                 type_: rgb(0x7cc3c9).into(),
                 function: rgb(0x92b6ec).into(),
                 constant: rgb(0xec9a86).into(),
+                operator: rgb(0xe48ab4).into(),
+                punctuation: rgb(0x8d96a0).into(),
             },
             dark: true,
             hue: Accent::Red,
@@ -564,6 +570,8 @@ impl Theme {
             Token::Type => syntax.type_,
             Token::Function => syntax.function,
             Token::Constant => syntax.constant,
+            Token::Operator => syntax.operator,
+            Token::Punctuation => syntax.punctuation,
         }
     }
 
@@ -580,6 +588,37 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WCAG's contrast of two opaque colours.
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let lum = |c: Hsla| {
+            let rgb = c.to_rgb();
+            let lin = |v: f32| match v <= 0.039_28 {
+                true => v / 12.92,
+                false => ((v + 0.055) / 1.055).powf(2.4),
+            };
+            0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn every_code_colour_reads_at_4_5_to_1_on_a_code_block_and_a_card() {
+        for theme in [Theme::light(), Theme::dark()] {
+            for token in Token::ALL {
+                for (ground, name) in [(theme.code, "code"), (theme.card, "card")] {
+                    let ratio = contrast(theme.token(token), ground);
+                    assert!(
+                        ratio >= 4.5,
+                        "{} on {name} in {}: {ratio:.2}",
+                        token.name(),
+                        if theme.dark { "dark" } else { "light" }
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_appearance_setting_wins_over_windows_and_the_theme_flag_over_it() {

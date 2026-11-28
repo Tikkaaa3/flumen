@@ -18,8 +18,8 @@ use gpui::{
 };
 
 use crate::editor::{
-    Bold, EditLink, HighlightText, Italic, Redo, StrikeText, ToggleDraw, ToggleGrid, ToggleSnap,
-    Undo,
+    Bold, CopyCodeBlock, EditLink, HighlightText, Italic, Redo, StrikeText, ToggleDraw,
+    ToggleGrid, ToggleSnap, Undo,
 };
 use crate::picker::{Dismissed, PickKey, PickRow, Picked, Picker};
 use crate::replay::probe;
@@ -179,6 +179,7 @@ pub fn entries(
         ("Highlight", HighlightText.boxed_clone(), false),
         ("Strikethrough", StrikeText.boxed_clone(), false),
         ("Link\u{2026}", EditLink.boxed_clone(), false),
+        ("Copy code block", CopyCodeBlock.boxed_clone(), false),
         ("Draw", ToggleDraw.boxed_clone(), false),
         ("Undo", Undo.boxed_clone(), false),
         ("Redo", Redo.boxed_clone(), false),

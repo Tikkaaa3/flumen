@@ -18,14 +18,16 @@ pub mod view;
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flumen_model::{Added, ImageHash, PdfSeen, SpaceId};
 use flumen_store::{PdfStore, Writer, hash_bytes};
 use gpui::{
-    App, Entity, Global, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Role,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    App, Entity, Global, InteractiveElement, IntoElement, ParentElement,
+    PathPromptOptions, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 pub use engine::Engine;
@@ -121,9 +123,55 @@ impl Global for PdfAnswer {}
 /// A line the app shows over the content until it is dismissed, such as a
 /// PDF that would not open.
 #[derive(Default)]
-pub struct PdfNotice(pub Option<String>);
+pub struct PdfNotice(pub Option<Notice>);
 
 impl Global for PdfNotice {}
+
+/// What the notice line says: one short line, and what **Show** lists
+/// under it, and room for one button that acts on what it says.
+#[derive(Clone)]
+pub struct Notice {
+    pub line: String,
+    /// What Show lists, one line each. Empty shows no Show.
+    pub details: Vec<String>,
+    /// Whether the list is open.
+    pub open: bool,
+    /// A button after Show, which closes the notice once pressed.
+    pub action: Option<NoticeAction>,
+}
+
+/// The notice's one button: its words and what a press does.
+#[derive(Clone)]
+pub struct NoticeAction {
+    pub label: SharedString,
+    pub run: Rc<dyn Fn(&mut App)>,
+}
+
+impl Notice {
+    /// A notice of one line alone.
+    pub fn line(line: impl Into<String>) -> Notice {
+        Notice {
+            line: line.into(),
+            details: vec![],
+            open: false,
+            action: None,
+        }
+    }
+
+    /// The notice with `details` for Show to list.
+    pub fn with_details(self, details: Vec<String>) -> Notice {
+        Notice { details, ..self }
+    }
+}
+
+/// The most lines Show lists; the rest are counted.
+const DETAILS_SHOWN: usize = 12;
+
+/// Puts `notice` in the window's notice line.
+pub fn say(notice: Notice, cx: &mut App) {
+    cx.global_mut::<PdfNotice>().0 = Some(notice);
+    cx.refresh_windows();
+}
 
 /// The data folder, where a second launch leaves the files it was asked
 /// to open.
@@ -280,8 +328,7 @@ pub fn open_path(path: PathBuf, keep: bool, library: Entity<AppLibrary>, cx: &mu
             }
             Err(message) => {
                 PdfReport::refused(cx, &message);
-                cx.global_mut::<PdfNotice>().0 = Some(message);
-                cx.refresh_windows();
+                say(Notice::line(message), cx);
             }
         });
     })
@@ -364,9 +411,7 @@ pub fn keep_copy(space: SpaceId, library: Entity<AppLibrary>, cx: &mut App) {
                 drop(claim);
             }
             Err(error) => {
-                cx.global_mut::<PdfNotice>().0 =
-                    Some(format!("Flumen couldn't keep a copy: {error}"));
-                cx.refresh_windows();
+                say(Notice::line(format!("Flumen couldn't keep a copy: {error}")), cx);
             }
         });
     })
@@ -396,49 +441,110 @@ pub fn remove_copy_file(hash: ImageHash, library: Entity<AppLibrary>, cx: &mut A
     .detach();
 }
 
-/// The quiet line over the content while a PDF couldn't open.
+/// The quiet line over the content while a PDF couldn't open or a file
+/// opened with changes: its line, **Show** when it has more to list, its
+/// one button when it has one, and the close button. Show opens the list
+/// under the line.
 pub fn notice_bar(theme: &Theme, cx: &mut App) -> Option<impl IntoElement + use<>> {
-    let text = cx.global::<PdfNotice>().0.clone()?;
+    let notice = cx.global::<PdfNotice>().0.clone()?;
     let hover = theme.hover;
-    Some(
+    let button = |id: &'static str, label: SharedString, theme: &Theme| {
+        keys::tab_stop(div().id(id), Role::Button, label.clone(), theme)
+            .relative()
+            .px(px(8.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(theme.border)
+            .hover(move |s| s.bg(hover))
+            .cursor_pointer()
+            .child(label)
+            .child(probe(id, 0))
+    };
+    let show = (!notice.details.is_empty()).then(|| {
+        let label = if notice.open { "Hide" } else { "Show" };
+        button("pdf-app-notice-show", label.into(), theme).on_click(|_, _, cx| {
+            if let Some(notice) = &mut cx.global_mut::<PdfNotice>().0 {
+                notice.open = !notice.open;
+            }
+            cx.refresh_windows();
+        })
+    });
+    let action = notice.action.clone().map(|action| {
+        let run = action.run.clone();
+        button("pdf-app-notice-action", action.label.clone(), theme).on_click(move |_, _, cx| {
+            cx.global_mut::<PdfNotice>().0 = None;
+            run(cx);
+            cx.refresh_windows();
+        })
+    });
+    let list = notice.open.then(|| {
+        let more = notice.details.len().saturating_sub(DETAILS_SHOWN);
         div()
             .relative()
             .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
+            .flex_col()
+            .pb(px(6.))
             .px(px(16.))
-            .py(px(6.))
+            .text_size(px(12.))
+            .text_color(theme.muted)
+            .children(
+                notice
+                    .details
+                    .iter()
+                    .take(DETAILS_SHOWN)
+                    .map(|line| div().child(line.clone())),
+            )
+            .when(more > 0, |list| list.child(div().child(format!("and {more} more"))))
+            .child(probe("pdf-app-notice-details", 0))
+    });
+    let line = div()
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .px(px(16.))
+        .py(px(6.))
+        .child(div().flex_1().child(notice.line.clone()))
+        .child(probe("pdf-app-notice", 0))
+        .children(show)
+        .children(action)
+        .child(
+            keys::tab_stop(
+                div().id("pdf-app-notice-close"),
+                Role::Button,
+                "Dismiss",
+                theme,
+            )
+            .relative()
+            .size(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .font_family(CAPTION_FONT)
+            .text_size(px(9.))
+            .hover(move |s| s.bg(hover))
+            .cursor_pointer()
+            .on_click(|_, _, cx| {
+                cx.global_mut::<PdfNotice>().0 = None;
+                cx.refresh_windows();
+            })
+            .child(GLYPH_CLOSE)
+            .child(probe("pdf-app-notice-close", 0)),
+        );
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
             .bg(theme.chrome)
             .border_b_1()
             .border_color(theme.border)
             .text_size(px(13.))
-            .child(div().flex_1().child(text))
-            .child(probe("pdf-app-notice", 0))
-            .child(
-                keys::tab_stop(
-                    div().id("pdf-app-notice-close"),
-                    Role::Button,
-                    "Dismiss",
-                    theme,
-                )
-                .relative()
-                .size(px(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .font_family(CAPTION_FONT)
-                .text_size(px(9.))
-                .hover(move |s| s.bg(hover))
-                .cursor_pointer()
-                .on_click(|_, _, cx| {
-                    cx.global_mut::<PdfNotice>().0 = None;
-                    cx.refresh_windows();
-                })
-                .child(GLYPH_CLOSE)
-                .child(probe("pdf-app-notice-close", 0)),
-            ),
+            .child(line)
+            .children(list),
     )
 }
 

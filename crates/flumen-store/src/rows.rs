@@ -48,10 +48,10 @@ fn layout_from_key(key: &str, pdf: bool) -> Option<Layout> {
 }
 
 /// The stored `kind`, `lang`, and `done` columns. A quote is a paragraph
-/// with a `block_quote` row.
+/// with a `block_quote` row, and a divider one with a `block_rule` row.
 fn kind_key(kind: BlockKind) -> (&'static str, Option<&'static str>, bool) {
     match kind {
-        BlockKind::Paragraph | BlockKind::Quote => ("p", None, false),
+        BlockKind::Paragraph | BlockKind::Quote | BlockKind::Divider => ("p", None, false),
         BlockKind::Heading(HeadingLevel::One) => ("h1", None, false),
         BlockKind::Heading(HeadingLevel::Two) => ("h2", None, false),
         BlockKind::Heading(HeadingLevel::Three) => ("h3", None, false),
@@ -492,6 +492,8 @@ commit_statements! {
     BLOCK_DEPTH_DELETE = "DELETE FROM block_depth WHERE block = ?1";
     BLOCK_QUOTE_INSERT = "INSERT INTO block_quote (block) VALUES (?1) ON CONFLICT (block) DO NOTHING";
     BLOCK_QUOTE_DELETE = "DELETE FROM block_quote WHERE block = ?1";
+    BLOCK_RULE_INSERT = "INSERT INTO block_rule (block) VALUES (?1) ON CONFLICT (block) DO NOTHING";
+    BLOCK_RULE_DELETE = "DELETE FROM block_rule WHERE block = ?1";
     NOTE_LINK_CLEAR = "DELETE FROM note_link WHERE block = ?1";
     NOTE_LINK_INSERT = "INSERT INTO note_link (block, target) VALUES (?1, ?2)
                  ON CONFLICT (block, target) DO NOTHING";
@@ -888,6 +890,14 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                     .prepare_cached(BLOCK_QUOTE_DELETE)?
                     .execute(params![block.id().to_bytes()])?,
             };
+            match block.kind() {
+                BlockKind::Divider => conn
+                    .prepare_cached(BLOCK_RULE_INSERT)?
+                    .execute(params![block.id().to_bytes()])?,
+                _ => conn
+                    .prepare_cached(BLOCK_RULE_DELETE)?
+                    .execute(params![block.id().to_bytes()])?,
+            };
             conn.prepare_cached(NOTE_LINK_CLEAR)?
                 .execute(params![block.id().to_bytes()])?;
             let mut link = conn.prepare_cached(NOTE_LINK_INSERT)?;
@@ -903,6 +913,8 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             conn.prepare_cached(BLOCK_DEPTH_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(BLOCK_QUOTE_DELETE)?
+                .execute(params![id.to_bytes()])?;
+            conn.prepare_cached(BLOCK_RULE_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(NOTE_LINK_CLEAR)?
                 .execute(params![id.to_bytes()])?;
@@ -2530,7 +2542,8 @@ pub(crate) fn load_document(
                  (SELECT alt FROM block_alt WHERE block_alt.block = block.id),
                  (SELECT color FROM block_color WHERE block_color.block = block.id),
                  (SELECT depth FROM block_depth WHERE block_depth.block = block.id),
-                 EXISTS (SELECT 1 FROM block_quote WHERE block_quote.block = block.id)
+                 EXISTS (SELECT 1 FROM block_quote WHERE block_quote.block = block.id),
+                 EXISTS (SELECT 1 FROM block_rule WHERE block_rule.block = block.id)
              FROM block WHERE space = ?1 ORDER BY ord, id",
         )
         .map_err(sql)?;
@@ -2905,6 +2918,7 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         row.get(12).map_err(column)?,
     );
     let quote: bool = row.get(16).map_err(column)?;
+    let rule: bool = row.get(17).map_err(column)?;
     let depth: Option<u8> = row.get(15).map_err(column)?;
     let kind = kind_from_key(&key, lang.as_deref(), done, image.clone()).ok_or_else(|| {
         bad(if key == "image" || image != NO_IMAGE {
@@ -2916,10 +2930,12 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         })
     })?;
     let text: String = row.get(5).map_err(column)?;
-    let kind = match (kind, quote) {
-        (BlockKind::Paragraph, true) => BlockKind::Quote,
-        (kind, false) => kind,
-        (kind, true) => return Err(bad(format!("a quote row on a {kind:?}"))),
+    let kind = match (kind, quote, rule) {
+        (BlockKind::Paragraph, true, false) => BlockKind::Quote,
+        (BlockKind::Paragraph, false, true) => BlockKind::Divider,
+        (kind, false, false) => kind,
+        (kind, true, _) => return Err(bad(format!("a quote row on a {kind:?}"))),
+        (kind, false, true) => return Err(bad(format!("a divider row on a {kind:?}"))),
     };
     let depth = match depth {
         Some(depth) if !kind.is_list() || !(1..=MAX_DEPTH).contains(&depth) => {

@@ -35,6 +35,10 @@ const LABEL_HEIGHT: Pixels = px(18.);
 const LABEL_PAD: Pixels = px(6.);
 /// From the label to its panel's top and right edges.
 const LABEL_INSET: Pixels = px(4.);
+/// Between the Copy button and the language label.
+const LABEL_GAP: Pixels = px(4.);
+/// How long the Copy button says Copied after a press.
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 /// The most room the picker takes under its label, with its frame.
 const PICKER_HEIGHT: f32 = 320.;
 const PICKER_GAP: f32 = 4.;
@@ -48,6 +52,11 @@ pub(super) struct Code {
     /// Each label's block and bounds in the last frame, which the pointer
     /// is tested against.
     labels: Vec<(usize, Bounds<Pixels>)>,
+    /// Each code panel's block and bounds in the last frame, in window
+    /// pixels, so moving onto or off a block shows or hides its Copy.
+    panels: Vec<(usize, Bounds<Pixels>)>,
+    /// The block whose Copy was last pressed, and when.
+    copied: Option<(BlockId, Instant)>,
     /// The editor's top left in the last frame, which the picker is placed
     /// from.
     origin: Point<Pixels>,
@@ -182,7 +191,9 @@ impl DocumentEditor {
     }
 
     /// The label at the top right of each code block in view, outside
-    /// draw mode and while the canvas is near enough to read its text.
+    /// draw mode and while the canvas is near enough to read its text, and
+    /// beside it the Copy button of a block under the pointer or holding
+    /// the caret.
     pub(super) fn code_labels(
         &mut self,
         frame: &Frame,
@@ -190,6 +201,7 @@ impl DocumentEditor {
         cx: &App,
     ) -> Vec<LineControl> {
         self.code.labels.clear();
+        self.code.panels.clear();
         if self.draw.is_some()
             || (self.canvas.is_some() && Text::on_canvas(&self.view) == Text::Bars)
         {
@@ -197,8 +209,20 @@ impl DocumentEditor {
         }
         let doc = self.document(cx);
         let pinned = self.code.picker.as_ref().map(|open| open.block);
+        let panels = frame.code_panels(&self.view);
+        self.code.panels = panels
+            .iter()
+            .map(|panel| (panel.block, self.view.to_screen(panel.bounds)))
+            .collect();
+        let pointed = self.code_at_pointer();
+        let caret = self.selection.map(|selection| selection.head.block);
+        let copied = self
+            .code
+            .copied
+            .filter(|(_, at)| at.elapsed() < COPIED_FOR)
+            .map(|(id, _)| id);
         let mut labels = vec![];
-        for panel in frame.code_panels(&self.view) {
+        for panel in panels {
             let Some(BlockKind::Code(lang)) = doc.get(panel.block).map(Block::kind) else {
                 continue;
             };
@@ -224,8 +248,66 @@ impl DocumentEditor {
                 hovered: self.pointer.is_some_and(|at| bounds.contains(&at)),
                 pinned: pinned == Some(id),
             });
+            let done = copied == Some(id);
+            if !(done || pointed == Some(block) || caret == Some(id)) {
+                continue;
+            }
+            let width = copy_line(done, black(), window).width + LABEL_PAD * 2.;
+            let copy = Bounds::new(
+                point(bounds.left() - LABEL_GAP - width, bounds.top()),
+                size(width, LABEL_HEIGHT),
+            );
+            labels.push(LineControl {
+                block,
+                id,
+                kind: Control::CopyCode { copied: done },
+                bounds: copy,
+                hovered: self.pointer.is_some_and(|at| copy.contains(&at)),
+                pinned: false,
+            });
         }
         labels
+    }
+
+    /// The code block under the pointer in the last frame.
+    pub(super) fn code_at_pointer(&self) -> Option<usize> {
+        let at = self.pointer?;
+        self.code
+            .panels
+            .iter()
+            .find(|(_, bounds)| bounds.contains(&at))
+            .map(|(block, _)| *block)
+    }
+
+    /// The code block the caret is in, for the palette's Copy code block.
+    pub(super) fn caret_code_block(&self, cx: &App) -> Option<BlockId> {
+        let head = self.selection?.head.block;
+        self.document(cx)
+            .block(head)
+            .is_some_and(|block| block.kind().is_code())
+            .then_some(head)
+    }
+
+    /// Copies a code block's text, as its Copy button or the palette's
+    /// Copy code block does. A replay copies to a clipboard of its own.
+    /// The button says Copied for a moment.
+    pub(super) fn copy_code_block(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        let Some(text) = self
+            .document(cx)
+            .block(block)
+            .filter(|block| block.kind().is_code())
+            .map(|block| block.text().to_owned())
+        else {
+            return;
+        };
+        crate::replay::copy_text(text, cx);
+        self.code.copied = Some((block, Instant::now()));
+        cx.notify();
+        cx.spawn(async move |editor, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let _ = editor.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     /// The Cloze button at the top right of the flashcard the caret is in,
@@ -471,6 +553,26 @@ pub fn cloze_line(ready: bool, color: Hsla, window: &Window) -> ShapedLine {
     let words = match ready {
         true => "Hide as cloze",
         false => "Select words to hide",
+    };
+    let run = TextRun {
+        len: words.len(),
+        font: font(UI_FONT),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(words.into(), LABEL_FONT, &[run], None)
+}
+
+/// The Copy button's word, shaped in `color`: Copied for a moment after a
+/// press.
+pub fn copy_line(copied: bool, color: Hsla, window: &Window) -> ShapedLine {
+    let words = match copied {
+        true => "Copied",
+        false => "Copy",
     };
     let run = TextRun {
         len: words.len(),

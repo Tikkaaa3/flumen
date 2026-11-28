@@ -960,6 +960,9 @@ where
         }
         BlockKind::Card => Some((format_card(text, marks, style), None)),
         BlockKind::Quote => Some((prefixed(">", &format_inline(text, marks, full, titles)), None)),
+        // Blocks are parted by a blank line, so `---` never sits right
+        // under a paragraph, where it would read back as a heading.
+        BlockKind::Divider => Some(("---".to_owned(), None)),
         BlockKind::Image { image, .. } => {
             let file_name = image_file_name(image.hash, image_names, assets, ext_of);
             let alt = escape_alt(block.alt());

@@ -28,6 +28,7 @@ use super::drawn;
 use super::image::upright;
 use super::ink;
 use super::layout::BlockLayout;
+use super::painter;
 use super::picks::placed_shape;
 use super::surface::{
     BOX_FILL_ALPHA, CARD_LETTER_SIZE, CARD_LETTER_X, CARD_RADIUS, CARD_TINT_ALPHA, Column,
@@ -779,20 +780,28 @@ fn emit_column(
         };
         let line_height = f32::from(layout.line_height());
         let inset = f32::from(layout.style.inset);
+        let font_size = layout.style.font_size;
         for row_ix in 0..layout.rows().len() {
             let row_ink = layout.ink(row_ix);
             let row_y = f32::from(origin.y) + line_height * row_ix as f32;
-            for bg in &row_ink.backgrounds {
-                let x = f32::from(origin.x) + inset + f32::from(layout.shift(row_ix) + bg.start);
-                let w = f32::from(bg.end - bg.start);
+            for chip in &row_ink.backgrounds {
+                let (xs, top, height) = painter::chip_box(row_ink, chip, font_size);
+                let x = f32::from(origin.x) + inset + f32::from(layout.shift(row_ix) + xs.start);
+                let w = f32::from(xs.end - xs.start);
                 if w > 0.0 {
+                    let rect = ChipRect {
+                        x,
+                        y: row_y + f32::from(top),
+                        w,
+                        h: f32::from(height),
+                        r: f32::from(painter::CHIP_RADIUS),
+                        left: !chip.from_before,
+                        right: !chip.to_next,
+                    };
                     let _ = writeln!(
                         svg,
-                        r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="3" fill="{sel_hex}"{}/>"#,
-                        fmt_f(x),
-                        fmt_f(row_y),
-                        fmt_f(w),
-                        fmt_f(line_height),
+                        r#"    {} fill="{sel_hex}"{}/>"#,
+                        rect.svg(),
                         fill_opacity_attr(sel_alpha),
                     );
                 }
@@ -825,6 +834,19 @@ fn emit_column(
             background,
             theme,
         );
+        if block.kind() == BlockKind::Divider {
+            let (line, line_a) = hsla_hex(theme.border);
+            let y = f32::from(origin.y) + f32::from(layout.line_height()) / 2.;
+            let _ = writeln!(
+                svg,
+                r#"    <rect x="{}" y="{}" width="{}" height="1" fill="{line}"{}/>"#,
+                fmt_f(f32::from(origin.x)),
+                fmt_f(y - 0.5),
+                fmt_f(f32::from(column.bounds.size.width)),
+                fill_opacity_attr(line_a),
+            );
+            continue;
+        }
         if block.kind() == BlockKind::Quote {
             let (bar, bar_a) = hsla_hex(tint.map_or(theme.border, |tint| tint.opacity(0.5)));
             let rows = layout.rows().len().max(1) as f32;
@@ -916,6 +938,66 @@ fn emit_card_panel(
                 part.placeholder,
             );
         }
+    }
+}
+
+/// An inline code chip in SVG: a rect when both ends are round, else a
+/// path round only at its true ends.
+struct ChipRect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    left: bool,
+    right: bool,
+}
+
+impl ChipRect {
+    /// The element without its fill and closing, for the caller to add.
+    fn svg(&self) -> String {
+        let (x, y, w, h) = (self.x, self.y, self.w, self.h);
+        let r = self.r.min(w / 2.).min(h / 2.);
+        if self.left && self.right {
+            return format!(
+                r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}""#,
+                fmt_f(x),
+                fmt_f(y),
+                fmt_f(w),
+                fmt_f(h),
+                fmt_f(r),
+            );
+        }
+        let (l, rr) = (
+            if self.left { r } else { 0. },
+            if self.right { r } else { 0. },
+        );
+        let (x2, y2) = (x + w, y + h);
+        format!(
+            r#"<path d="M{} {}H{}A{} {} 0 0 1 {} {}V{}A{} {} 0 0 1 {} {}H{}A{} {} 0 0 1 {} {}V{}A{} {} 0 0 1 {} {}Z""#,
+            fmt_f(x + l),
+            fmt_f(y),
+            fmt_f(x2 - rr),
+            fmt_f(rr),
+            fmt_f(rr),
+            fmt_f(x2),
+            fmt_f(y + rr),
+            fmt_f(y2 - rr),
+            fmt_f(rr),
+            fmt_f(rr),
+            fmt_f(x2 - rr),
+            fmt_f(y2),
+            fmt_f(x + l),
+            fmt_f(l),
+            fmt_f(l),
+            fmt_f(x),
+            fmt_f(y2 - l),
+            fmt_f(y + l),
+            fmt_f(l),
+            fmt_f(l),
+            fmt_f(x + l),
+            fmt_f(y),
+        )
     }
 }
 

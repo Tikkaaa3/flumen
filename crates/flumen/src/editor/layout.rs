@@ -73,6 +73,8 @@ impl BlockStyle {
         };
         match kind {
             BlockKind::Paragraph => text,
+            // One empty row, which the line across it fills.
+            BlockKind::Divider => text,
             // Only the spacing. `image` sets the row's height from the
             // image, and an image is never placed by a guess.
             BlockKind::Image { .. } => BlockStyle {
@@ -106,9 +108,9 @@ impl BlockStyle {
                 font_size: px(14.),
                 line_height: px(22.),
                 mono: true,
-                inset: px(12.),
-                right: px(12.),
-                pad: px(8.),
+                inset: px(16.),
+                right: px(16.),
+                pad: px(12.),
                 ..text
             },
         }
@@ -149,8 +151,20 @@ pub struct RowInk {
     pub width: Pixels,
     pub baseline: Pixels,
     pub underline_y: Pixels,
-    pub backgrounds: Vec<Range<Pixels>>,
+    /// Inline code on this row, each painted as a chip.
+    pub backgrounds: Vec<Chip>,
     pub strike: Option<Stroke>,
+}
+
+/// One row's part of an inline code span. A span that wraps paints one
+/// chip per row, round only at the span's true ends.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Chip {
+    pub x: Range<Pixels>,
+    /// The span goes on from the row before, so its left end is square.
+    pub from_before: bool,
+    /// The span goes on to the next row, so its right end is square.
+    pub to_next: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -783,6 +797,8 @@ fn line_ink(
     let (mut x, mut prev, mut first_x, mut half) = (px(0.), px(0.), px(0.), px(0.));
     let mut run_end = 0;
     let mut background: Option<Pixels> = None;
+    // The span in `background` began on a row before this one.
+    let mut carried = false;
     let mut struck: Option<Pixels> = None;
     for (run_ix, run) in layout.runs.iter().enumerate() {
         half = glyph_width(run.font_id) / 2.;
@@ -796,8 +812,14 @@ fn line_ink(
                 boundaries.next();
                 if let Some(from) = background {
                     let from = if from == x { from - half } else { from };
-                    row.backgrounds.push(from..x);
-                    background = (glyph.index < run_end).then_some(px(0.));
+                    let goes_on = glyph.index < run_end;
+                    row.backgrounds.push(Chip {
+                        x: from..x,
+                        from_before: carried,
+                        to_next: goes_on,
+                    });
+                    background = goes_on.then_some(px(0.));
+                    carried = goes_on;
                 }
                 if let Some(from) = struck {
                     let from = if from == x { from - half } else { from };
@@ -830,8 +852,9 @@ fn line_ink(
                         if background.is_some() && !is_code {
                             finished_background = background.take();
                         }
-                        if is_code {
-                            background.get_or_insert(x);
+                        if is_code && background.is_none() {
+                            background = Some(x);
+                            carried = false;
                         }
                         if strike {
                             struck.get_or_insert(x);
@@ -848,7 +871,11 @@ fn line_ink(
             if let Some(from) = finished_background
                 && from != x
             {
-                row.backgrounds.push(from..x);
+                row.backgrounds.push(Chip {
+                    x: from..x,
+                    from_before: carried,
+                    to_next: false,
+                });
             }
             if let Some(from) = finished_strike {
                 let from = if from == x { from - half } else { from };
@@ -875,7 +902,11 @@ fn line_ink(
     let end = layout.width - last_wrap;
     if let Some(from) = background {
         let from = if from == end { from - half } else { from };
-        row.backgrounds.push(from..end);
+        row.backgrounds.push(Chip {
+            x: from..end,
+            from_before: carried,
+            to_next: false,
+        });
     }
     let strike_end = first_x + layout.width - last_wrap;
     if let Some(from) = struck {
@@ -1598,16 +1629,20 @@ pub(crate) mod tests {
 
     #[test]
     fn code_backgrounds_end_at_a_wrap_and_at_the_mark_end() {
-        let code: Vec<Vec<(f32, f32)>> = ink(&[Range { start: 1, end: 5 }], false)
+        let code: Vec<Vec<(f32, f32, bool, bool)>> = ink(&[Range { start: 1, end: 5 }], false)
             .iter()
             .map(|row| {
                 row.backgrounds
                     .iter()
-                    .map(|x| (x.start.into(), x.end.into()))
+                    .map(|c| (c.x.start.into(), c.x.end.into(), c.from_before, c.to_next))
                     .collect()
             })
             .collect();
-        assert_eq!(code, vec![vec![(10., 30.)], vec![(0., 20.)]]);
+        assert_eq!(
+            code,
+            vec![vec![(10., 30., false, true)], vec![(0., 20., true, false)]],
+            "a wrapped chip is square where it wraps"
+        );
     }
 
     #[test]
@@ -1626,7 +1661,7 @@ pub(crate) mod tests {
         let code: Vec<(f32, f32)> = rows[0]
             .backgrounds
             .iter()
-            .map(|x| (x.start.into(), x.end.into()))
+            .map(|c| (c.x.start.into(), c.x.end.into()))
             .collect();
         assert_eq!(
             code,

@@ -390,13 +390,104 @@ fn render_text_line(
             .text_center()
             .child(SharedString::from(text.to_owned()))
     } else {
+        let styled =
+            StyledText::new(SharedString::from(text.to_owned())).with_highlights(highlights);
+        let code = code_runs(text, marks, clozes);
+        let shaped = styled.layout().clone();
+        let color = theme.selected;
+        // Inline code paints as a rounded chip behind the text, as it does
+        // on the page, round only at its true ends where it wraps.
+        let chips = (!code.is_empty()).then(|| {
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    paint_code_chips(&shaped, &code, px(font_size), color, window);
+                },
+            )
+            .absolute()
+            .size_full()
+        });
         div()
+            .relative()
             .text_size(px(font_size))
             .line_height(px(line_height))
             .text_center()
-            .child(StyledText::new(SharedString::from(text.to_owned())).with_highlights(highlights))
+            .children(chips)
+            .child(styled)
     };
     content.into_any_element()
+}
+
+/// The byte ranges of `text` in inline code and not in a cloze, which
+/// paints its own ground.
+fn code_runs(text: &str, marks: &Marks, clozes: &[Range<usize>]) -> Vec<Range<usize>> {
+    marks
+        .runs()
+        .filter(|(_, set)| set.contains(Mark::Code))
+        .map(|(r, _)| r.start as usize..(r.end as usize).min(text.len()))
+        .filter(|r| !clozes.iter().any(|c| c.start <= r.start && r.end <= c.end))
+        .collect()
+}
+
+/// Paints each run of inline code in `code` as chips behind the centred
+/// text `shaped` laid out: one per row it is on, `CHIP_PAD` wider at its
+/// true ends and round only there, as tall as a highlight.
+fn paint_code_chips(
+    shaped: &gpui::TextLayout,
+    code: &[Range<usize>],
+    font_size: Pixels,
+    color: gpui::Hsla,
+    window: &mut gpui::Window,
+) {
+    use crate::editor::{CHIP_PAD, CHIP_RADIUS};
+    let bounds = shaped.bounds();
+    let line_height = shaped.line_height();
+    let mut top = bounds.origin.y;
+    let mut line_start = 0usize;
+    for line in shaped.line_layouts() {
+        let layout = &line.unwrapped_layout;
+        let len = layout.len;
+        let baseline = (line_height - layout.ascent - layout.descent) / 2. + layout.ascent;
+        let mut edges: Vec<Pixels> = vec![px(0.)];
+        edges.extend(
+            line.wrap_boundaries
+                .iter()
+                .map(|b| layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x),
+        );
+        edges.push(layout.width);
+        for span in code {
+            let (Some(a), Some(b)) = (
+                span.start.checked_sub(line_start).filter(|a| *a <= len),
+                span.end.checked_sub(line_start).map(|b| b.min(len)),
+            ) else {
+                continue;
+            };
+            let (xa, xb) = (layout.x_for_index(a), layout.x_for_index(b));
+            for (row, pair) in edges.windows(2).enumerate() {
+                let (from, to) = (pair[0], pair[1]);
+                let (x0, x1) = (xa.max(from), xb.min(to));
+                if x1 <= x0 {
+                    continue;
+                }
+                let (open_left, open_right) = (xa < from, xb > to);
+                let shift = (bounds.size.width - (to - from)) / 2. - from;
+                let pad = |open: bool| if open { px(0.) } else { CHIP_PAD };
+                let round = |open: bool| if open { px(0.) } else { CHIP_RADIUS };
+                let left = bounds.origin.x + shift + x0 - pad(open_left);
+                let right = bounds.origin.x + shift + x1 + pad(open_right);
+                let y = top + line_height * row as f32 + baseline - font_size * 0.95;
+                let chip = Bounds::new(point(left, y), size(right - left, font_size * 1.25));
+                window.paint_quad(gpui::fill(chip, color).corner_radii(Corners {
+                    top_left: round(open_left),
+                    bottom_left: round(open_left),
+                    top_right: round(open_right),
+                    bottom_right: round(open_right),
+                }));
+            }
+        }
+        top += line_height * (line.wrap_boundaries.len() + 1) as f32;
+        line_start += len + 1;
+    }
 }
 
 /// Splits `text` at every mark and cloze boundary into disjoint styled ranges
@@ -444,9 +535,6 @@ fn build_inline_highlights(
         }
         if mark_set.contains(Mark::Italic) {
             style.font_style = Some(FontStyle::Italic);
-        }
-        if mark_set.contains(Mark::Code) {
-            style.background_color = Some(theme.code);
         }
         if in_cloze {
             style.color = Some(theme.accent);
@@ -545,6 +633,8 @@ fn token_color(theme: &Theme, token: Token) -> gpui::Hsla {
         Token::Type => theme.syntax.type_,
         Token::Function => theme.syntax.function,
         Token::Constant => theme.syntax.constant,
+        Token::Operator => theme.syntax.operator,
+        Token::Punctuation => theme.syntax.punctuation,
     }
 }
 

@@ -882,7 +882,7 @@ impl Edit {
             },
             Edit::SetKind { range: r, kind } => Edit::SetKind {
                 range: range(r)?,
-                kind: (!kind.is_image()).then_some(kind)?,
+                kind: (!kind.is_atom()).then_some(kind)?,
             },
             Edit::ToggleMark { range: r, mark } => Edit::ToggleMark {
                 range: range(r)?,
@@ -946,7 +946,7 @@ impl Edit {
                 let starts_empty = matches!(kind, BlockKind::Card | BlockKind::Code(_));
                 let fits = doc.layout().is_free()
                     && finite(&origin)
-                    && !kind.is_image()
+                    && !kind.is_atom()
                     && by != InsertBy::CompositionUpdate
                     && (starts_empty || !clean(&text).is_empty());
                 fits.then_some(Edit::AddBox {
@@ -1535,10 +1535,18 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
         Edit::Delete { range, by } => {
             at.text()?;
             let ix = tx.ix(range.start().block);
-            if range.is_empty() && tx.block(ix).kind().is_image() {
+            if range.is_empty() && tx.block(ix).kind().is_atom() {
                 return Some(standalone(caret(remove_picked(tx, ix))));
             }
-            let covers_end = tx.document().end() == Some(range.end());
+            // Delete at the end of a line before a divider takes the
+            // divider, as it would join the next line.
+            if *by != DeleteBy::Selection
+                && let Some(divider) = divider_after(tx, *range)
+            {
+                tx.remove_blocks(divider..divider + 1);
+                return Some(standalone(caret(range.start())));
+            }
+            let covers_end = covers_end(tx, range.end());
             if stops_at_image(tx, *range) && (*by != DeleteBy::Selection || !covers_end) {
                 return Some(standalone(caret(range.end())));
             }
@@ -1562,9 +1570,10 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             let ix = tx.ix(*block);
             let first_in_box = ix == 0 || tx.block(ix - 1).textbox() != tx.block(ix).textbox();
             let after_image = !first_in_box && tx.block(ix - 1).kind().is_image();
+            let after_divider = !first_in_box && tx.block(ix - 1).kind() == BlockKind::Divider;
             let depth = tx.block(ix).depth();
             standalone(match tx.block(ix).kind() {
-                BlockKind::Image { .. } => caret(remove_picked(tx, ix)),
+                BlockKind::Image { .. } | BlockKind::Divider => caret(remove_picked(tx, ix)),
                 // An indented item moves out a level before it becomes a
                 // paragraph.
                 _ if depth > 0 => {
@@ -1575,6 +1584,14 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                     })
                 }
                 BlockKind::Paragraph if first_in_box => at.clone(),
+                // Backspace after a divider removes it.
+                BlockKind::Paragraph if after_divider => {
+                    tx.remove_blocks(ix - 1..ix);
+                    caret(Point {
+                        block: *block,
+                        offset: 0,
+                    })
+                }
                 BlockKind::Paragraph if after_image => {
                     let image = Point {
                         block: tx.block(ix - 1).id(),
@@ -1603,7 +1620,7 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             let mut points = [at.anchor, at.head];
             for id in ids {
                 let ix = tx.ix(id);
-                if tx.block(ix).kind().is_image()
+                if tx.block(ix).kind().is_atom()
                     || matches!(
                         (*kind, tx.block(ix).kind()),
                         (BlockKind::Check { .. }, BlockKind::Check { .. })
@@ -2023,6 +2040,7 @@ fn continued(kind: BlockKind) -> BlockKind {
         | BlockKind::Heading(_)
         | BlockKind::Code(_)
         | BlockKind::Card
+        | BlockKind::Divider
         | BlockKind::Image { .. } => BlockKind::Paragraph,
     }
 }
@@ -2045,12 +2063,12 @@ fn delete(tx: &mut Tx, range: TextRange) -> Point {
         return start;
     }
     let (first, last) = (tx.ix(start.block), tx.ix(end.block));
-    let through = if tx.document().end() == Some(end) {
+    let through = if covers_end(tx, end) {
         last + 1
     } else {
         last
     };
-    let image = |ix: usize| tx.block(ix).kind().is_image();
+    let image = |ix: usize| tx.block(ix).kind().is_atom();
     let covered: Vec<BlockId> = (first..through)
         .filter(|ix| image(*ix))
         .map(|ix| tx.block(ix).id())
@@ -2086,6 +2104,33 @@ fn delete(tx: &mut Tx, range: TextRange) -> Point {
         None if through > last => landing(tx, first),
         None => end,
     }
+}
+
+/// The divider a range from the end of a line to the start of the divider
+/// right after it reaches, as Delete at a line's end makes.
+fn divider_after(tx: &Tx, range: TextRange) -> Option<usize> {
+    let (start, end) = (range.start(), range.end());
+    let first = tx.ix(start.block);
+    let next = first + 1;
+    (tx.ix(end.block) == next
+        && end.offset == 0
+        && !tx.block(first).kind().is_atom()
+        && tx.block(next).kind() == BlockKind::Divider
+        && tx.block(next).textbox() == tx.block(first).textbox()
+        && start.offset == tx.block(first).len())
+    .then_some(next)
+}
+
+/// Whether a range ending at `end` reaches past the last block, as a
+/// select-all does, so a last image goes with it. The document's end is
+/// the caret before a last divider too, so a range ending there stops
+/// above the divider, as one ending on any other block does.
+fn covers_end(tx: &Tx, end: Point) -> bool {
+    tx.document().end() == Some(end)
+        && tx
+            .document()
+            .block(end.block)
+            .is_none_or(|block| block.kind() != BlockKind::Divider)
 }
 
 fn stops_at_image(tx: &Tx, range: TextRange) -> bool {
@@ -2175,14 +2220,21 @@ fn append_lines(tx: &mut Tx, ix: usize, cut: Cut) {
 
 /// Inserts text at `at` and returns its end. Outside a code block or a card
 /// each `'\n'` starts a new block with the kind Enter would give it. Text
-/// placed on a picked image starts a new paragraph after it.
+/// placed on a picked image starts a new paragraph after it, and text typed
+/// before a divider a new paragraph before it.
 fn place_text(tx: &mut Tx, at: Point, text: &str, marks: MarkSet) -> Point {
     if text.is_empty() {
         return at;
     }
     let mut ix = tx.ix(at.block);
     let mut caret = at;
-    if tx.block(ix).kind().is_image() {
+    if tx.block(ix).kind() == BlockKind::Divider {
+        ix = tx.insert_before(ix, BlockKind::Paragraph);
+        caret = Point {
+            block: tx.block(ix).id(),
+            offset: 0,
+        };
+    } else if tx.block(ix).kind().is_image() {
         ix = tx.insert_after(ix, BlockKind::Paragraph);
         caret = Point {
             block: tx.block(ix).id(),
@@ -2216,6 +2268,21 @@ fn enter(tx: &mut Tx, range: TextRange) -> Point {
     let (kind, len, depth) = (block.kind(), block.len(), block.depth());
     let on_empty_last_line = caret.offset == len && block.text().ends_with('\n');
     match kind {
+        // The caret sits before a divider, so Enter adds a line before it.
+        BlockKind::Divider => {
+            tx.insert_before(ix, BlockKind::Paragraph);
+            caret
+        }
+        // `---` then Enter on a line of its own makes a divider.
+        BlockKind::Paragraph if block.text() == "---" && caret.offset == len => {
+            tx.remove_text(ix, 0..len);
+            tx.set_kind(ix, BlockKind::Divider);
+            let new = tx.insert_after(ix, BlockKind::Paragraph);
+            Point {
+                block: tx.block(new).id(),
+                offset: 0,
+            }
+        }
         BlockKind::Image { .. } if ix == 0 => {
             tx.insert_before(ix, BlockKind::Paragraph);
             caret
@@ -2277,7 +2344,9 @@ fn land_images(tx: &mut Tx, at: Point, images: &[NewImage]) -> Selected {
     let first = kinds.next().expect("a validated AddImages holds an image");
     let ix = tx.ix(at.block);
     let kind = tx.block(ix).kind();
-    let (mut last, caret) = if kind.is_image() || kind.is_multiline() {
+    let (mut last, caret) = if kind == BlockKind::Divider {
+        (tx.insert_before(ix, first), Some(at))
+    } else if kind.is_image() || kind.is_multiline() {
         (tx.insert_after(ix, first), None)
     } else if at.offset == 0 {
         (tx.insert_before(ix, first), Some(at))
@@ -2376,7 +2445,7 @@ fn paste_fragment(tx: &mut Tx, at: Point, fragment: &Fragment) -> Point {
     let text = fragment.text();
     let target = tx.block(tx.ix(at.block));
     let (kind, empty) = (target.kind(), target.text().is_empty());
-    if kind.is_multiline() || kind.is_image() {
+    if kind.is_multiline() || kind.is_atom() {
         return place_text(tx, at, &clean(&text), MarkSet::EMPTY);
     }
     let end = place_text(tx, at, &text, MarkSet::EMPTY);
@@ -2386,7 +2455,10 @@ fn paste_fragment(tx: &mut Tx, at: Point, fragment: &Fragment) -> Point {
         let from = if n == 0 { at.offset } else { 0 };
         tx.overlay_marks(ix, from, &line.marks);
         let takes_kind = n > 0 || (fragment.starts_line && empty && kind == BlockKind::Paragraph);
-        if takes_kind {
+        // A divider takes a line only while it is empty; the tail of the
+        // line pasted into stays text.
+        let fits = line.kind != BlockKind::Divider || tx.block(ix).text().is_empty();
+        if takes_kind && fits {
             tx.set_kind(ix, line.kind);
             tx.set_depth(ix, line.depth);
         }

@@ -788,7 +788,7 @@ impl<P: Persist> Library<P> {
                         kind,
                         done,
                         lang,
-                        ..
+                        markdown,
                     } => {
                         let Some(block) = doc.block(*block_id) else {
                             return Err(AiNoteError::InvalidOp(format!(
@@ -798,6 +798,11 @@ impl<P: Persist> Library<P> {
                         if block.kind().is_image() {
                             return Err(AiNoteError::InvalidOp(format!(
                                 "cannot edit image block {block_id} as text"
+                            )));
+                        }
+                        if block.kind() == BlockKind::Divider && markdown.is_none() && kind.is_none() {
+                            return Err(AiNoteError::InvalidOp(format!(
+                                "block {block_id} is a divider and holds no text; send markdown to replace it"
                             )));
                         }
                         if kind.is_some_and(BlockKind::is_image) {
@@ -987,7 +992,12 @@ impl<P: Persist> Library<P> {
                             let current_text = tx.block(ix).text().to_owned();
                             let current_marks = tx.block(ix).marks().clone();
 
-                            let mut target_kind = kind.unwrap_or(current_kind);
+                            // A divider given text becomes a paragraph, unless
+                            // its Markdown is a divider again.
+                            let mut target_kind = kind.unwrap_or(match current_kind {
+                                BlockKind::Divider => BlockKind::Paragraph,
+                                other => other,
+                            });
                             // Checked above: `done` comes only with a checklist item.
                             if let (Some(done_flag), BlockKind::Check { .. }) = (done, target_kind)
                             {
@@ -1987,6 +1997,7 @@ fn kind_name(kind: BlockKind) -> &'static str {
         BlockKind::Code(_) => "code",
         BlockKind::Card => "card",
         BlockKind::Quote => "quote",
+        BlockKind::Divider => "divider",
         BlockKind::Image { .. } => "image",
     }
 }

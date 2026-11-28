@@ -1369,6 +1369,8 @@ pub struct Overlay {
     pub links: HashMap<usize, Vec<(Range<u32>, super::link::LinkLook)>>,
     /// The quote lines, by block index, which paint a bar down their left.
     pub quotes: std::collections::HashSet<usize>,
+    /// The dividers, by block index, which paint a line across.
+    pub dividers: std::collections::HashSet<usize>,
     /// Each block's highlighted and struck-through text, by block index.
     pub styled: HashMap<usize, Styled>,
     /// The cards suspended from Study, by block index, which their faces
@@ -3221,7 +3223,8 @@ impl Frame {
         }
         for piece in pieces {
             self.paint_rows(piece, view, window, |row, layout, at, window| {
-                painter::backgrounds(layout.ink(row), at, theme.selected, window);
+                let font_size = layout.style.font_size;
+                painter::chips(layout.ink(row), font_size, at, theme.selected, window);
             });
         }
         if let (Some(tint), Ground::Sheets(sheets)) = (&overlay.tint, &self.ground) {
@@ -3273,6 +3276,10 @@ impl Frame {
             else {
                 continue;
             };
+            if overlay.dividers.contains(&piece.block) {
+                self.paint_divider(piece, view, theme, window);
+                continue;
+            }
             if overlay.quotes.contains(&piece.block) {
                 self.paint_quote_bar(piece, &overlay.quotes, view, theme, window);
             }
@@ -3432,6 +3439,23 @@ impl Frame {
             .text_tint(piece)
             .map_or(theme.border, |tint| theme.tint(tint).opacity(0.5));
         window.paint_quad(fill(view.rect(bounds), color).corner_radii(px(1.5) * view.zoom));
+    }
+
+    /// A divider's line: one window pixel in the border colour across its
+    /// column, halfway down its row.
+    fn paint_divider(&self, piece: &Piece, view: &ViewMap, theme: &Theme, window: &mut Window) {
+        let width = match &self.ground {
+            Ground::Sheets(sheets) => sheets.paper.text_width(),
+            Ground::Canvas(columns) => columns[piece.page].bounds.size.width,
+        };
+        let middle = piece.origin.y + self.piece_height(piece) / 2.;
+        let rect = view.rect(Bounds::new(point(piece.origin.x, middle), size(width, px(0.))));
+        let line = Bounds::new(
+            point(rect.origin.x, rect.origin.y.floor()),
+            size(rect.size.width, px(1.)),
+        );
+        let color = self.text_tint(piece).map_or(theme.border, |tint| theme.tint(tint).opacity(0.5));
+        window.paint_quad(fill(line, color));
     }
 
     fn paint_marker(
@@ -4759,8 +4783,8 @@ mod tests {
         ]);
         assert_eq!(
             pieces(&frame),
-            vec![(0, 0, 0..4, 30.), (1, 0, 0..1, 150.), (1, 1, 1..5, 236.)],
-            "a 22-unit row after 8 before and 8 pad fits at 150; the next would end at 194"
+            vec![(0, 0, 0..4, 30.), (1, 0, 0..1, 154.), (1, 1, 1..5, 236.)],
+            "a 22-unit row after 8 before and 12 pad fits at 154; the next would end at 198"
         );
         let panels: Vec<(f32, f32, f32, bool, bool)> = frame
             .pieces
@@ -4779,8 +4803,8 @@ mod tests {
         assert_eq!(
             panels,
             vec![
-                (142., 30., 260., true, false),
-                (236., 96., 260., false, true)
+                (142., 34., 260., true, false),
+                (236., 100., 260., false, true)
             ],
             "pad above the first row and below the last, none at the cut"
         );
@@ -6246,10 +6270,10 @@ mod tests {
             pieces,
             vec![
                 (0, 0, 0..2, [100., -50.]),
-                (1, 0, 0..3, [100., 18.]),
+                (1, 0, 0..3, [100., 22.]),
                 (2, 1, 0..1, [-400., 300.]),
             ],
-            "the paragraph ends at 2, then 8 before and 8 pad; the second box starts fresh"
+            "the paragraph ends at 2, then 8 before and 12 pad; the second box starts fresh"
         );
         let bounds: Vec<[f32; 4]> = frame
             .boxes()
@@ -6261,8 +6285,8 @@ mod tests {
             .collect();
         assert_eq!(
             bounds,
-            vec![[100., -50., 320., 142.], [-400., 300., 200., 26.]],
-            "three code rows of 22 and 8 pad below end the first box at 92"
+            vec![[100., -50., 320., 150.], [-400., 300., 200., 26.]],
+            "three code rows of 22 and 12 pad below end the first box at 100"
         );
         let (panel, first, last) = frame.panel(&frame.pieces[1]).unwrap();
         assert_eq!(
@@ -6271,7 +6295,7 @@ mod tests {
                 first,
                 last
             ),
-            ([10., 320., 82.], true, true),
+            ([10., 320., 90.], true, true),
             "a code panel is as wide as its box"
         );
         assert!(frame.measured() && frame.boxes().iter().all(|b| b.measured));

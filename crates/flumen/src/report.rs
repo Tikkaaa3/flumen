@@ -1464,6 +1464,7 @@ fn kind_name(kind: BlockKind) -> String {
         BlockKind::Check { done: true } => "done",
         BlockKind::Card => "card",
         BlockKind::Quote => "quote",
+        BlockKind::Divider => "divider",
         BlockKind::Image { .. } => "image",
         BlockKind::Code(lang) => return format!("code:{}", lang.key()),
     };

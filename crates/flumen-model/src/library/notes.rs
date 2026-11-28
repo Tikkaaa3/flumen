@@ -429,7 +429,7 @@ impl<P: Persist> Library<P> {
             && document.connections().len() == 0
             && document
                 .iter()
-                .all(|(block, _)| !block.has_text() && !block.kind().is_image())
+                .all(|(block, _)| !block.has_text() && !block.kind().is_atom())
     }
 
     /// Removes a scratch note left empty, for good: an empty note in the

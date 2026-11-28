@@ -174,6 +174,7 @@ fn kind_name(kind: BlockKind) -> &'static str {
         BlockKind::Code(_) => "code",
         BlockKind::Card => "card",
         BlockKind::Quote => "quote",
+        BlockKind::Divider => "divider",
         BlockKind::Image { .. } => "image",
     }
 }

@@ -479,10 +479,9 @@ fn parse_markdown_inner(
             continue;
         }
 
-        // 5. Thematic break (`---`, `***`, `___`): kept as a line of text.
+        // 5. Thematic break (`---`, `***`, `___`): a divider.
         if is_thematic_break(trimmed) {
-            blocks.push(ParsedBlock::plain(BlockKind::Paragraph, trimmed.to_owned()));
-            notes.add(line_no, "horizontal rule", "a line of text");
+            blocks.push(ParsedBlock::plain(BlockKind::Divider, String::new()));
             i += 1;
             continue;
         }
@@ -1970,6 +1969,54 @@ Second answer line.
     }
 
     #[test]
+    fn rules_come_in_as_dividers_and_go_out_after_a_blank_line() {
+        let md = "One\n\n---\n\n***\n\n___\nTwo\n---";
+        let kinds: Vec<BlockKind> = parse_markdown(md).iter().map(|b| b.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                BlockKind::Paragraph,
+                BlockKind::Divider,
+                BlockKind::Divider,
+                BlockKind::Divider,
+                BlockKind::Heading(HeadingLevel::Two),
+            ],
+            "`---` right under a line makes that line a heading"
+        );
+        let space = SpaceId::from_bytes(&[9; 16]).unwrap();
+        let block = |n: u8, kind: BlockKind, text: &str| {
+            crate::Block::from_stored(
+                BlockId::from_bytes(&[n; 16]).unwrap(),
+                space,
+                None,
+                OrderKey::from_bytes(vec![n]).unwrap(),
+                kind,
+                text.to_owned(),
+                Marks::plain(text.len() as u32),
+                None,
+            )
+            .unwrap()
+        };
+        let doc = Document::pages(
+            space,
+            vec![
+                block(1, BlockKind::Paragraph, "One"),
+                block(2, BlockKind::Divider, ""),
+                block(3, BlockKind::Paragraph, "Two"),
+            ],
+            vec![],
+        )
+        .unwrap();
+        let (exported, _) = markdown(&doc, "Test", vec![], |_| "png");
+        assert_eq!(exported, "One\n\n---\n\nTwo\n");
+        let back: Vec<BlockKind> = parse_markdown(&exported).iter().map(|b| b.kind).collect();
+        assert_eq!(
+            back,
+            vec![BlockKind::Paragraph, BlockKind::Divider, BlockKind::Paragraph]
+        );
+    }
+
+    #[test]
     fn other_constructs_stay_text_with_a_note() {
         let md = "---\ntitle: x\n---\n\nA<br>b ~~gone~~ [^1]\n\n***\n\n#### Deep\n\n[^1]: The note.\n\n![web](https://x.test/a.png)";
         let (blocks, notes) = parse_markdown_report(md);
@@ -1977,7 +2024,7 @@ Second answer line.
         assert_eq!(blocks[0].text, "title: x");
         assert_eq!(blocks[1].text, "A<br>b gone [^1]");
         assert!(blocks[1].marks.covers(7..11, Mark::Strike));
-        assert_eq!(blocks[2].text, "***");
+        assert_eq!((blocks[2].kind, blocks[2].text.as_str()), (BlockKind::Divider, ""));
         assert_eq!(blocks[3].kind, BlockKind::Heading(HeadingLevel::Three));
         assert_eq!(blocks[5].text, "web (https://x.test/a.png)");
         assert_eq!(
@@ -1986,7 +2033,6 @@ Second answer line.
                 (1, "front matter"),
                 (5, "footnote"),
                 (5, "html"),
-                (7, "horizontal rule"),
                 (9, "heading level 4-6"),
                 (11, "footnote"),
                 (13, "web image"),

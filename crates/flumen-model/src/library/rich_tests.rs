@@ -3,7 +3,7 @@
 use super::fixture::*;
 use super::*;
 use crate::{
-    BlockKind, Fragment, InsertBy, LinkTarget, Marker, Point, Selection, WebUrl,
+    BlockKind, DeleteBy, Fragment, InsertBy, LinkTarget, MarkSet, Marker, Point, Selection, WebUrl,
 };
 
 const NUM: BlockKind = BlockKind::Numbered;
@@ -384,4 +384,107 @@ fn a_quote_starts_with_its_prefix_goes_on_with_enter_and_ends_on_an_empty_line()
     let mut lib = lib_with(&[(QUOTE, "x")]);
     backspace_at_start(&mut lib, 1);
     assert_eq!(blocks(&lib), vec![(P, "x".into())]);
+}
+
+const DIVIDER: BlockKind = BlockKind::Divider;
+
+#[test]
+fn dashes_then_enter_make_a_divider_and_backspace_after_it_takes_it() {
+    let mut lib = lib_with(&[(P, "")]);
+    type_text(&mut lib, at(1, 0), "---", InsertBy::Typing);
+    let Some(Selected::Text(next)) = enter(&mut lib, at(1, 3)) else {
+        panic!("a caret");
+    };
+    assert_eq!(
+        blocks(&lib),
+        vec![(DIVIDER, String::new()), (P, String::new())],
+        "the line becomes a divider and the caret goes on below it"
+    );
+    assert_eq!(next.head.block, id_at(&lib, 1));
+    assert!(!doc(&lib).get(0).unwrap().is_blank(), "a divider is content");
+    let line = id_at(&lib, 1);
+    let Some(Selected::Text(after)) = apply_at(
+        &mut lib,
+        caret(Point { block: line, offset: 0 }),
+        Edit::BackspaceAtStart { block: line },
+    ) else {
+        panic!("a caret");
+    };
+    assert_eq!(blocks(&lib), vec![(P, String::new())], "Backspace after it removes it");
+    assert_eq!(after.head, Point { block: line, offset: 0 });
+    lib.undo(space_id(), NOW);
+    assert_eq!(blocks(&lib)[0].0, DIVIDER, "undo brings it back");
+}
+
+#[test]
+fn the_caret_sits_before_a_divider_so_typing_and_enter_go_before_it() {
+    let mut lib = lib_with(&[(P, "a"), (DIVIDER, ""), (P, "b")]);
+    type_text(&mut lib, at(2, 0), "x", InsertBy::Typing);
+    assert_eq!(
+        blocks(&lib),
+        vec![
+            (P, "a".into()),
+            (P, "x".into()),
+            (DIVIDER, String::new()),
+            (P, "b".into())
+        ]
+    );
+    let mut lib = lib_with(&[(P, "a"), (DIVIDER, ""), (P, "b")]);
+    enter(&mut lib, at(2, 0));
+    assert_eq!(blocks(&lib)[1], (P, String::new()), "a line opens above it");
+    assert_eq!(blocks(&lib)[2].0, DIVIDER);
+    let mut lib = lib_with(&[(P, "a"), (DIVIDER, ""), (P, "b")]);
+    delete(&mut lib, at(1, 1), at(2, 0), DeleteBy::Char);
+    assert_eq!(
+        blocks(&lib),
+        vec![(P, "a".into()), (P, "b".into())],
+        "Delete at the end of the line before takes it"
+    );
+    let mut lib = lib_with(&[(P, "a"), (P, "b"), (DIVIDER, "")]);
+    delete(&mut lib, at(1, 1), at(3, 0), DeleteBy::Selection);
+    assert_eq!(
+        blocks(&lib),
+        vec![(P, "a".into()), (DIVIDER, String::new())],
+        "a selection that ends just before a last divider stops above it"
+    );
+    let mut lib = lib_with(&[(P, "a"), (P, "b"), (DIVIDER, "")]);
+    let edit = Edit::Insert {
+        range: range(&lib, at(2, 0), at(3, 0)),
+        text: "x".into(),
+        marks: MarkSet::EMPTY,
+        by: InsertBy::Typing,
+    };
+    apply_at(&mut lib, caret(at(3, 0)), edit);
+    assert_eq!(
+        blocks(&lib),
+        vec![(P, "a".into()), (P, "x".into()), (DIVIDER, String::new())],
+        "typing over it keeps the divider too"
+    );
+    let mut lib = lib_with(&[(P, "a"), (DIVIDER, ""), (P, "b")]);
+    delete(&mut lib, at(1, 1), at(3, 0), DeleteBy::Selection);
+    assert_eq!(blocks(&lib), vec![(P, "ab".into())], "a selection over it removes it");
+}
+
+#[test]
+fn a_copy_keeps_a_divider_and_its_kind_never_changes_by_the_bar() {
+    let lib = lib_with(&[(P, "a"), (DIVIDER, ""), (P, "b")]);
+    let copied = Fragment::of(doc(&lib), range(&lib, at(1, 0), at(3, 1))).unwrap();
+    assert!(copied.is_rich());
+    let mut lib = lib_with(&[(P, "")]);
+    let edit = Edit::PasteFragment {
+        range: range(&lib, at(1, 0), at(1, 0)),
+        fragment: copied,
+    };
+    apply_at(&mut lib, caret(at(1, 0)), edit);
+    assert_eq!(
+        blocks(&lib),
+        vec![(P, "a".into()), (DIVIDER, String::new()), (P, "b".into())]
+    );
+    let mut lib = lib_with(&[(DIVIDER, ""), (P, "b")]);
+    let edit = Edit::SetKind {
+        range: range(&lib, at(1, 0), at(2, 1)),
+        kind: BlockKind::Heading(crate::HeadingLevel::One),
+    };
+    apply_at(&mut lib, caret(at(1, 0)), edit);
+    assert_eq!(blocks(&lib)[0].0, DIVIDER, "a heading button leaves it");
 }

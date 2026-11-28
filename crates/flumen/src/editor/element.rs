@@ -264,10 +264,10 @@ impl Element for DocumentElement {
         // The Dock's corner shows the page and the zoom. With the Ribbon,
         // and in History, the page stays painted here with the pane's icon,
         // and the zoom is on the Ribbon's first line.
-        let label = frame
-            .page_number(view)
-            .map(|page| page.to_string())
-            .unwrap_or_default();
+        let label = match frame.page_number(view) {
+            Some(_) => self.editor.read(cx).page_label().unwrap_or_default(),
+            None => String::new(),
+        };
         let docked = !crate::theme::ribbon() && !self.editor.read(cx).in_history;
         window.with_content_mask(
             Some(ContentMask {
@@ -551,6 +551,10 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         (Control::Track | Control::Capture, true) => Some(theme.selected),
         (Control::Mark(_), false) => None,
         (Control::Lang(lang), _) => return paint_label(lang, bounds, pressed, theme, window, cx),
+        (Control::CopyCode { copied }, _) => {
+            let line = super::code::copy_line(copied, theme.muted, window);
+            return paint_code_button(line, bounds, pressed, theme, window, cx);
+        }
         (Control::Cloze { ready }, _) => {
             return paint_cloze(ready, bounds, pressed, theme, window, cx);
         }
@@ -558,7 +562,7 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
     let glyph = match control.kind {
         Control::Track | Control::Mark(_) => GLYPH_LINE,
         Control::Capture => GLYPH_MORE,
-        Control::Lang(_) | Control::Cloze { .. } => return,
+        Control::Lang(_) | Control::CopyCode { .. } | Control::Cloze { .. } => return,
     };
     if let Some(tint) = tint {
         window.paint_quad(fill(bounds, tint).corner_radii(bounds.size.height / 4.));
@@ -568,9 +572,11 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         font: font(CAPTION_FONT),
         color: match control.kind {
             Control::Mark(_) => theme.accent,
-            Control::Track | Control::Capture | Control::Lang(_) | Control::Cloze { .. } => {
-                theme.muted
-            }
+            Control::Track
+            | Control::Capture
+            | Control::Lang(_)
+            | Control::CopyCode { .. }
+            | Control::Cloze { .. } => theme.muted,
         },
         background_color: None,
         underline: None,
@@ -639,12 +645,25 @@ fn paint_label(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let line = label_line(lang, theme.muted, window);
+    paint_code_button(line, bounds, pressed, theme, window, cx);
+}
+
+/// A control on a code block's panel: its words, muted, on the panel's
+/// own colour, and on a tint under the pointer or while its menu is open.
+fn paint_code_button(
+    line: gpui::ShapedLine,
+    bounds: Bounds<Pixels>,
+    pressed: bool,
+    theme: &Theme,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let radius = bounds.size.height / 4.;
     window.paint_quad(fill(bounds, theme.code).corner_radii(radius));
     if pressed {
         window.paint_quad(fill(bounds, theme.selected).corner_radii(radius));
     }
-    let line = label_line(lang, theme.muted, window);
     let origin = point(
         bounds.left() + (bounds.size.width - line.width) / 2.,
         bounds.top(),

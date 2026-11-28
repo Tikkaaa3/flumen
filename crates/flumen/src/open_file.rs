@@ -23,7 +23,7 @@ use crate::clock::Clock;
 use crate::editor::{canvas_image_width, measure_box};
 use crate::images::Images;
 use crate::keys;
-use crate::pdf::{PdfAnswer, PdfNotice};
+use crate::pdf::{Notice, PdfAnswer};
 use crate::platform::{self, FileKind};
 use crate::replay::{probe, probing};
 use crate::shell::AppLibrary;
@@ -693,41 +693,45 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
             if probing(cx) {
                 println!("open-text file={name:?} left-off={left_off:?}");
             }
-            let line = match (changed_line(&name, &notes), left_off) {
-                (Some(line), Some(tag)) => Some(format!("{line} {}", left_off_line(&tag))),
-                (None, Some(tag)) => Some(format!("Opened {name}. {}", left_off_line(&tag))),
-                (line, None) => line,
+            let notice = match (changed_notice(&name, &notes), left_off) {
+                (Some(notice), Some(tag)) => Some(Notice {
+                    line: format!("{} {}", notice.line, left_off_line(&tag)),
+                    ..notice
+                }),
+                (None, Some(tag)) => Some(Notice::line(format!(
+                    "Opened {name}. {}",
+                    left_off_line(&tag)
+                ))),
+                (notice, None) => notice,
             };
-            if let Some(line) = line {
-                say(line, cx);
+            if let Some(notice) = notice {
+                crate::pdf::say(notice, cx);
             }
         });
     })
     .detach();
 }
 
-/// The notice for what an import changed, or `None` when it kept all.
-fn changed_line(name: &str, notes: &[ImportNote]) -> Option<String> {
+/// The notice for what an import changed, or `None` when it kept all: a
+/// short line that counts the changes, and each one for **Show** to list.
+fn changed_notice(name: &str, notes: &[ImportNote]) -> Option<Notice> {
     if notes.is_empty() {
         return None;
     }
-    let mut parts: Vec<String> = notes
+    let count = match notes.len() {
+        1 => "1 thing changed".to_owned(),
+        n => format!("{n} things changed"),
+    };
+    let details = notes
         .iter()
-        .take(NOTES_SHOWN)
         .map(|note| {
             format!(
-                "line {}: {} became {}",
+                "Line {}: {} became {}",
                 note.line, note.construct, note.became
             )
         })
         .collect();
-    if notes.len() > NOTES_SHOWN {
-        parts.push(format!("and {} more", notes.len() - NOTES_SHOWN));
-    }
-    Some(format!(
-        "Opened {name}. Flumen has no place for some of it, so it changed: {}.",
-        parts.join("; ")
-    ))
+    Some(Notice::line(format!("Opened {name}. {count}.")).with_details(details))
 }
 
 /// Why an image wasn't stored, in words.
@@ -741,8 +745,7 @@ fn put_error(error: flumen_store::PutError) -> String {
 
 /// Puts `text` in the window's notice line.
 fn say(text: String, cx: &mut App) {
-    cx.global_mut::<PdfNotice>().0 = Some(text);
-    cx.refresh_windows();
+    crate::pdf::say(Notice::line(text), cx);
 }
 
 fn file_name(path: &Path) -> String {
@@ -774,17 +777,20 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_names_what_changed_and_counts_the_rest() {
+    fn the_notice_counts_what_changed_and_show_lists_each() {
         let note = |line| ImportNote {
             line,
             construct: "table",
             became: "a code block".into(),
         };
-        assert_eq!(changed_line("a.md", &[]), None);
-        let line = changed_line("a.md", &(1..=6).map(note).collect::<Vec<_>>()).unwrap();
-        assert!(line.starts_with("Opened a.md."));
-        assert!(line.contains("line 1: table became a code block"));
-        assert!(line.ends_with("and 2 more."));
+        assert!(changed_notice("a.md", &[]).is_none());
+        let notice = changed_notice("a.md", &(1..=3).map(note).collect::<Vec<_>>()).unwrap();
+        assert_eq!(notice.line, "Opened a.md. 3 things changed.");
+        assert_eq!(notice.details.len(), 3);
+        assert_eq!(notice.details[0], "Line 1: table became a code block");
+        assert!(!notice.open && notice.action.is_none());
+        let one = changed_notice("a.md", &[note(4)]).unwrap();
+        assert_eq!(one.line, "Opened a.md. 1 thing changed.");
         assert_eq!(stem("Trip plan.md"), "Trip plan");
     }
 }

@@ -46,7 +46,7 @@ pub enum Shape {
 }
 
 impl Shape {
-    /// `None` for an image, which no shape button changes.
+    /// `None` for an image or a divider, which no shape button changes.
     fn of(kind: BlockKind) -> Option<Shape> {
         Some(match kind {
             BlockKind::Paragraph => Shape::Paragraph,
@@ -57,7 +57,7 @@ impl Shape {
             BlockKind::Code(_) => Shape::Code,
             BlockKind::Card => Shape::Card,
             BlockKind::Quote => Shape::Quote,
-            BlockKind::Image { .. } => return None,
+            BlockKind::Image { .. } | BlockKind::Divider => return None,
         })
     }
 

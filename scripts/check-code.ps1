@@ -59,6 +59,7 @@ function Read-Report([string[]]$lines) {
         Colored = @($lines | Where-Object { $_ -like 'code-colored *' }) -join ''
         Highlight = @($lines | Where-Object { $_ -like 'highlight-ms *' }) -join ''
         Steps = @($lines | Where-Object { $_ -like 'replay step=*' })
+        Copies = @($lines | Where-Object { $_ -like 'clipboard-copy *' })
     }
 }
 
@@ -121,20 +122,20 @@ if ($LASTEXITCODE -ne 0) { throw 'seed --cards failed' }
 $first = 4
 $expected = [ordered]@{
     plain = @()
-    rust = @('keyword', 'string', 'comment', 'function', 'constant')
-    python = @('keyword', 'string', 'comment', 'function', 'number')
-    js = @('keyword', 'string', 'comment', 'function', 'number')
-    ts = @('keyword', 'string', 'comment', 'type', 'number')
+    rust = @('keyword', 'string', 'comment', 'function', 'constant', 'punctuation')
+    python = @('keyword', 'string', 'comment', 'function', 'number', 'operator')
+    js = @('keyword', 'string', 'comment', 'function', 'number', 'operator', 'punctuation')
+    ts = @('keyword', 'string', 'comment', 'type', 'number', 'operator', 'punctuation')
     c = @('keyword', 'string', 'comment', 'type', 'function', 'number')
-    cpp = @('keyword', 'string', 'comment', 'type', 'number')
-    csharp = @('keyword', 'string', 'comment', 'type', 'function', 'number')
-    go = @('keyword', 'string', 'comment', 'type', 'function', 'number')
+    cpp = @('keyword', 'string', 'comment', 'type', 'number', 'operator')
+    csharp = @('keyword', 'string', 'comment', 'type', 'function', 'number', 'operator', 'punctuation')
+    go = @('keyword', 'string', 'comment', 'type', 'function', 'number', 'operator')
     java = @('keyword', 'string', 'comment', 'type', 'function', 'number')
     json = @('string', 'number', 'constant')
-    sql = @('keyword', 'string', 'comment', 'number')
-    shell = @('keyword', 'string', 'comment', 'function')
-    html = @('keyword', 'string', 'comment', 'type')
-    css = @('keyword', 'string', 'comment', 'number')
+    sql = @('keyword', 'string', 'comment', 'number', 'operator', 'punctuation')
+    shell = @('keyword', 'string', 'comment', 'function', 'operator')
+    html = @('keyword', 'string', 'comment', 'type', 'punctuation')
+    css = @('keyword', 'string', 'comment', 'number', 'punctuation')
 }
 
 $steps = @(Pause 800) + @(1..7 | ForEach-Object { (Key 'pagedown'), (Pause 500) })
@@ -177,6 +178,22 @@ $codes = @(Get-Dump $cards | Where-Object { $_ -match '^code:' } | ForEach-Objec
 $keys = @($expected.Keys | ForEach-Object { "code:$_" })
 $keys[0] = 'code:rust'
 Check (($codes -join ' ') -ceq ($keys -join ' ')) "the file holds block 4 as Rust and every other block's language as seeded ($($codes -join ' '))"
+
+# A code block's Copy shows with the caret in the block and copies its text,
+# and the palette's Copy code block does the same from the keys. A replay
+# copies to a clipboard of its own, which it prints, so the PC's clipboard
+# is never touched.
+$steps = @(
+    Pause 600; Key 'ctrl-home'; Pause 300
+    @{ down = @{ block = 6; offset = 2; dx = 0; dy = 0 } }; @{ up = @{ block = 6; offset = 2; dx = 0; dy = 0 } }; Pause 300
+    Wait 'code-copy' 6; Click 'code-copy' 6; Pause 300
+    Key 'ctrl-p'; Wait 'palette-field'; Text 'Copy code block'; Key 'enter'; Pause 300
+)
+$copied = Invoke-Flumen $cards (Save-Replay 'copy' $steps)
+$sample = @(Get-Dump $cards | Where-Object { $_ -match '^code:python ' })[0]
+$want = if ($sample -match '"(.*)"$') { $Matches[1] } else { '' }
+$texts = @($copied.Copies | ForEach-Object { if ($_ -match '^clipboard-copy chars=\d+ text="(.*)"$') { $Matches[1] } })
+Check ((Ran $copied $steps) -and $texts.Count -eq 2 -and $want -and $texts[0] -ceq $want -and $texts[1] -ceq $want) "Copy on the Python block and the palette's Copy code block each copy its text to the replay's clipboard ($($texts.Count) copies; $(if ($texts.Count) { $texts[0].Substring(0, [Math]::Min(30, $texts[0].Length)) }))"
 
 $steps = @(Pause 1200)
 $again = Invoke-Flumen $cards (Save-Replay 'again' $steps)

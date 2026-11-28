@@ -1172,6 +1172,10 @@ impl<'d> Tx<'d> {
         marks: Marks,
     ) {
         debug_assert!(!self.block(ix).kind().is_image() && !kind.is_image());
+        // A divider holds no text, so it takes its new kind before any.
+        if self.block(ix).kind() == BlockKind::Divider && kind != BlockKind::Divider {
+            self.set_kind(ix, kind);
+        }
         let old = self.block(ix).text().to_owned();
         if old != text {
             let prefix = common_prefix_chars(&old, &text);

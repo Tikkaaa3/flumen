@@ -792,6 +792,18 @@ pub fn probing(cx: &App) -> bool {
     cx.has_global::<Probes>()
 }
 
+/// Puts `text` on the clipboard. A replay has a clipboard of its own, as
+/// its paste step has, since it may run while someone uses the PC: the
+/// text is printed as `clipboard-copy chars=<n> text="..."` and the real
+/// clipboard is left alone.
+pub fn copy_text(text: String, cx: &mut App) {
+    if probing(cx) {
+        println!("clipboard-copy chars={} text={text:?}", text.chars().count());
+        return;
+    }
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+}
+
 /// Registers `hitbox` as probe `name` number `nth` for this frame, for an
 /// element that paints itself, such as the editor's line buttons. Call it
 /// while painting, with a hitbox inserted in front of whatever the probe

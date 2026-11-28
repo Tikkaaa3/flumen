@@ -30,6 +30,10 @@ pub enum Control {
     /// A code block's label, at its top right, naming its language. It
     /// opens the picker of languages.
     Lang(CodeLang),
+    /// Beside a code block's label, while the pointer is on the block or
+    /// the caret in it: copies the block's text. `copied` for a moment
+    /// after a press.
+    CopyCode { copied: bool },
     /// At the top right of the flashcard being written in: it hides the
     /// words selected in it as the card's next cloze. `ready` once words
     /// are selected; until then it says to select some.
@@ -44,6 +48,7 @@ impl Control {
             Control::Mark(_) => "line-mark",
             Control::Capture => "capture-button",
             Control::Lang(_) => "code-label",
+            Control::CopyCode { .. } => "code-copy",
             Control::Cloze { .. } => "card-cloze",
         }
     }
@@ -201,9 +206,18 @@ impl DocumentEditor {
     /// Follows the window's pointer, `None` once it has left the window,
     /// and draws again when it moves onto or off a line or a button.
     pub(super) fn track_pointer(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let before = (self.pointer_line(), self.label_at_pointer());
+        let before = (
+            self.pointer_line(),
+            self.label_at_pointer(),
+            self.code_at_pointer(),
+        );
         self.pointer = at;
-        if (self.pointer_line(), self.label_at_pointer()) != before {
+        let now = (
+            self.pointer_line(),
+            self.label_at_pointer(),
+            self.code_at_pointer(),
+        );
+        if now != before {
             cx.notify();
         }
     }
@@ -222,6 +236,7 @@ impl DocumentEditor {
             Control::Track => self.set_tracked(control.id, true, cx),
             Control::Capture => self.press_capture_button(control, cx),
             Control::Lang(lang) => self.press_code_label(control, lang, window, cx),
+            Control::CopyCode { .. } => self.copy_code_block(control.id, cx),
             Control::Cloze { .. } => self.make_cloze(window, cx),
         }
     }

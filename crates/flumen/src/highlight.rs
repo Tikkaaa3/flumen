@@ -29,10 +29,14 @@ pub enum Token {
     Type,
     Function,
     Constant,
+    /// `+`, `=`, `&&`, `->`, and the like.
+    Operator,
+    /// Brackets, commas, semicolons, and the like.
+    Punctuation,
 }
 
 impl Token {
-    pub const ALL: [Token; 7] = [
+    pub const ALL: [Token; 9] = [
         Token::Keyword,
         Token::String,
         Token::Comment,
@@ -40,6 +44,8 @@ impl Token {
         Token::Type,
         Token::Function,
         Token::Constant,
+        Token::Operator,
+        Token::Punctuation,
     ];
 
     pub fn name(self) -> &'static str {
@@ -51,6 +57,8 @@ impl Token {
             Token::Type => "type",
             Token::Function => "function",
             Token::Constant => "constant",
+            Token::Operator => "operator",
+            Token::Punctuation => "punctuation",
         }
     }
 }
@@ -66,9 +74,9 @@ pub struct Span {
 /// The capture names that get a colour, matched as
 /// `HighlightConfiguration::configure` matches them: every dotted part of
 /// a name here must be in the capture's name, and the name with the most
-/// parts wins, so `string` takes `string.special.key`. Operators,
-/// punctuation, variables, properties, and labels keep the block's colour.
-const CAPTURES: [(&str, Token); 14] = [
+/// parts wins, so `string` takes `string.special.key`. Variables,
+/// properties, and labels keep the block's colour.
+const CAPTURES: [(&str, Token); 16] = [
     ("keyword", Token::Keyword),
     // SQL's CASE and WHEN, and its column modifiers.
     ("conditional", Token::Keyword),
@@ -85,6 +93,9 @@ const CAPTURES: [(&str, Token); 14] = [
     ("function", Token::Function),
     ("constant", Token::Constant),
     ("boolean", Token::Constant),
+    ("operator", Token::Operator),
+    // `punctuation.bracket`, `punctuation.delimiter`, and the rest.
+    ("punctuation", Token::Punctuation),
 ];
 
 /// Where a language's grammar stands.
@@ -341,16 +352,18 @@ mod tests {
     fn rust_colours_keywords_strings_comments_and_calls() {
         let found = tokens(
             CodeLang::Rust,
-            "// Greets.\nfn main() {\n    let name = \"Ada\";\n    greet(name, 42);\n}",
+            "// Greets.\nfn main() {\n    let name = \"Ada\";\n    greet(&name, 42);\n}",
         );
         assert!(has(&found, Token::Comment, "// Greets."), "{found:?}");
         assert!(has(&found, Token::Keyword, "fn"), "{found:?}");
         assert!(has(&found, Token::Keyword, "let"), "{found:?}");
         assert!(has(&found, Token::String, "\"Ada\""), "{found:?}");
         assert!(has(&found, Token::Function, "greet"), "{found:?}");
+        assert!(has(&found, Token::Punctuation, "{"), "{found:?}");
+        assert!(has(&found, Token::Operator, "&"), "{found:?}");
         assert!(
-            !found.iter().any(|(_, s)| s.contains('{') || s == "name"),
-            "punctuation and variables keep the block's colour: {found:?}"
+            !found.iter().any(|(_, s)| s == "name"),
+            "variables keep the block's colour: {found:?}"
         );
     }
 

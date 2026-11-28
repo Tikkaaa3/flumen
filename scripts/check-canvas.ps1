@@ -53,7 +53,7 @@ function Near([double]$a, [double]$b, [double]$by = 0.011) { [Math]::Abs($a - $b
 # that places boxes.
 $styles = @{
     p = @(26, 8, 0); h1 = @(38, 20, 0); h2 = @(32, 16, 0); h3 = @(28, 12, 0)
-    bullet = @(26, 4, 0); number = @(26, 4, 0); check = @(26, 4, 0); done = @(26, 4, 0); code = @(22, 8, 8); card = @(30, 12, 10)
+    bullet = @(26, 4, 0); number = @(26, 4, 0); check = @(26, 4, 0); done = @(26, 4, 0); code = @(22, 8, 12); card = @(30, 12, 10)
 }
 
 function Get-Dump([string]$dir) {
@@ -258,7 +258,7 @@ $wrongHeight = @(foreach ($b in $boxes) {
     })
 Check ($wrongHeight.Count -eq 0) "each box is as tall as its rows, the space between its blocks, and its code padding ($($wrongHeight -join '; '))"
 $blocks = @($boxes | ForEach-Object { $b = $_; $b.Rows | ForEach-Object { [pscustomobject]@{ Box = $b; Row = $_ } } })
-$past = @($blocks | Where-Object { $_.Row.Widest -gt $_.Box.Width - $(if ($_.Row.Kind -like 'code:*') { 12 } elseif ($_.Row.Kind -eq 'card') { 16 } else { 0 }) + 0.005 })
+$past = @($blocks | Where-Object { $_.Row.Widest -gt $_.Box.Width - $(if ($_.Row.Kind -like 'code:*') { 16 } elseif ($_.Row.Kind -eq 'card') { 16 } else { 0 }) + 0.005 })
 Check ($past.Count -eq 0) "no row reaches past its box's width, or a code or card row past its right padding ($($past.Count) do)"
 $wrapped = @($blocks | Where-Object { $_.Row.Rows -gt 1 })
 $short = @($wrapped | Where-Object { $_.Row.Widest -lt 0.6 * $_.Box.Width })
