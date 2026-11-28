@@ -220,6 +220,7 @@ where
     let style = Style {
         cards,
         titles: LinkNames::Text,
+        files: None,
     };
     markdown_in(doc, &files_dir_name(stem), drawings, ext_of, style)
 }
@@ -243,6 +244,7 @@ where
     let style = Style {
         cards: Cards::Shorthand,
         titles: LinkNames::Paths(paths),
+        files: None,
     };
     markdown_in(doc, &files_dir_name(stem), vec![], ext_of, style)
 }
@@ -267,6 +269,7 @@ where
     let style = Style {
         cards: Cards::Labelled,
         titles: LinkNames::Titles(titles),
+        files: None,
     };
     markdown_in(doc, files_dir, vec![], ext_of, style)
 }
@@ -277,6 +280,9 @@ where
 struct Style<'t> {
     cards: Cards,
     titles: LinkNames<'t>,
+    /// The path of each note's file in an export of every note, which a
+    /// note card's file node names. `None` names it by its title.
+    files: Option<NoteTitles<'t>>,
 }
 
 /// What a note link names besides its text.
@@ -418,17 +424,20 @@ where
     let style = Style {
         cards: Cards::Labelled,
         titles: LinkNames::Text,
+        files: None,
     };
     canvas_in(doc, &canvas_files_dir_name(stem), ext_of, style)
 }
 
 /// A note space as **Export all notes...** writes it: `json_canvas` with its
-/// images named from `files_dir`, and its note links as `vault_markdown`
-/// writes them.
+/// images named from `files_dir`, its note links as `vault_markdown`
+/// writes them, and each note card as a file node naming its note's file
+/// by the path `files` gives, from the export's top.
 pub fn vault_canvas<'a, E>(
     doc: &Document,
     files_dir: &str,
     titles: NoteTitles<'_>,
+    files: NoteTitles<'_>,
     ext_of: impl FnMut(ImageHash) -> E,
 ) -> (String, Vec<Asset>)
 where
@@ -437,6 +446,7 @@ where
     let style = Style {
         cards: Cards::Labelled,
         titles: LinkNames::Titles(titles),
+        files: Some(files),
     };
     canvas_in(doc, files_dir, ext_of, style)
 }
@@ -469,8 +479,14 @@ where
                 BlockKind::Image { image, .. } => Some(image),
                 _ => None,
             });
-            let (kind, height) = match image {
-                Some(image) => {
+            let least = |guess: f32| match textbox.min_height() {
+                Some(least) => guess.max(least + doc.box_pad(textbox.id())[1] * 2.),
+                None => guess,
+            };
+            let card = blocks.iter().find(|block| block.kind().is_embed());
+            let (kind, height) = match (image, card) {
+                (_, Some(card)) => (card_node(card, style), least(NODE_MIN_HEIGHT)),
+                (Some(image), None) => {
                     let (w, h) = (image.size.width.get(), image.size.height.get());
                     let name =
                         image_file_name(image.hash, &mut image_names, &mut assets, &mut ext_of);
@@ -481,7 +497,7 @@ where
                         height,
                     )
                 }
-                None => {
+                (None, None) => {
                     let text = box_text(
                         &blocks,
                         files_dir,
@@ -553,6 +569,41 @@ where
         )
     };
     (json, assets)
+}
+
+/// A note card as a file node naming its note's file, by the path an
+/// export of every note gives it or else by its title, and a link card as
+/// a link node. A link node has no title of its own, so a link card's goes.
+fn card_node(card: &Block, style: Style<'_>) -> String {
+    match card.kind() {
+        BlockKind::NoteCard { target } => {
+            let file = style.files.and_then(|files| files(target)).unwrap_or_else(|| {
+                let title = match style.titles {
+                    LinkNames::Titles(titles) => titles(target),
+                    _ => None,
+                };
+                let title = title.or_else(|| card.card_title().map(str::to_owned));
+                // No file of it is written, so the node names it as its
+                // title reads, brackets and bars kept, for an import to find
+                // it by; only a path's separators go.
+                let title: String = title
+                    .as_deref()
+                    .unwrap_or("Untitled")
+                    .chars()
+                    .filter(|c| !matches!(c, '/' | '\\') && !c.is_control())
+                    .collect();
+                match title.trim() {
+                    "" => "Untitled.md".to_owned(),
+                    title => format!("{title}.md"),
+                }
+            });
+            format!("\"type\":\"file\",\"file\":{}", json_string(&file))
+        }
+        _ => format!(
+            "\"type\":\"link\",\"url\":{}",
+            json_string(card.url().unwrap_or_default())
+        ),
+    }
 }
 
 /// A box's id in a `.canvas` file, which is any string unique in the file.
@@ -699,7 +750,9 @@ fn canvas_color(tint: Tint) -> Option<String> {
 
 /// Renders a Canvas text box's blocks as Markdown, preserving inline marks,
 /// paragraph breaks, lists, checklists, widened code fences, and flashcards,
-/// as the Local AI tools read them (Q&A cards in the `??` form).
+/// as the Local AI tools read them (Q&A cards in the `??` form). A note
+/// card reads `note card` and nothing of its note, which the tools name
+/// apart, only when the caller may see it.
 pub fn box_markdown(doc: &Document, id: BoxId) -> String {
     let blocks: Vec<&Block> = doc
         .box_blocks(id)
@@ -718,7 +771,8 @@ pub fn box_markdown(doc: &Document, id: BoxId) -> String {
         &mut ext_of,
         Style {
             cards: Cards::Shorthand,
-            titles: LinkNames::Text,
+            titles: LinkNames::Paths(&|_| None),
+            files: None,
         },
     )
 }
@@ -978,6 +1032,39 @@ where
             let alt = escape_alt(block.alt());
             Some((format!("![{alt}](<{files_dir}/{file_name}>)"), None))
         }
+        BlockKind::NoteCard { target } => Some((format_note_card(block, target, titles), None)),
+        BlockKind::LinkCard => {
+            let url = block.url().unwrap_or_default();
+            Some((
+                format!(
+                    "[{}]({})",
+                    format_marks(text, marks, full, false),
+                    link_destination(url)
+                ),
+                None,
+            ))
+        }
+    }
+}
+
+/// A note card as a link to its note: `[[Title]]` with the title its note
+/// has now, or the one it last showed. In the Local AI form it names the
+/// note's path, and a note the caller may not name reads as `note card`.
+fn format_note_card(block: &Block, target: SpaceId, titles: LinkNames<'_>) -> String {
+    let last = block.card_title().map(str::to_owned);
+    let name = match titles {
+        LinkNames::Text => last,
+        LinkNames::Titles(titles) => titles(target).or(last),
+        LinkNames::Paths(paths) => match paths(target) {
+            Some((_, path)) => Some(path),
+            None => return "note card".to_owned(),
+        },
+    };
+    // A title that holds a bracket or a bar keeps it behind a backslash,
+    // which an import reads back.
+    match name.filter(|name| !name.trim().is_empty() && !name.contains('\n')) {
+        Some(name) => format!("[[{}]]", crate::markdown_import::escape_note_title(name.trim())),
+        None => "note card".to_owned(),
     }
 }
 

@@ -2,7 +2,9 @@
 //! search lines, in links, in the context, or in an error; a strict
 //! connection stays in its project; and access that is off stays off.
 
-use flumen_model::{LinkTarget, Marks, parse_markdown};
+use flumen_model::{
+    CanvasNodeSpec, CanvasSpec, LinkTarget, Marks, NodeCard, SpaceId, parse_markdown,
+};
 use serde_json::{Value, json};
 
 use super::{Bench, all_on};
@@ -19,6 +21,133 @@ fn paths(list: &Value) -> Vec<String> {
             other => other["path"].as_str().unwrap_or_default().to_owned(),
         })
         .collect()
+}
+
+/// A shared note space in `Projects/Flumen` holding a note card to each
+/// private note, each keeping that note's title as a card the user made
+/// keeps it, and one to `Sync plan`, which the agent sees.
+fn board_of_cards(bench: &mut Bench) -> SpaceId {
+    let w = &bench.world;
+    let shown = [
+        (w.hidden_idea, "Hidden idea"),
+        (w.hidden_draft, "Hidden draft"),
+        (w.hidden_day, "Hidden day"),
+        (w.hidden_plan, "Hidden plan"),
+        (w.hidden_loose, "Hidden loose"),
+        (w.sync_plan, "Sync plan"),
+    ];
+    let flumen = w.flumen;
+    let now = bench.host.now;
+    let lib = bench.host.library();
+    let nodes = shown
+        .iter()
+        .enumerate()
+        .map(|(n, (target, title))| CanvasNodeSpec {
+            key: Some(format!("card{n}")),
+            x: (n as f32) * 320.,
+            y: 0.,
+            width: 280.,
+            height: None,
+            border: None,
+            markdown: String::new(),
+            layer: None,
+            image: None,
+            alt: String::new(),
+            fill: None,
+            card: Some(NodeCard::Note {
+                target: *target,
+                title: (*title).to_owned(),
+            }),
+        })
+        .collect();
+    let spec = CanvasSpec {
+        nodes,
+        ..CanvasSpec::default()
+    };
+    let measure = |_: &flumen_model::Document, _| [0., 0.];
+    let made = lib
+        .create_ai_canvas(Some("Board"), spec, "ai", &[], &measure, now)
+        .unwrap();
+    lib.set_space_folder(made.space_id, Some(flumen)).unwrap();
+    made.space_id
+}
+
+#[test]
+fn a_note_card_to_a_private_note_says_note_card_and_nothing_more() {
+    let mut bench = Bench::new();
+    let board = board_of_cards(&mut bench);
+    let sync_plan = bench.world.sync_plan;
+    bench.host.reopen();
+    let path = "Projects/Flumen/Board";
+
+    // read in every shape: the text, the JSON in full, and its blocks.
+    let text = bench.ok("read", json!({ "note": path }));
+    let boxes = text["boxes"].to_string();
+    assert_eq!(boxes.matches("note card").count(), 6, "{boxes}");
+    assert!(boxes.contains("note card Projects/Flumen/Plans/Sync plan"), "{boxes}");
+    assert_eq!(paths(&text["links"]), ["Projects/Flumen/Plans/Sync plan"]);
+    let full = bench.ok("read", json!({ "note": path, "detail": "full" }));
+    let nodes = full["canvas"]["nodes"].as_array().unwrap();
+    let notes: Vec<&Value> = nodes.iter().filter_map(|node| node.get("note")).collect();
+    assert_eq!(notes, [&json!("Projects/Flumen/Plans/Sync plan")]);
+    assert!(nodes.iter().all(|node| node["card"] == "note card"), "{nodes:?}");
+    bench.ok("read", json!({ "note": path, "blocks": true }));
+    bench.ok("read", json!({ "note": board.to_string(), "render": true }));
+    // The picture's cards: only the note the agent sees is named.
+    let scope = flumen_model::AiScope::new("ai");
+    let shows: Vec<SpaceId> = {
+        let lib = bench.host.library();
+        let doc = lib.document(board).unwrap().clone();
+        crate::mcp::tools::view::picture_cards(lib, &doc, &scope)
+            .into_keys()
+            .collect()
+    };
+    assert_eq!(shows, vec![sync_plan], "the picture names no private note");
+
+    // search finds the board by nothing a card shows.
+    for query in ["Hidden", "xylophone", "note card"] {
+        let found = bench.ok("search", json!({ "query": query }));
+        assert_eq!(found["total"], json!(0), "{query}: {found}");
+    }
+
+    // create_canvas and edit_canvas: a card to a private note is refused
+    // as a missing note is, and the replies name none of the board's.
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full", "title": "Second board", "canvas": { "nodes": [{ "id": "plan", "note": "Projects/Flumen/Plans/Sync plan" }] } }),
+    );
+    assert!(made.to_string().contains("note card"), "{made}");
+    // A card by the key a read gave it, which says nothing of its note.
+    let first = text["boxes"][0].as_str().unwrap().split(':').next().unwrap().to_owned();
+    assert!(first.starts_with("note_card"), "{first}");
+    let moved = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": path, "update_nodes": [{ "id": first, "x": 40, "y": 600 }] }),
+    );
+    assert!(moved.to_string().contains("note card"), "{moved}");
+    let hidden = bench.err(
+        "edit_canvas",
+        json!({ "note": path, "add_nodes": [{ "id": "more", "note": "Projects/Secret stuff/Hidden idea" }] }),
+    );
+    let missing = bench.err(
+        "edit_canvas",
+        json!({ "note": path, "add_nodes": [{ "id": "more", "note": "Projects/Secret stuff/No such note" }] }),
+    );
+    assert_eq!(
+        hidden.replace("Hidden idea", "X"),
+        missing.replace("No such note", "X")
+    );
+    bench.err(
+        "create_canvas",
+        json!({ "title": "Third", "canvas": { "nodes": [{ "id": "a", "note": "Hidden loose" }] } }),
+    );
+    // What the calls sent comes back in their errors alone.
+    bench.said = bench
+        .said
+        .replace("Projects/Secret stuff/Hidden idea", "")
+        .replace("Hidden loose", "")
+        .replace("Secret stuff", "");
+    bench.assert_nothing_private();
 }
 
 #[test]

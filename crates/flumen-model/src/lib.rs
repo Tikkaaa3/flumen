@@ -79,7 +79,7 @@ pub use document::{
 };
 pub use edit::{
     BoxPlacement, DeleteBy, Edit, Fragment, ImageAt, InsertBy, LayerItem, LinePlacement, LookChange,
-    NewImage, NewLine, NewShape, ObjectIds, Paste, PastedBox, PastedLine, PastedShape,
+    NewCard, NewImage, NewLine, NewShape, ObjectIds, Paste, PastedBox, PastedLine, PastedShape,
     PastedStroke, Reorder, ShapePlacement, StrokeCut, StrokeOrigin, StrokePlacement,
 };
 pub use estimate::Estimate;
@@ -111,6 +111,7 @@ pub use library::{
     PREFERENCES_FOLDER, PROJECT_INDEX_MAX, PathError, SKILLS_FOLDER,
     Added, AddedCards, AiNoteError, Blocked, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate,
     CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec,
+    LINK_CARD_WIDTH, NOTE_CARD_SIZE, NodeCard,
     CanvasShapeUpdate, CanvasSpec, CaptureFrom, Captured, CardStatus, Change, Chime, CopiedBlocks,
     CreatedCanvas, DEFAULT_AI_TAG, FIRST_LINE_MAX, GradeStep, InsertAt, LabelAt, Library,
     LinkedFrom, MeasureBox, MoveError, NeedsDocument, NoteFilter, NoteLinkState, NoteSort, PageEdits, PageOp, Persist, Purged,

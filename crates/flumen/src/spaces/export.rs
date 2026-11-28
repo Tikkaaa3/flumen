@@ -272,7 +272,7 @@ impl SpacesPage {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        let (document, tags) = {
+        let (document, tags, cards) = {
             let library = self.library.read(cx);
             let Some(document) = library.document(space.id()).cloned() else {
                 return self.finish(
@@ -289,7 +289,10 @@ impl SpacesPage {
                 .filter_map(|id| library.tag(*id))
                 .map(|tag| tag.name().as_str().to_owned())
                 .collect();
-            (document, tags)
+            // What the note's cards show, read now, since the picture is
+            // drawn off the window's thread.
+            let cards = crate::editor::card_shows(library, &document, |_| true);
+            (document, tags, cards)
         };
         if format == ExportFormat::CardsTsv
             && !document
@@ -307,7 +310,7 @@ impl SpacesPage {
         let text_system = cx.text_system().clone();
         let title = display_title(&space).to_string();
         let started = Instant::now();
-        let writing = write(document, tags, format, path.clone(), images, text_system, cx);
+        let writing = write(document, tags, cards, format, path.clone(), images, text_system, cx);
         cx.spawn(async move |page, cx| {
             let result = writing.await;
             let _ = page.update(cx, |page, cx| {
@@ -553,9 +556,11 @@ fn export_path(path: PathBuf, extension: &str) -> Result<PathBuf, String> {
 
 /// Writes the requested format on the background executor using `flumen-store`'s
 /// atomic staging/write flow so failed exports never clobber existing files.
+#[expect(clippy::too_many_arguments, reason = "what one export writes from")]
 fn write(
     document: Document,
     tags: Vec<String>,
+    cards: crate::editor::CardsShown,
     format: ExportFormat,
     path: PathBuf,
     images: Arc<ImageStore>,
@@ -579,14 +584,14 @@ fn write(
             }
             ExportFormat::Svg(background) => {
                 let text_system = WindowTextSystem::new(text_system);
-                let svg = canvas_svg(&document, &text_system, background, |hash| {
+                let svg = canvas_svg(&document, &text_system, background, &cards, |hash| {
                     images.read(hash).ok()
                 });
                 flumen_store::write_atomic(&path, svg.as_bytes())
             }
             ExportFormat::Png(background) => {
                 let text_system = WindowTextSystem::new(text_system);
-                let png = canvas_png(&document, &text_system, background, |hash| {
+                let png = canvas_png(&document, &text_system, background, &cards, |hash| {
                     images.read(hash).ok()
                 })
                 .map_err(io::Error::other)?;

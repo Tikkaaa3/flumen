@@ -6,7 +6,7 @@ use gpui::WindowTextSystem;
 use serde_json::{Value, json};
 
 use super::{Call, Host, Reply, note_ref, open_note, require_read, str_arg, text};
-use crate::editor::{CanvasBackground, canvas_png_fit};
+use crate::editor::{CanvasBackground, canvas_png_fit, card_shows};
 use crate::mcp::images as note_images;
 
 /// The longest side a note space is drawn at.
@@ -39,7 +39,7 @@ pub(super) async fn view<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
         .clamp(64, MAX_RENDER_SIDE);
     let images = host.images()?;
     let text_system = host.text_system();
-    let (doc, named) = host.lib(|lib| {
+    let (doc, named, cards) = host.lib(|lib| {
         if !lib.ai_visible(note, scope) {
             return Err(super::gone());
         }
@@ -60,7 +60,8 @@ pub(super) async fn view<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
             .document(note)
             .cloned()
             .ok_or_else(|| "note: it couldn't be read; try again".to_owned())?;
-        Ok((doc, note_ref(lib, scope, note)))
+        let cards = picture_cards(lib, &doc, scope);
+        Ok((doc, note_ref(lib, scope, note), cards))
     })?;
     let drawn = host
         .offload(move || {
@@ -69,6 +70,7 @@ pub(super) async fn view<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
                 &doc,
                 &wts,
                 background,
+                &cards,
                 |hash| images.read(hash).ok(),
                 max_side,
             )
@@ -91,6 +93,17 @@ pub(super) async fn view<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
     })];
     out.extend(text(about));
     Ok(out)
+}
+
+/// What each note card in `doc` shows in a picture an agent asks for: only
+/// a note `scope` sees. A card to any other note reads "Note card" in the
+/// picture and nothing more.
+pub(super) fn picture_cards(
+    lib: &crate::shell::AppLibrary,
+    doc: &flumen_model::Document,
+    scope: &flumen_model::AiScope,
+) -> crate::editor::CardsShown {
+    card_shows(lib, doc, |target| lib.ai_visible(target, scope))
 }
 
 /// One image of a note, by its box id, block id, or hash: the picture,

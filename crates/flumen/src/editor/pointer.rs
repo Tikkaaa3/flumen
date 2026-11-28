@@ -1593,6 +1593,14 @@ impl DocumentEditor {
                     cx.notify();
                     return;
                 }
+                // A double-click on a note card or a link card opens it.
+                if event.click_count >= 2
+                    && let Some(id) = frame.box_at(at).map(|ix| frame.boxes()[ix].id)
+                    && self.open_card(id, window, cx)
+                {
+                    cx.notify();
+                    return;
+                }
                 // A double-click on a picked box writes in it, with the caret
                 // where it was clicked. On a checkbox the first click ticked it
                 // already, so the second does nothing.
@@ -2545,10 +2553,11 @@ impl DocumentEditor {
         };
         let id = lone_box(picked)?;
         let doc = self.document(cx);
-        let image = doc
+        // An image, a note card, or a link card is no text to write in.
+        let lone = doc
             .box_blocks(id)?
-            .any(|ix| doc.get(ix).is_some_and(|block| block.kind().is_image()));
-        (!image).then_some(id)
+            .any(|ix| doc.get(ix).is_some_and(|block| block.kind().is_lone()));
+        (!lone).then_some(id)
     }
 
     /// What a screen reader says of box `id` picked alone: its text, a line
@@ -2579,6 +2588,10 @@ impl DocumentEditor {
                 let [id] = picked.boxes.iter().copied().collect::<Vec<_>>()[..] else {
                     return;
                 };
+                // A note card or a link card opens what it shows.
+                if self.open_card(id, window, cx) {
+                    return;
+                }
                 let doc = self.document(cx);
                 let Some(last) = doc
                     .box_blocks(id)

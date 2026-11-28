@@ -44,7 +44,14 @@ pub struct BlockStyle {
     /// How far a list line sits in for its depth, already part of `inset`.
     /// Its marker or checkbox moves in with it.
     pub indent: Pixels,
+    /// Room under the block's text on a canvas, where a link card shows
+    /// its address and a note card its kind.
+    pub below: Pixels,
 }
+
+/// How much room a note card or a link card keeps under its title, at
+/// Pages' text size.
+pub const CARD_BELOW: f32 = 22.;
 
 /// How far each level of a list sits in from the one before it.
 pub const DEPTH_STEP: Pixels = px(24.);
@@ -66,6 +73,7 @@ impl BlockStyle {
             whole: false,
             scale: 1.,
             indent: px(0.),
+            below: px(0.),
         };
         let heading = |size: f32, line: f32, before: f32, weight| BlockStyle {
             font_size: px(size),
@@ -82,6 +90,13 @@ impl BlockStyle {
             // image, and an image is never placed by a guess.
             BlockKind::Image { .. } => BlockStyle {
                 line_height: px(0.),
+                ..text
+            },
+            // The title on its row, and room under it for what the card
+            // shows: a link card's address, or a note card's kind.
+            BlockKind::NoteCard { .. } | BlockKind::LinkCard => BlockStyle {
+                weight: FontWeight::SEMIBOLD,
+                below: px(CARD_BELOW),
                 ..text
             },
             BlockKind::Card => BlockStyle {
@@ -140,6 +155,7 @@ impl BlockStyle {
             pad: self.pad * scale,
             scale: self.scale * scale,
             indent: self.indent * scale,
+            below: self.below * scale,
             ..self
         }
     }

@@ -6,7 +6,7 @@ use crate::document::{
     Block, BlockKind, CardParts, Cut, Document, HeadingLevel, Held, Layered, MAX_DEPTH, Point,
     Selected, Selection, TextRange, Tx,
 };
-use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, StrokeId};
+use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, SpaceId, StrokeId};
 use crate::image::{Image, ImageFit, ImageWidth};
 use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeLook, check_points};
 use crate::marks::{LinkTarget, Mark, MarkSet, Marks, WebUrl};
@@ -17,6 +17,7 @@ use crate::shape::{
 use crate::space::Layout;
 use crate::tag::TagColor;
 use crate::textbox::{BoxFillChange, BoxLookChange, TextBox};
+use crate::time::Timestamp;
 
 /// One user intent. The view turns geometry, graphemes, and words into
 /// explicit ranges. What an intent does to blocks is decided here.
@@ -240,6 +241,26 @@ pub enum Edit {
         origin: [f32; 2],
         kind: BlockKind,
         side: BoxSide,
+    },
+    /// A new box at `origin` holding `card` alone, `width` wide and with
+    /// `height` as its least height, above every other box, and picked.
+    /// With `from`, a line pulled from a side of a box or a shape joins it,
+    /// entering the new box by the side given, as `AddJoinedBox` joins one.
+    /// A note card names a note other than this one; the library gives it
+    /// the note's title.
+    AddCard {
+        card: NewCard,
+        origin: [f32; 2],
+        width: f32,
+        height: Option<f32>,
+        from: Option<(EndAt, BoxSide)>,
+    },
+    /// What the card alone in box `id` shows: another note, or another
+    /// address and title. A note card stays a note card and a link card a
+    /// link card.
+    SetCard {
+        id: BoxId,
+        card: NewCard,
     },
     /// Joins two different boxes of a canvas, leaving and entering at the
     /// given sides, and picks the new connection.
@@ -527,6 +548,35 @@ pub struct PastedLine {
     pub order: u64,
 }
 
+/// What a new card shows: a note, by id and the title it has now, or a web
+/// address under a title. A blank link title shows the address.
+#[derive(Clone, PartialEq, Debug)]
+pub enum NewCard {
+    Note { target: SpaceId, title: String },
+    Link { title: String, url: WebUrl },
+}
+
+impl NewCard {
+    /// The card as a block's copy, which began at `now`.
+    pub(crate) fn copied(&self, now: Timestamp) -> crate::document::Copied {
+        match self {
+            NewCard::Note { target, title } => crate::document::Copied::note_card(*target, title, now),
+            NewCard::Link { title, url } => crate::document::Copied::link_card(title, url, now),
+        }
+    }
+
+    /// The same card, with a note card's title as `title` gives it.
+    pub(crate) fn titled(self, title: impl FnOnce(SpaceId) -> Option<String>) -> Option<NewCard> {
+        match self {
+            NewCard::Note { target, .. } => Some(NewCard::Note {
+                target,
+                title: title(target)?,
+            }),
+            link => Some(link),
+        }
+    }
+}
+
 /// An image file already stored, and the width it shows at: its own on
 /// Pages, its box's on a canvas.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -603,7 +653,7 @@ impl Fragment {
         for ix in first..=last {
             let block = doc.get(ix)?;
             let callout = block.kind().is_callout();
-            if (block.kind().is_multiline() && !callout) || block.kind().is_image() {
+            if (block.kind().is_multiline() && !callout) || block.kind().is_lone() {
                 return None;
             }
             let from = if ix == first { start.offset } else { 0 };
@@ -685,15 +735,17 @@ impl Edit {
     /// box's edge or is in an image's box, the points are empty or not
     /// finite, or an anchor doesn't fit the layout.
     pub(crate) fn validated(self, doc: &Document) -> Option<Edit> {
+        // A note card or a link card is only ever in a box of its own.
         let in_image_box = |id: BlockId| {
             doc.block(id).is_some_and(|b| {
-                matches!(
-                    b.kind(),
-                    BlockKind::Image {
-                        fit: ImageFit::Box,
-                        ..
-                    }
-                )
+                b.kind().is_embed()
+                    || matches!(
+                        b.kind(),
+                        BlockKind::Image {
+                            fit: ImageFit::Box,
+                            ..
+                        }
+                    )
             })
         };
         let range = |r: TextRange| {
@@ -1025,6 +1077,50 @@ impl Edit {
                     kind,
                     side,
                 })?
+            }
+            Edit::AddCard {
+                card,
+                origin,
+                width,
+                height,
+                from,
+            } => {
+                let joins = |from: &(EndAt, BoxSide)| match from.0 {
+                    EndAt::Box { textbox: id, .. } => textbox(id).is_some(),
+                    EndAt::Shape { shape, .. } => {
+                        doc.shape(shape).is_some_and(|s| !s.kind().is_frame())
+                    }
+                    EndAt::Free { .. } => false,
+                };
+                let other = match &card {
+                    NewCard::Note { target, .. } => *target != doc.space(),
+                    NewCard::Link { .. } => true,
+                };
+                let fits = doc.layout() == Layout::Canvas
+                    && other
+                    && finite(&origin)
+                    && finite(&[width])
+                    && height.is_none_or(|h| h.is_finite() && h > 0.)
+                    && from.as_ref().is_none_or(joins);
+                fits.then_some(Edit::AddCard {
+                    card,
+                    origin,
+                    width,
+                    height,
+                    from,
+                })?
+            }
+            Edit::SetCard { id, card } => {
+                let run = doc.box_blocks(textbox(id)?)?;
+                let kind = doc.get(run.start)?.kind();
+                let fits = run.len() == 1
+                    && match &card {
+                        NewCard::Note { target, .. } => {
+                            matches!(kind, BlockKind::NoteCard { .. }) && *target != doc.space()
+                        }
+                        NewCard::Link { .. } => kind == BlockKind::LinkCard,
+                    };
+                fits.then_some(Edit::SetCard { id, card })?
             }
             Edit::AddConnection { from, to } => {
                 textbox(from.0)?;
@@ -1506,6 +1602,35 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 }
             }
             standalone(caret(Point { block, offset: 0 }))
+        }
+        Edit::AddCard {
+            card,
+            origin,
+            width,
+            height,
+            from,
+        } => {
+            let id = tx.add_card_box(*origin, *width, *height, card.copied(tx.now()));
+            match *from {
+                Some((EndAt::Box { textbox, side: out }, side)) => {
+                    tx.add_connection((textbox, out), (id, side));
+                }
+                Some((at, side)) => {
+                    let ends = (
+                        End { at, head: Head::None },
+                        End::on_box(id, side, Head::Arrow),
+                    );
+                    let canvas = InkAnchor::Canvas { origin: [0., 0.] };
+                    let look = Look::plain_line(InkColor::Tint(Tint::Text));
+                    tx.add_line(canvas, ends, LineStyle::Curve, look)?;
+                }
+                None => {}
+            }
+            standalone(picked_objects(vec![id], vec![], vec![], vec![]))
+        }
+        Edit::SetCard { id, card } => {
+            tx.set_card(*id, card.copied(tx.now()));
+            standalone(at.clone())
         }
         Edit::AddConnection { from, to } => {
             standalone(Selected::Connection(tx.add_connection(*from, *to)))
@@ -2207,7 +2332,9 @@ fn continued(kind: BlockKind) -> BlockKind {
         | BlockKind::Card
         | BlockKind::Callout(_)
         | BlockKind::Divider
-        | BlockKind::Image { .. } => BlockKind::Paragraph,
+        | BlockKind::Image { .. }
+        | BlockKind::NoteCard { .. }
+        | BlockKind::LinkCard => BlockKind::Paragraph,
     }
 }
 

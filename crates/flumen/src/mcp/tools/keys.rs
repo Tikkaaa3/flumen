@@ -357,9 +357,14 @@ pub(super) fn slug(text: &str, kind: &str) -> String {
     }
 }
 
+/// What a read calls the note a note card shows, by its box: its path,
+/// for a note the caller may see.
+pub(super) type CardNotes = HashMap<BoxId, String>;
+
 /// The box or shape `key: text`, as a read lists it, with its kind and
-/// colours after it when they aren't the plain ones.
-pub(super) fn item_line(keys: &Keys, doc: &Document, item: Item) -> String {
+/// colours after it when they aren't the plain ones. A note card reads
+/// `note card`, with its note's path when `cards` gives one.
+pub(super) fn item_line(keys: &Keys, doc: &Document, item: Item, cards: &CardNotes) -> String {
     let mut about: Vec<String> = Vec::new();
     let text = match item {
         Item::Box(id) => {
@@ -370,7 +375,10 @@ pub(super) fn item_line(keys: &Keys, doc: &Document, item: Item) -> String {
             if let Some(fill) = tb.and_then(|tb| tb.fill()) {
                 about.push(format!("background {}", tint_name(fill.color)));
             }
-            box_text(doc, id)
+            match cards.get(&id) {
+                Some(path) => format!("note card {path}"),
+                None => box_text(doc, id),
+            }
         }
         Item::Shape(id) => {
             let Some(shape) = doc.shape(id) else {
@@ -410,7 +418,9 @@ fn tint_name(tint: Tint) -> String {
     color_name(InkColor::Tint(tint))
 }
 
-/// A box's text as one line: its blocks joined, an image by its alt text.
+/// A box's text as one line: its blocks joined, an image by its alt text,
+/// a note card as `note card` and nothing of its note, and a link card by
+/// its title and address.
 fn box_text(doc: &Document, id: BoxId) -> String {
     let blocks = doc
         .box_blocks(id)
@@ -421,6 +431,14 @@ fn box_text(doc: &Document, id: BoxId) -> String {
     for block in blocks {
         let text = match block.kind() {
             flumen_model::BlockKind::Image { .. } => format!("[image: {}]", block.alt().trim()),
+            flumen_model::BlockKind::NoteCard { .. } => "note card".to_owned(),
+            flumen_model::BlockKind::LinkCard => format!(
+                "{} <{}>",
+                block.text().trim(),
+                block.url().unwrap_or_default()
+            )
+            .trim()
+            .to_owned(),
             _ => block.text().trim().to_owned(),
         };
         if !text.is_empty() {

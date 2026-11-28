@@ -137,6 +137,7 @@ impl Element for DocumentElement {
                 overlay: {
                     let (lines, preview) = editor.line_paints(&frame, &theme, cx);
                     let (images, face_images) = editor.show_images(&frame, window, cx);
+                    let cards = editor.card_paints(&frame, window, cx);
                     let frames = match editor.canvas.is_some() {
                         true => editor.frames_now(&frame, &theme, cx),
                         false => vec![],
@@ -148,6 +149,7 @@ impl Element for DocumentElement {
                         lines,
                         frames,
                         preview,
+                        cards,
                         ..editor.overlay(&frame, focused, cx)
                     }
                 },

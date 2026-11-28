@@ -57,6 +57,15 @@ pub enum BlockKind {
         image: Image,
         fit: ImageFit,
     },
+    /// A note card: another note shown in a box on a canvas, alone in its
+    /// box. Its text and marks are empty; `Block::card_title` is the title
+    /// it last showed, which a card to a note deleted for good still shows.
+    NoteCard {
+        target: SpaceId,
+    },
+    /// A link card: a web address shown in a box on a canvas, alone in its
+    /// box. Its text is its title, and `Block::url` the address it opens.
+    LinkCard,
 }
 
 impl BlockKind {
@@ -68,10 +77,36 @@ impl BlockKind {
         matches!(self, BlockKind::Image { .. })
     }
 
-    /// A block that holds no text and is kept whole: an image or a divider.
-    /// Text never merges into or out of one.
+    /// A block the caret never writes in and that is kept whole: an image,
+    /// a divider, a note card, or a link card. Text never merges into or
+    /// out of one. Only a link card holds text, its title.
     pub fn is_atom(self) -> bool {
-        matches!(self, BlockKind::Image { .. } | BlockKind::Divider)
+        matches!(
+            self,
+            BlockKind::Image { .. }
+                | BlockKind::Divider
+                | BlockKind::NoteCard { .. }
+                | BlockKind::LinkCard
+        )
+    }
+
+    /// A note card or a link card.
+    pub fn is_embed(self) -> bool {
+        matches!(self, BlockKind::NoteCard { .. } | BlockKind::LinkCard)
+    }
+
+    /// A block that sits alone in its box on a canvas: an image, a note
+    /// card, or a link card. A picked one is picked whole, as an image is.
+    pub fn is_lone(self) -> bool {
+        self.is_image() || self.is_embed()
+    }
+
+    /// The note a note card shows.
+    pub fn card_target(self) -> Option<SpaceId> {
+        match self {
+            BlockKind::NoteCard { target } => Some(target),
+            _ => None,
+        }
     }
 
     /// Only these kinds hold `'\n'` in their text. Text with `'\n'` that
@@ -163,10 +198,30 @@ pub struct Block {
     /// How many levels in a list line sits, 0 to `MAX_DEPTH`. Always 0 for
     /// any other kind.
     depth: u8,
+    /// A note card's last title, or a link card's address, each one line.
+    /// Empty for any other kind.
+    aside: String,
 }
 
 /// The most characters an image's alt text keeps.
 pub const ALT_MAX: usize = 1000;
+
+/// A note card's last title or a link card's address, as it is kept: one
+/// line, trimmed, a title at most `ALT_MAX` characters and an address at
+/// most `WebUrl::MAX` bytes. Empty for any other kind.
+pub(crate) fn clean_aside(kind: BlockKind, aside: &str) -> String {
+    match kind {
+        BlockKind::NoteCard { .. } => clean_alt(aside),
+        BlockKind::LinkCard => {
+            let line = clean_alt(aside);
+            match line.len() <= crate::marks::WebUrl::MAX {
+                true => line,
+                false => String::new(),
+            }
+        }
+        _ => String::new(),
+    }
+}
 
 /// Alt text as it is kept: one line, trimmed, at most `ALT_MAX` characters.
 pub fn clean_alt(text: &str) -> String {
@@ -188,6 +243,7 @@ pub enum BlockError {
     MarksDontTileText,
     TextInImage,
     TextInDivider,
+    TextInNoteCard,
 }
 
 impl Block {
@@ -217,6 +273,9 @@ impl Block {
         if kind == BlockKind::Divider && !(text.is_empty() && marks.len() == 0) {
             return Err(BlockError::TextInDivider);
         }
+        if matches!(kind, BlockKind::NoteCard { .. }) && !(text.is_empty() && marks.len() == 0) {
+            return Err(BlockError::TextInNoteCard);
+        }
         if marks.len() as usize != text.len()
             || marks
                 .runs()
@@ -236,6 +295,7 @@ impl Block {
             alt: String::new(),
             color: None,
             depth: 0,
+            aside: String::new(),
         })
     }
 
@@ -275,6 +335,30 @@ impl Block {
     /// An image's alt text, empty when it has none.
     pub fn alt(&self) -> &str {
         &self.alt
+    }
+
+    /// The block with `aside` as a note card's last title or a link card's
+    /// address, cleaned to one line. Any other kind keeps none.
+    pub fn with_aside(mut self, aside: &str) -> Block {
+        self.aside = clean_aside(self.kind, aside);
+        self
+    }
+
+    /// The title a note card last showed: what it shows once its note is
+    /// deleted for good. `None` for any other kind.
+    pub fn card_title(&self) -> Option<&str> {
+        matches!(self.kind, BlockKind::NoteCard { .. }).then_some(self.aside.as_str())
+    }
+
+    /// The address a link card opens. `None` for any other kind.
+    pub fn url(&self) -> Option<&str> {
+        (self.kind == BlockKind::LinkCard).then_some(self.aside.as_str())
+    }
+
+    /// A note card's last title or a link card's address, empty for any
+    /// other kind: what the store keeps beside the block.
+    pub fn aside(&self) -> &str {
+        &self.aside
     }
 
     pub fn id(&self) -> BlockId {
@@ -329,7 +413,10 @@ impl Block {
     /// is never blank.
     pub fn is_blank(&self) -> bool {
         match self.kind {
-            BlockKind::Image { .. } | BlockKind::Divider => false,
+            BlockKind::Image { .. }
+            | BlockKind::Divider
+            | BlockKind::NoteCard { .. }
+            | BlockKind::LinkCard => false,
             BlockKind::Card | BlockKind::Callout(_) => self.text.bytes().all(|b| b == b'\n'),
             _ => self.text.is_empty(),
         }
@@ -358,6 +445,7 @@ impl Block {
             alt: String::new(),
             color: None,
             depth: 0,
+            aside: String::new(),
         }
     }
 }
@@ -417,6 +505,10 @@ impl Block {
             "a block never turns into an image or out of one"
         );
         debug_assert!(
+            self.kind.is_embed() == kind.is_embed(),
+            "a block never turns into a note card or a link card or out of one"
+        );
+        debug_assert!(
             kind != BlockKind::Divider || self.text.is_empty(),
             "empty a block before it becomes a divider"
         );
@@ -430,6 +522,7 @@ impl Block {
         if !kind.is_list() {
             self.depth = 0;
         }
+        self.aside = clean_aside(kind, &self.aside);
     }
 
     /// Only a list line sits a level in, and never past `MAX_DEPTH`.
@@ -484,7 +577,7 @@ impl Block {
             self.text.is_empty(),
             "a copy is written into an empty block"
         );
-        let (kind, text, marks, created_at, alt, color, depth) = copy.into_parts();
+        let (kind, text, marks, created_at, alt, color, depth, aside) = copy.into_parts();
         self.kind = kind;
         self.text = text;
         self.marks = marks;
@@ -495,6 +588,23 @@ impl Block {
         };
         self.color = color.filter(|_| kind == BlockKind::Card);
         self.set_depth(depth);
+        self.aside = clean_aside(kind, &aside);
+    }
+
+    /// A note card's last title or a link card's address.
+    fn set_aside(&mut self, aside: &str) {
+        self.aside = clean_aside(self.kind, aside);
+    }
+
+    /// Takes a card's copy whole: its kind, which names its note, its
+    /// title, and its address. Anchors in it must already sit at its start.
+    fn put_card(&mut self, copy: Copied) {
+        let (kind, text, marks, _, _, _, _, aside) = copy.into_parts();
+        debug_assert!(kind.is_embed() && self.kind.is_embed());
+        self.kind = kind;
+        self.text = text;
+        self.marks = marks;
+        self.aside = clean_aside(kind, &aside);
     }
 
     fn set_alt(&mut self, alt: &str) {
@@ -756,6 +866,8 @@ pub enum DocumentError {
     /// The box holds no block.
     EmptyBox(BoxId),
     ImageNotAlone(BoxId),
+    /// A note card or a link card on Pages: they live in boxes on a canvas.
+    CardOnPages(BlockId),
     ImageFitWrongLayout(BlockId),
 }
 
@@ -1220,6 +1332,9 @@ impl Document {
                 ) => {
                     return Err(DocumentError::ImageFitWrongLayout(block.id));
                 }
+                (Layout::Pages, kind) if kind.is_embed() => {
+                    return Err(DocumentError::CardOnPages(block.id));
+                }
                 _ => {}
             }
             match (self.layout, block.textbox) {
@@ -1236,11 +1351,11 @@ impl Document {
                     if starts_run && !seen.insert(id) {
                         return Err(DocumentError::BoxNotContiguous(id));
                     }
-                    if !starts_run && (after_image || block.kind.is_image()) {
+                    if !starts_run && (after_image || block.kind.is_lone()) {
                         return Err(DocumentError::ImageNotAlone(id));
                     }
                     current = Some(id);
-                    after_image = block.kind.is_image();
+                    after_image = block.kind.is_lone();
                 }
             }
         }
@@ -1488,10 +1603,17 @@ impl Document {
     /// deeper in don't break it, and a line further out, another kind at
     /// that depth, any other block, or a new text box restarts it.
     pub fn markers(&self) -> Vec<Marker> {
+        self.first_markers(self.slots.len())
+    }
+
+    /// The markers of the first `n` blocks, as `markers` gives them, without
+    /// walking the rest.
+    pub fn first_markers(&self, n: usize) -> Vec<Marker> {
         let mut numbers = [0u32; MAX_DEPTH as usize + 1];
         let mut textbox = None;
         self.slots
             .iter()
+            .take(n)
             .map(|slot| {
                 let block = &slot.block;
                 if block.textbox != textbox {

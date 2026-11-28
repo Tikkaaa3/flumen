@@ -314,6 +314,19 @@ fn scratch_tag() -> flumen_model::TagName {
     parse_allowlist_tag("ai").expect("\"ai\" is a tag name")
 }
 
+/// A note card's note, named by its path, as a scratch run takes it: a
+/// card the same size, showing a note that is never looked up, since only
+/// the real call looks notes up, as its scope allows.
+fn stand_in(card: &mut Option<flumen_model::NodeCard>) {
+    if let Some(flumen_model::NodeCard::Named(path)) = card {
+        let title = std::mem::take(path);
+        *card = Some(flumen_model::NodeCard::Note {
+            target: SpaceId::INBOX,
+            title,
+        });
+    }
+}
+
 /// `create_canvas`'s spec on a scratch library. `None` when it is
 /// refused; the real call then says why.
 pub(super) fn dry_create(
@@ -332,8 +345,12 @@ fn dry_create_unchecked(
 ) -> Option<DryRun> {
     let mut scratch = Library::open(Snapshot::default(), Vec::<Vec<Change>>::new(), now);
     let measure = |doc: &Document, id: BoxId| measure_box(doc, id, wts);
+    let mut spec = spec.clone();
+    for node in &mut spec.nodes {
+        stand_in(&mut node.card);
+    }
     let made = scratch
-        .create_ai_canvas(None, spec.clone(), "ai", &[], &measure, now)
+        .create_ai_canvas(None, spec, "ai", &[], &measure, now)
         .ok()?;
     let doc = scratch.document(made.space_id)?.clone();
     Some(DryRun {
@@ -381,8 +398,15 @@ fn dry_edit_unchecked(
     scratch.attach_document(doc, now);
     scratch.tag_space(note, &scratch_tag(), now).ok()?;
     let measure = |doc: &Document, id: BoxId| measure_box(doc, id, wts);
+    let mut ops = ops.clone();
+    for node in &mut ops.add_nodes {
+        stand_in(&mut node.card);
+    }
+    for node in &mut ops.update_nodes {
+        stand_in(&mut node.card);
+    }
     let updated = scratch
-        .apply_ai_canvas_ops(note, "ai", None, ops.clone(), &measure, now)
+        .apply_ai_canvas_ops(note, "ai", None, ops, &measure, now)
         .ok()?;
     let doc = scratch.document(note)?.clone();
     Some(DryRun {
@@ -799,6 +823,7 @@ pub(super) fn place(ops: &mut CanvasOps, placing: &Placing, result: &LayoutResul
                         layer: None,
                         alt: None,
                         fill: None,
+                        card: None,
                     }),
                 }
             }

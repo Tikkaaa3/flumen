@@ -139,7 +139,7 @@ pub fn first_line(document: &Document) -> Option<Title> {
         Layout::Pages => document
             .iter()
             .map(|(block, _)| block)
-            .find(|block| !block.kind().is_image() && block.has_text())
+            .find(|block| !block.kind().is_lone() && block.has_text())
             .map(|block| block.text()),
         // Box ids are UUIDv7s, so the least is the oldest.
         Layout::Canvas => document
@@ -150,7 +150,7 @@ pub fn first_line(document: &Document) -> Option<Title> {
             .find_map(|range| {
                 range
                     .filter_map(|ix| document.get(ix))
-                    .find(|block| !block.kind().is_image() && block.has_text())
+                    .find(|block| !block.kind().is_lone() && block.has_text())
                     .map(|block| block.text())
             }),
     }?;

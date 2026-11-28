@@ -16,6 +16,7 @@
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --notes
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --tree <n>
 //! cargo run --release -p flumen-store --example seed -- <data-dir> --pdfs
+//! cargo run --release -p flumen-store --example seed -- <data-dir> --note-cards
 //!
 //! The first form adds `count` titled Spaces. The second adds one Pages Space
 //! holding a document of about `pages` pages and opens it. With `--strokes`
@@ -128,7 +129,8 @@ use std::time::{Duration, Instant};
 use flumen_model::{
     BlockId, BlockKind, BoxId, BoxSide, CaptureFrom, Captured, CodeLang, Dash, Day, Edit, End,
     EndAt, Fill, Head, HeadingLevel, Image, ImageAt, InkAnchor, InkColor, InkWidth, InsertBy,
-    Layout, Library, LineStyle, Look, MarkSet, NewImage, NewLine, NewShape, ObjectIds, Persist,
+    Layout, Library, LineStyle, Look, MarkSet, NewCard, NewImage, NewLine, NewShape, ObjectIds,
+    Persist,
     Rough, Selected, Selection, ShapeId, ShapeKind, SpaceId, TagColor, TagName, TaskId, TextRange,
     Timestamp, Tint,
 };
@@ -186,7 +188,8 @@ fn usage() -> ! {
        seed <data-dir> --tree <n>
        seed <data-dir> --pdfs
        seed <data-dir> --shapes-dense <n>
-       seed <data-dir> --drawing"
+       seed <data-dir> --drawing
+       seed <data-dir> --note-cards"
     );
     std::process::exit(2);
 }
@@ -426,6 +429,16 @@ fn main() {
             .expect("save the canvas");
         let document = library.document(id).expect("a Canvas Space has a document");
         println!("seeded {} shapes in one screen", document.shapes().len());
+        return;
+    }
+
+    if what == "--note-cards" {
+        let cards = seed_note_cards(&mut library);
+        viewed(&mut library, never_viewed);
+        writer
+            .flush(Duration::from_secs(30))
+            .expect("save the note cards");
+        println!("seeded a note space with {cards} cards");
         return;
     }
 
@@ -708,6 +721,113 @@ fn add_shape<P: Persist>(
 
 /// A note space and a note page to try every drawing tool on. Returns the
 /// note space's shapes and lines, and the note page's shapes.
+/// `--note-cards`: a note space titled "Cards" holding a box of text, a
+/// note card to a page, one to a note space, one to a page in the Trash,
+/// one to a page deleted for good, and a link card, joined by lines, and
+/// opens it. Returns how many cards it holds.
+fn seed_note_cards<P: Persist>(library: &mut Library<P>) -> usize {
+    let now = Timestamp::now();
+    let page = library.create_space(Layout::Pages, now);
+    type_into(
+        library,
+        page,
+        "Trip to Lisbon\nBook the flights in May, before the prices climb.\nFind a hotel near the river\nAsk Ana about the tram passes and the museum days.",
+        now,
+    );
+    library.rename_space(page, "Lisbon plan", now);
+    let board = library.create_space(Layout::Canvas, now);
+    library.edit(
+        board,
+        Selected::Nothing,
+        Edit::AddBox {
+            origin: [80., 80.],
+            text: "Project board".into(),
+            kind: BlockKind::Paragraph,
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        },
+        now,
+    );
+    library.rename_space(board, "Project board", now);
+    let trashed = library.create_space(Layout::Pages, now);
+    type_into(library, trashed, "Old draft\nNotes from before.", now);
+    library.rename_space(trashed, "Old draft", now);
+    let gone = library.create_space(Layout::Pages, now);
+    type_into(library, gone, "Scratch ideas", now);
+    library.rename_space(gone, "Scratch ideas", now);
+
+    let cards = library.create_space(Layout::Canvas, now);
+    library.rename_space(cards, "Cards", now);
+    library.edit(
+        cards,
+        Selected::Nothing,
+        Edit::AddBox {
+            origin: [40., 60.],
+            text: "Plans for the spring".into(),
+            kind: BlockKind::Paragraph,
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        },
+        now,
+    );
+    let note = |target: SpaceId| NewCard::Note {
+        target,
+        title: String::new(),
+    };
+    let url = flumen_model::WebUrl::parse("https://www.visitlisboa.com/en").expect("an address");
+    let made = [
+        (note(page), [440., 40.], 280., Some(150.)),
+        (note(board), [790., 40.], 240., None),
+        (note(trashed), [440., 290.], 280., None),
+        (note(gone), [790., 290.], 240., None),
+        (
+            NewCard::Link {
+                title: "Visit Lisboa".into(),
+                url,
+            },
+            [40., 290.],
+            300.,
+            None,
+        ),
+    ];
+    for (card, origin, width, height) in made {
+        library.edit(
+            cards,
+            Selected::Nothing,
+            Edit::AddCard {
+                card,
+                origin,
+                width,
+                height,
+                from: None,
+            },
+            now,
+        );
+    }
+    let boxes: Vec<BoxId> = {
+        let doc = library.document(cards).expect("a note space has a document");
+        let mut boxes: Vec<_> = doc.boxes().collect();
+        boxes.sort_by_key(|textbox| textbox.seq());
+        boxes.iter().map(|textbox| textbox.id()).collect()
+    };
+    library.edit(
+        cards,
+        Selected::Nothing,
+        Edit::AddConnection {
+            from: (boxes[0], BoxSide::Right),
+            to: (boxes[1], BoxSide::Left),
+        },
+        now,
+    );
+    library.trash_space(trashed, now);
+    library.trash_space(gone, now);
+    library
+        .delete_space_for_good(gone, now)
+        .expect("a note in the Trash goes for good");
+    library.open_space(cards, now);
+    boxes.len() - 1
+}
+
 fn seed_drawing<P: Persist>(library: &mut Library<P>) -> ((usize, usize), usize) {
     let id = library.create_space(Layout::Canvas, Timestamp::now());
     library.rename_space(id, "Drawing tools", Timestamp::now());

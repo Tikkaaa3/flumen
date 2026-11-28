@@ -1255,3 +1255,332 @@ fn the_revisions_change_with_what_they_cover_and_only_then() {
     lib.undo(space_id(), t(9000));
     step(&lib, "undoing the erase", (true, true, false));
 }
+
+/// A note card to a new page titled "Plan" and a link card, made in the
+/// fixture's note space, with the page's id.
+fn with_cards() -> (Lib, SpaceId) {
+    let mut lib = canvas_with(&[&[(P, "a")]]);
+    let plan = lib
+        .create_named_page("Plan", Timestamp::from_millis(10))
+        .unwrap();
+    let cards = [
+        crate::NewCard::Note {
+            target: plan,
+            title: String::new(),
+        },
+        crate::NewCard::Link {
+            title: "Docs".into(),
+            url: crate::WebUrl::parse("https://example.com/docs").unwrap(),
+        },
+    ];
+    for (n, card) in cards.into_iter().enumerate() {
+        let edit = Edit::AddCard {
+            card,
+            origin: [400., n as f32 * 200.],
+            width: 280.,
+            height: Some(120.),
+            from: None,
+        };
+        assert!(apply_at(&mut lib, Selected::Nothing, edit).is_some());
+    }
+    (lib, plan)
+}
+
+/// The block alone in each box after box 1, in the boxes' order.
+fn card_blocks(lib: &Lib) -> Vec<crate::Block> {
+    let mut boxes: Vec<&TextBox> = doc(lib).boxes().filter(|b| b.id() != bx(1)).collect();
+    boxes.sort_by_key(|b| b.seq());
+    boxes
+        .into_iter()
+        .map(|b| {
+            let run = doc(lib).box_blocks(b.id()).unwrap();
+            assert_eq!(run.len(), 1, "a card sits alone in its box");
+            doc(lib).get(run.start).unwrap().clone()
+        })
+        .collect()
+}
+
+#[test]
+fn a_note_card_and_a_link_card_sit_alone_take_the_title_and_are_one_step_each() {
+    let (mut lib, plan) = with_cards();
+    let cards = card_blocks(&lib);
+    assert_eq!(cards[0].kind(), BlockKind::NoteCard { target: plan });
+    assert_eq!(
+        (cards[0].text(), cards[0].card_title()),
+        ("", Some("Plan")),
+        "a note card holds no text and keeps the note's title"
+    );
+    assert_eq!(
+        (cards[1].kind(), cards[1].text(), cards[1].url()),
+        (BlockKind::LinkCard, "Docs", Some("https://example.com/docs"))
+    );
+    let least: Vec<Option<f32>> = {
+        let mut boxes: Vec<&TextBox> = doc(&lib).boxes().filter(|b| b.id() != bx(1)).collect();
+        boxes.sort_by_key(|b| b.seq());
+        boxes.into_iter().map(TextBox::min_height).collect()
+    };
+    assert_eq!(least, vec![Some(120.); 2], "each keeps its least height");
+
+    // A card can't show its own note, and lives only on a note space.
+    let own = Edit::AddCard {
+        card: crate::NewCard::Note {
+            target: space_id(),
+            title: String::new(),
+        },
+        origin: [0., 600.],
+        width: 280.,
+        height: None,
+        from: None,
+    };
+    assert_eq!(apply_at(&mut lib, Selected::Nothing, own), None);
+
+    lib.undo(space_id(), Timestamp::from_millis(9000));
+    assert_eq!(card_blocks(&lib).len(), 1, "one undo takes the link card");
+    lib.redo(space_id(), Timestamp::from_millis(9001));
+    assert_eq!(card_blocks(&lib), cards, "redo brings it back as it was");
+}
+
+#[test]
+fn a_copied_card_keeps_its_note_and_address_and_set_card_changes_what_it_shows() {
+    let (mut lib, plan) = with_cards();
+    let ids: Vec<BoxId> = {
+        let mut boxes: Vec<&TextBox> = doc(&lib).boxes().filter(|b| b.id() != bx(1)).collect();
+        boxes.sort_by_key(|b| b.seq());
+        boxes.into_iter().map(TextBox::id).collect()
+    };
+    let copy = crate::Paste {
+        boxes: ids
+            .iter()
+            .enumerate()
+            .map(|(n, id)| crate::PastedBox {
+                source: *id,
+                origin: [900., n as f32 * 200.],
+                group: None,
+                order: n as u64,
+            })
+            .collect(),
+        strokes: vec![],
+        shapes: vec![],
+        lines: vec![],
+    };
+    apply_at(&mut lib, Selected::Nothing, Edit::PasteObjects(copy));
+    let cards = card_blocks(&lib);
+    assert_eq!(cards.len(), 4);
+    for (copy, source) in cards[2..].iter().zip(&cards[..2]) {
+        assert_eq!(
+            (copy.kind(), copy.text(), copy.aside()),
+            (source.kind(), source.text(), source.aside()),
+            "a pasted card shows what its source shows"
+        );
+        assert_ne!(copy.id(), source.id());
+    }
+
+    let other = lib
+        .create_named_page("Other", Timestamp::from_millis(20))
+        .unwrap();
+    let to_other = Edit::SetCard {
+        id: ids[0],
+        card: crate::NewCard::Note {
+            target: other,
+            title: String::new(),
+        },
+    };
+    assert!(apply_at(&mut lib, Selected::Nothing, to_other).is_some());
+    let shown = &card_blocks(&lib)[0];
+    assert_eq!(
+        (shown.kind(), shown.card_title()),
+        (BlockKind::NoteCard { target: other }, Some("Other"))
+    );
+    let wrong = Edit::SetCard {
+        id: ids[0],
+        card: crate::NewCard::Link {
+            title: String::new(),
+            url: crate::WebUrl::parse("https://example.com").unwrap(),
+        },
+    };
+    assert_eq!(
+        apply_at(&mut lib, Selected::Nothing, wrong),
+        None,
+        "a note card stays a note card"
+    );
+    lib.undo(space_id(), Timestamp::from_millis(9000));
+    assert_eq!(
+        card_blocks(&lib)[0].kind(),
+        BlockKind::NoteCard { target: plan },
+        "undo shows the first note again"
+    );
+}
+
+#[test]
+fn a_note_card_counts_in_linked_from_and_follows_its_notes_title() {
+    let (mut lib, plan) = with_cards();
+    let from: Vec<SpaceId> = lib.linked_from(plan).iter().map(|l| l.space).collect();
+    assert_eq!(from, vec![space_id()], "the card counts as a link");
+
+    lib.rename_space(plan, "Plan B", Timestamp::from_millis(30));
+    assert_eq!(
+        card_blocks(&lib)[0].card_title(),
+        Some("Plan B"),
+        "the title it would show once its note is gone follows the note"
+    );
+}
+
+#[test]
+fn cards_go_out_as_links_and_file_and_link_nodes() {
+    let (lib, plan) = with_cards();
+    let titles = |id: SpaceId| (id == plan).then(|| "Plan".to_owned());
+    let (md, _) = crate::export::vault_markdown(doc(&lib), "files", &titles, |_| "png");
+    assert!(md.contains("[[Plan]]"), "{md}");
+    assert!(md.contains("[Docs](https://example.com/docs)"), "{md}");
+
+    let (json, _) = crate::export::json_canvas(doc(&lib), "Board", |_| "png");
+    assert!(json.contains(r#""type":"file","file":"Plan.md""#), "{json}");
+    assert!(json.contains(r#""type":"link","url":"https://example.com/docs""#), "{json}");
+
+    let files = |id: SpaceId| (id == plan).then(|| "Work/Plan.md".to_owned());
+    let (json, _) = crate::export::vault_canvas(doc(&lib), "files", &titles, &files, |_| "png");
+    assert!(json.contains(r#""file":"Work/Plan.md""#), "Export all names the file: {json}");
+}
+
+#[test]
+fn a_note_card_whose_title_holds_brackets_or_a_bar_goes_out_and_comes_back_linked() {
+    let mut lib = canvas_with(&[&[(P, "a")]]);
+    let titles = ["[Draft] Plan", "Plans | ideas", r"C:\notes [old]"];
+    let mut targets = vec![];
+    for (n, title) in titles.iter().enumerate() {
+        let target = lib
+            .create_named_page(title, Timestamp::from_millis(10 + n as i64))
+            .unwrap();
+        targets.push(target);
+        let edit = Edit::AddCard {
+            card: crate::NewCard::Note {
+                target,
+                title: String::new(),
+            },
+            origin: [400., n as f32 * 200.],
+            width: 280.,
+            height: None,
+            from: None,
+        };
+        assert!(apply_at(&mut lib, Selected::Nothing, edit).is_some());
+    }
+    for (title, target) in titles.iter().zip(&targets) {
+        // Single export: the title the card keeps; Export all: its link name.
+        let names = |id: SpaceId| (id == *target).then(|| (*title).to_owned());
+        let (single, _) = crate::export::markdown(doc(&lib), "Board", vec![], |_| "png");
+        let (all, _) = crate::export::vault_markdown(doc(&lib), "files", &names, |_| "png");
+        for md in [single, all] {
+            let mut blocks = crate::parse_markdown(&md);
+            let resolve = |name: &str| (name == *title).then_some(*target);
+            crate::link_note_titles(&mut blocks, &resolve);
+            let linked = blocks.iter().any(|block| {
+                block.text == *title
+                    && block
+                        .marks
+                        .links()
+                        .iter()
+                        .any(|link| link.target == crate::LinkTarget::Note(*target))
+            });
+            assert!(linked, "{title:?} comes back as a link to its note from:\n{md}");
+        }
+    }
+}
+
+#[test]
+fn a_canvas_file_names_a_note_cards_note_as_its_title_reads_and_an_import_finds_it() {
+    let mut lib = canvas_with(&[&[(P, "a")]]);
+    let titles = ["[Draft] Plan", "Plans | ideas"];
+    let targets: Vec<SpaceId> = titles
+        .iter()
+        .enumerate()
+        .map(|(n, title)| {
+            let target = lib
+                .create_named_page(title, Timestamp::from_millis(10 + n as i64))
+                .unwrap();
+            let edit = Edit::AddCard {
+                card: crate::NewCard::Note {
+                    target,
+                    title: String::new(),
+                },
+                origin: [400., n as f32 * 200.],
+                width: 280.,
+                height: None,
+                from: None,
+            };
+            assert!(apply_at(&mut lib, Selected::Nothing, edit).is_some());
+            target
+        })
+        .collect();
+    let (json, _) = crate::export::json_canvas(doc(&lib), "Board", |_| "png");
+    for title in titles {
+        assert!(json.contains(&format!(r#""file":"{title}.md""#)), "{json}");
+    }
+    // An import names each by the file's name without its extension.
+    let nodes = titles
+        .iter()
+        .enumerate()
+        .map(|(n, title)| crate::CanvasNodeSpec {
+            key: None,
+            x: 0.,
+            y: n as f32 * 200.,
+            width: 280.,
+            height: None,
+            border: None,
+            markdown: String::new(),
+            layer: None,
+            image: None,
+            alt: String::new(),
+            fill: None,
+            card: Some(crate::NodeCard::Named((*title).to_owned())),
+        })
+        .collect();
+    let spec = crate::CanvasSpec {
+        nodes,
+        ..crate::CanvasSpec::default()
+    };
+    let measure = |_: &crate::Document, _| [0., 0.];
+    let made = lib
+        .import_canvas_file(Some("Back"), spec, &[], &measure, Timestamp::from_millis(50))
+        .unwrap();
+    let back = lib.document(made).unwrap();
+    let shown: Vec<Option<SpaceId>> = back
+        .iter()
+        .map(|(block, _)| block.kind().card_target())
+        .collect();
+    assert_eq!(shown, targets.iter().copied().map(Some).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_callout_never_shares_a_card_box_and_a_card_never_turns_into_one() {
+    let target = SpaceId::from_bytes(&[9; 16]).unwrap();
+    let callout = BlockKind::Callout(crate::Callout::new(crate::CalloutLook::Note));
+    for card in [BlockKind::NoteCard { target }, BlockKind::LinkCard] {
+        let card_text = if card == BlockKind::LinkCard { "Docs" } else { "" };
+        let blocks = vec![
+            boxed(id(1), &[0x10], card, card_text, bx(1)),
+            boxed(id(2), &[0x20], callout, "Note\nbody", bx(1)),
+        ];
+        let loaded = Document::canvas(space_id(), None, vec![stored_box(1)], blocks, vec![]);
+        assert_eq!(
+            loaded.map(|_| ()),
+            Err(crate::DocumentError::ImageNotAlone(bx(1))),
+            "a callout and a {card:?} can't share a box"
+        );
+    }
+    // A callout picked with a card around it leaves the card as it is.
+    let (mut lib, plan) = with_cards();
+    let kinds = |lib: &Lib| card_blocks(lib).iter().map(|b| b.kind()).collect::<Vec<_>>();
+    let before = kinds(&lib);
+    assert_eq!(before[0], BlockKind::NoteCard { target: plan });
+    let first = doc(&lib).box_blocks(bx(1)).unwrap().start;
+    let at = Point {
+        block: doc(&lib).get(first).unwrap().id(),
+        offset: 0,
+    };
+    let edit = Edit::SetKind {
+        range: range(&lib, at, at),
+        kind: callout,
+    };
+    apply_at(&mut lib, caret(at), edit);
+    assert_eq!(kinds(&lib), before, "the cards keep their kinds");
+}

@@ -620,6 +620,7 @@ fn open_image(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
                     layer: None,
                     image: Some(image),
                     alt: String::new(),
+                    card: None,
                 }],
                 shapes: vec![],
                 edges: vec![],

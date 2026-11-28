@@ -290,6 +290,10 @@ impl DocumentEditor {
                 })
                 .keys("Ctrl+V")
                 .enabled(cx.read_from_clipboard().is_some()),
+                MenuRow::new("menu-link-card", "Link card...", move |e: &mut Self, w, cx| {
+                    e.link_card_here(at, w, cx)
+                })
+                .rule(),
                 MenuRow::new(
                     "menu-grid",
                     match super::draw_prefs::dots(cx) {
@@ -465,6 +469,19 @@ impl DocumentEditor {
                 MenuRow::new("menu-write", "Write", |e: &mut Self, w, cx| e.canvas_enter(w, cx))
                     .keys("Enter"),
             );
+        }
+        if self.card_pick(cx).is_some() {
+            rows.push(
+                MenuRow::new("menu-open-card", "Open", |e: &mut Self, w, cx| e.canvas_enter(w, cx))
+                    .keys("Enter"),
+            );
+        }
+        if self.link_card_picked(cx) {
+            rows.push(MenuRow::new(
+                "menu-edit-link-card",
+                "Edit link card...",
+                |e: &mut Self, w, cx| e.edit_link_card(w, cx),
+            ));
         }
         rows.push(zoom_row());
         rows

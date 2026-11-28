@@ -70,6 +70,9 @@ fn node_schema() -> Value {
             "y": { "type": "number" },
             "width": { "type": "number", "description": "Default 320" },
             "height": { "type": "number", "description": "Least height; its text can make it taller" },
+            "note": { "type": "string", "description": "Makes a note card showing this note: its path" },
+            "url": { "type": "string", "description": "Makes a link card; never fetched" },
+            "title": { "type": "string", "description": "A link card's title" },
             "color": { "type": "string", "description": "Border colour" },
             "background": { "type": "string" },
             "gradient": gradient(),
@@ -617,11 +620,12 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                 let mut listed = bare(canvas_schema());
                 let nodes = &mut listed["properties"]["nodes"]["items"]["properties"];
                 // `type` is only there so a box copied from a read is taken,
-                // and few diagrams give a box a least `height`; `flumen help`
-                // shows both.
+                // few diagrams give a box a least `height`, and the canvas
+                // rulebook teaches cards; `flumen help` shows them all.
                 if let Some(fields) = nodes.as_object_mut() {
-                    fields.remove("type");
-                    fields.remove("height");
+                    for field in ["type", "height", "note", "url", "title"] {
+                        fields.remove(field);
+                    }
                 }
                 for list in ["nodes", "shapes", "edges"] {
                     if let Some(fields) =

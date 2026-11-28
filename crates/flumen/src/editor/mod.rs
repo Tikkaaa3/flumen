@@ -16,6 +16,7 @@ mod draw_prefs;
 mod drawings;
 mod drawn;
 mod element;
+mod embed;
 mod find;
 pub use find::FindInNote;
 pub use outline::toggle as toggle_outline;
@@ -74,7 +75,8 @@ use canvas::Canvas;
 pub use canvas_check::{
     ALONG, Crossing, NEAR, box_heights, check_canvas, line_label_size, measure_box,
 };
-pub use canvas_export::{CanvasBackground, canvas_png, canvas_png_fit, canvas_svg};
+pub use canvas_export::{CanvasBackground, CardsShown, canvas_png, canvas_png_fit, canvas_svg};
+pub use embed::card_shows;
 use capture::Captures;
 pub use capture::MoveCapture;
 use card_face::CardFaces;
@@ -279,6 +281,9 @@ actions!(
         WritePick,
         DeletePick,
         AimNewBox,
+        NoteCardPick,
+        LinkCardForm,
+        OpenPick,
     ]
 );
 
@@ -410,6 +415,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("o", QuickTool(Tool::Ellipse), Some(TOOL_KEYS)),
         KeyBinding::new("a", QuickTool(Tool::Arrow), Some(TOOL_KEYS)),
         KeyBinding::new("l", QuickTool(Tool::Line), Some(TOOL_KEYS)),
+        KeyBinding::new("n", NoteCardPick, Some(TOOL_KEYS)),
+        KeyBinding::new("k", LinkCardForm, Some(TOOL_KEYS)),
     ]);
     find::bind_keys(cx);
 }
@@ -531,6 +538,12 @@ pub struct DocumentEditor {
     restore_offer: Option<link::RestoreOffer>,
     /// The note picker `[[` opened, while it is open.
     note_pick: Option<note_pick::NotePick>,
+    /// The picker **Note card** opened, while it is open.
+    card_pick: Option<embed::CardPick>,
+    /// The **Link card...** form, while it is open.
+    link_form: Option<embed::LinkForm>,
+    /// The pages note cards show, as last laid out.
+    card_previews: embed::CardPreviews,
     /// The find bar, while it is open.
     find: Option<find::NoteFind>,
     /// Set while draw mode is on.
@@ -744,6 +757,9 @@ impl DocumentEditor {
             hover_link: None,
             restore_offer: None,
             note_pick: None,
+            card_pick: None,
+            link_form: None,
+            card_previews: embed::CardPreviews::default(),
             find: None,
             draw: None,
             text_row: false,
@@ -1846,6 +1862,7 @@ impl DocumentEditor {
             check_pops,
             bare: self.pdf,
             grid: self.dot_step(cx),
+            cards: HashMap::new(),
         }
     }
 
@@ -2176,6 +2193,7 @@ impl DocumentEditor {
             | toolbar::Does::Image
                 if composing => {}
             toolbar::Does::Image => self.pick_images(window, cx),
+            toolbar::Does::NoteCard => self.open_note_card_pick(window, cx),
             toolbar::Does::Hand => {
                 self.hand = self.canvas.is_some();
                 cx.notify();
@@ -3942,6 +3960,8 @@ impl Render for DocumentEditor {
         let restore_card = self.restore_card(&theme, cx);
         self.follow_note_pick(cx);
         let note_pick = self.note_pick_list(&theme, cx);
+        let card_pick = self.card_pick_list(&theme, cx);
+        let link_form = self.link_form_card(&theme, cx);
         self.refresh_find(cx);
         let find_bar = self.find_bar(&theme, cx);
         let outline = self.outline(&theme, cx);
@@ -4002,6 +4022,7 @@ impl Render for DocumentEditor {
         }
         let picking = !self.pdf && self.canvas.is_some() && no_caret && self.pick_now().is_some();
         let writable = picking && self.writable_pick(cx).is_some();
+        let opens = picking && self.card_pick(cx).is_some();
         let caret_block: SharedString = self
             .selection
             .map(|at| at.head.block)
@@ -4230,6 +4251,15 @@ impl Render for DocumentEditor {
             .when(self.canvas.is_some() && !self.pdf, |el| {
                 el.on_action(cx.listener(|e, _: &FitAll, _, cx| e.zoom_to_fit(cx)))
                     .on_action(cx.listener(|e, _: &AimNewBox, w, cx| e.aim_new_box(w, cx)))
+                    .on_action(cx.listener(|e, _: &NoteCardPick, w, cx| {
+                        e.open_note_card_pick(w, cx)
+                    }))
+                    .on_action(cx.listener(|e, _: &LinkCardForm, w, cx| {
+                        e.link_card_by_keys(w, cx)
+                    }))
+            })
+            .when(opens, |el| {
+                el.on_action(cx.listener(|e, _: &OpenPick, w, cx| e.canvas_enter(w, cx)))
             })
             // Only with a pick on a note space, so the palette offers them
             // only then.
@@ -4336,6 +4366,8 @@ impl Render for DocumentEditor {
                 .children(link_tip)
                 .children(restore_card)
                 .children(note_pick)
+                .children(card_pick)
+                .children(link_form)
                 .children(self.auto.as_ref().map(|auto| auto.mark(&theme))),
         )
     }

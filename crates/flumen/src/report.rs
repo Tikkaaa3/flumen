@@ -1469,6 +1469,8 @@ fn kind_name(kind: BlockKind) -> String {
         BlockKind::Quote => "quote",
         BlockKind::Divider => "divider",
         BlockKind::Image { .. } => "image",
+        BlockKind::NoteCard { .. } => "note-card",
+        BlockKind::LinkCard => "link-card",
         BlockKind::Code(lang) => return format!("code:{}", lang.key()),
         BlockKind::Callout(callout) => {
             let fold = if callout.folded { "-" } else { "" };

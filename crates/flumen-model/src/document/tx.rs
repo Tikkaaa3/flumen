@@ -8,7 +8,7 @@ use std::ops::Range;
 use super::{Block, BlockKind, Document, Held, Layered, Point};
 use crate::connection::{BoxSide, Connection, ConnectionChange, End, EndAt, LineStyle, Tint};
 use crate::edit::Reorder;
-use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, StrokeId};
+use crate::id::{BlockId, BoxId, ConnectionId, GroupId, ShapeId, SpaceId, StrokeId};
 use crate::image::{Image, ImageFit, ImageWidth};
 use crate::ink::{InkAnchor, InkColor, InkWidth, Stroke, StrokeLook};
 use crate::marks::{Mark, MarkSet, Marks};
@@ -137,6 +137,8 @@ pub(crate) struct Copied {
     color: Option<TagColor>,
     /// A list line's depth.
     depth: u8,
+    /// A note card's last title, or a link card's address.
+    aside: String,
 }
 
 impl Copied {
@@ -152,6 +154,7 @@ impl Copied {
             alt: String::new(),
             color: None,
             depth: 0,
+            aside: String::new(),
         }
     }
 
@@ -187,6 +190,7 @@ impl Copied {
             alt: String::new(),
             color: None,
             depth: 0,
+            aside: String::new(),
         }
     }
 
@@ -201,6 +205,42 @@ impl Copied {
             alt: crate::clean_alt(alt),
             color: None,
             depth: 0,
+            aside: String::new(),
+        }
+    }
+
+    /// A note card showing `target`, whose title is `title` now.
+    pub(crate) fn note_card(target: SpaceId, title: &str, created_at: Timestamp) -> Copied {
+        let kind = BlockKind::NoteCard { target };
+        Copied {
+            kind,
+            text: String::new(),
+            marks: Marks::default(),
+            created_at: Some(created_at),
+            alt: String::new(),
+            color: None,
+            depth: 0,
+            aside: crate::document::clean_aside(kind, title),
+        }
+    }
+
+    /// A link card titled `title` that opens `url`. A blank title shows the
+    /// address.
+    pub(crate) fn link_card(title: &str, url: &crate::WebUrl, created_at: Timestamp) -> Copied {
+        let title = crate::clean_alt(title);
+        let text = match title.is_empty() {
+            true => crate::clean_alt(url.as_str()),
+            false => title,
+        };
+        Copied {
+            kind: BlockKind::LinkCard,
+            marks: Marks::plain(text.len() as u32),
+            text,
+            created_at: Some(created_at),
+            alt: String::new(),
+            color: None,
+            depth: 0,
+            aside: crate::document::clean_aside(BlockKind::LinkCard, url.as_str()),
         }
     }
 
@@ -229,6 +269,7 @@ impl Copied {
         String,
         Option<TagColor>,
         u8,
+        String,
     ) {
         (
             self.kind,
@@ -238,6 +279,7 @@ impl Copied {
             self.alt,
             self.color,
             self.depth,
+            self.aside,
         )
     }
 }
@@ -252,6 +294,7 @@ impl Block {
             alt: self.alt().to_owned(),
             color: self.color(),
             depth: self.depth(),
+            aside: self.aside().to_owned(),
         }
     }
 }
@@ -420,6 +463,54 @@ impl<'d> Tx<'d> {
     /// of `kind` keyed after every block. Returns the block's index.
     pub(crate) fn add_box_as(&mut self, origin: [f32; 2], kind: BlockKind) -> usize {
         self.add_box_holding(origin, TextBox::NEW_WIDTH, kind)
+    }
+
+    /// The time of the edit this transaction applies.
+    pub(crate) fn now(&self) -> Timestamp {
+        self.now
+    }
+
+    /// A new box at `origin`, above every other box, holding only `card`, a
+    /// note card's or a link card's copy, `width` wide, clamped to a box's
+    /// range, and keeping `height` as its least height.
+    pub(crate) fn add_card_box(
+        &mut self,
+        origin: [f32; 2],
+        width: f32,
+        height: Option<f32>,
+        card: Copied,
+    ) -> BoxId {
+        debug_assert!(card.kind.is_embed(), "only a note card or a link card");
+        let widths = TextBox::widths(false);
+        let width = width.clamp(*widths.start(), *widths.end());
+        let first = self.add_box_holding(origin, width, BlockKind::Paragraph);
+        let id = self.block(first).textbox().expect("the box just made");
+        self.write(first, vec![card]);
+        if height.is_some() {
+            self.edit_box(id, |textbox| textbox.set_min_height(height));
+        }
+        id
+    }
+
+    /// The card alone in box `id` shows what `card` holds: another note,
+    /// or another title and address. Ink anchored in a link card's title
+    /// moves to its start.
+    pub(crate) fn set_card(&mut self, id: BoxId, card: Copied) {
+        let Some(ix) = self.doc.box_blocks(id).map(|run| run.start) else {
+            return;
+        };
+        let block = self.block(ix);
+        if !block.kind().is_embed() || block.kind().is_embed() != card.kind.is_embed() {
+            return;
+        }
+        let bid = block.id();
+        let start = Point { block: bid, offset: 0 };
+        for (held, at) in self.doc.anchored_in(bid) {
+            if at > 0 {
+                self.reanchor(held, start);
+            }
+        }
+        self.block_mut(ix).put_card(card);
     }
 
     /// A new box at `origin`, above every other box, holding only `image`
@@ -1217,7 +1308,7 @@ impl<'d> Tx<'d> {
         if existing_ids.is_empty()
             || existing_ids
                 .iter()
-                .any(|bid| self.block(self.ix(*bid)).kind().is_image())
+                .any(|bid| self.block(self.ix(*bid)).kind().is_lone())
         {
             return;
         }
@@ -1234,7 +1325,7 @@ impl<'d> Tx<'d> {
             if self.block(ix).kind().is_image() {
                 continue;
             }
-            let (kind, text, marks, _, _, _, depth) = copy.into_parts();
+            let (kind, text, marks, _, _, _, depth, _) = copy.into_parts();
             self.replace_block_in_place(ix, kind, text, marks);
             self.set_depth(ix, depth);
         }
@@ -1385,6 +1476,14 @@ impl<'d> Tx<'d> {
     /// Gives an image its alt text, cleaned; empty clears it.
     pub(crate) fn set_alt(&mut self, ix: usize, alt: &str) {
         self.block_mut(ix).set_alt(alt);
+    }
+
+    /// Gives a note card the title it shows now, or a link card its
+    /// address.
+    pub(crate) fn set_aside(&mut self, ix: usize, aside: &str) {
+        if self.block(ix).aside() != aside {
+            self.block_mut(ix).set_aside(aside);
+        }
     }
 
     /// Gives a card its colour; `None` clears it.

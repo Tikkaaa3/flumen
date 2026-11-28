@@ -518,7 +518,7 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
                 rows: 0..rows,
                 origin: point(x, y),
             });
-            y += style.line_height * rows as f32 + style.pad;
+            y += style.line_height * rows as f32 + style.pad + style.below;
         }
         let held = &blocks[run.start..spare.start];
         let image = held.iter().any(|placed| {
@@ -1363,7 +1363,79 @@ impl Styled {
     }
 }
 
+/// What a note card or a link card shows besides its own text, which the
+/// editor reads from the library for each paint: nothing of it is the
+/// note space's own text, so search and find never meet it.
+#[derive(Clone)]
+pub struct CardPaint {
+    /// A note card's title, on its first row; empty for a link card, whose
+    /// title is its text.
+    pub title: SharedString,
+    /// The muted line under the title: a link card's address, the kind of
+    /// note a note card shows, or where that note went.
+    pub below: Option<SharedString>,
+    pub look: CardLook,
+    /// The first blocks of the page a note card shows, laid out at the
+    /// card's width, which paint under the title and fade at its foot.
+    pub preview: Option<Rc<Frame>>,
+}
+
+/// How a note card's title paints, by its note: in the text's colour,
+/// muted for a note in the Trash or one it can't show, or muted and struck
+/// through for a note deleted for good.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CardLook {
+    Live,
+    Muted,
+    Gone,
+}
+
+/// How tall the fade is at the foot of a note card's preview.
+pub const CARD_FADE: Pixels = px(28.);
+/// The size of the muted line under a card's title.
+pub const CARD_BELOW_SIZE: Pixels = px(12.5);
+
+/// `text` shaped in the interface's font at `size` and `weight`, cut with
+/// an ellipsis to fit `width`.
+pub(super) fn fitted_line(
+    text: &SharedString,
+    size: Pixels,
+    weight: gpui::FontWeight,
+    width: Pixels,
+    window: &Window,
+) -> ShapedLine {
+    let shape = |text: SharedString| {
+        let run = TextRun {
+            len: text.len(),
+            font: gpui::Font {
+                weight,
+                ..font(UI_FONT)
+            },
+            color: black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window.text_system().shape_line(text, size, &[run], None)
+    };
+    let whole = shape(text.clone());
+    if whole.width <= width || text.is_empty() {
+        return whole;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut keep = ((chars.len() as f32) * f32::from(width) / f32::from(whole.width)) as usize;
+    loop {
+        let cut: String = chars[..keep.min(chars.len())].iter().collect();
+        let line = shape(format!("{}\u{2026}", cut.trim_end()).into());
+        if line.width <= width || keep == 0 {
+            return line;
+        }
+        keep -= 1;
+    }
+}
+
 /// What the frame paints on top of the text.
+#[derive(Default)]
 pub struct Overlay {
     pub caret: Option<(Spot, Affinity)>,
     pub selection: Option<(Spot, Spot)>,
@@ -1421,6 +1493,8 @@ pub struct Overlay {
     pub check_pops: HashMap<usize, f32>,
     /// Paint no ground under a canvas, as over a PDF's pages.
     pub bare: bool,
+    /// What each note card and link card shows, by box index.
+    pub cards: HashMap<usize, CardPaint>,
 }
 
 /// A card's placed geometry for visual export, in page units.
@@ -3110,6 +3184,9 @@ impl Frame {
                             .collect();
                         let took = self.paint_sheet(&pieces, view, overlay, text, theme, window);
                         images_took = add(images_took, took);
+                        if let Some(card) = overlay.cards.get(&ix) {
+                            self.paint_card_shows(ix, card, view, text, theme, window);
+                        }
                     }
                     paint_ink(&layers[ix], window);
                     let radius = boxes[ix].radius(view.zoom);
@@ -3159,6 +3236,106 @@ impl Frame {
             },
         );
         (ink_took.get(), text_took.get(), images_took)
+    }
+
+    /// What note card or link card `ix` shows besides its own text: a note
+    /// card's title on its first row, the muted line under the title, and
+    /// a page's first blocks under that, read-only, fading out at the
+    /// box's foot.
+    fn paint_card_shows(
+        &self,
+        ix: usize,
+        card: &CardPaint,
+        view: &ViewMap,
+        text: Text,
+        theme: &Theme,
+        window: &mut Window,
+    ) {
+        let column = &self.boxes()[ix];
+        let Some(piece) = self.pieces.get(column.blocks.start) else {
+            return;
+        };
+        let style = *self.blocks[piece.block].style();
+        let (left, width) = (column.bounds.left(), column.bounds.size.width);
+        let place = |y: Pixels, line_height: Pixels| Place {
+            origin: view.point(point(left, y)),
+            line_height,
+            zoom: view.zoom,
+            text_zoom: view.text_zoom,
+        };
+        let glyphs = text == Text::Glyphs;
+        if !card.title.is_empty() && glyphs {
+            let color = match card.look {
+                CardLook::Live => theme.text,
+                CardLook::Muted | CardLook::Gone => theme.muted,
+            };
+            let shaped = fitted_line(&card.title, style.font_size, style.weight, width, window);
+            let at = place(piece.origin.y, style.line_height);
+            paint_label(&shaped, style.font_size, at, color, window);
+            if card.look == CardLook::Gone {
+                let middle = piece.origin.y + style.line_height / 2.;
+                let strike = view.rect(Bounds::new(point(left, middle), size(shaped.width, px(0.))));
+                let strike = Bounds::new(strike.origin, size(strike.size.width, px(1.)));
+                window.paint_quad(fill(strike, theme.muted));
+            }
+        }
+        let mut y = piece.origin.y + style.line_height * piece.rows.len().max(1) as f32;
+        if let Some(below) = &card.below {
+            if glyphs {
+                let size = CARD_BELOW_SIZE * style.scale;
+                let shaped = fitted_line(below, size, gpui::FontWeight::NORMAL, width, window);
+                paint_label(&shaped, size, place(y, style.below), theme.muted, window);
+            }
+            y += style.below;
+        }
+        let Some(preview) = &card.preview else {
+            return;
+        };
+        let area = Bounds::from_corners(
+            point(left, y + px(2.) * style.scale),
+            point(left + width, column.bounds.bottom()),
+        );
+        if area.size.height <= px(0.) {
+            return;
+        }
+        let screen = view.rect(area);
+        let inside = ViewMap {
+            viewport: screen,
+            zoom: view.zoom,
+            text_zoom: view.text_zoom,
+            across: Across::Left(px(0.)),
+            top: px(0.),
+        };
+        let quiet = Theme {
+            text: theme.muted,
+            ..*theme
+        };
+        window.with_content_mask(Some(ContentMask { bounds: screen }), |window| {
+            let pieces: Vec<&Piece> = preview
+                .pieces
+                .iter()
+                .filter(|piece| piece.origin.y < area.size.height)
+                .collect();
+            preview.paint_sheet(&pieces, &inside, &Overlay::default(), text, &quiet, window);
+        });
+        // The preview fades into the card at its foot, the card's tint
+        // over the fade as over the rest of it.
+        let fade = Bounds::from_corners(
+            point(left, (column.bounds.bottom() - CARD_FADE).max(area.top())),
+            point(left + width, column.bounds.bottom() + px(1.)),
+        );
+        let fade = view.rect(fade);
+        window.paint_quad(fill(
+            fade,
+            gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(theme.card.opacity(0.), 0.),
+                gpui::linear_color_stop(theme.card, 1.),
+            ),
+        ));
+        if let Some(tint) = card_tint(column.border, column.fill, column.outline(), theme) {
+            window.paint_quad(fill(fade, tint));
+        }
     }
 
     /// The box around a selection, the marquee, and a pending click's

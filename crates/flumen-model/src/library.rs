@@ -728,7 +728,7 @@ impl<P: Persist> Library<P> {
         } = self;
         let Loaded { document, history } = documents.get_mut(&space)?;
         let at = document.clamp_selected(at)?;
-        let edit = edit.validated(document)?;
+        let edit = titled_cards(edit, spaces)?.validated(document)?;
 
         let mut tx = Tx::new(document, now);
         let applied = apply(&mut tx, &at, &edit)?;
@@ -1126,7 +1126,7 @@ pub use ai_scope::{
 };
 pub use ai::{
     AiNoteError, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate, CanvasLayer, CanvasLookPatch,
-    CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec, CanvasShapeUpdate, CanvasSpec,
+    CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, LINK_CARD_WIDTH, NOTE_CARD_SIZE, NodeCard, CanvasShapeSpec, CanvasShapeUpdate, CanvasSpec,
     AddedCards, CreatedCanvas, DEFAULT_AI_TAG, InsertAt, LabelAt, MeasureBox, PageEdits, PageOp, ShapeLabel,
     Removed, UpdatedCanvas, label_shape, parse_allowlist_tag, shape_label, shape_labels,
 };
@@ -1136,6 +1136,37 @@ pub use focus::{Blocked, Chime};
 pub use folder_trash::TrashedFolder;
 pub use folders::AI_FOLDER;
 use links::Links;
+
+/// `edit` with each note card it makes or changes titled as its note is
+/// now. `None` when that note isn't an active one.
+fn titled_cards(edit: Edit, spaces: &BTreeMap<SpaceId, Space>) -> Option<Edit> {
+    let title = |target: SpaceId| {
+        spaces
+            .get(&target)
+            .filter(|space| space.is_active())
+            .map(link_title)
+    };
+    Some(match edit {
+        Edit::AddCard {
+            card,
+            origin,
+            width,
+            height,
+            from,
+        } => Edit::AddCard {
+            card: card.titled(title)?,
+            origin,
+            width,
+            height,
+            from,
+        },
+        Edit::SetCard { id, card } => Edit::SetCard {
+            id,
+            card: card.titled(title)?,
+        },
+        edit => edit,
+    })
+}
 pub use note_links::{LinkedFrom, NoteLinkState, StoredNoteLink, link_title};
 pub use notes::{
     FIRST_LINE_MAX, NoteFilter, NoteSort, Purged, SCRATCH_TAG, TRASH_RETENTION_DAYS,

@@ -11,9 +11,9 @@ use flumen_model::{
     Block, BlockKind, BoxFill, BoxId, BoxSide, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate,
     CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec,
     CanvasShapeUpdate, CanvasSpec, ConnectionId, Dash, Document, End, EndAt, Fill, Gradient,
-    GradientDir, Head, InkAnchor, InkColor, InkWidth, LabelAt, LineStyle, Look, PenKind, Removed,
-    Rough, ShapeId, ShapeKind, ShapeLabel, TagColor, TextBox, Tint, box_markdown, parse_hex,
-    shape_label,
+    GradientDir, Head, InkAnchor, InkColor, InkWidth, LabelAt, LineStyle, Look, NodeCard, PenKind,
+    Removed, Rough, ShapeId, ShapeKind, ShapeLabel, TagColor, TextBox, Tint, WebUrl, box_markdown,
+    parse_hex, shape_label,
 };
 use serde_json::{Value, json};
 
@@ -122,6 +122,7 @@ pub fn document_to_canvas_value(
             let [x, y] = textbox.origin();
             let width = textbox.width();
             let is_image = blocks.iter().any(|b| b.kind().is_image());
+            let card = blocks.iter().find(|b| b.kind().is_embed());
             let mut obj = serde_json::Map::new();
             obj.insert("id".into(), json!(textbox.id().to_string()));
             obj.insert("x".into(), json!(x.round() as i64));
@@ -145,7 +146,19 @@ pub fn document_to_canvas_value(
             if textbox.locked() {
                 obj.insert("locked".into(), json!(true));
             }
-            if is_image {
+            if let Some(card) = card {
+                // A note card says only that it is one; `read` adds its
+                // note's path for a note the caller sees.
+                match card.url() {
+                    Some(url) => {
+                        obj.insert("url".into(), json!(url));
+                        obj.insert("title".into(), json!(card.text()));
+                    }
+                    None => {
+                        obj.insert("card".into(), json!("note card"));
+                    }
+                }
+            } else if is_image {
                 obj.insert("type".into(), json!("file"));
                 if let Some(BlockKind::Image { image, .. }) =
                     blocks.iter().map(|b| b.kind()).find(|k| k.is_image())
@@ -400,6 +413,10 @@ pub fn node_name(doc: &Document, id: BoxId) -> String {
         let text = match block.kind() {
             BlockKind::Image { .. } if block.alt().trim().is_empty() => "an image",
             BlockKind::Image { .. } => block.alt(),
+            // Nothing of the note a card shows: a read names it apart, and
+            // only to a caller that may see it.
+            BlockKind::NoteCard { .. } => "a note card",
+            BlockKind::LinkCard if !block.has_text() => block.url().unwrap_or("a link card"),
             _ => block.text(),
         };
         if let Some(line) = first_line(text) {
@@ -658,7 +675,51 @@ pub fn node_summary(
     if let Some(shape) = labelled_shape(doc, id) {
         obj.insert("label_of".into(), json!(shape.to_string()));
     }
+    let card = doc
+        .box_blocks(id)
+        .and_then(|run| doc.get(run.start))
+        .filter(|block| block.kind().is_embed());
+    match card.map(|card| (card.url(), card.text())) {
+        Some((Some(url), title)) => {
+            obj.insert("url".into(), json!(url));
+            obj.insert("title".into(), json!(title));
+        }
+        Some((None, _)) => {
+            obj.insert("card".into(), json!("note card"));
+        }
+        None => {}
+    }
     Value::Object(obj)
+}
+
+/// Each note card's note in `doc` that the caller may see, by the card's
+/// box: its path, which a read gives as the node's `note`.
+pub fn card_notes(
+    doc: &Document,
+    path: &dyn Fn(flumen_model::SpaceId) -> Option<String>,
+) -> HashMap<BoxId, String> {
+    doc.iter()
+        .filter_map(|(block, _)| {
+            let target = block.kind().card_target()?;
+            Some((block.textbox()?, path(target)?))
+        })
+        .collect()
+}
+
+/// Puts each node's `note` path from `notes` into a read's `canvas`.
+pub fn name_card_notes(canvas: &mut Value, notes: &HashMap<BoxId, String>) {
+    let Some(nodes) = canvas.get_mut("nodes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for node in nodes {
+        let id = node
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(BoxId::parse_str);
+        if let Some(path) = id.and_then(|id| notes.get(&id)) {
+            node["note"] = json!(path);
+        }
+    }
 }
 
 /// A shape in a create or update response: its key, id, and name, kind,
@@ -845,6 +906,8 @@ pub fn kind_key(kind: BlockKind) -> &'static str {
         BlockKind::Divider => "divider",
         BlockKind::Callout(_) => "callout",
         BlockKind::Image { .. } => "image",
+        BlockKind::NoteCard { .. } => "note_card",
+        BlockKind::LinkCard => "link_card",
     }
 }
 
@@ -962,6 +1025,7 @@ pub fn parse_canvas_ops(value: &Value) -> Result<CanvasOps, String> {
                     Some(Value::String(alt)) => Some(alt.clone()),
                     Some(_) => return Err("a node's alt must be a string or null".into()),
                 },
+                card: parse_card_change(o)?,
             });
         }
     }
@@ -1151,7 +1215,64 @@ fn parse_node_spec(value: &Value) -> Result<CanvasNodeSpec, String> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned(),
+        card: parse_node_card(o)?,
     })
+}
+
+/// What an update changes of a card: a `note`, or a link card's `url`,
+/// `title`, or both, each left out keeping what the card has.
+fn parse_card_change(o: &serde_json::Map<String, Value>) -> Result<Option<NodeCard>, String> {
+    let url = o.get("url").filter(|v| !v.is_null());
+    let title = o.get("title").filter(|v| !v.is_null());
+    if o.get("note").is_some_and(|v| !v.is_null()) || (url.is_none() && title.is_none()) {
+        return parse_node_card(o);
+    }
+    let url = match url {
+        None => None,
+        Some(Value::String(url)) => Some(
+            WebUrl::from_typed(url)
+                .ok_or_else(|| format!("{url:?} isn't a web address a link card can open"))?,
+        ),
+        Some(_) => return Err("a node's url must be a string".into()),
+    };
+    let title = match title {
+        None => None,
+        Some(Value::String(title)) => Some(title.clone()),
+        Some(_) => return Err("a node's title must be a string".into()),
+    };
+    Ok(Some(NodeCard::LinkChange { url, title }))
+}
+
+/// A node's `note`, a path an agent's scope looks up, or its `url` and
+/// `title`: what it shows as a note card or a link card. `None` for a box
+/// of text or an image.
+fn parse_node_card(o: &serde_json::Map<String, Value>) -> Result<Option<NodeCard>, String> {
+    let text = |key: &str| match o.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("a node's {key} must be a string")),
+    };
+    let (note, url, title) = (text("note")?, text("url")?, text("title")?);
+    if o.get("image").is_some_and(|v| !v.is_null()) && (note.is_some() || url.is_some()) {
+        return Err("a node shows an image, a note, or a url, one of them".into());
+    }
+    match (note, url) {
+        (Some(_), Some(_)) => Err("a node shows a note or a url, not both".into()),
+        (Some(note), None) if note.trim().is_empty() => {
+            Err("a node's note must name a note by its path".into())
+        }
+        (Some(note), None) => Ok(Some(NodeCard::Named(note))),
+        (None, Some(url)) => {
+            let url = WebUrl::from_typed(&url)
+                .ok_or_else(|| format!("{url:?} isn't a web address a link card can open"))?;
+            Ok(Some(NodeCard::Link {
+                url,
+                title: title.unwrap_or_default(),
+            }))
+        }
+        (None, None) if title.is_some() => Err("a node's title goes with a url".into()),
+        (None, None) => Ok(None),
+    }
 }
 
 /// A node's `"image"` once the tools have stored it:

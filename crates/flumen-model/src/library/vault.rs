@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use super::ai::{AiNoteError, CanvasSpec, MeasureBox, canvas_document, page_document};
+use super::ai::{AiNoteError, CanvasSpec, MeasureBox, NodeCard, canvas_document, page_document};
 use super::note_links::NoteNames;
 use super::{Change, Library, Loaded, Persist};
 use crate::folder::{Folder, folder_name};
@@ -140,6 +140,28 @@ pub struct VaultBuild {
     made: VaultImported,
 }
 
+/// Looks up the note each note card in `spec` names, as `[[Title]]` in
+/// its text would. A card whose note isn't found becomes the link text it
+/// was before cards, so nothing is lost.
+fn name_cards(spec: &mut CanvasSpec, resolve: &dyn Fn(&str) -> Option<SpaceId>) {
+    for node in &mut spec.nodes {
+        let Some(NodeCard::Named(name)) = &node.card else {
+            continue;
+        };
+        let name = name.clone();
+        match resolve(&name) {
+            Some(target) => {
+                let title = name.rsplit('/').next().unwrap_or(&name).to_owned();
+                node.card = Some(NodeCard::Note { target, title });
+            }
+            None => {
+                node.card = None;
+                node.markdown = format!("[[{name}]]");
+            }
+        }
+    }
+}
+
 impl VaultBuild {
     /// Builds the notes of `files`, from the folder named `root`: each
     /// titled with its file's name, each `[[link]]` that names one of the
@@ -189,7 +211,10 @@ impl VaultBuild {
                         link_note_titles(&mut blocks, &resolve);
                         BuiltBody::Page(Box::new(page_document(space.id(), blocks, now)))
                     }
-                    VaultBody::Canvas { spec, frames } => BuiltBody::Canvas { spec, frames },
+                    VaultBody::Canvas { mut spec, frames } => {
+                        name_cards(&mut spec, &resolve);
+                        BuiltBody::Canvas { spec, frames }
+                    }
                 };
                 BuiltNote {
                     space,
@@ -298,6 +323,8 @@ impl<P: Persist> Library<P> {
                 .values()
                 .filter(|s| s.is_active() && !s.is_inbox()),
         );
+        let mut spec = spec;
+        name_cards(&mut spec, &|t: &str| names.find(t));
         let built = canvas_document(id, spec, frames, measure, &|t| names.find(t), now)?;
         self.spaces.insert(id, space.clone());
         let mut batch = vec![Change::Space(space)];

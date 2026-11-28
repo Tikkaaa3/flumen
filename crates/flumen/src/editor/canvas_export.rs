@@ -19,7 +19,7 @@ use flumen_model::{
     Block, BlockKind, BoxFill, CodeLang, Document, Fill, GradientDir, ImageHash, Mark, Marker,
     Shape, Stroke, Tint,
 };
-use gpui::{Bounds, FontWeight, Hsla, Pixels, TextRun, WindowTextSystem, font};
+use gpui::{Bounds, FontWeight, Hsla, Pixels, TextRun, WindowTextSystem, font, px};
 use resvg::{tiny_skia, usvg};
 
 use super::connect::{self, ExportLine};
@@ -30,8 +30,10 @@ use super::ink;
 use super::layout::BlockLayout;
 use super::painter;
 use super::picks::placed_shape;
+use super::embed::CardShows;
 use super::surface::{
-    BOX_FILL_ALPHA, CARD_LETTER_SIZE, CARD_LETTER_X, CARD_RADIUS, CARD_TINT_ALPHA, Column,
+    BOX_FILL_ALPHA, CARD_BELOW_SIZE, CARD_FADE, CARD_LETTER_SIZE, CARD_LETTER_X, CARD_RADIUS,
+    CARD_TINT_ALPHA, CardLook, Column,
     FRAME_FILL_ALPHA, FRAME_RADIUS, FRAME_TAB_ALPHA, FRAME_TAB_RADIUS, FRAME_TINT_ALPHA,
     FRAME_TITLE_SIZE, Frame, InkOn, LINE_LABEL_HEIGHT, LINE_LABEL_PAD, LINE_LABEL_SIZE,
     PANEL_RADIUS, PagePoint, PageRect, frame_title_band,
@@ -94,11 +96,16 @@ pub fn canvas_svg(
     document: &Document,
     text_system: &WindowTextSystem,
     background: CanvasBackground,
+    cards: &CardsShown,
     image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
 ) -> String {
     let frame = place_document(document, text_system);
-    canvas_svg_in_frame(document, &frame, text_system, background, image_bytes)
+    svg_and_bounds(document, &frame, text_system, background, cards, image_bytes).0
 }
+
+/// What each note card shows, by the note it shows; a card to a note not
+/// here shows "Note card" alone.
+pub type CardsShown = HashMap<flumen_model::SpaceId, CardShows>;
 
 /// Exports `document` as a full-canvas PNG by rendering `canvas_svg` through
 /// `resvg` + `tiny-skia`.
@@ -106,9 +113,10 @@ pub fn canvas_png(
     document: &Document,
     text_system: &WindowTextSystem,
     background: CanvasBackground,
+    cards: &CardsShown,
     image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
 ) -> Result<Vec<u8>, String> {
-    let svg = canvas_svg(document, text_system, background, image_bytes);
+    let svg = canvas_svg(document, text_system, background, cards, image_bytes);
     svg_to_png_with_bg(&svg, background)
 }
 
@@ -127,11 +135,13 @@ pub fn canvas_png_fit(
     document: &Document,
     text_system: &WindowTextSystem,
     background: CanvasBackground,
+    cards: &CardsShown,
     image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
     max_side: u32,
 ) -> Result<FitPng, String> {
     let frame = place_document(document, text_system);
-    let (svg, bounds) = svg_and_bounds(document, &frame, text_system, background, image_bytes);
+    let (svg, bounds) =
+        svg_and_bounds(document, &frame, text_system, background, cards, image_bytes);
     let (png, pixels, scale) = svg_to_png_sized(&svg, background, max_side)?;
     Ok(FitPng {
         png,
@@ -245,22 +255,13 @@ struct FrameArt<'a> {
 }
 
 /// Exports `document` from an already-settled `Frame` as a self-contained SVG.
-pub(crate) fn canvas_svg_in_frame(
-    document: &Document,
-    frame: &Frame,
-    text_system: &WindowTextSystem,
-    background: CanvasBackground,
-    image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
-) -> String {
-    svg_and_bounds(document, frame, text_system, background, image_bytes).0
-}
-
 /// The SVG, and the canvas rectangle it shows (`[x, y, width, height]`).
 fn svg_and_bounds(
     document: &Document,
     frame: &Frame,
     text_system: &WindowTextSystem,
     background: CanvasBackground,
+    cards: &CardsShown,
     image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
 ) -> (String, [f32; 4]) {
     let theme = background.theme();
@@ -491,6 +492,9 @@ fn svg_and_bounds(
             &theme,
             &mut image_uri,
         );
+        if let Some(card) = document.get(column.blocks.start).filter(|b| b.kind().is_embed()) {
+            emit_card_shows(&mut svg, frame, column, card, cards, text_system, &theme);
+        }
         for &(_, stroke, origin) in &box_strokes[ix] {
             emit_stroke(&mut svg, stroke, origin, &theme);
         }
@@ -585,6 +589,170 @@ fn emit_card(svg: &mut String, column: &Column, theme: &Theme) {
         }
         (None, None) => {}
     }
+}
+
+/// What a note card or a link card shows besides its text, as the editor
+/// paints it: a note card's title on its first row, the muted line under
+/// it, and a page's first blocks under that, cut off at the box's foot and
+/// fading into it. A card to a note `cards` doesn't hold reads "Note card".
+fn emit_card_shows(
+    svg: &mut String,
+    frame: &Frame,
+    column: &Column,
+    card: &Block,
+    cards: &CardsShown,
+    text_system: &WindowTextSystem,
+    theme: &Theme,
+) {
+    let ix = column.blocks.start;
+    let (Some(origin), Some(layout)) = (frame.piece_origin(ix), frame.layout(ix)) else {
+        return;
+    };
+    let style = layout.style;
+    let shows = card.kind().card_target().and_then(|target| cards.get(&target));
+    let (left, width) = (f32::from(column.bounds.left()), f32::from(column.bounds.size.width));
+    let line = f32::from(style.line_height);
+    let label = |svg: &mut String, text: &str, y: f32, height: f32, size: f32, weight, color, struck| {
+        let text = fit_text(text, px(size), weight, width, text_system);
+        let (hex, alpha) = hsla_hex(color);
+        let decoration = match struck {
+            true => r#" text-decoration="line-through""#,
+            false => "",
+        };
+        let _ = writeln!(
+            svg,
+            r#"    <text x="{}" y="{}" font-family="'{UI_FONT}', sans-serif" font-size="{}" font-weight="{}" fill="{hex}"{}{decoration} xml:space="preserve">{}</text>"#,
+            fmt_f(left),
+            fmt_f(y + (height + size * 0.72) / 2.0),
+            fmt_f(size),
+            font_weight_num(weight),
+            fill_opacity_attr(alpha),
+            xml_escape_text(&text),
+        );
+    };
+    let top = f32::from(origin.y);
+    let font_size = f32::from(style.font_size);
+    if matches!(card.kind(), BlockKind::NoteCard { .. }) {
+        let (title, color, struck) = match shows {
+            Some(shows) => (
+                shows.title.as_str(),
+                match shows.look {
+                    CardLook::Live => theme.text,
+                    CardLook::Muted | CardLook::Gone => theme.muted,
+                },
+                shows.look == CardLook::Gone,
+            ),
+            None => ("Note card", theme.muted, false),
+        };
+        label(svg, title, top, line, font_size, style.weight, color, struck);
+    }
+    let rows = layout.rows().len().max(1) as f32;
+    let mut y = top + line * rows;
+    let below = match card.kind() {
+        BlockKind::LinkCard => card.url().map(str::to_owned),
+        _ => shows.and_then(|shows| shows.below.clone()),
+    };
+    let size = f32::from(CARD_BELOW_SIZE) * style.scale;
+    if let Some(below) = below {
+        let height = f32::from(style.below);
+        label(svg, &below, y, height, size, FontWeight::NORMAL, theme.muted, false);
+        y += height;
+    }
+    let Some(page) = shows.and_then(|shows| shows.page.as_ref()) else {
+        return;
+    };
+    let Some(preview) =
+        super::embed::preview_frame(page, column.id, width, column.text, text_system)
+    else {
+        return;
+    };
+    let y = y + 2. * style.scale;
+    let bottom = f32::from(column.bounds.bottom());
+    if bottom <= y {
+        return;
+    }
+    let clip = format!("card-{}", column.id);
+    let _ = writeln!(
+        svg,
+        r#"    <clipPath id="{clip}"><rect x="{}" y="{}" width="{}" height="{}"/></clipPath>"#,
+        fmt_f(left),
+        fmt_f(y),
+        fmt_f(width),
+        fmt_f(bottom - y),
+    );
+    let _ = writeln!(svg, r#"    <g clip-path="url(#{clip})">"#);
+    let quiet = Theme {
+        text: theme.muted,
+        ..*theme
+    };
+    for block_ix in 0..preview.len() {
+        let (Some(at), Some(layout), Some(block)) = (
+            preview.piece_origin(block_ix),
+            preview.layout(block_ix),
+            page.block(preview.id(block_ix)),
+        ) else {
+            continue;
+        };
+        if f32::from(at.y) > bottom - y {
+            break;
+        }
+        let at = gpui::point(at.x + px(left), at.y + px(y));
+        emit_text_block(svg, block, at, layout, None, &quiet);
+    }
+    svg.push_str("    </g>\n");
+    let fade = format!("fade-{}", column.id);
+    let (hex, _) = hsla_hex(theme.card);
+    let _ = writeln!(
+        svg,
+        r#"    <linearGradient id="{fade}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{hex}" stop-opacity="0"/><stop offset="1" stop-color="{hex}" stop-opacity="1"/></linearGradient>"#,
+    );
+    let from = (bottom - f32::from(CARD_FADE)).max(y);
+    let _ = writeln!(
+        svg,
+        r#"    <rect x="{}" y="{}" width="{}" height="{}" fill="url(#{fade})"/>"#,
+        fmt_f(left),
+        fmt_f(from),
+        fmt_f(width),
+        fmt_f(bottom - from + 1.),
+    );
+}
+
+/// `text` cut with an ellipsis to fit `width` at `size` and `weight`.
+fn fit_text(
+    text: &str,
+    size: Pixels,
+    weight: FontWeight,
+    width: f32,
+    text_system: &WindowTextSystem,
+) -> String {
+    let wide = |text: &str| {
+        let run = TextRun {
+            len: text.len(),
+            font: gpui::Font {
+                weight,
+                ..font(UI_FONT)
+            },
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        f32::from(text_system.shape_line(text.to_owned().into(), size, &[run], None).width)
+    };
+    if wide(text) <= width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut keep = chars.len();
+    while keep > 0 {
+        keep -= 1;
+        let cut: String = chars[..keep].iter().collect();
+        let cut = format!("{}\u{2026}", cut.trim_end());
+        if wide(&cut) <= width {
+            return cut;
+        }
+    }
+    "\u{2026}".to_owned()
 }
 
 /// A box's background under its text, on its outline.
@@ -2039,10 +2207,10 @@ mod tests {
         let text_system = test_text_system();
 
         for bg in CanvasBackground::ALL {
-            let svg = canvas_svg(&doc, &text_system, bg, |_| None);
+            let svg = canvas_svg(&doc, &text_system, bg, &CardsShown::new(), |_| None);
             assert!(svg.starts_with("<?xml"), "{bg:?}");
             assert!(svg.contains("<svg "), "{bg:?}");
-            let png = canvas_png(&doc, &text_system, bg, |_| None).expect("png renders");
+            let png = canvas_png(&doc, &text_system, bg, &CardsShown::new(), |_| None).expect("png renders");
             let img = decode_png(&png);
             assert_eq!(img.dimensions(), (640, 400), "2x empty canvas size");
             let corner = img.get_pixel(4, 4).0;
@@ -2227,7 +2395,7 @@ mod tests {
         .with_shapes(vec![shape])
         .with_connections(vec![conn]);
 
-        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, |asked| {
+        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, &CardsShown::new(), |asked| {
             (asked == hash).then(|| yellow_png.clone())
         });
 
@@ -2264,7 +2432,7 @@ mod tests {
 
         // Verify PNG rendering through resvg + tiny-skia produces crisp non-blank output
         // including the embedded yellow image and dark text/shapes.
-        let png = canvas_png(&doc, &text_system, CanvasBackground::Light, |asked| {
+        let png = canvas_png(&doc, &text_system, CanvasBackground::Light, &CardsShown::new(), |asked| {
             (asked == hash).then(|| yellow_png.clone())
         })
         .expect("PNG renders");
@@ -2294,7 +2462,7 @@ mod tests {
         );
 
         // Dark background mode adapts ink/text to light colors on dark ground.
-        let dark_svg = canvas_svg(&doc, &text_system, CanvasBackground::Dark, |asked| {
+        let dark_svg = canvas_svg(&doc, &text_system, CanvasBackground::Dark, &CardsShown::new(), |asked| {
             (asked == hash).then(|| yellow_png.clone())
         });
         assert!(
@@ -2305,7 +2473,7 @@ mod tests {
         assert!(dark_svg.contains("#c9a0dc"), "dark mode syntax keyword");
 
         // Transparent mode omits background rect and keeps alpha 0 outside content.
-        let trans_png = canvas_png(&doc, &text_system, CanvasBackground::Transparent, |asked| {
+        let trans_png = canvas_png(&doc, &text_system, CanvasBackground::Transparent, &CardsShown::new(), |asked| {
             (asked == hash).then(|| yellow_png.clone())
         })
         .expect("transparent PNG renders");
@@ -2329,7 +2497,7 @@ mod tests {
             &[],
         );
         let doc = Document::canvas(space_id(), None, vec![tb], vec![code], vec![]).unwrap();
-        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, |_| None);
+        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, &CardsShown::new(), |_| None);
         let code_pos = svg.find("very_long_first_line_name").expect("code text");
         let badge_pos = svg.find(">Python</text>").expect("language badge");
         assert!(
@@ -2362,7 +2530,7 @@ mod tests {
         let doc = Document::canvas(space_id(), None, vec![tb], vec![img_block], vec![]).unwrap();
         // Valid 8-byte PNG signature followed by garbage must not emit `<image>`.
         let corrupt_png = b"\x89PNG\r\n\x1a\nnot-a-valid-png".to_vec();
-        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, |_| {
+        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, &CardsShown::new(), |_| {
             Some(corrupt_png.clone())
         });
         assert!(
@@ -2481,7 +2649,7 @@ mod tests {
         .with_shapes(vec![shape])
         .with_connections(vec![conn]);
 
-        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Dark, |_| None);
+        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Dark, &CardsShown::new(), |_| None);
         assert!(
             svg.contains("<circle "),
             "collapsed duplicate paced stroke emits dot"
@@ -2501,7 +2669,7 @@ mod tests {
         assert!(!svg.contains("NaN"), "no NaN coordinates in SVG");
 
         // Opaque Dark PNG must have solid alpha=255 even on bottom-right edge pixel.
-        let png = canvas_png(&doc, &text_system, CanvasBackground::Dark, |_| None)
+        let png = canvas_png(&doc, &text_system, CanvasBackground::Dark, &CardsShown::new(), |_| None)
             .expect("dark PNG renders");
         let img = decode_png(&png);
         let br = img.get_pixel(img.width() - 1, img.height() - 1).0;
@@ -2523,7 +2691,7 @@ mod tests {
         )
         .unwrap();
         let huge = Document::canvas(space_id(), None, vec![], vec![], vec![huge_stroke]).unwrap();
-        let huge_png = canvas_png(&huge, &text_system, CanvasBackground::Light, |_| None)
+        let huge_png = canvas_png(&huge, &text_system, CanvasBackground::Light, &CardsShown::new(), |_| None)
             .expect("huge PNG clamps");
         let huge_img = decode_png(&huge_png);
         assert_eq!(huge_img.width(), MAX_PNG_SIDE);
@@ -2537,7 +2705,7 @@ mod tests {
 
         // A fitted render keeps to max_side, says how it maps to the canvas,
         // and is never drawn larger than the 2x export.
-        let fit = canvas_png_fit(&huge, &text_system, CanvasBackground::Light, |_| None, 1568)
+        let fit = canvas_png_fit(&huge, &text_system, CanvasBackground::Light, &CardsShown::new(), |_| None, 1568)
             .expect("fitted PNG renders");
         let fit_img = decode_png(&fit.png);
         assert_eq!([fit_img.width(), fit_img.height()], fit.pixels);
@@ -2549,7 +2717,7 @@ mod tests {
             "{width} * {}",
             fit.scale
         );
-        let small = canvas_png_fit(&doc, &text_system, CanvasBackground::Light, |_| None, 4096)
+        let small = canvas_png_fit(&doc, &text_system, CanvasBackground::Light, &CardsShown::new(), |_| None, 4096)
             .expect("small PNG renders");
         assert_eq!(small.scale, PNG_SCALE);
     }
@@ -2607,7 +2775,7 @@ mod tests {
             .unwrap()
             .with_shapes(vec![shape, frame]);
 
-        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, |_| None);
+        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, &CardsShown::new(), |_| None);
         assert!(
             svg.contains(r#"x1="0" y1="0" x2="0" y2="1""#),
             "the shape's gradient runs down: {svg}"
@@ -2628,7 +2796,7 @@ mod tests {
             "the frame paints under everything, though it is the newest"
         );
 
-        let fit = canvas_png_fit(&doc, &text_system, CanvasBackground::Light, |_| None, 4096)
+        let fit = canvas_png_fit(&doc, &text_system, CanvasBackground::Light, &CardsShown::new(), |_| None, 4096)
             .expect("the PNG renders");
         let img = decode_png(&fit.png);
         let [x, y, ..] = fit.bounds;
@@ -2659,7 +2827,7 @@ mod tests {
             .with_text(look);
         let block = make_block(1, box_id(1), BlockKind::Paragraph, "Hi", &[]);
         let doc = Document::canvas(space_id(), None, vec![tb], vec![block], vec![]).unwrap();
-        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, |_| None);
+        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, &CardsShown::new(), |_| None);
         let row = svg
             .lines()
             .find(|line| line.contains(">Hi</text>"))
@@ -2674,5 +2842,66 @@ mod tests {
             .and_then(|x| x.parse().ok())
             .expect("the row's x");
         assert!(x > 300.0, "on the right of a 400 wide box: {row}");
+    }
+
+    #[test]
+    fn a_note_card_draws_what_its_lookup_gives_and_a_link_card_its_address() {
+        use super::super::embed::CardShows;
+        let text_system = test_text_system();
+        let shown = SpaceId::from_bytes(&[9; 16]).unwrap();
+        let hidden = SpaceId::from_bytes(&[8; 16]).unwrap();
+        let boxes: Vec<TextBox> = (1..=3)
+            .map(|n| {
+                TextBox::from_stored(box_id(n), space_id(), [0.0, n as f32 * 200.], 280.0, n as u64)
+                    .unwrap()
+            })
+            .collect();
+        let card = |n: u8, target| {
+            make_block(n, box_id(n), BlockKind::NoteCard { target }, "", &[])
+                .with_aside(&format!("Last title {n}"))
+        };
+        let link = make_block(3, box_id(3), BlockKind::LinkCard, "Docs", &[])
+            .with_aside("https://example.com/docs");
+        let doc = Document::canvas(
+            space_id(),
+            None,
+            boxes,
+            vec![card(1, shown), card(2, hidden), link],
+            vec![],
+        )
+        .unwrap();
+        let page = Document::pages(
+            shown,
+            vec![Block::from_stored(
+                block_id(7),
+                shown,
+                None,
+                OrderKey::from_bytes(vec![0x80]).unwrap(),
+                BlockKind::Paragraph,
+                "Book the flights".into(),
+                Marks::plain(16),
+                None,
+            )
+            .unwrap()],
+            vec![],
+        )
+        .unwrap();
+        let mut cards = CardsShown::new();
+        cards.insert(
+            shown,
+            CardShows {
+                title: "Lisbon plan".into(),
+                below: None,
+                look: CardLook::Live,
+                page: Some(page),
+            },
+        );
+        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, &cards, |_| None);
+        assert!(svg.contains(">Lisbon plan</text>"), "the title the lookup gives: {svg}");
+        assert!(svg.contains(">Book the flights</text>"), "the page's first lines: {svg}");
+        assert!(svg.contains(">Note card</text>"), "a card the lookup leaves out: {svg}");
+        assert!(!svg.contains("Last title 2"), "never its last title: {svg}");
+        assert!(svg.contains(">Docs</text>"), "a link card's title: {svg}");
+        assert!(svg.contains(">https://example.com/docs</text>"), "and its address: {svg}");
     }
 }

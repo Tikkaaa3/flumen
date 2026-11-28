@@ -614,6 +614,16 @@ impl DocumentEditor {
             if !picked.strokes().is_empty() {
                 return "Ink".into();
             }
+            let card = picked
+                .boxes()
+                .iter()
+                .find_map(|id| doc.box_blocks(*id).and_then(|run| doc.get(run.start)))
+                .map(|block| block.kind());
+            match card {
+                Some(flumen_model::BlockKind::NoteCard { .. }) => return "Note card".into(),
+                Some(flumen_model::BlockKind::LinkCard) => return "Link card".into(),
+                _ => {}
+            }
             return match self.text_boxes(picked, cx).is_empty() {
                 true => "Image",
                 false => "Text box",
@@ -1493,6 +1503,10 @@ impl DocumentEditor {
             icon_button("panel-write", "Write (Enter)", false, Mark::Write, theme)
                 .on_click(cx.listener(|editor, _, window, cx| editor.canvas_enter(window, cx)))
         });
+        let open = self.card_pick(cx).map(|_| {
+            icon_button("panel-open", "Open (Enter)", false, Mark::Open, theme)
+                .on_click(cx.listener(|editor, _, window, cx| editor.canvas_enter(window, cx)))
+        });
         let delete = icon_button("panel-delete", "Delete (Delete)", false, Mark::Delete, theme)
             .on_click(cx.listener(|editor, _, window, cx| {
                 editor.delete_picked(window, cx);
@@ -1504,6 +1518,7 @@ impl DocumentEditor {
             .gap(GAP)
             .child(zoom)
             .children(write)
+            .children(open)
             .child(delete);
         Some(Section {
             switch: true,
@@ -2428,9 +2443,11 @@ enum Mark {
     More { open: bool },
     /// A box's frame.
     Frame(BoxFrame),
-    /// What acts on a pick: zoom to it, write in it, delete it.
+    /// What acts on a pick: zoom to it, write in it, open the card it is,
+    /// delete it.
     ZoomTo,
     Write,
+    Open,
     Delete,
 }
 
@@ -2490,6 +2507,7 @@ fn glyph_of(icon: Mark) -> Option<(Glyph, Pen)> {
         Mark::Frame(BoxFrame::Plain) => (icons::PLAIN_FRAME, pen),
         Mark::ZoomTo => (icons::ZOOM_TO, pen),
         Mark::Write => (icons::PEN, pen),
+        Mark::Open => (icons::OPEN, pen),
         Mark::Delete => (icons::TRASH, pen),
         Mark::Letters(_) => return None,
     })

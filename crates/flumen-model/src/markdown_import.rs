@@ -113,12 +113,44 @@ impl ParsedBlock {
 }
 
 /// The title and the text of a `[[Title]]` or `[[Title|text]]`, given the
-/// whole of it.
-fn note_title_parts(whole: &str) -> Option<(&str, &str)> {
+/// whole of it. A backslash keeps the next `[`, `]`, `|`, or backslash in
+/// the title or the text, as an export writes a note card's title that
+/// holds one: `[[\[Draft\] Plan]]`.
+fn note_title_parts(whole: &str) -> Option<(String, String)> {
     let inner = whole.strip_prefix("[[")?.strip_suffix("]]")?;
-    let (title, shown) = inner.split_once('|').unwrap_or((inner, inner));
-    let (title, shown) = (title.trim(), shown.trim());
+    let mut parts = vec![String::new()];
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(next @ ('[' | ']' | '|' | '\\')) => parts.last_mut()?.push(next),
+                Some(next) => {
+                    let last = parts.last_mut()?;
+                    last.push('\\');
+                    last.push(next);
+                }
+                None => parts.last_mut()?.push('\\'),
+            },
+            '|' if parts.len() == 1 => parts.push(String::new()),
+            c => parts.last_mut()?.push(c),
+        }
+    }
+    let title = parts[0].trim().to_owned();
+    let shown = parts.get(1).map_or(title.clone(), |shown| shown.trim().to_owned());
     (!title.is_empty() && !shown.is_empty()).then_some((title, shown))
+}
+
+/// `title` as `[[` and `]]` hold it: each `[`, `]`, `|`, and backslash
+/// after a backslash, which `note_title_parts` takes out again.
+pub(crate) fn escape_note_title(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    for c in title.chars() {
+        if matches!(c, '[' | ']' | '|' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Makes each `[[Title]]` in `blocks` a link to the note `resolve` names for
@@ -135,10 +167,9 @@ pub fn link_note_titles(blocks: &mut [ParsedBlock], resolve: &dyn Fn(&str) -> Op
             let Some((title, shown)) = note_title_parts(whole) else {
                 continue;
             };
-            let Some(note) = resolve(title) else {
+            let Some(note) = resolve(&title) else {
                 continue;
             };
-            let shown = shown.to_owned();
             let len = shown.len() as u32;
             let set = block.marks.inherited_at(range.end);
             block.marks.insert(range.end, len, set);
@@ -1129,11 +1160,24 @@ fn rewrite_inline(raw: &str) -> (String, Found, Vec<Option<WebUrl>>) {
 /// a `[...](url)`.
 fn note_title_end(raw: &str, at: usize) -> Option<usize> {
     let rest = raw.get(at..)?.strip_prefix("[[")?;
-    let close = rest.find("]]")?;
-    let inner = &rest[..close];
-    if inner.contains(['[', ']', '\n']) {
-        return None;
+    // The first `]]` that no backslash keeps; a `[` or `]` that none keeps
+    // before it, or a line break, ends the search.
+    let mut close = None;
+    let mut chars = rest.char_indices().peekable();
+    while let Some((ix, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            ']' if rest[ix..].starts_with("]]") => {
+                close = Some(ix);
+                break;
+            }
+            '[' | ']' | '\n' => return None,
+            _ => {}
+        }
     }
+    let close = close?;
     let end = at + 2 + close + 2;
     if raw[end..].starts_with('(') {
         return None;

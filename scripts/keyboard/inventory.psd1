@@ -464,6 +464,19 @@
                 @{ Page = 'Canvas'; Action = 'Delete a picked box'; Pointer = 'panel-delete'
                     Keys = 'delete', 'pause:400'
                     Expect = '^canvas snapshot=\d+ .* pointer=idle boxes=2 ' }
+                # K opens Link card... from the empty canvas's menu at the view's
+                # middle; a blank title shows the address.
+                @{ Page = 'Canvas'; Action = 'Make a link card'; Pointer = 'menu-link-card', 'link-card-form', 'link-card-add'
+                    Keys = 'escape', 'k', 'wait:link-card-form', 'type:example.com', 'enter', 'pause:400'
+                    Dump = '^link-card \[\] "https://example.com" "https://example.com"$' }
+                # N opens the Note card button's picker, as the line menu's Note
+                # card does; its last row makes a page of the name typed.
+                @{ Page = 'Canvas'; Action = 'Make a note card'; Pointer = 'bar-note-card', 'card-pick', 'card-pick-row', 'menu-join-note'
+                    Keys = 'escape', 'n', 'wait:card-pick', 'type:Plan', 'enter', 'pause:400'
+                    Dump = '^note-card \S+ \[\] "" "Plan"$' }
+                @{ Page = 'Canvas'; Action = 'Open what a picked card shows'; Pointer = 'panel-open', 'menu-open-card'
+                    Keys = 'enter', 'pause:400'
+                    Expect = '^link-open note=' }
             )
         }
     )

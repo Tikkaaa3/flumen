@@ -167,6 +167,9 @@ pub fn entries(
             wanted.push(("Fit", FitAll.boxed_clone(), false));
             wanted.push(("Zoom to it", ZoomToPick.boxed_clone(), false));
             wanted.push(("Write", WritePick.boxed_clone(), false));
+            wanted.push(("Open", crate::editor::OpenPick.boxed_clone(), false));
+            wanted.push(("Note card\u{2026}", crate::editor::NoteCardPick.boxed_clone(), false));
+            wanted.push(("Link card\u{2026}", crate::editor::LinkCardForm.boxed_clone(), false));
             wanted.push(("Delete", DeletePick.boxed_clone(), false));
         }
         wanted.push(("Rename note", item(NoteItem::Rename), true));
@@ -244,7 +247,7 @@ pub fn entries(
 /// palette, and `Delete` removes the pick.
 fn plain_key(name: &str) -> Option<&'static str> {
     match name {
-        "Write" => Some("Enter"),
+        "Write" | "Open" => Some("Enter"),
         "Delete" => Some("Delete"),
         _ => None,
     }

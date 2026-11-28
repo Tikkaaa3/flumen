@@ -23,27 +23,29 @@ const PULLED: f32 = 24.;
 /// units.
 const BESIDE: f32 = 80.;
 
-/// What the menu makes at the end of a line. Round D adds a note card here,
-/// with its row in `JOINS`, and the edit that makes it.
+/// What the menu makes at the end of a line. A note card opens the note
+/// picker first, which makes the card once a note is chosen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Joins {
     Box,
     Card,
+    Note,
 }
 
 impl Joins {
     fn kind(self) -> BlockKind {
         match self {
-            Joins::Box => BlockKind::Paragraph,
+            Joins::Box | Joins::Note => BlockKind::Paragraph,
             Joins::Card => BlockKind::Card,
         }
     }
 }
 
 /// The menu's rows: each one's probe, its name, and what it makes.
-const JOINS: [(&str, &str, Joins); 2] = [
+const JOINS: [(&str, &str, Joins); 3] = [
     ("menu-join-box", "Box", Joins::Box),
     ("menu-join-card", "Flashcard", Joins::Card),
+    ("menu-join-note", "Note card", Joins::Note),
 ];
 
 /// Where a line let go on empty canvas ends: what it was pulled from, by
@@ -155,6 +157,7 @@ impl DocumentEditor {
         let (size, holds) = match joins {
             Joins::Card => ([TextBox::NEW_WIDTH, line * 3.], BoxHolds::Card),
             Joins::Box => ([8., line], BoxHolds::Text),
+            Joins::Note => (flumen_model::NOTE_CARD_SIZE, BoxHolds::Text),
         };
         let pad = box_pad(self.next_frame(), holds, false);
         let from = match end.from {
@@ -167,9 +170,20 @@ impl DocumentEditor {
                 side: end.side,
             },
         };
+        let origin = origin_for(at, back, size, pad);
+        if joins == Joins::Note {
+            let place = super::embed::CardPlace::Joined {
+                from,
+                side: back,
+                origin,
+                at: self.view.to_window(end.at) - self.view.viewport().origin,
+            };
+            self.open_card_pick(place, window, cx);
+            return;
+        }
         let edit = Edit::AddJoinedBox {
             from,
-            origin: origin_for(at, back, size, pad),
+            origin,
             kind,
             side: back,
         };

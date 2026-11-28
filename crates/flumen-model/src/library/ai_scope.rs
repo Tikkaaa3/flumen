@@ -806,6 +806,10 @@ impl<P: Persist> Library<P> {
         if !self.ai_may_place(folder, scope) {
             return Err(AiNoteError::NotFound);
         }
+        let mut spec = spec;
+        for node in &mut spec.nodes {
+            self.ai_look_up_card(&mut node.card, scope)?;
+        }
         let (created, mut batch) = self.build_canvas(title, spec, measure, now)?;
         self.place_ai_note(created.space_id, folder, scope, extra_tags, now, &mut batch)?;
         self.commit(batch);
@@ -1078,7 +1082,38 @@ impl<P: Persist> Library<P> {
         measure: MeasureBox<'_>,
         now: Timestamp,
     ) -> Result<UpdatedCanvas, AiNoteError> {
+        if !self.ai_visible(space, scope) {
+            return Err(AiNoteError::NotFound);
+        }
+        let mut ops = ops;
+        for card in ops
+            .add_nodes
+            .iter_mut()
+            .map(|node| &mut node.card)
+            .chain(ops.update_nodes.iter_mut().map(|node| &mut node.card))
+        {
+            self.ai_look_up_card(card, scope)?;
+        }
         self.canvas_ops_gated(AiGate::Scope(scope), space, rename, ops, measure, now)
+    }
+
+    /// Looks up the note a note card names by its path, only among the
+    /// notes `scope` sees, so a card never shows a note the agent can't.
+    /// A note it can't see is refused as a missing one is.
+    fn ai_look_up_card(
+        &self,
+        card: &mut Option<super::NodeCard>,
+        scope: &AiScope,
+    ) -> Result<(), AiNoteError> {
+        let Some(super::NodeCard::Named(path)) = card else {
+            return Ok(());
+        };
+        let target = self
+            .ai_resolve_note(path, scope)
+            .map_err(|err| AiNoteError::InvalidOp(format!("note: {err}")))?;
+        let title = self.spaces.get(&target).map(link_title).unwrap_or_default();
+        *card = Some(super::NodeCard::Note { target, title });
+        Ok(())
     }
 
     /// `add_ai_flashcards` on a note `scope` sees.

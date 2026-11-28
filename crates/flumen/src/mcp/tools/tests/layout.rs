@@ -1429,3 +1429,76 @@ fn the_orbit_architecture_laid_out_again_in_each_direction_stays_clear() {
         assert_eq!(first, second, "{name}");
     }
 }
+
+#[test]
+fn cards_are_sized_so_the_layout_places_them_apart() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "With cards",
+            "canvas": {
+                "nodes": [
+                    node("a", "Start"),
+                    { "id": "plan", "note": "Projects/Flumen/Plans/Sync plan" },
+                    { "id": "docs", "url": "example.com/docs", "title": "Docs" },
+                    node("b", "End")
+                ],
+                "edges": [edge("a", "plan"), edge("plan", "docs"), edge("docs", "b")]
+            }
+        }),
+    );
+    let r = rects(&made);
+    no_two_meet(&r);
+    assert_eq!(made["overlaps"], json!([]), "{made}");
+    let height = |key: &str| r[key][3] - r[key][1];
+    assert!(
+        height("plan") >= flumen_model::NOTE_CARD_SIZE[1] as i64,
+        "a note card keeps room for its note: {made}"
+    );
+    assert!(height("docs") > height("b"), "a link card's address takes a row: {made}");
+    let nodes = made["nodes"].as_array().unwrap();
+    let docs = nodes.iter().find(|n| n["key"] == "docs").unwrap();
+    assert_eq!(
+        (docs["url"].clone(), docs["title"].clone()),
+        (json!("https://example.com/docs"), json!("Docs"))
+    );
+}
+
+#[test]
+fn an_update_keeps_what_it_leaves_out_of_a_link_card() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Links",
+            "canvas": { "nodes": [
+                { "id": "docs", "url": "example.com/docs", "title": "Docs" },
+                { "id": "plan", "note": "Projects/Flumen/Plans/Sync plan" }
+            ] }
+        }),
+    );
+    let card = |reply: &Value| -> (Value, Value) {
+        let nodes = reply["canvas"]["nodes"].as_array().unwrap();
+        let docs = nodes.iter().find(|n| n["url"].is_string()).unwrap();
+        (docs["url"].clone(), docs["title"].clone())
+    };
+    let note = made["id"].clone();
+    bench.ok(
+        "edit_canvas",
+        json!({ "note": note, "update_nodes": [{ "id": "docs", "url": "example.com/guide" }] }),
+    );
+    let read = bench.ok("read", json!({ "note": note, "detail": "full" }));
+    assert_eq!(card(&read), (json!("https://example.com/guide"), json!("Docs")), "a new address keeps the title");
+    bench.ok(
+        "edit_canvas",
+        json!({ "note": note, "update_nodes": [{ "id": "docs", "title": "Guide" }] }),
+    );
+    let read = bench.ok("read", json!({ "note": note, "detail": "full" }));
+    assert_eq!(card(&read), (json!("https://example.com/guide"), json!("Guide")), "a new title keeps the address");
+    let err = bench.err(
+        "edit_canvas",
+        json!({ "note": note, "update_nodes": [{ "id": "plan", "title": "Nope" }] }),
+    );
+    assert!(err.contains("url and title are for link cards"), "{err}");
+}

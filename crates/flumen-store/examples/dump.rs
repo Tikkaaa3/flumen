@@ -73,6 +73,8 @@ fn kind(kind: BlockKind) -> String {
         BlockKind::Card => "card",
         BlockKind::Quote => "quote",
         BlockKind::Divider => "divider",
+        BlockKind::NoteCard { target } => return format!("note-card {target}"),
+        BlockKind::LinkCard => "link-card",
         BlockKind::Code(lang) => return format!("code:{}", lang.key()),
         // `callout:tip`, with `-` after it while folded and the type's own
         // word after a `/` when a file wrote another.
@@ -135,8 +137,14 @@ fn line(block: &Block) -> String {
         0 => String::new(),
         depth => format!(" d{depth}"),
     };
+    // A note card's last title and a link card's address, which only cards
+    // have, so other lines read as they did.
+    let aside = match block.aside() {
+        "" => String::new(),
+        aside => format!(" {aside:?}"),
+    };
     format!(
-        "{}{depth} [{}] {:?}",
+        "{}{depth} [{}] {:?}{aside}",
         kind(block.kind()),
         marks.join(" "),
         block.text()

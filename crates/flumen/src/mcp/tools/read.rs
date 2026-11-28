@@ -14,7 +14,9 @@ use super::{
     require_read, shown_tags, stamp, str_arg, text,
 };
 use crate::editor::check_canvas;
-use crate::mcp::canvas_json::{block_summary, document_to_canvas_value, ink_summary, layout_lists};
+use crate::mcp::canvas_json::{
+    block_summary, card_notes, document_to_canvas_value, ink_summary, layout_lists, name_card_notes,
+};
 use crate::mcp::images::{self as note_images, NoteImage};
 use crate::shell::AppLibrary;
 
@@ -186,6 +188,12 @@ async fn read_one<H: Host>(host: &mut H, call: &Call, args: &Value, raw: &str) -
             .document(note)
             .ok_or_else(|| "note: its text couldn't be read; try again".to_owned())?;
         let title = flumen_model::link_title(meta);
+        // A note card names its note only when this agent sees that note.
+        let card_path = |target: SpaceId| {
+            lib.ai_visible(target, scope)
+                .then(|| lib.ai_note_path(target, scope))
+                .flatten()
+        };
         let mut obj = Map::new();
         obj.insert(
             "path".into(),
@@ -236,6 +244,7 @@ async fn read_one<H: Host>(host: &mut H, call: &Call, args: &Value, raw: &str) -
             Layout::Canvas if detail || blocks => {
                 let check = check_canvas(doc, &wts);
                 let mut canvas = document_to_canvas_value(doc, Some(&check.heights), blocks);
+                name_card_notes(&mut canvas, &card_notes(doc, &card_path));
                 if blocks {
                     add_card_study(lib, doc, &mut canvas, today);
                 }
@@ -246,7 +255,7 @@ async fn read_one<H: Host>(host: &mut H, call: &Call, args: &Value, raw: &str) -
             Layout::Canvas => {
                 let check = check_canvas(doc, &wts);
                 keys_made = keys.make_all(doc);
-                obj.extend(diagram::read_text(&keys, doc));
+                obj.extend(diagram::read_text(&keys, doc, &card_notes(doc, &card_path)));
                 obj.extend(diagram::problems(
                     &keys,
                     doc,
@@ -502,14 +511,17 @@ fn add_card_study(lib: &AppLibrary, doc: &Document, canvas: &mut Value, today: D
 }
 
 /// The visible notes this note links to, each once, in reading order. A
-/// link to a note the scope can't see is left out.
+/// link to a note the scope can't see is left out. A note card counts as a
+/// link to the note it shows.
 fn links_out(lib: &AppLibrary, doc: &Document, scope: &AiScope) -> Vec<Value> {
     let mut seen = HashSet::new();
     doc.iter()
-        .flat_map(|(block, _)| block.marks().links().iter())
-        .filter_map(|link| match link.target {
-            LinkTarget::Note(target) => Some(target),
-            LinkTarget::Web(_) => None,
+        .flat_map(|(block, _)| {
+            let links = block.marks().links().iter().filter_map(|link| match link.target {
+                LinkTarget::Note(target) => Some(target),
+                LinkTarget::Web(_) => None,
+            });
+            block.kind().card_target().into_iter().chain(links)
         })
         .filter(|target| lib.ai_visible(*target, scope) && seen.insert(*target))
         .take(LINKS)

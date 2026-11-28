@@ -614,6 +614,7 @@ mod tests {
             layer: None,
             image: None,
             alt: String::new(),
+            card: None,
         }
     }
 

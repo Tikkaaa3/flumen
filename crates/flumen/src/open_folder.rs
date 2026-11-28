@@ -487,8 +487,13 @@ pub fn canvas_spec(
                             }),
                         );
                     }
+                    // A note card, which the import looks up by the file's
+                    // name as a `[[link]]` finds it.
                     Linked::Note(name) => {
-                        out.insert("text".into(), json!(format!("[[{name}]]")));
+                        out.insert("note".into(), json!(name));
+                        if node.get("height").is_some() {
+                            out.insert("height".into(), json!(height));
+                        }
                     }
                     Linked::Missing => {
                         let name = file.rsplit('/').next().unwrap_or(file);
@@ -497,13 +502,17 @@ pub fn canvas_spec(
                     }
                 }
             }
+            // A link card, when its address is one a link card opens.
             "link" => {
                 let url = node.get("url").and_then(Value::as_str).unwrap_or("");
-                let text = match WebUrl::parse(url) {
-                    Some(url) => format!("<{}>", url.as_str()),
-                    None => escape(url),
-                };
-                out.insert("text".into(), json!(text));
+                match WebUrl::parse(url) {
+                    Some(url) => {
+                        out.insert("url".into(), json!(url.as_str()));
+                    }
+                    None => {
+                        out.insert("text".into(), json!(escape(url)));
+                    }
+                }
             }
             "group" => {
                 let label = node.get("label").and_then(Value::as_str).unwrap_or("");
@@ -710,6 +719,7 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
             layer: None,
             image: Some(image),
             alt: String::new(),
+            card: None,
         };
         let spec = CanvasSpec {
             nodes: vec![node],
@@ -903,14 +913,27 @@ mod tests {
         assert_eq!(spec.shapes.len(), 1);
         assert!(spec.shapes[0].kind.is_frame());
         let texts: Vec<&str> = spec.nodes.iter().map(|n| n.markdown.as_str()).collect();
-        assert_eq!(texts, ["Hello", "[[Notes/Plan]]", "<https://example.com>", "gone.pdf"]);
+        assert_eq!(texts, ["Hello", "", "", "gone.pdf"]);
+        // A file node naming a note comes in as a note card, which the import
+        // looks up by its name, and a link node as a link card.
+        assert_eq!(
+            spec.nodes[1].card,
+            Some(flumen_model::NodeCard::Named("Notes/Plan".into()))
+        );
+        assert_eq!(
+            spec.nodes[2].card,
+            Some(flumen_model::NodeCard::Link {
+                url: WebUrl::parse("https://example.com").unwrap(),
+                title: String::new(),
+            })
+        );
         assert_eq!(spec.edges.len(), 2, "an edge to nothing and a loop are left out");
         assert_eq!(left_out.len(), 1, "{left_out:?}");
         let heights: Vec<Option<f32>> = spec.nodes.iter().map(|n| n.height).collect();
         assert_eq!(
             heights,
-            [Some(60.), None, None, None],
-            "a text node keeps its height as its least height"
+            [Some(60.), Some(60.), None, None],
+            "a text node and a note card keep their height as their least height"
         );
     }
 

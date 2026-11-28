@@ -60,7 +60,10 @@ impl Shape {
             BlockKind::Card => Shape::Card,
             BlockKind::Quote => Shape::Quote,
             BlockKind::Callout(callout) => Shape::Callout(callout.look),
-            BlockKind::Image { .. } | BlockKind::Divider => return None,
+            BlockKind::Image { .. }
+            | BlockKind::Divider
+            | BlockKind::NoteCard { .. }
+            | BlockKind::LinkCard => return None,
         })
     }
 
@@ -222,6 +225,8 @@ pub enum Does {
     TextRow,
     Draw,
     Image,
+    /// Opens the picker for a note card, on a note space.
+    NoteCard,
     Shape(Shape),
     Cycle(Cycle),
     Mark(Mark),
@@ -293,6 +298,12 @@ const MAIN: &[&[Item]] = &[
             drawn(icons::IMAGE),
             "Image (paste or drag one in)",
             Does::Image,
+        ),
+        item(
+            "bar-note-card",
+            drawn(icons::NOTE_CARD),
+            "Note card: show another note here (N)",
+            Does::NoteCard,
         ),
     ],
 ];
@@ -449,6 +460,7 @@ fn word(does: Does) -> &'static str {
         Does::Shape(Shape::Card) => "Flashcard",
         Does::Draw => "Draw",
         Does::Image => "Image",
+        Does::NoteCard => "Note card",
         _ => "",
     }
 }
@@ -551,7 +563,7 @@ impl State {
     fn shows(self, item: &Item) -> bool {
         !matches!(
             (self, item.does),
-            (State::Main { canvas: false, .. }, Does::Hand) | (
+            (State::Main { canvas: false, .. }, Does::Hand | Does::NoteCard) | (
                 State::Draw { canvas: false, .. },
                 Does::Tool(Tool::Frame) | Does::KeepTool
             )
@@ -561,13 +573,14 @@ impl State {
     /// Whether the row shows `item` on a PDF page, where an image has no
     /// place and the PDF pane pans.
     fn shows_on(self, item: &Item, pdf: bool) -> bool {
-        self.shows(item) && !(pdf && matches!(item.does, Does::Image | Does::Hand))
+        self.shows(item) && !(pdf && matches!(item.does, Does::Image | Does::Hand | Does::NoteCard))
     }
 
     /// Whether the main row shows `item` whatever row is up, as the
     /// Ribbon's first line always does: the hand on a note space only.
     fn main_shows(item: &Item, canvas: bool, pdf: bool) -> bool {
-        (canvas || item.does != Does::Hand) && !(pdf && matches!(item.does, Does::Image | Does::Hand))
+        (canvas || !matches!(item.does, Does::Hand | Does::NoteCard))
+            && !(pdf && matches!(item.does, Does::Image | Does::Hand | Does::NoteCard))
     }
 
     fn lit(self, does: Does) -> bool {
@@ -973,7 +986,9 @@ fn ribbon_press(
         (State::Text { .. }, Does::TextRow) | (State::Draw { .. }, Does::Draw) => {
             editor.press(Does::Done, window, cx)
         }
-        (State::Main { .. }, _) | (State::Draw { .. }, Does::TextRow) | (_, Does::Image) => {
+        (State::Main { .. }, _)
+        | (State::Draw { .. }, Does::TextRow)
+        | (_, Does::Image | Does::NoteCard) => {
             editor.press(does, window, cx)
         }
         _ => {

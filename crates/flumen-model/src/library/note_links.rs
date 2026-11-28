@@ -108,12 +108,14 @@ impl<P: Persist> Library<P> {
             if !counts(*space) {
                 continue;
             }
+            // A note card to `target` counts as a link to it.
             let first = loaded.document.iter().find(|(block, _)| {
-                block
-                    .marks()
-                    .links()
-                    .iter()
-                    .any(|link| link.target == LinkTarget::Note(target))
+                block.kind().card_target() == Some(target)
+                    || block
+                        .marks()
+                        .links()
+                        .iter()
+                        .any(|link| link.target == LinkTarget::Note(target))
             });
             if let Some((block, _)) = first {
                 found.push(LinkedFrom {
@@ -284,11 +286,25 @@ impl<P: Persist> Library<P> {
                 }
             }
         }
-        if renames.is_empty() {
+        // A note card keeps the title it shows now, for when its note is
+        // deleted for good.
+        let cards: Vec<(BlockId, SpaceId)> = document
+            .iter()
+            .filter_map(|(block, _)| {
+                let to = block.kind().card_target()?;
+                let title = titles.get(&to)?;
+                (block.card_title() != Some(title.as_str())).then_some((block.id(), to))
+            })
+            .collect();
+        if renames.is_empty() && cards.is_empty() {
             return false;
         }
         let before = spaces.get(&space).map(link_title);
         let mut tx = Tx::new(document, now);
+        for (block, to) in cards {
+            let ix = tx.ix(block);
+            tx.set_aside(ix, &titles[&to]);
+        }
         for (block, start, end, to) in renames {
             let ix = tx.ix(block);
             let title = &titles[&to];

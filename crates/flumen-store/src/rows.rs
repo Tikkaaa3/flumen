@@ -48,13 +48,17 @@ fn layout_from_key(key: &str, pdf: bool) -> Option<Layout> {
 }
 
 /// The stored `kind`, `lang`, and `done` columns. A quote is a paragraph
-/// with a `block_quote` row, a divider one with a `block_rule` row, and a
-/// callout one with a `block_callout` row.
+/// with a `block_quote` row, a divider one with a `block_rule` row, a
+/// callout one with a `block_callout` row, a note card one with a
+/// `block_embed` row, and a link card one with a `block_link` row.
 fn kind_key(kind: BlockKind) -> (&'static str, Option<&'static str>, bool) {
     match kind {
-        BlockKind::Paragraph | BlockKind::Quote | BlockKind::Divider | BlockKind::Callout(_) => {
-            ("p", None, false)
-        }
+        BlockKind::Paragraph
+        | BlockKind::Quote
+        | BlockKind::Divider
+        | BlockKind::Callout(_)
+        | BlockKind::NoteCard { .. }
+        | BlockKind::LinkCard => ("p", None, false),
         BlockKind::Heading(HeadingLevel::One) => ("h1", None, false),
         BlockKind::Heading(HeadingLevel::Two) => ("h2", None, false),
         BlockKind::Heading(HeadingLevel::Three) => ("h3", None, false),
@@ -497,6 +501,12 @@ commit_statements! {
     BLOCK_QUOTE_DELETE = "DELETE FROM block_quote WHERE block = ?1";
     BLOCK_RULE_INSERT = "INSERT INTO block_rule (block) VALUES (?1) ON CONFLICT (block) DO NOTHING";
     BLOCK_RULE_DELETE = "DELETE FROM block_rule WHERE block = ?1";
+    BLOCK_EMBED_UPSERT = "INSERT INTO block_embed (block, target, title) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (block) DO UPDATE SET target = excluded.target, title = excluded.title";
+    BLOCK_EMBED_DELETE = "DELETE FROM block_embed WHERE block = ?1";
+    BLOCK_LINK_UPSERT = "INSERT INTO block_link (block, url) VALUES (?1, ?2)
+                 ON CONFLICT (block) DO UPDATE SET url = excluded.url";
+    BLOCK_LINK_DELETE = "DELETE FROM block_link WHERE block = ?1";
     BLOCK_CALLOUT_UPSERT = "INSERT INTO block_callout (block, look, name, folded) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (block) DO UPDATE SET look = excluded.look, name = excluded.name,
                  folded = excluded.folded";
@@ -919,10 +929,44 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                     .prepare_cached(BLOCK_CALLOUT_DELETE)?
                     .execute(params![block.id().to_bytes()])?,
             };
+            match block.kind() {
+                // The store's CHECK wants a title; one the card never had
+                // stays a word, so the row always fits.
+                BlockKind::NoteCard { target } => {
+                    let title = match block.aside() {
+                        "" => "Untitled",
+                        title => title,
+                    };
+                    conn.prepare_cached(BLOCK_EMBED_UPSERT)?.execute(params![
+                        block.id().to_bytes(),
+                        target.to_bytes(),
+                        title
+                    ])?
+                }
+                _ => conn
+                    .prepare_cached(BLOCK_EMBED_DELETE)?
+                    .execute(params![block.id().to_bytes()])?,
+            };
+            match (block.kind(), block.url()) {
+                (BlockKind::LinkCard, Some(url)) if !url.is_empty() => conn
+                    .prepare_cached(BLOCK_LINK_UPSERT)?
+                    .execute(params![block.id().to_bytes(), url])?,
+                _ => conn
+                    .prepare_cached(BLOCK_LINK_DELETE)?
+                    .execute(params![block.id().to_bytes()])?,
+            };
             conn.prepare_cached(NOTE_LINK_CLEAR)?
                 .execute(params![block.id().to_bytes()])?;
             let mut link = conn.prepare_cached(NOTE_LINK_INSERT)?;
-            for target in block.marks().links().iter().filter_map(|l| l.target.note()) {
+            // A note card counts as a link to the note it shows.
+            let card = block.kind().card_target();
+            for target in block
+                .marks()
+                .links()
+                .iter()
+                .filter_map(|l| l.target.note())
+                .chain(card)
+            {
                 link.execute(params![block.id().to_bytes(), target.to_bytes()])?;
             }
         }
@@ -938,6 +982,10 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
             conn.prepare_cached(BLOCK_RULE_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(BLOCK_CALLOUT_DELETE)?
+                .execute(params![id.to_bytes()])?;
+            conn.prepare_cached(BLOCK_EMBED_DELETE)?
+                .execute(params![id.to_bytes()])?;
+            conn.prepare_cached(BLOCK_LINK_DELETE)?
                 .execute(params![id.to_bytes()])?;
             conn.prepare_cached(NOTE_LINK_CLEAR)?
                 .execute(params![id.to_bytes()])?;
@@ -2570,7 +2618,10 @@ pub(crate) fn load_document(
                  EXISTS (SELECT 1 FROM block_rule WHERE block_rule.block = block.id),
                  (SELECT look FROM block_callout WHERE block_callout.block = block.id),
                  (SELECT name FROM block_callout WHERE block_callout.block = block.id),
-                 (SELECT folded FROM block_callout WHERE block_callout.block = block.id)
+                 (SELECT folded FROM block_callout WHERE block_callout.block = block.id),
+                 (SELECT target FROM block_embed WHERE block_embed.block = block.id),
+                 (SELECT title FROM block_embed WHERE block_embed.block = block.id),
+                 (SELECT url FROM block_link WHERE block_link.block = block.id)
              FROM block WHERE space = ?1 ORDER BY ord, id",
         )
         .map_err(sql)?;
@@ -2993,6 +3044,19 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         (kind, false, true, _) => return Err(bad(format!("a divider row on a {kind:?}"))),
         (kind, false, false, Some(_)) => return Err(bad(format!("a callout row on a {kind:?}"))),
     };
+    let embed: Option<Vec<u8>> = row.get(21).map_err(column)?;
+    let embed_title: Option<String> = row.get(22).map_err(column)?;
+    let url: Option<String> = row.get(23).map_err(column)?;
+    let (kind, aside) = match (kind, embed, url) {
+        (kind, None, None) => (kind, None),
+        (BlockKind::Paragraph, Some(raw), None) => {
+            let target = SpaceId::from_bytes(&raw)
+                .ok_or_else(|| bad(format!("a card's note {raw:02x?} is not 16 bytes")))?;
+            (BlockKind::NoteCard { target }, embed_title)
+        }
+        (BlockKind::Paragraph, None, Some(url)) => (BlockKind::LinkCard, Some(url)),
+        (kind, _, _) => return Err(bad(format!("a card row on a {kind:?}"))),
+    };
     let depth = match depth {
         Some(depth) if !kind.is_list() || !(1..=MAX_DEPTH).contains(&depth) => {
             return Err(bad(format!("depth {depth} on a {kind:?}")));
@@ -3030,6 +3094,7 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
             .with_alt(alt.as_deref().unwrap_or(""))
             .with_color(color.as_deref().and_then(flumen_model::TagColor::from_key))
             .with_depth(depth)
+            .with_aside(aside.as_deref().unwrap_or(""))
     })
     .map_err(|e| bad(format!("{e:?}")))
 }

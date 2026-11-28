@@ -43,6 +43,10 @@ pub const IMAGE: Glyph = glyph(
     "M5 5.5h14a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM4 16l4.5-4.5 4 4 2.5-2.5L20 18M14 9.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0",
 );
 pub const PARAGRAPH: Glyph = glyph("M11 19V5M15 19V5M17.5 5H9.5a4 4 0 0 0 0 8H11");
+/// A note card: a page with its corner turned down and two lines on it.
+pub const NOTE_CARD: Glyph = glyph("M6 4.5h8.5l3.5 3.5v11.5H6zM14.5 4.5V8H18M8.5 12h7M8.5 15.5h4.5");
+/// Opens what a card shows: an arrow out of a box.
+pub const OPEN: Glyph = glyph("M13 5h6v6M19 5l-8 8M17 14v4.5a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5v-11a.5.5 0 0 1 .5-.5H10");
 pub const HEADING: Glyph = glyph("M7 5.5v13M17 5.5v13M7 12h10");
 pub const LIST: Glyph = filled(
     "M10 7h10M10 12h10M10 17h10",
@@ -458,7 +462,7 @@ mod tests {
     #[test]
     fn every_icon_builds_a_path() {
         let all = [
-            HAND, SELECT, TEXT, CARD, DRAW, IMAGE, PARAGRAPH, HEADING, LIST, CHECK, QUOTE, BOLD,
+            HAND, SELECT, TEXT, CARD, NOTE_CARD, OPEN, DRAW, IMAGE, PARAGRAPH, HEADING, LIST, CHECK, QUOTE, BOLD,
             ITALIC, LINK, CODE, HIGHLIGHT, STRIKE, LOCK, PEN, HIGHLIGHTER, ERASER, STROKE_ERASER,
             LASSO, RECTANGLE, DIAMOND, ELLIPSE, FRAME, LINE, ARROW, UNDO, REDO, ZOOM_IN, ZOOM_OUT,
             FIT, PLUS, NONE, HATCH, CROSS, SOLID, ACROSS, ROUGH_NONE, ROUGH_SOME, ROUGH_FULL,

@@ -174,7 +174,52 @@ pub struct CanvasNodeSpec {
     /// What paints under the box's text: a palette colour, which may run
     /// into a second one.
     pub fill: Option<BoxFill>,
+    /// A note card or a link card the node shows instead of text.
+    pub card: Option<NodeCard>,
 }
+
+/// What a node shows as a card. A note is named first, by a path an agent
+/// gives or a title a file gives, and the caller looks it up as its scope
+/// allows before the node is made.
+#[derive(Clone, PartialEq, Debug)]
+pub enum NodeCard {
+    /// A note not looked up yet, by its path or title.
+    Named(String),
+    /// A note looked up, with its title now.
+    Note { target: SpaceId, title: String },
+    /// A web address under a title; a blank title shows the address.
+    Link { url: crate::WebUrl, title: String },
+    /// An update to a link card: a new address, a new title, or both. What
+    /// it leaves out stays as the card has it.
+    LinkChange {
+        url: Option<crate::WebUrl>,
+        title: Option<String>,
+    },
+}
+
+impl NodeCard {
+    /// The card as a new card's edit takes it. `None` for a note not yet
+    /// looked up.
+    fn new_card(&self) -> Option<crate::NewCard> {
+        match self {
+            NodeCard::Named(_) | NodeCard::LinkChange { .. } => None,
+            NodeCard::Note { target, title } => Some(crate::NewCard::Note {
+                target: *target,
+                title: title.clone(),
+            }),
+            NodeCard::Link { url, title } => Some(crate::NewCard::Link {
+                url: url.clone(),
+                title: title.clone(),
+            }),
+        }
+    }
+}
+
+/// The least height a new note card's text keeps, and the width it takes,
+/// when nothing gives them: room for a title and a few lines.
+pub const NOTE_CARD_SIZE: [f32; 2] = [280., 150.];
+/// The width a new link card takes when nothing gives one.
+pub const LINK_CARD_WIDTH: f32 = 280.;
 
 /// A shape to create on a Note Space (Canvas).
 #[derive(Clone, PartialEq, Debug)]
@@ -273,6 +318,9 @@ pub struct CanvasNodeUpdate {
     pub alt: Option<String>,
     /// A new background, or `Some(None)` to take it off.
     pub fill: Option<Option<BoxFill>>,
+    /// What a card node shows now: another note, or another address and
+    /// title. A note card stays a note card and a link card a link card.
+    pub card: Option<NodeCard>,
 }
 
 /// Partial style update for an existing shape so unspecified fields keep their
@@ -1487,17 +1535,78 @@ impl<P: Persist> Library<P> {
                     if let Some(layer) = upd.layer {
                         layers.push((Layered::Box(upd.id), layer));
                     }
+                    let lone = tx
+                        .document()
+                        .box_blocks(upd.id)
+                        .and_then(|r| tx.document().get(r.start).map(crate::Block::kind))
+                        .filter(|kind| kind.is_lone());
                     if upd.markdown.is_some() {
-                        let is_image_box = tx
-                            .document()
-                            .box_blocks(upd.id)
-                            .is_some_and(|mut r| r.any(|ix| tx.block(ix).kind().is_image()));
-                        if is_image_box {
-                            return Err(AiNoteError::InvalidOp(format!(
-                                "cannot edit text of image node {}",
-                                upd.id
-                            )));
+                        match lone {
+                            Some(kind) if kind.is_image() => {
+                                return Err(AiNoteError::InvalidOp(format!(
+                                    "cannot edit text of image node {}",
+                                    upd.id
+                                )));
+                            }
+                            Some(_) => {
+                                return Err(AiNoteError::InvalidOp(format!(
+                                    "node {} is a card; give it note, or url and title",
+                                    upd.id
+                                )));
+                            }
+                            None => {}
                         }
+                    }
+                    if let Some(card) = &upd.card {
+                        // A change to a link card keeps what it leaves out.
+                        let card = match (card, lone) {
+                            (NodeCard::LinkChange { url, title }, Some(BlockKind::LinkCard)) => {
+                                let block = tx
+                                    .document()
+                                    .box_blocks(upd.id)
+                                    .and_then(|run| tx.document().get(run.start));
+                                let url = url.clone().or_else(|| {
+                                    block.and_then(|b| crate::WebUrl::parse(b.url()?))
+                                });
+                                let title = title.clone().unwrap_or_else(|| {
+                                    block.map_or(String::new(), |b| b.text().to_owned())
+                                });
+                                let Some(url) = url else {
+                                    return Err(AiNoteError::InvalidOp(format!(
+                                        "node {}: give url, as its address isn't one a link card opens",
+                                        upd.id
+                                    )));
+                                };
+                                crate::NewCard::Link { url, title }
+                            }
+                            (NodeCard::LinkChange { .. }, _) => {
+                                return Err(AiNoteError::InvalidOp(format!(
+                                    "node {}: url and title are for link cards",
+                                    upd.id
+                                )));
+                            }
+                            (card, _) => card.new_card().ok_or_else(unresolved_card)?,
+                        };
+                        let fits = match (&card, lone) {
+                            (crate::NewCard::Note { .. }, Some(BlockKind::NoteCard { .. })) => true,
+                            (crate::NewCard::Link { .. }, Some(BlockKind::LinkCard)) => true,
+                            _ => false,
+                        };
+                        if !fits {
+                            let what = match card {
+                                crate::NewCard::Note { .. } => "note is for note cards",
+                                crate::NewCard::Link { .. } => "url and title are for link cards",
+                            };
+                            return Err(AiNoteError::InvalidOp(format!("node {}: {what}", upd.id)));
+                        }
+                        if let crate::NewCard::Note { target, .. } = &card
+                            && *target == tx.document().space()
+                        {
+                            return Err(AiNoteError::InvalidOp(
+                                "a note card can't show its own note".into(),
+                            ));
+                        }
+                        tx.set_card(upd.id, card.copied(now));
                     }
                     // What a read gave as its height, before this call changes it.
                     let read = shown_height(tx.document(), upd.id, measure);
@@ -2022,6 +2131,8 @@ fn kind_name(kind: BlockKind) -> &'static str {
         BlockKind::Divider => "divider",
         BlockKind::Callout(_) => "callout",
         BlockKind::Image { .. } => "image",
+        BlockKind::NoteCard { .. } => "note card",
+        BlockKind::LinkCard => "link card",
     }
 }
 
@@ -2157,6 +2268,11 @@ fn validate_canvas_additions(
     Ok(())
 }
 
+/// Why a note card's node can't be made: its note was never looked up.
+fn unresolved_card() -> AiNoteError {
+    AiNoteError::InvalidOp("a note card's note wasn't looked up".into())
+}
+
 /// What one call added, by the keys the caller gave, and where the caller
 /// asked for any of it to go in the paint order.
 pub(super) struct CanvasAdded {
@@ -2287,8 +2403,32 @@ fn apply_linked_additions(
     let mut wanted_labels: Vec<(ShapeId, ShapeLabel, Option<CanvasLayer>)> = vec![];
 
     for node in nodes {
-        let box_id = match node.image {
-            Some(image) => {
+        let card = match &node.card {
+            Some(card) => Some(card.new_card().ok_or_else(unresolved_card)?),
+            None => None,
+        };
+        if let Some(crate::NewCard::Note { target, .. }) = &card
+            && *target == tx.document().space()
+        {
+            return Err(AiNoteError::InvalidOp(
+                "a note card can't show its own note".into(),
+            ));
+        }
+        let box_id = match (node.image, card) {
+            (_, Some(card)) => {
+                // A note card without a height keeps room for a title and
+                // a few lines; a link card fits its two.
+                let least = match (&card, node.height) {
+                    (crate::NewCard::Note { .. }, None) => Some(NOTE_CARD_SIZE[1]),
+                    _ => None,
+                };
+                let id = tx.add_card_box([node.x, node.y], node.width, least, card.copied(now));
+                if node.border.is_some() {
+                    tx.set_border(id, node.border);
+                }
+                id
+            }
+            (Some(image), None) => {
                 let id = tx.add_image_box([node.x, node.y], image, node.width);
                 if let Some(ix) = tx.document().box_blocks(id).map(|run| run.start) {
                     tx.set_alt(ix, &node.alt);
@@ -2298,7 +2438,7 @@ fn apply_linked_additions(
                 }
                 id
             }
-            None => {
+            (None, None) => {
                 let copies = linked_canvas_copies(&node.markdown, resolve, now);
                 tx.add_box_with_width([node.x, node.y], node.width, node.border, copies)
             }
@@ -3558,6 +3698,7 @@ mod tests {
                 layer: None,
                 image: None,
                 alt: String::new(),
+                card: None,
             }],
             shapes: vec![CanvasShapeSpec {
                 title: String::new(),
@@ -3686,6 +3827,7 @@ mod tests {
                 layer: None,
                 image: None,
                 alt: String::new(),
+                card: None,
             }],
             shapes: vec![],
             edges: vec![CanvasEdgeSpec {
@@ -3896,6 +4038,7 @@ mod tests {
             layer: None,
             image: None,
             alt: String::new(),
+            card: None,
         };
         let band = |key: &str, layer| CanvasShapeSpec {
             title: String::new(),
@@ -4055,6 +4198,7 @@ mod tests {
                         markdown: None,
                         layer: None,
                         alt: None,
+                        card: None,
                     }],
                     ..CanvasOps::default()
                 },
@@ -4304,6 +4448,7 @@ mod tests {
             layer: None,
             image: None,
             alt: String::new(),
+            card: None,
         };
         let edge = |from: &str, from_shape, to: &str, to_shape| CanvasEdgeSpec {
             key: None,
@@ -4498,6 +4643,7 @@ screen ",
                 layer: None,
                 image: Some(test_image()),
                 alt: "Dashboard".into(),
+                card: None,
             }],
             ..CanvasSpec::default()
         };
@@ -4523,6 +4669,7 @@ screen ",
                 markdown: None,
                 layer: None,
                 alt: Some(alt.into()),
+                card: None,
             }],
             ..CanvasOps::default()
         };

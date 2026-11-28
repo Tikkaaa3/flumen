@@ -177,6 +177,8 @@ fn kind_name(kind: BlockKind) -> &'static str {
         BlockKind::Divider => "divider",
         BlockKind::Callout(_) => "callout",
         BlockKind::Image { .. } => "image",
+        BlockKind::NoteCard { .. } => "note-card",
+        BlockKind::LinkCard => "link-card",
     }
 }
 

@@ -399,6 +399,13 @@ impl DocumentEditor {
         true
     }
 
+    /// Offers to restore `note`, in the Trash, at `at` in the editor, as
+    /// a press on a link to it does.
+    pub(super) fn offer_restore(&mut self, note: SpaceId, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.restore_offer = Some(RestoreOffer { note, at });
+        cx.notify();
+    }
+
     /// Restores the note the offer is for, and opens it.
     fn restore_offered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(offer) = self.restore_offer.take() else {
@@ -578,7 +585,7 @@ fn one_box(doc: &Document, range: TextRange) -> bool {
 
 /// Opens `note` in its tab with the keys in it, as a click on its row in
 /// the notes bar does. It never reaches the shell. A replay prints it too.
-fn open_note(note: SpaceId, window: &mut Window, cx: &mut App) {
+pub(super) fn open_note(note: SpaceId, window: &mut Window, cx: &mut App) {
     if crate::replay::probing(cx) {
         println!("link-open note={note}");
     }
@@ -587,7 +594,7 @@ fn open_note(note: SpaceId, window: &mut Window, cx: &mut App) {
 
 /// Opens `url` in the default browser or mail app. A replay prints it
 /// instead.
-fn open(url: &WebUrl, cx: &App) {
+pub(super) fn open(url: &WebUrl, cx: &App) {
     if crate::replay::probing(cx) {
         println!("link-open url={}", url.as_str());
         return;

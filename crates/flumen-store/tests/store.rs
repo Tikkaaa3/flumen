@@ -1558,6 +1558,114 @@ fn a_callout_comes_back_with_its_look_name_and_fold_and_a_bad_row_is_corrupt() {
 }
 
 #[test]
+fn note_cards_and_link_cards_come_back_count_as_links_and_a_card_row_on_another_kind_is_corrupt()
+{
+    use flumen_model::{NewCard, StoredNoteLink, WebUrl};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let plan = library.create_named_page("Plan", Timestamp::now()).unwrap();
+    let board = library.create_space(Layout::Canvas, Timestamp::now());
+    let cards = [
+        NewCard::Note {
+            target: plan,
+            title: String::new(),
+        },
+        NewCard::Link {
+            title: "Docs".into(),
+            url: WebUrl::parse("https://example.com/docs").unwrap(),
+        },
+    ];
+    for (n, card) in cards.into_iter().enumerate() {
+        let made = library.edit(
+            board,
+            Selected::Nothing,
+            Edit::AddCard {
+                card,
+                origin: [0., n as f32 * 200.],
+                width: 280.,
+                height: Some(120.),
+                from: None,
+            },
+            Timestamp::now(),
+        );
+        assert!(made.is_some(), "card {n} is made");
+    }
+    // A card can't show its own note, and a note that isn't there is none.
+    let nowhere = SpaceId::from_bytes(&[7u8; 16]).unwrap();
+    for target in [board, nowhere] {
+        let own = Edit::AddCard {
+            card: NewCard::Note {
+                target,
+                title: String::new(),
+            },
+            origin: [400., 0.],
+            width: 280.,
+            height: None,
+            from: None,
+        };
+        let refused = library.edit(board, Selected::Nothing, own, Timestamp::now());
+        assert!(refused.is_none(), "a card to {target} is refused");
+    }
+    library.open_space(plan, Timestamp::now());
+    writer.flush(Duration::from_secs(2)).unwrap();
+    let written = blocks_of(library.document(board).unwrap());
+    assert_eq!(
+        written.iter().map(|b| b.kind()).collect::<Vec<_>>(),
+        vec![BlockKind::NoteCard { target: plan }, BlockKind::LinkCard]
+    );
+    assert_eq!(written[0].card_title(), Some("Plan"));
+    assert_eq!(written[1].text(), "Docs");
+    assert_eq!(written[1].url(), Some("https://example.com/docs"));
+    let ids: Vec<_> = written.iter().map(Block::id).collect();
+    drop((library, writer));
+
+    let conn = Connection::open(&path).unwrap();
+    let rows: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM note_link WHERE target = ?1 AND block = ?2",
+            [plan.to_bytes(), ids[0].to_bytes()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "a note card counts as a link");
+    drop(conn);
+
+    let (writer, snapshot) = start(path.clone()).wait().unwrap();
+    assert_eq!(
+        snapshot.note_links,
+        vec![StoredNoteLink {
+            target: plan,
+            space: board,
+            block: ids[0],
+            line: String::new(),
+        }]
+    );
+    let loaded = block_on(writer.load_document(board, Layout::Canvas)).unwrap();
+    assert_eq!(blocks_of(&loaded), written, "both cards");
+    let library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    let from: Vec<SpaceId> = library.linked_from(plan).iter().map(|l| l.space).collect();
+    assert_eq!(from, vec![board], "Linked from counts the card before its note loads");
+    drop((library, writer));
+
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE block SET kind = 'h1' WHERE id = ?1",
+        [ids[1].to_bytes()],
+    )
+    .unwrap();
+    drop(conn);
+    let (writer, _) = start(path.clone()).wait().unwrap();
+    assert_eq!(
+        block_on(writer.load_document(board, Layout::Canvas)).map(|_| ()),
+        Err(LoadError::Corrupt {
+            reason: format!("block {}: a card row on a Heading(One)", ids[1])
+        })
+    );
+}
+
+#[test]
 fn a_note_link_comes_back_counts_in_linked_from_and_a_bad_token_is_corrupt() {
     use flumen_model::{LinkTarget, StoredNoteLink};
     let dir = tempfile::tempdir().unwrap();

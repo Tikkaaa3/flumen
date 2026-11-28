@@ -77,6 +77,7 @@ fn a_folder_comes_in_with_its_folders_tags_and_links() {
                         layer: None,
                         image: None,
                         alt: String::new(),
+                        card: None,
                     }],
                     shapes: vec![CanvasShapeSpec {
                         title: String::new(),

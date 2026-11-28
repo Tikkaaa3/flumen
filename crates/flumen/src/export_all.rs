@@ -47,6 +47,9 @@ pub struct NoteOut {
 pub struct Plan {
     notes: Vec<NoteOut>,
     links: HashMap<SpaceId, String>,
+    /// Each note's file, by its path from the export's top, which a note
+    /// card's file node names.
+    files: HashMap<SpaceId, String>,
     /// Linked PDFs, which stay where they are on disk.
     linked_pdfs: usize,
 }
@@ -177,9 +180,26 @@ pub fn plan(library: &AppLibrary, data_dir: &Path) -> Plan {
             (note.id, link)
         })
         .collect();
+    let files = notes
+        .iter()
+        .map(|note| {
+            // A kept PDF goes in `files` at the top.
+            let path = match (&note.pdf, note.layout) {
+                (Some(_), _) => vec![FILES.to_owned(), format!("{}.pdf", note.stem)],
+                (None, layout) => {
+                    let ext = if layout == Layout::Canvas { "canvas" } else { "md" };
+                    let mut path = note.dir.clone();
+                    path.push(format!("{}.{ext}", note.stem));
+                    path
+                }
+            };
+            (note.id, path.join("/"))
+        })
+        .collect();
     Plan {
         notes,
         links,
+        files,
         linked_pdfs,
     }
 }
@@ -251,6 +271,8 @@ pub async fn run(
     let mut written: HashSet<String> = HashSet::new();
     let links = plan.links;
     let titles = |id: SpaceId| links.get(&id).cloned();
+    let note_files = plan.files;
+    let files_of = |id: SpaceId| note_files.get(&id).cloned();
     for note in plan.notes {
         if let Some(pdf) = &note.pdf {
             let name = free(format!("{}.pdf", note.stem), &mut written);
@@ -277,7 +299,9 @@ pub async fn run(
         let (text, assets, ext) = match note.layout {
             Layout::Canvas => {
                 // A canvas's file nodes name files from the folder's top.
-                let (json, assets) = vault_canvas(&doc, FILES, &titles, |h| images.sniff_ext(h));
+                let (json, assets) = vault_canvas(&doc, FILES, &titles, &files_of, |h| {
+                    images.sniff_ext(h)
+                });
                 (json, assets, "canvas")
             }
             _ => {

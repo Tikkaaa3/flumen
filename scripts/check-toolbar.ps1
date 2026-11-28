@@ -55,8 +55,10 @@ $mainRow = [ordered]@{
     'bar-select' = 'Select (Esc)'; 'bar-text-tool' = 'Text'; 'bar-new-card' = 'Flashcard (click to place one, or type ?? )'
     'bar-draw' = 'Draw (Ctrl+D)'; 'bar-image' = 'Image (paste or drag one in)'
 }
+# A note space's main row adds the hand before and the note card after.
 $canvasRow = [ordered]@{ 'bar-hand' = 'Hand (hold Space)' }
 foreach ($id in $mainRow.Keys) { $canvasRow[$id] = $mainRow[$id] }
+$canvasRow['bar-note-card'] = 'Note card: show another note here (N)'
 $textRow = [ordered]@{
     'bar-text' = 'Paragraph'; 'bar-heading' = 'Heading (type # , ## or ### )'; 'bar-list' = 'List (type - or 1. )'
     'bar-checklist' = 'Checklist (type [ ] ; Tab moves a line in)'; 'bar-quote' = 'Quote (type > )'

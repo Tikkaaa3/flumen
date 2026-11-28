@@ -407,6 +407,18 @@
                       "type": "number",
                       "description": "Least height; its text can make it taller"
                     },
+                    "note": {
+                      "type": "string",
+                      "description": "Makes a note card showing this note: its path"
+                    },
+                    "url": {
+                      "type": "string",
+                      "description": "Makes a link card; never fetched"
+                    },
+                    "title": {
+                      "type": "string",
+                      "description": "A link card's title"
+                    },
                     "color": {
                       "type": "string",
                       "description": "Border colour"
@@ -1001,6 +1013,18 @@
                   "type": "number",
                   "description": "Least height; its text can make it taller"
                 },
+                "note": {
+                  "type": "string",
+                  "description": "Makes a note card showing this note: its path"
+                },
+                "url": {
+                  "type": "string",
+                  "description": "Makes a link card; never fetched"
+                },
+                "title": {
+                  "type": "string",
+                  "description": "A link card's title"
+                },
                 "color": {
                   "type": "string",
                   "description": "Border colour"
@@ -1400,6 +1424,18 @@
                     "null"
                   ],
                   "description": "Least height; its text can make it taller"
+                },
+                "note": {
+                  "type": "string",
+                  "description": "Makes a note card showing this note: its path"
+                },
+                "url": {
+                  "type": "string",
+                  "description": "Makes a link card; never fetched"
+                },
+                "title": {
+                  "type": "string",
+                  "description": "A link card's title"
                 },
                 "color": {
                   "type": [

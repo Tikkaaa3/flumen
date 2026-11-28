@@ -360,12 +360,18 @@ pub(super) fn shown_tags(lib: &AppLibrary, space: &Space, allowlist_tag: &str) -
         .collect()
 }
 
-/// A note as every reply names it: its path and its id.
+/// A note as every reply names it: its path and its id. A note the scope
+/// can't see, as a note card may show, is named by neither: it reads as
+/// `note card` and nothing more.
 pub(super) fn note_ref(lib: &AppLibrary, scope: &AiScope, id: SpaceId) -> Value {
-    json!({
-        "path": lib.ai_note_path(id, scope).unwrap_or_default(),
-        "id": id.to_string(),
-    })
+    let seen = lib.ai_visible(id, scope) || lib.ai_visible_trashed(id, scope).is_some();
+    match (seen, lib.ai_note_path(id, scope)) {
+        (true, Some(path)) => json!({
+            "path": path,
+            "id": id.to_string(),
+        }),
+        _ => json!({ "note": "note card" }),
+    }
 }
 
 /// A tag list from a call, each name checked.
