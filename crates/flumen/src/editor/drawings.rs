@@ -196,14 +196,20 @@ impl Art {
 
 fn stroke_art(stroke: &Stroke, origin: PagePoint) -> Art {
     let [ox, oy] = origin.coords();
+    let width = ink::drawn_width(stroke);
+    // A highlighter follows the smoothed line it paints along, at one width.
+    let highlighter = stroke.pen() == flumen_model::PenKind::Highlighter;
+    let points = match highlighter {
+        true => ink::band_line(stroke.points(), width),
+        false => stroke.points().to_vec(),
+    };
     Art::Line {
-        points: stroke
-            .points()
-            .iter()
-            .map(|[x, y]| [x + ox, y + oy])
-            .collect(),
-        width: ink::drawn_width(stroke),
-        pace: stroke.look().pace.clone(),
+        points: points.iter().map(|[x, y]| [x + ox, y + oy]).collect(),
+        width,
+        pace: match highlighter {
+            true => vec![],
+            false => stroke.look().pace.clone(),
+        },
         color: stroke.color(),
         opacity: stroke.opacity(),
     }
@@ -742,10 +748,14 @@ pub fn pdf_art(document: &Document, text_system: &WindowTextSystem) -> Vec<MarkA
             continue;
         };
         let art = stroke_art(stroke, origin.at);
-        let points = match &art {
-            Art::Line { points, .. } => points.clone(),
-            Art::Fill { ring, .. } => ring.clone(),
-        };
+        // The stroke's own points, which a highlighter's art smooths only
+        // for how it looks.
+        let [ox, oy] = origin.at.coords();
+        let points = stroke
+            .points()
+            .iter()
+            .map(|[x, y]| [x + ox, y + oy])
+            .collect();
         out.push(MarkArt {
             record: Record::Stroke(stroke.id()),
             seq: stroke.seq(),

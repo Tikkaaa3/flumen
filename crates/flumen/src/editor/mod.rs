@@ -488,6 +488,11 @@ pub struct DocumentEditor {
     style: DrawStyle,
     layouts: Cache,
     inks: InkCache,
+    /// The eraser's cut pieces and a resize or turn on the way, kept while
+    /// they stay the same.
+    previews: ink::PreviewInk,
+    /// The highlighter stroke being drawn.
+    live_band: ink::LiveBand,
     /// The paths of the shapes in view.
     shape_cache: drawn::ShapeCache,
     /// Every line's path.
@@ -671,6 +676,8 @@ impl DocumentEditor {
             style: draw_prefs::style(cx),
             layouts: Cache::default(),
             inks: InkCache::default(),
+            previews: ink::PreviewInk::default(),
+            live_band: ink::LiveBand::default(),
             shape_cache: drawn::ShapeCache::default(),
             curves: connect::Curves::default(),
             pick_drag: None,
@@ -1452,6 +1459,7 @@ impl DocumentEditor {
         let selected = picked.map_or(&pick_strokes[..], |picked| picked.ids());
         let carry = self.pick_preview(cx);
         let extra = self.pick_extra(frame, cx);
+        let previews = &mut self.previews;
         let mut screen = OnScreen::new(doc, frame, &self.view, &mut self.inks)
             .keeping(selected)
             .with_pick_extra(extra)
@@ -1470,6 +1478,7 @@ impl DocumentEditor {
                 let color = theme
                     .ink(shown.stroke.color())
                     .opacity(f32::from(shown.stroke.opacity()) / 100.);
+                let pen = shown.stroke.pen();
                 if let Some(pieces) = cuts.get(&id) {
                     let width = ink::drawn_width(shown.stroke);
                     return pieces
@@ -1481,7 +1490,7 @@ impl DocumentEditor {
                                     seq,
                                     on: shown.origin.on,
                                     origin: shown.origin.at,
-                                    mark: InkMark::Path(Rc::new(ink::tessellate_at(piece, width))),
+                                    mark: InkMark::Path(previews.path(piece, width, pen)),
                                     color,
                                     gradient: None,
                                 },
@@ -1509,7 +1518,7 @@ impl DocumentEditor {
                             seq,
                             on: shown.origin.on,
                             origin: PagePoint::new(0., 0.),
-                            mark: InkMark::Path(Rc::new(ink::tessellate_at(&points, width))),
+                            mark: InkMark::Path(previews.path(&points, width, pen)),
                             color,
                             gradient: None,
                         },
@@ -1608,28 +1617,43 @@ impl DocumentEditor {
                 };
                 let width = pen.width.page_units() * spread;
                 let color = theme.ink(pen.color).opacity(f32::from(pen.opacity) / 100.);
-                Some((live, false, width, color))
+                let kind = match live.tool {
+                    Tool::Highlighter => flumen_model::PenKind::Highlighter,
+                    _ => flumen_model::PenKind::Pen,
+                };
+                Some((live, false, width, color, kind))
             }
-            Some(Gesture::Looping(live)) => {
-                Some((live, true, InkWidth::Fine.page_units(), theme.muted))
-            }
+            Some(Gesture::Looping(live)) => Some((
+                live,
+                true,
+                InkWidth::Fine.page_units(),
+                theme.muted,
+                flumen_model::PenKind::Pen,
+            )),
             _ => None,
         };
-        if let Some((live, closed, width, color)) = live {
+        if let Some((live, closed, width, color, kind)) = live {
             let first = live.points[0];
             let mut points: Vec<[f32; 2]> = live.points.iter().map(|at| at.from(first)).collect();
             if closed {
                 points.push([0., 0.]);
             }
-            ink.push(PlacedInk {
+            let paths = match kind {
+                flumen_model::PenKind::Highlighter => {
+                    self.live_band.paths(first.coords(), &points, width)
+                }
+                flumen_model::PenKind::Pen => vec![Rc::new(ink::tessellate_at(&points, width))],
+            };
+            ink.extend(paths.into_iter().map(|path| PlacedInk {
                 seq: u64::MAX,
                 on: live.on.into(),
                 origin: first,
-                mark: InkMark::Path(Rc::new(ink::tessellate_at(&points, width))),
+                mark: InkMark::Path(path),
                 color,
                 gradient: None,
-            });
+            }));
         }
+        self.previews.sweep();
         (ink, selection)
     }
 

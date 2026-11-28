@@ -2,9 +2,8 @@
 //! mark where it was, and the view scrolls toward the pointer, faster the
 //! further the pointer is from the mark. Held and dragged, it stops when the
 //! button goes up; clicked, it keeps going until any button press, the
-//! wheel, or `Esc`. Note pages and lists scroll this way. A PDF starts it on
-//! a click, as its middle-button drag pans; a note space only pans. While
-//! nothing autoscrolls, nothing wakes.
+//! wheel, or `Esc`. Note pages, PDFs, and lists scroll this way; a note
+//! space only pans. While nothing autoscrolls, nothing wakes.
 
 use std::time::{Duration, Instant};
 

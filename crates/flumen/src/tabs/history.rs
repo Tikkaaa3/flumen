@@ -5,7 +5,8 @@
 use flumen_model::{Day, Space, SpaceId, Timestamp, VersionCard};
 use flumen_store::{VersionId, VersionInfo};
 use gpui::{
-    AnyElement, ClickEvent, Context, Role, ScrollHandle, SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, KeyDownEvent, Role, ScrollHandle, SharedString, Window, div,
+    prelude::*, px,
 };
 
 use super::Workspace;
@@ -43,9 +44,10 @@ impl Workspace {
         self.history.as_ref().map(|history| history.note)
     }
 
-    /// Opens History beside `note`, which shows in its tab, and lists its
-    /// versions.
-    pub fn open_history(&mut self, note: SpaceId, cx: &mut Context<Self>) {
+    /// Opens History beside `note`, which shows in its tab, lists its
+    /// versions, and gives the note the keys, so `Esc` leaves History
+    /// whatever menu opened it.
+    pub fn open_history(&mut self, note: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
         self.close_history(cx);
         let library = self.library.read(cx);
         if library.space(note).is_none_or(|space| !space.is_active()) {
@@ -74,6 +76,7 @@ impl Workspace {
             });
         })
         .detach();
+        self.focus_keyed_soon(window, cx);
         cx.notify();
     }
 
@@ -335,6 +338,20 @@ impl Workspace {
         let list = self.history_list(now, theme, cx);
         div()
             .id("history")
+            // Esc does what **Back to now** does, once nothing inside the
+            // note took it: the note's own menus, find, and draw mode close
+            // on it first, and so does a tab's open menu.
+            .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
+                    return;
+                }
+                cx.stop_propagation();
+                if workspace.menu.take().is_none() {
+                    workspace.close_history(cx);
+                    workspace.focus_keyed_soon(window, cx);
+                }
+                cx.notify();
+            }))
             .flex()
             .flex_col()
             .size_full()

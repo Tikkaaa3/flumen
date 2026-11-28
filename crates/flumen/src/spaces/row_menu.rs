@@ -510,7 +510,7 @@ impl SpacesPage {
             NoteItem::History => {
                 self.edit(cx, |library, now| library.open_space(id, now));
                 self.workspace
-                    .update(cx, |workspace, cx| workspace.open_history(id, cx));
+                    .update(cx, |workspace, cx| workspace.open_history(id, window, cx));
             }
             NoteItem::Save | NoteItem::SaveCopy | NoteItem::Locate | NoteItem::OpenWith => {
                 let Some(view) = self.workspace.read(cx).pdf_view(id) else {

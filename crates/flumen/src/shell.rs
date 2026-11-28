@@ -126,6 +126,32 @@ const RAIL: [(Rail, &str, &str, &str, &str); 4] = [
     ),
 ];
 
+/// A rail entry's tooltip: its name, and its key in the muted colour, such
+/// as "Notes  Ctrl+2".
+struct RailTip {
+    name: &'static str,
+    key: &'static str,
+}
+
+impl Render for RailTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        div()
+            .flex()
+            .gap(px(8.))
+            .px(px(7.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.raised)
+            .text_color(theme.text)
+            .text_size(px(11.5))
+            .child(self.name)
+            .child(div().text_color(theme.muted).child(self.key))
+    }
+}
+
 /// The short accent bar at the rail's edge beside the selected item.
 fn rail_pip(theme: &Theme) -> impl IntoElement {
     div()
@@ -914,6 +940,13 @@ impl Shell {
                         gear.text_color(theme.muted).hover(move |s| s.bg(hover))
                     })
                     .cursor_pointer()
+                    .tooltip(|_, cx| {
+                        cx.new(|_| RailTip {
+                            name: "Settings",
+                            key: "Ctrl+,",
+                        })
+                        .into()
+                    })
                     .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(window, cx)))
                     .child(GLYPH_SETTINGS),
             )
@@ -1060,6 +1093,13 @@ impl Shell {
                             // the keys and is lost once that control has
                             // left the screen.
                             .cursor_pointer()
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| RailTip {
+                                    name: label,
+                                    key: hint,
+                                })
+                                .into()
+                            })
                             .on_click(cx.listener(move |shell, _, window, cx| match entry {
                                 Rail::Scratch => shell.scratch_from_anywhere(window, cx),
                                 Rail::Notes => shell.toggle_notes(false, window, cx),

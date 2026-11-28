@@ -473,11 +473,7 @@ impl PdfView {
                     }
                     let over = bounds.contains(&event.position);
                     moved.update(cx, |view, cx| {
-                        if over
-                            || view.editor_pressed
-                            || view.selecting
-                            || view.middle_pan.is_some()
-                        {
+                        if over || view.editor_pressed || view.selecting || view.auto.is_some() {
                             view.mouse_move(event, window, cx);
                         }
                     });
@@ -490,7 +486,12 @@ impl PdfView {
                 });
             },
         )
+        // Pinned to the pages' corner: placed by the flow, it sat below the
+        // pages, so a pointer over them was never over it, and autoscroll
+        // never heard where the pointer went.
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
         .into_any_element()
     }

@@ -41,18 +41,21 @@
 //! move, then a press and a release at the probe's centre, through the
 //! window's own dispatch, so GPUI's hit test picks the handler; `clicks`
 //! sends that many presses and releases, counting up, as a double-click
-//! does, of the left button or of the one `button` names, `left` or
-//! `right`. With `"mods": "ctrl" | "shift" | "ctrl-shift"` a click holds
-//! those keys through one left click. `hover` sends only the move. `scroll` sends the move, then a
+//! does, of the left button or of the one `button` names, `left`,
+//! `right`, or `middle`. With `"mods": "ctrl" | "shift" | "ctrl-shift"` a
+//! click holds those keys through one left click. `hover` sends only the
+//! move, `by` logical pixels `[dx, dy]` from the probe's centre if given.
+//! `scroll` sends the move, then a
 //! wheel turn of `notches` notches of three lines there, down when
 //! positive, to whatever scrolls under it, or with `"shift": true`
 //! sideways, right when positive, as Windows reports `Shift`+wheel. `drag`
 //! presses at a probe, moves
 //! past the drag threshold, waits for probe `to` (number `to_nth`) to paint,
 //! moves there `dx` pixels right of its centre, and lets go a frame later.
-//! `press` presses at a probe's centre, holds it `ms` ms (default 0), moves
+//! `press` presses the left button, or the `middle` one `button` names,
+//! at a probe's centre, holds it `ms` ms (default 0), moves
 //! the pointer `by` logical pixels `[dx, dy]` in eight steps a frame apart,
-//! and lets go; the pointer stays where it is on the screen, so a window
+//! holds it there `after` ms (default 0), and lets go; the pointer stays where it is on the screen, so a window
 //! that moves or grows under the press sees it where a real one would be.
 //! `"mods"` holds keys through it, as a click's does: a press with a small
 //! `by` and a hold is a hand's click, frames apart from down to up.
@@ -263,10 +266,11 @@ enum Event {
     /// A click with keys held, from a click step's `"mods"`: `ctrl`,
     /// `shift`, or `ctrl-shift`.
     ModClick(ProbeAt, Modifiers),
-    Hover(ProbeAt),
+    /// The probe, and how far from its centre in logical pixels.
+    Hover(ProbeAt, [f32; 2]),
     /// Presses at the probe, holds for the ms, moves by the logical pixels,
     /// and lets go.
-    Press(ProbeAt, [f32; 2], u64, bool, Modifiers),
+    Press(ProbeAt, [f32; 2], [u64; 2], bool, MouseButton, Modifiers),
     /// A probe, the notches, and whether `Shift` is held.
     Scroll(ProbeAt, f32, bool),
     /// Drags from one probe to another, `dx` pixels right of its centre.
@@ -325,7 +329,7 @@ impl Event {
             Event::Answer(..) => "answer",
             Event::Blur => "blur",
             Event::Click(..) | Event::ModClick(..) => "click",
-            Event::Hover(_) => "hover",
+            Event::Hover(..) => "hover",
             Event::Press(..) => "press",
             Event::Scroll(..) => "scroll",
             Event::Drag(..) => "drag",
@@ -362,8 +366,11 @@ impl Event {
             Event::Export(..) | Event::Answer(..) => &["background"],
             Event::Click(..) => &["nth", "clicks", "button", "window"],
             Event::ModClick(..) => &["nth", "mods", "window"],
-            Event::Hover(_) | Event::Wait(_) => &["nth", "window"],
-            Event::Press(..) => &["nth", "by", "ms", "away", "mods", "window"],
+            Event::Hover(..) => &["nth", "by", "window"],
+            Event::Wait(_) => &["nth", "window"],
+            Event::Press(..) => &[
+                "nth", "by", "ms", "after", "away", "button", "mods", "window",
+            ],
             Event::Scroll(..) => &["nth", "notches", "shift", "window"],
             Event::Drag(..) => &["nth", "to", "to_nth", "dx"],
             Event::Os(OsEvent::TrayMenu(_), _) => &["expect", "item"],
@@ -473,11 +480,20 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         let button = match step.get("button").map(Value::as_str) {
             None | Some(Some("left")) => MouseButton::Left,
             Some(Some("right")) => MouseButton::Right,
-            _ => return Err("button must be left or right".into()),
+            Some(Some("middle")) => MouseButton::Middle,
+            _ => return Err("button must be left, right, or middle".into()),
         };
         Event::Click(probe("click")?, clicks as usize, button)
     } else if step.get("hover").is_some() {
-        Event::Hover(probe("hover")?)
+        let by = match step.get("by").map(|by| {
+            by.as_array()
+                .map(|v| v.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
+        }) {
+            None => vec![0., 0.],
+            Some(Some(Some(by))) if by.len() == 2 => by,
+            _ => return Err("by must be [dx, dy]".into()),
+        };
+        Event::Hover(probe("hover")?, [by[0] as f32, by[1] as f32])
     } else if step.get("press").is_some() {
         let by = match step.get("by").map(|by| {
             by.as_array()
@@ -491,15 +507,25 @@ fn parse_step(step: &Value) -> Result<Step, String> {
             .get("ms")
             .map_or(Some(0), Value::as_u64)
             .ok_or("ms must be a whole number")?;
+        let after = step
+            .get("after")
+            .map_or(Some(0), Value::as_u64)
+            .ok_or("after must be a whole number")?;
         let away = step
             .get("away")
             .map_or(Some(false), Value::as_bool)
             .ok_or("away must be true or false")?;
+        let button = match step.get("button").map(Value::as_str) {
+            None | Some(Some("left")) => MouseButton::Left,
+            Some(Some("middle")) => MouseButton::Middle,
+            _ => return Err("button must be left or middle".into()),
+        };
         Event::Press(
             probe("press")?,
             [by[0] as f32, by[1] as f32],
-            hold,
+            [hold, after],
             away,
+            button,
             parse_mods(step)?,
         )
     } else if step.get("scroll").is_some() {
@@ -1147,8 +1173,8 @@ async fn one_step(
         Event::Click(probe, clicks, button) => on(target, cx, |window, cx| {
             click(&probe, clicks, button, window, cx)
         }),
-        Event::Hover(probe) => on(target, cx, |window, cx| {
-            let at = probe_centre(&probe, window, cx)?;
+        Event::Hover(probe, [dx, dy]) => on(target, cx, |window, cx| {
+            let at = probe_centre(&probe, window, cx)? + point(px(dx), px(dy));
             pointer(at, 0, MouseButton::Left, window, cx);
             Ok(())
         }),
@@ -1176,8 +1202,8 @@ async fn one_step(
             INJECTING.with(|injecting| injecting.set(false));
             Ok(())
         }),
-        Event::Press(probe, by, hold, away, mods) => {
-            press_step(target, &probe, by, hold, away, mods, cx).await
+        Event::Press(probe, by, hold, away, button, mods) => {
+            press_step(target, &probe, by, hold, away, button, mods, cx).await
         }
         Event::Wait(probe) => wait_for(target, &probe, cx).await,
         Event::Drag(from, to, dx) => drag_step(&from, &to, dx, cx).await,
@@ -1716,15 +1742,18 @@ async fn drag_step(from: &ProbeAt, to: &ProbeAt, dx: f32, cx: &mut AsyncApp) -> 
     })
 }
 
-/// A `press` step: the left button down at the probe's centre, held, moved
-/// `by` in eight steps, and let go. Each position is the pointer's place on
-/// the screen seen from where the window is now.
+/// A `press` step: the left button, or the one `button` names, down at the
+/// probe's centre with `modifiers` held, held `hold[0]` ms, moved `by` in
+/// eight steps, held `hold[1]` ms more, and let go. Each position is the
+/// pointer's place on the screen seen from where the window is now.
+#[allow(clippy::too_many_arguments)]
 async fn press_step(
     target: Target,
     probe: &ProbeAt,
     by: [f32; 2],
-    hold: u64,
+    hold: [u64; 2],
     away: bool,
+    button: MouseButton,
     modifiers: Modifiers,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
@@ -1741,7 +1770,7 @@ async fn press_step(
         );
         window.dispatch_event(
             PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
+                button,
                 position: at,
                 modifiers,
                 click_count: 1,
@@ -1769,7 +1798,7 @@ async fn press_step(
         )
     };
     cx.background_executor()
-        .timer(Duration::from_millis(hold))
+        .timer(Duration::from_millis(hold[0]))
         .await;
     for k in 1..=8 {
         on(target, cx, |window, cx| {
@@ -1778,7 +1807,7 @@ async fn press_step(
             window.dispatch_event(
                 PlatformInput::MouseMove(MouseMoveEvent {
                     position: at,
-                    pressed_button: Some(MouseButton::Left),
+                    pressed_button: Some(button),
                     modifiers,
                 }),
                 cx,
@@ -1792,12 +1821,15 @@ async fn press_step(
             .timer(Duration::from_millis(16))
             .await;
     }
+    cx.background_executor()
+        .timer(Duration::from_millis(hold[1]))
+        .await;
     on(target, cx, |window, cx| {
         let at = seen_at(1., window);
         INJECTING.with(|injecting| injecting.set(true));
         window.dispatch_event(
             PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
+                button,
                 position: at,
                 modifiers,
                 click_count: 1,
@@ -1945,7 +1977,7 @@ mod tests {
                     22,
                     Some(Event::Click(probe("task-title", 1), 2, MouseButton::Right))
                 ),
-                (23, Some(Event::Hover(probe("task-row", 0)))),
+                (23, Some(Event::Hover(probe("task-row", 0), [0., 0.]))),
                 (
                     23,
                     Some(Event::Scroll(probe("linked-task", 2), -1.5, false))
@@ -1959,6 +1991,46 @@ mod tests {
             ]
         );
         assert!(matches!(read[17].1, Event::Editor(_)));
+    }
+
+    #[test]
+    fn middle_presses_and_drags_read_their_button_offset_and_holds() {
+        let probe = |name: &str| ProbeAt {
+            name: name.into(),
+            nth: 0,
+        };
+        let read = events(
+            r#"[
+                {"at": 0, "click": "pdf-view", "button": "middle"},
+                {"at": 1, "hover": "pdf-view", "by": [0, 150]},
+                {"at": 2, "press": "pdf-view", "button": "middle", "by": [0, 150], "after": 600},
+                {"at": 3, "press": "pdf-view", "ms": 20}
+            ]"#,
+        );
+        let read: Vec<Event> = read.into_iter().map(|(_, event)| event).collect();
+        assert_eq!(
+            read,
+            vec![
+                Event::Click(probe("pdf-view"), 1, MouseButton::Middle),
+                Event::Hover(probe("pdf-view"), [0., 150.]),
+                Event::Press(
+                    probe("pdf-view"),
+                    [0., 150.],
+                    [0, 600],
+                    false,
+                    MouseButton::Middle,
+                    Modifiers::default()
+                ),
+                Event::Press(
+                    probe("pdf-view"),
+                    [0., 0.],
+                    [20, 0],
+                    false,
+                    MouseButton::Left,
+                    Modifiers::default()
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -2040,8 +2112,8 @@ mod tests {
             "step 0: clicks must be 1 or more"
         );
         assert_eq!(
-            bad(r#"[{"at": 0, "click": "task-row", "button": "middle"}]"#),
-            "step 0: button must be left or right"
+            bad(r#"[{"at": 0, "click": "task-row", "button": "back"}]"#),
+            "step 0: button must be left, right, or middle"
         );
         assert_eq!(
             bad(r#"[{"at": 0, "stray": "click"}]"#),

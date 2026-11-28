@@ -29,7 +29,16 @@ use crate::spaces::{display_title, layout_label};
 use crate::text_field::{Cancelled, Edited, Submitted, TextField};
 use crate::theme::Theme;
 
-actions!(search, [ToggleSearch, SearchUp, SearchDown, CompleteTag]);
+actions!(
+    search,
+    [
+        ToggleSearch,
+        SearchUp,
+        SearchDown,
+        CompleteTag,
+        SearchBrowse
+    ]
+);
 
 const CONTEXT: &str = "Search";
 /// The most hits one search asks the store for.
@@ -63,6 +72,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SearchDown, Some(CONTEXT)),
         KeyBinding::new("tab", CompleteTag, Some(CONTEXT)),
         KeyBinding::new("shift-tab", SearchUp, Some(CONTEXT)),
+        // **Browse files...** from anywhere in the list, however long it is.
+        KeyBinding::new("ctrl-o", SearchBrowse, Some(CONTEXT)),
     ]);
 }
 
@@ -589,6 +600,33 @@ struct Tags {
 
 /// The tags whose key starts with `typed` without regard to case, then
 /// those whose key merely holds it, each group in the order given.
+/// **Browse...** at the field's right end: the open dialog, as the
+/// **Browse files...** row at the list's end and `Ctrl+O` open it.
+fn browse_button(theme: &Theme, cx: &mut Context<SearchOverlay>) -> impl IntoElement {
+    let hover = theme.hover;
+    let text = theme.text;
+    div()
+        .id("search-browse")
+        .role(Role::Button)
+        .aria_label("Browse files (Ctrl+O)")
+        .relative()
+        .flex_none()
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(5.))
+        .text_size(px(12.))
+        .text_color(theme.muted)
+        .hover(move |s| s.bg(hover).text_color(text))
+        .cursor_pointer()
+        .tooltip(|_, cx| {
+            cx.new(|_| crate::settings::SettingTip("Browse files  Ctrl+O".into()))
+                .into()
+        })
+        .on_click(cx.listener(|search, _, _, cx| search.open(Target::Browse, cx)))
+        .child("Browse\u{2026}")
+        .child(probe("search-browse", 0))
+}
+
 fn suggested<'a>(tags: impl Iterator<Item = &'a TagName>, typed: &str) -> Vec<&'a TagName> {
     let typed = typed.to_lowercase();
     let (mut starts, holds): (Vec<_>, Vec<_>) = tags
@@ -936,6 +974,9 @@ impl Render for SearchOverlay {
                     search.move_selection(1, cx);
                 }
             }))
+            .on_action(
+                cx.listener(|search, _: &SearchBrowse, _, cx| search.open(Target::Browse, cx)),
+            )
             .occlude()
             .flex()
             .flex_col()
@@ -952,9 +993,18 @@ impl Render for SearchOverlay {
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(SearchEvent::Dismissed)))
             .child(
                 div()
-                    .relative()
-                    .child(self.field.clone())
-                    .child(probe("search-field", 0)),
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.field.clone())
+                            .child(probe("search-field", 0)),
+                    )
+                    .child(browse_button(&theme, cx)),
             )
             .child(
                 div()

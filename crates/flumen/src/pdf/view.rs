@@ -28,7 +28,6 @@ use super::annots::Foreign;
 use super::engine::{DocKey, Engine, OpenFailed, PageSize, Rendered, TextChar, Want, Wanted};
 use super::marks::Pages;
 use super::{PdfFiles, PdfReport, read_file};
-use gpui::prelude::FluentBuilder;
 
 use crate::clock::Clock;
 use crate::editor::DocumentEditor;
@@ -258,11 +257,6 @@ pub struct PdfView {
     pub in_history: bool,
     /// Where the right-click menu opened, while it is open.
     menu: Option<Point<Pixels>>,
-    /// While the middle button pans the pages: where the pointer was.
-    middle_pan: Option<Point<Pixels>>,
-    /// Where that middle press began, so one that didn't move starts
-    /// autoscroll when it goes up.
-    middle_from: Option<Point<Pixels>>,
     /// Middle-click autoscroll, while it runs.
     auto: Option<crate::autoscroll::Autoscroll>,
 }
@@ -320,8 +314,6 @@ impl PdfView {
             pane_mark: None,
             in_history: false,
             menu: None,
-            middle_pan: None,
-            middle_from: None,
             auto: None,
         };
         view.load(window, cx);
@@ -1158,12 +1150,24 @@ impl PdfView {
         cx.notify();
     }
 
-    /// The middle button pans the pages, as on a note space.
+    /// The middle button autoscrolls, as on a note page and in a browser:
+    /// the press leaves the mark, and the pages scroll toward the pointer,
+    /// faster the further it goes. Held and dragged, it stops when the
+    /// button goes up; clicked, it keeps going until the next press, the
+    /// wheel, or `Esc`. A press while it runs only stops it.
     fn middle_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.menu = None;
-        self.middle_pan = Some(event.position);
-        self.middle_from = Some(event.position);
+        self.auto = Some(crate::autoscroll::Autoscroll::start(
+            event.position,
+            true,
+            |view: &mut Self| &mut view.auto,
+            |view, dx, dy, cx| {
+                view.scroll.x += dx;
+                view.scroll_by(dy, cx);
+            },
+            cx,
+        ));
         cx.notify();
     }
 
@@ -1235,16 +1239,6 @@ impl PdfView {
             auto.pointer(event.position);
             return;
         }
-        if let Some(last) = self.middle_pan {
-            if event.pressed_button == Some(MouseButton::Middle) {
-                let moved = event.position - last;
-                self.middle_pan = Some(event.position);
-                self.scroll.x -= f32::from(moved.x);
-                self.scroll_by(-f32::from(moved.y), cx);
-                return;
-            }
-            self.middle_pan = None;
-        }
         if let Some(editor) = self.editor.clone()
             && (self.editor_pressed || !self.selecting)
         {
@@ -1267,22 +1261,14 @@ impl PdfView {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button == MouseButton::Middle {
-            // A middle press that didn't move starts autoscroll from where
-            // it was.
-            if self.middle_pan.take().is_some()
-                && let Some(from) = self.middle_from.take()
-                && crate::autoscroll::is_click(from, event.position)
+            // Held and dragged away from the mark, autoscroll stops as the
+            // button goes up; after a click it keeps going.
+            if self
+                .auto
+                .as_ref()
+                .is_some_and(|auto| auto.held_away(event.position))
             {
-                self.auto = Some(crate::autoscroll::Autoscroll::start(
-                    from,
-                    true,
-                    |view: &mut Self| &mut view.auto,
-                    |view, dx, dy, cx| {
-                        view.scroll.x += dx;
-                        view.scroll_by(dy, cx);
-                    },
-                    cx,
-                ));
+                self.auto = None;
                 cx.notify();
             }
             return;
@@ -1672,7 +1658,7 @@ impl PdfView {
             .and_then(|s| s.title().map(|t| t.as_str().to_owned()))
             .unwrap_or_default();
         format!(
-            "pdf-view space={:?} state={} pages={} zoom={:.3} fit={} own={:.3} fitted={} scroll={:.0} scroll-x={:.0} most-x={:.0} shown={}..{} rendered={} held-mb={:.1} selection={:?} notice={:?}{find}{}",
+            "pdf-view space={:?} state={} pages={} zoom={:.3} fit={} own={:.3} fitted={} scroll={:.0} scroll-x={:.0} most-x={:.0} shown={}..{} rendered={} held-mb={:.1} autoscroll={} selection={:?} notice={:?}{find}{}",
             name,
             self.state.name(),
             self.doc().map_or(0, |d| d.pages.len()),
@@ -1687,6 +1673,7 @@ impl PdfView {
             shown.end,
             self.cache.len(),
             self.held as f64 / 1_048_576.,
+            self.auto.is_some(),
             self.selected_text(),
             self.notice.as_deref().unwrap_or(""),
             self.marks_snapshot(cx),
@@ -1773,13 +1760,6 @@ impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let started = Instant::now();
         let theme = *cx.global::<Theme>();
-        // The middle button's pan shows the closed hand at once, as a note
-        // space's does.
-        crate::platform::want_cursor(
-            cx.entity_id().as_u64(),
-            self.middle_pan.map(|_| crate::platform::Cursor::Grab),
-            window.scale_factor(),
-        );
         let body = match &self.state {
             State::Ready(_) => self.pages(window, cx),
             State::Reading => message("Opening the PDF.", None, &theme),
@@ -1832,12 +1812,14 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &PdfNextMatch, _, cx| v.step_match(true, cx)))
             .on_action(cx.listener(|v, _: &PdfPrevMatch, _, cx| v.step_match(false, cx)))
             .on_action(cx.listener(|v, _: &PdfEscape, _, cx| {
-                if v.auto.take().is_some() {
-                    cx.notify();
-                    return;
-                }
-                if v.find.take().is_none() && v.picked.take().is_none() {
-                    v.selection = None;
+                let took = v.auto.take().is_some()
+                    || v.menu.take().is_some()
+                    || v.find.take().is_some()
+                    || v.picked.take().is_some()
+                    || v.selection.take().is_some();
+                // With nothing to cancel, History around the PDF takes it.
+                if !took && v.in_history {
+                    cx.propagate();
                 }
                 cx.notify();
             }))
@@ -1998,9 +1980,6 @@ impl PdfView {
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
-            .when(self.middle_pan.is_some(), |pages| {
-                pages.cursor(gpui::CursorStyle::PointingHand)
-            })
             .child(surface)
             .child(self.follow_pointer(cx))
             .children(self.marks_layer())

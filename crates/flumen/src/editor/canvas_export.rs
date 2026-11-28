@@ -1208,6 +1208,13 @@ fn emit_stroke(svg: &mut String, stroke: &Stroke, origin: PagePoint, theme: &The
     let (color_hex, color_a) = hsla_hex(theme.ink(stroke.color()));
     let alpha = color_a * (f32::from(stroke.opacity()) / 100.0);
     let pace = &stroke.look().pace;
+    // A highlighter follows the smoothed line it paints along, at one width.
+    let highlighter = stroke.pen() == flumen_model::PenKind::Highlighter;
+    let points = match highlighter {
+        true => ink::band_line(&points, width),
+        false => points,
+    };
+    let pace: &[f32] = if highlighter { &[] } else { pace };
 
     if pace.len() == points.len() && points.len() >= 2 {
         let widths: Vec<f32> = pace.iter().map(|p| (p * width).max(0.5)).collect();
