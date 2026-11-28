@@ -18,8 +18,8 @@ use gpui::{
 };
 
 use crate::editor::{
-    Bold, CopyCodeBlock, EditLink, HighlightText, Italic, Redo, StrikeText, ToggleDraw,
-    ToggleGrid, ToggleSnap, Undo,
+    Bold, CopyCodeBlock, DeletePick, EditLink, FitAll, HighlightText, Italic, Redo, StrikeText,
+    ToggleDraw, ToggleGrid, ToggleSnap, Undo, WritePick, ZoomToPick,
 };
 use crate::picker::{Dismissed, PickKey, PickRow, Picked, Picker};
 use crate::replay::probe;
@@ -162,6 +162,12 @@ pub fn entries(
             };
             wanted.push((dots, ToggleGrid.boxed_clone(), false));
             wanted.push((snap, ToggleSnap.boxed_clone(), false));
+            // The view, and what acts on a pick, which the canvas takes only
+            // while there is one.
+            wanted.push(("Fit", FitAll.boxed_clone(), false));
+            wanted.push(("Zoom to it", ZoomToPick.boxed_clone(), false));
+            wanted.push(("Write", WritePick.boxed_clone(), false));
+            wanted.push(("Delete", DeletePick.boxed_clone(), false));
         }
         wanted.push(("Rename note", item(NoteItem::Rename), true));
         let star = if note.starred { "Unstar note" } else { "Star note" };
@@ -221,7 +227,9 @@ pub fn entries(
                 Some(focused) => window.highest_precedence_binding_for_action_in(&*action, focused),
                 None => window.highest_precedence_binding_for_action(&*action),
             };
-            let keys = binding.map(|binding| keys_text(&binding));
+            let keys = binding
+                .map(|binding| keys_text(&binding))
+                .or_else(|| plain_key(name).map(str::to_owned));
             Entry {
                 name: name.into(),
                 action,
@@ -229,6 +237,17 @@ pub fn entries(
             }
         })
         .collect()
+}
+
+/// The key of an entry whose key is shared with typing, so no binding of
+/// its own names it: `Enter` writes in a picked box, as it does with no
+/// palette, and `Delete` removes the pick.
+fn plain_key(name: &str) -> Option<&'static str> {
+    match name {
+        "Write" => Some("Enter"),
+        "Delete" => Some("Delete"),
+        _ => None,
+    }
 }
 
 /// Whether `name` holds every word of `query`, ignoring case.

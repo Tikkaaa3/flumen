@@ -135,7 +135,7 @@ pub fn line_label_size(label: &str, text_system: &WindowTextSystem) -> Option<(f
 }
 
 /// How wide box `id`'s widest row runs and how tall its text is, as the
-/// editor lays it out. Zero when the box isn't on the canvas.
+/// editor lays it out, without any least height the box keeps. Zero when the box isn't on the canvas.
 pub fn measure_box(document: &Document, id: BoxId, text_system: &WindowTextSystem) -> [f32; 2] {
     let frame = place_document(document, text_system);
     let Some(column) = frame.boxes().iter().find(|column| column.id == id) else {
@@ -147,7 +147,7 @@ pub fn measure_box(document: &Document, id: BoxId, text_system: &WindowTextSyste
         .filter_map(|block| frame.layout(block))
         .flat_map(|layout| (0..layout.rows().len()).map(|row| f32::from(layout.text_width(row))))
         .fold(0., f32::max);
-    [widest, f32::from(column.bounds.size.height)]
+    [widest, f32::from(column.text_height)]
 }
 
 /// `measure_box` from box `id`'s own text alone, which costs no more as the
@@ -169,7 +169,7 @@ pub fn measure_lone_box(
         .filter_map(|block| frame.layout(block))
         .flat_map(|layout| (0..layout.rows().len()).map(|row| f32::from(layout.text_width(row))))
         .fold(0., f32::max);
-    [widest, f32::from(column.bounds.size.height)]
+    [widest, f32::from(column.text_height)]
 }
 
 /// What runs into what on `frame`, with `label_width` giving how wide a
@@ -608,6 +608,7 @@ mod tests {
             x,
             y: 0.,
             width: 200.,
+            height: None,
             border: None,
             markdown: key.into(),
             layer: None,

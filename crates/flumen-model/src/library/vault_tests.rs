@@ -66,6 +66,7 @@ fn a_folder_comes_in_with_its_folders_tags_and_links() {
             body: VaultBody::Canvas {
                 spec: CanvasSpec {
                     nodes: vec![CanvasNodeSpec {
+                        height: None,
                         fill: None,
                         key: Some("n1".into()),
                         x: 0.,

@@ -518,8 +518,8 @@ commit_statements! {
                      grp = excluded.grp";
     STROKE_DELETE = "DELETE FROM stroke WHERE id = ?1";
     TEXTBOX_UPSERT = "INSERT INTO textbox (id, space, x, y, width, seq, border, grp, text_color,
-                     text_size, text_align, frame)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     text_size, text_align, frame, min_height)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT (id) DO UPDATE SET
                      x = excluded.x,
                      y = excluded.y,
@@ -530,7 +530,8 @@ commit_statements! {
                      text_color = excluded.text_color,
                      text_size = excluded.text_size,
                      text_align = excluded.text_align,
-                     frame = excluded.frame";
+                     frame = excluded.frame,
+                     min_height = excluded.min_height";
     TEXTBOX_DELETE = "DELETE FROM textbox WHERE id = ?1";
     TEXTBOX_FILL_UPSERT = "INSERT INTO textbox_fill (textbox, color, gradient, gradient_to)
                  VALUES (?1, ?2, ?3, ?4)
@@ -968,6 +969,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 textbox.text().size.key(),
                 textbox.text().align.key(),
                 textbox.frame().key(),
+                textbox.min_height().map(f64::from),
             ])?;
             write_lock(
                 conn,
@@ -2819,7 +2821,7 @@ fn load_boxes(conn: &Connection, space: SpaceId) -> Result<Vec<TextBox>, String>
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, x, y, width, seq, border, grp, fill.color, fill.gradient,
-                 fill.gradient_to, text_color, text_size, text_align, frame
+                 fill.gradient_to, text_color, text_size, text_align, frame, min_height
              FROM textbox LEFT JOIN textbox_fill AS fill ON fill.textbox = textbox.id
              WHERE space = ?1 ORDER BY seq, id",
         )
@@ -2883,6 +2885,7 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
             .ok_or_else(|| bad("unknown text alignment".into()))?,
     };
     let frame = BoxFrame::from_key(&key(13)?).ok_or_else(|| bad("unknown frame".into()))?;
+    let min_height: Option<f64> = row.get(14).map_err(column)?;
     TextBox::from_stored(id, space, [x as f32, y as f32], width as f32, seq)
         .map(|textbox| {
             textbox
@@ -2890,6 +2893,7 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
                 .with_fill(fill)
                 .with_text(text)
                 .with_frame(frame)
+                .with_min_height(min_height.map(|h| h as f32))
                 .with_group(group)
         })
         .map_err(|e| bad(format!("{e:?}")))

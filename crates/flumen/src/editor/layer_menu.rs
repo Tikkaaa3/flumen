@@ -4,7 +4,8 @@
 //! On a note space's pick it offers where the pick sits among the note's
 //! boxes and drawings, which share one paint order, then Cut, Copy, Paste,
 //! Duplicate, Frame selection, and Delete. On empty canvas it offers
-//! Paste, there.
+//! Paste, there. A line let go on empty canvas offers what it can make there,
+//! joined.
 
 use flumen_model::{Block, BlockId, BlockKind, Edit, LayerItem, Point as Caret, Reorder, TagColor};
 use gpui::{AnyElement, Context, MouseDownEvent, Pixels, Point, Window};
@@ -38,6 +39,8 @@ pub(super) enum MenuKind {
     /// A locked object on a note space, which a right press reaches
     /// without picking it.
     Locked(LayerItem),
+    /// A line let go on empty canvas: what it can make there, joined.
+    Joined(super::joined::LooseEnd),
 }
 
 impl DocumentEditor {
@@ -204,6 +207,7 @@ impl DocumentEditor {
                 }
                 if self.canvas.is_some() {
                     rows.extend(layer_rows());
+                    rows.push(zoom_row());
                 }
                 rows.push(
                     MenuRow::new("menu-delete", "Delete", |e: &mut Self, w, cx| {
@@ -220,7 +224,8 @@ impl DocumentEditor {
             MenuKind::Items => {
                 self.pick_now()?;
                 let card = self.picked_card(cx);
-                let mut rows = layer_rows();
+                let mut rows = self.view_rows(cx);
+                rows.extend(layer_rows());
                 rows.extend([
                     MenuRow::new("menu-cut", "Cut", |e: &mut Self, w, cx| e.cut(&Cut, w, cx))
                         .keys("Ctrl+X")
@@ -273,6 +278,7 @@ impl DocumentEditor {
                 }
                 rows
             }
+            MenuKind::Joined(end) => self.joined_rows(end),
             MenuKind::Locked(item) => vec![MenuRow::new(
                 "menu-unlock",
                 "Unlock",
@@ -294,11 +300,14 @@ impl DocumentEditor {
                 )
                 .keys("Ctrl+'")
                 .rule(),
+                MenuRow::new("menu-fit", "Fit", |e: &mut Self, _, cx| e.zoom_to_fit(cx))
+                    .keys("Shift+1"),
             ],
         };
         let (id, label) = match kind {
             MenuKind::Items | MenuKind::Locked(_) => ("layer-menu", "Layer"),
             MenuKind::Image(_) => ("image-menu", "Image"),
+            MenuKind::Joined(_) => ("join-menu", "Make and join"),
             MenuKind::Text | MenuKind::Paste => ("edit-menu", "Edit"),
         };
         Some(menu(
@@ -442,6 +451,33 @@ const CARD_COLORS: [(&str, TagColor); 8] = [
     ("card-color-purple", TagColor::Purple),
     ("card-color-pink", TagColor::Pink),
 ];
+
+impl DocumentEditor {
+    /// What a note space's pick opens with: **Write** in a lone text box,
+    /// and **Zoom to it**.
+    fn view_rows(&self, cx: &Context<Self>) -> Vec<MenuRow<Self>> {
+        if self.canvas.is_none() || self.pdf {
+            return vec![];
+        }
+        let mut rows = vec![];
+        if self.writable_pick(cx).is_some() {
+            rows.push(
+                MenuRow::new("menu-write", "Write", |e: &mut Self, w, cx| e.canvas_enter(w, cx))
+                    .keys("Enter"),
+            );
+        }
+        rows.push(zoom_row());
+        rows
+    }
+}
+
+/// Zooms to what is picked.
+fn zoom_row() -> MenuRow<DocumentEditor> {
+    MenuRow::new("menu-zoom-to", "Zoom to it", |e: &mut DocumentEditor, w, cx| {
+        e.zoom_to_pick(w, cx)
+    })
+    .keys("Shift+2")
+}
 
 /// Bring to front and Send to back. Stepping one place at a time stays on
 /// `Ctrl+]` and `Ctrl+[`.

@@ -97,6 +97,12 @@ fn a_background_a_gradient_and_a_frame_come_back_as_they_were_saved() {
         };
         library.edit(space, Selected::Nothing, edit, now).unwrap();
     }
+    let edit = Edit::ResizeBox {
+        id: a,
+        width: 300.,
+        height: Some(Some(144.5)),
+    };
+    library.edit(space, Selected::Nothing, edit, now).unwrap();
 
     let frame = add_shape(&mut library, space, ShapeKind::Frame, "Plan");
     let rect = add_shape(&mut library, space, ShapeKind::Rectangle, "");
@@ -144,6 +150,11 @@ fn a_background_a_gradient_and_a_frame_come_back_as_they_were_saved() {
         [a, b].map(|id| document.textbox(id).unwrap().frame()),
         [flumen_model::BoxFrame::Plain, flumen_model::BoxFrame::Card],
         "a box is a card until it is set plain"
+    );
+    assert_eq!(
+        [a, b].map(|id| document.textbox(id).unwrap().min_height()),
+        [Some(144.5), None],
+        "a least height is kept, and a box has none until one is set"
     );
     let framed = document.shape(frame).unwrap();
     assert_eq!((framed.kind(), framed.title()), (ShapeKind::Frame, "Plan"));

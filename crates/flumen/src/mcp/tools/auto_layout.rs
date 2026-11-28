@@ -793,6 +793,7 @@ pub(super) fn place(ops: &mut CanvasOps, placing: &Placing, result: &LayoutResul
                         x,
                         y,
                         width: None,
+                        height: None,
                         border: None,
                         markdown: None,
                         layer: None,

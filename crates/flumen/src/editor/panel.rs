@@ -569,6 +569,9 @@ impl DocumentEditor {
             rows.extend(self.text_rows(picked, theme, cx));
             rows.extend(self.colour_rows(picked, &of, more, theme, cx));
             rows.extend(self.pick_rows(picked, theme, cx));
+            if !typing {
+                rows.extend(self.pick_actions(theme, cx));
+            }
         }
         if rows.is_empty() {
             return None;
@@ -730,6 +733,12 @@ impl DocumentEditor {
         self.library.update(cx, |library, _| {
             library.style_new_box(space, textbox, (next.text, next.frame), fill, next.border, now)
         });
+    }
+
+    /// The frame the next box made on a note space takes: the one last
+    /// chosen.
+    pub(super) fn next_frame(&self) -> BoxFrame {
+        self.panel.next.frame
     }
 
     /// Whether the custom colour's hex field has the keys.
@@ -1471,6 +1480,37 @@ impl DocumentEditor {
     /// Align and spread, for a pick of two things or more. Stacking,
     /// grouping, duplicating, and deleting are in the right-click menu and
     /// on their keys.
+    /// What acts on a pick on a note space, as buttons in the row itself in
+    /// both toolbar styles: **Zoom to it**, **Write** in a lone text box, and
+    /// **Delete**, each named with its key.
+    fn pick_actions(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Section> {
+        if self.canvas.is_none() || self.pdf {
+            return None;
+        }
+        let zoom = icon_button("panel-zoom-to", "Zoom to it (Shift+2)", false, Mark::ZoomTo, theme)
+            .on_click(cx.listener(|editor, _, window, cx| editor.zoom_to_pick(window, cx)));
+        let write = self.writable_pick(cx).map(|_| {
+            icon_button("panel-write", "Write (Enter)", false, Mark::Write, theme)
+                .on_click(cx.listener(|editor, _, window, cx| editor.canvas_enter(window, cx)))
+        });
+        let delete = icon_button("panel-delete", "Delete (Delete)", false, Mark::Delete, theme)
+            .on_click(cx.listener(|editor, _, window, cx| {
+                editor.delete_picked(window, cx);
+            }));
+        let body = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(GAP)
+            .child(zoom)
+            .children(write)
+            .child(delete);
+        Some(Section {
+            switch: true,
+            ..section("chip-pick", "Pick", Chip::Mark(Mark::ZoomTo), body)
+        })
+    }
+
     fn pick_rows(&self, picked: &Picked, theme: &Theme, cx: &mut Context<Self>) -> Option<Section> {
         let count = picked.count();
         let aligns = |row: [(Align, &'static str, &'static str); 3], cx: &mut Context<Self>| {
@@ -2388,6 +2428,10 @@ enum Mark {
     More { open: bool },
     /// A box's frame.
     Frame(BoxFrame),
+    /// What acts on a pick: zoom to it, write in it, delete it.
+    ZoomTo,
+    Write,
+    Delete,
 }
 
 /// The drawn icon and pen for `icon`, from the toolbar's one set.
@@ -2444,6 +2488,9 @@ fn glyph_of(icon: Mark) -> Option<(Glyph, Pen)> {
         Mark::More { open: true } => (icons::CHEVRON_UP, pen),
         Mark::Frame(BoxFrame::Card) => (icons::CARD_FRAME, pen),
         Mark::Frame(BoxFrame::Plain) => (icons::PLAIN_FRAME, pen),
+        Mark::ZoomTo => (icons::ZOOM_TO, pen),
+        Mark::Write => (icons::PEN, pen),
+        Mark::Delete => (icons::TRASH, pen),
         Mark::Letters(_) => return None,
     })
 }

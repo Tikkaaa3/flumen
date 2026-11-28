@@ -439,6 +439,8 @@ pub struct Shown {
     pub text: BoxText,
     /// What it is set to: a card or plain. A box on a PDF shows plain.
     pub frame: BoxFrame,
+    /// The least height its text's rectangle keeps, when it has one.
+    pub min_height: Option<f32>,
 }
 
 impl From<&TextBox> for Shown {
@@ -452,6 +454,7 @@ impl From<&TextBox> for Shown {
             fill: textbox.fill(),
             text: textbox.text(),
             frame: textbox.frame(),
+            min_height: textbox.min_height(),
         }
     }
 }
@@ -533,6 +536,14 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
         } else {
             BoxHolds::Text
         };
+        // A box that holds text keeps its least height, under its text; a
+        // flashcard, code, or an image alone is its own frame and keeps the
+        // height it has.
+        let text_height = y - top;
+        let height = match (holds, textbox.min_height) {
+            (BoxHolds::Text, Some(least)) => text_height.max(px(least)),
+            _ => text_height,
+        };
         columns.push(Column {
             id: textbox.id,
             seq: textbox.seq,
@@ -548,7 +559,8 @@ pub fn place_canvas(blocks: Vec<Placed>, boxes: Vec<(Shown, Range<usize>)>) -> F
             lone_card,
             blocks: run,
             spare,
-            bounds: Bounds::new(point(x, top), size(px(textbox.width), y - top)),
+            bounds: Bounds::new(point(x, top), size(px(textbox.width), height)),
+            text_height,
         });
     }
     Frame {
@@ -702,8 +714,12 @@ pub struct Column {
     /// there are none. The caret still reaches them from the keyboard, and
     /// then they hold it and count again.
     pub spare: Range<usize>,
-    /// The box's origin and width, and the height of its text.
+    /// The box's origin and width, and its height: its text's, or the
+    /// least height it keeps when that is taller.
     pub bounds: Bounds<Pixels>,
+    /// How tall its text alone is, which a drag of its least height can't
+    /// go below.
+    pub text_height: Pixels,
     /// Whether every block is measured and none is stale, so its height is
     /// final.
     pub measured: bool,
@@ -774,6 +790,9 @@ pub enum Handle {
     /// One of an image box's corners. The image's height follows its
     /// width, and the opposite corner stays put.
     Corner { left: bool, top: bool },
+    /// One of a text box's corners, which sets its width and the least
+    /// height it keeps, and the opposite corner stays put.
+    Size { left: bool, top: bool },
 }
 
 impl Handle {
@@ -786,13 +805,19 @@ impl Handle {
     /// Whether the drag moves the box's left edge, so its origin.
     pub fn left(self) -> bool {
         match self {
-            Handle::Edge { left } | Handle::Corner { left, .. } => left,
+            Handle::Edge { left } | Handle::Corner { left, .. } | Handle::Size { left, .. } => {
+                left
+            }
         }
     }
 
-    /// Whether the drag moves an image's top edge, so its origin.
-    pub fn top(self) -> bool {
-        matches!(self, Handle::Corner { top: true, .. })
+    /// The same handle on a box that keeps no least height, as a text box
+    /// on a PDF: a text box's corner takes its edge.
+    pub fn widthwise(self) -> Handle {
+        match self {
+            Handle::Size { left, .. } => Handle::Edge { left },
+            handle => handle,
+        }
     }
 }
 
@@ -1682,6 +1707,9 @@ impl Frame {
             let o = boxes[ix].outline();
             let t = boxes[ix].touch();
             let rows = o.top() - reach..=o.bottom() + reach;
+            // A text box's corners, where its handles paint, size it both
+            // ways; a flashcard, code, or an image alone keeps its height.
+            let sized = boxes[ix].holds == BoxHolds::Text;
             let part = if boxes[ix].image {
                 if let Some(handle) = corner(b) {
                     BoxPart::Handle(handle)
@@ -1690,6 +1718,8 @@ impl Frame {
                 } else {
                     return None;
                 }
+            } else if let Some(Handle::Corner { left, top }) = corner(o).filter(|_| sized) {
+                BoxPart::Handle(Handle::Size { left, top })
             } else if near(o.right(), t.right(), at.x, false) && rows.contains(&at.y) {
                 BoxPart::Handle(Handle::Edge { left: false })
             } else if near(o.left(), t.left(), at.x, true) && rows.contains(&at.y) {
@@ -6418,6 +6448,25 @@ mod tests {
     }
 
     #[test]
+    fn a_box_is_as_tall_as_its_text_or_its_least_height_when_that_is_taller() {
+        let tall = textbox(1, [0., 0.], 200., 1).with_min_height(Some(120.));
+        let short = textbox(2, [300., 0.], 200., 2).with_min_height(Some(10.));
+        let frame = place_canvas(
+            placed(vec![paragraph(1), paragraph(1)]),
+            vec![((&tall).into(), 0..1), ((&short).into(), 1..2)],
+        );
+        let [a, b] = [&frame.boxes()[0], &frame.boxes()[1]];
+        assert_eq!(a.bounds.size.height, px(120.), "the least height holds");
+        assert!(a.text_height < px(120.), "its text alone is one row");
+        assert_eq!(b.bounds.size.height, b.text_height, "its text is taller");
+        assert_eq!(
+            a.outline().size.height,
+            px(120. + flumen_model::CARD_PAD[1] * 2.),
+            "the frame pads the least height as it pads the text"
+        );
+    }
+
+    #[test]
     fn a_press_finds_the_top_box_handle_grip_or_text_at_any_zoom() {
         // Plain boxes keep the thin outline and the handles boxes had
         // before cards.
@@ -6458,9 +6507,22 @@ mod tests {
         assert_eq!(part(100., 45.), Some((0, BoxPart::Text)));
         let at_50 = canvas_view([0., 0.], 0.5, 800., 600.);
         assert_eq!(
-            frame.part_at(at(209., 40.), &at_50),
-            right,
-            "at 50% the 5 px reach 10 units"
+            frame.part_at(at(-13., 26.), &at_50),
+            Some((0, BoxPart::Handle(Handle::Edge { left: true }))),
+            "at 50% the 5 px reach 10 units past the outline at -4"
+        );
+        // A text box's corners, where its handles paint, size it both ways.
+        let o = frame.boxes()[0].outline();
+        let (r, b) = (f32::from(o.right()), f32::from(o.bottom()));
+        assert_eq!(
+            part(r - 3., b + 2.),
+            Some((0, BoxPart::Handle(Handle::Size { left: false, top: false }))),
+            "the bottom-right corner"
+        );
+        assert_eq!(
+            part(-5., -2.),
+            Some((0, BoxPart::Handle(Handle::Size { left: true, top: true }))),
+            "the top-left corner"
         );
         assert_eq!(frame.box_of(1), Some(1));
         assert_eq!(

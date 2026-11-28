@@ -939,6 +939,13 @@ pub fn parse_canvas_ops(value: &Value) -> Result<CanvasOps, String> {
                 x: opt_f32(o, "x"),
                 y: opt_f32(o, "y"),
                 width: opt_f32(o, "width"),
+                height: match o.get("height") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(value) => Some(Some(value.as_f64().ok_or_else(|| {
+                        "a node's height must be a number, or null to fit its text".to_owned()
+                    })? as f32)),
+                },
                 border,
                 markdown,
                 layer: parse_layer(o)?,
@@ -1124,6 +1131,7 @@ fn parse_node_spec(value: &Value) -> Result<CanvasNodeSpec, String> {
         x,
         y,
         width,
+        height: opt_f32(o, "height"),
         border,
         markdown,
         layer: parse_layer(o)?,

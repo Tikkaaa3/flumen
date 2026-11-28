@@ -264,8 +264,8 @@ fn second_tint(from: Tint) -> Tint {
 }
 
 /// A piece of text on a canvas. Its blocks are one contiguous, non-empty run
-/// of its Space's blocks. Its height comes from its text, so it isn't
-/// stored. Canvas units are page units.
+/// of its Space's blocks. Its height comes from its text, or from the least
+/// height it keeps when that is taller. Canvas units are page units.
 #[derive(Clone, PartialEq, Debug)]
 pub struct TextBox {
     id: BoxId,
@@ -288,6 +288,10 @@ pub struct TextBox {
     locked: bool,
     /// What frames it: a card unless someone picked plain.
     frame: BoxFrame,
+    /// The least height its text's rectangle keeps, in canvas units as
+    /// `width` is, or none when its text alone sets its height. Its text can
+    /// still make it taller. The frame pads it as it pads the text.
+    min_height: Option<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -302,6 +306,8 @@ impl TextBox {
     /// image goes down to `ImageWidth::MIN`.
     pub const MIN_WIDTH: f32 = 80.0;
     pub const MAX_WIDTH: f32 = 1600.0;
+    /// The tallest least height a box keeps.
+    pub const MAX_HEIGHT: f32 = 4000.0;
 
     /// The widths a box may be resized to, by what it holds. An image box
     /// goes as narrow as an image on Pages.
@@ -340,7 +346,27 @@ impl TextBox {
             group: None,
             locked: false,
             frame: BoxFrame::Card,
+            min_height: None,
         })
+    }
+
+    /// The same box with this least height, as it was stored. A height that
+    /// isn't finite and above zero is none, and one past `MAX_HEIGHT` is
+    /// `MAX_HEIGHT`.
+    pub fn with_min_height(mut self, min_height: Option<f32>) -> TextBox {
+        self.set_min_height(min_height);
+        self
+    }
+
+    /// The least height its text's rectangle keeps, when it has one.
+    pub fn min_height(&self) -> Option<f32> {
+        self.min_height
+    }
+
+    pub(crate) fn set_min_height(&mut self, min_height: Option<f32>) {
+        self.min_height = min_height
+            .filter(|h| h.is_finite() && *h > 0.)
+            .map(|h| h.min(TextBox::MAX_HEIGHT));
     }
 
     /// The same box with this border, as it was stored.
@@ -467,6 +493,7 @@ impl TextBox {
             group: None,
             locked: false,
             frame: BoxFrame::Card,
+            min_height: None,
         }
     }
 

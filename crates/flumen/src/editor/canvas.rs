@@ -945,6 +945,30 @@ impl DocumentEditor {
         });
     }
 
+    /// `Shift+2` and **Zoom to it**: shows what is picked, as large as fits up
+    /// to 100%, clear of the Dock at the pane's foot. With nothing picked it
+    /// does nothing.
+    pub(super) fn zoom_to_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.is_none() || self.pdf {
+            return;
+        }
+        let Some(picked) = self.pick_now() else {
+            return;
+        };
+        let frame = self.fresh_frame(window, cx);
+        let Some(rect) = self.pick_rect(&frame, &picked, None, cx) else {
+            return;
+        };
+        let foot = self.foot_room();
+        self.tween_canvas(cx, |view, viewport| {
+            let clear = Bounds::new(
+                viewport.origin,
+                gpui::size(viewport.size.width, (viewport.size.height - foot).max(px(1.))),
+            );
+            view.fit(rect.bounds(), clear)
+        });
+    }
+
     /// The wheel scrolls, `Shift`+wheel scrolls sideways, a touchpad pans
     /// by its exact pixels in both directions, and `Ctrl`+wheel zooms a
     /// step a notch around the pointer.

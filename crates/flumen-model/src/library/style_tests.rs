@@ -435,6 +435,24 @@ fn json_canvas_writes_a_frame_as_a_group_and_a_background_as_a_nodes_colour() {
 }
 
 #[test]
+fn json_canvas_writes_a_least_height_with_its_frame() {
+    let mut lib = two_boxes();
+    let edit = Edit::ResizeBox {
+        id: bx(1),
+        width: 300.,
+        height: Some(Some(276.)),
+    };
+    apply_at(&mut lib, Selected::Nothing, edit);
+    let (json, _) = json_canvas(doc(&lib), "note", |_| None::<&str>);
+    let boxed = json.find("\"text\":\"one\"").unwrap();
+    let line_end = json[boxed..].find(['\n']).unwrap() + boxed;
+    assert!(
+        json[boxed..line_end].contains("\"width\":300,\"height\":300"),
+        "276 and the card's 12 above and below: {json}"
+    );
+}
+
+#[test]
 fn a_boxs_text_look_and_border_change_as_one_step_for_every_box_named() {
     use crate::textbox::{BoxLookChange, BoxText, TextAlign, TextSize};
     let mut lib = two_boxes();

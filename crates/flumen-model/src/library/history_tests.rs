@@ -921,10 +921,16 @@ fn random_canvas_edit(rng: &mut fastrand::Rng, doc: &Document) -> (Selected, Edi
             kind: kinds[rng.usize(0..kinds.len())],
         },
         7 => return add_box(rng),
-        8 => Edit::ResizeBox {
-            id: in_box,
-            width: rng.f32() * 3000.0 - 100.0,
-        },
+        8 => {
+            // The height comes from the width, so the run draws no more
+            // numbers than it did before boxes kept a least height.
+            let width = rng.f32() * 3000.0 - 100.0;
+            Edit::ResizeBox {
+                id: in_box,
+                width,
+                height: (width > 1400.0).then_some(Some(width / 4.0)),
+            }
+        }
         9 => Edit::AddStroke {
             anchor: random_canvas_anchor(rng, doc),
             width: InkWidth::ALL[rng.usize(0..3)],

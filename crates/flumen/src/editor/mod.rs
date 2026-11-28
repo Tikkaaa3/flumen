@@ -25,6 +25,7 @@ mod image;
 mod ink;
 mod input;
 mod intake;
+mod joined;
 mod layer_menu;
 mod layout;
 mod line_control;
@@ -120,6 +121,11 @@ const DRAW_ROW: &str = "Editor && DrawRow";
 /// A note space with nothing to type into, where a letter opens the draw
 /// row with that shape tool.
 const TOOL_KEYS: &str = "Editor && ToolKeys";
+/// A note space with nothing to type into and no click waiting for typing,
+/// where `Shift+1` fits everything and `Shift+2` zooms to the pick.
+const SPACE_KEYS: &str = "Editor && SpaceKeys";
+/// `Ctrl+L` aiming a line from a picked box, where `N` makes a joined box.
+const AIMING: &str = "Editor && Aiming";
 /// How far `Alt+Left` and `Alt+Right` resize a box or an image, and with
 /// `Shift`.
 const RESIZE_STEP: f32 = 10.;
@@ -267,6 +273,11 @@ actions!(
         StepHeads,
         StepBorder,
         CopyCodeBlock,
+        FitAll,
+        ZoomToPick,
+        WritePick,
+        DeletePick,
+        AimNewBox,
     ]
 );
 
@@ -276,7 +287,8 @@ actions!(
 #[action(namespace = editor, no_json)]
 pub struct Resize(f32);
 
-/// Moves a picked Pages image one block down, or up when false.
+/// Moves a picked Pages image one block down, or up when false. On a note
+/// space it makes a lone picked text box taller, or shorter when false.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = editor, no_json)]
 pub struct MoveImage(bool);
@@ -352,6 +364,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", PickNext, Some("Editor && NoCaret")),
         KeyBinding::new("shift-tab", PickPrev, Some("Editor && NoCaret")),
         KeyBinding::new("ctrl-l", ConnectPick, Some("Editor && NoCaret")),
+        // Windows may report `Shift+1` and `Shift+2` as the characters they
+        // type, so both are bound; the later binding is the one the palette
+        // and the menus show.
+        KeyBinding::new("!", FitAll, Some(SPACE_KEYS)),
+        KeyBinding::new("shift-1", FitAll, Some(SPACE_KEYS)),
+        KeyBinding::new("@", ZoomToPick, Some(SPACE_KEYS)),
+        KeyBinding::new("shift-2", ZoomToPick, Some(SPACE_KEYS)),
+        KeyBinding::new("n", AimNewBox, Some(AIMING)),
         KeyBinding::new("c", StepTint, Some("Editor && LinePicked")),
         KeyBinding::new("a", StepHeads, Some("Editor && LinePicked")),
         KeyBinding::new("b", StepBorder, Some("Editor && BoxPicked")),
@@ -2300,6 +2320,7 @@ impl DocumentEditor {
             zoom: zoom.into(),
             undo: true,
             pdf: false,
+            canvas: self.canvas.is_some() && !self.pdf,
         }
     }
 
@@ -2502,7 +2523,16 @@ impl DocumentEditor {
             Some(BlockKind::Check { done: false })
         );
         self.begin_input();
-        if self.apply(|_, _| Some(Edit::ToggleDone { block }), window, cx) {
+        // With no caret, as a click on a picked box's checkbox on a note space
+        // has none, it ticks at the pick, which stays.
+        let ticked = match self.selection {
+            Some(_) => self.apply(|_, _| Some(Edit::ToggleDone { block }), window, cx),
+            None => {
+                let at = self.canvas_selected();
+                self.commit(at, Edit::ToggleDone { block }, window, cx)
+            }
+        };
+        if ticked {
             if was_unchecked && crate::motion::enabled() {
                 self.check_pops.insert(block, Instant::now());
             } else {
@@ -3934,6 +3964,19 @@ impl Render for DocumentEditor {
         // With nothing to type into on a note space, a shape tool's letter
         // takes it from the main row, as on a whiteboard. A click on empty
         // canvas waits for typing, so it takes no letters.
+        let resting = matches!(
+            self.canvas.as_ref().map(|canvas| &canvas.pointer),
+            Some(Pointer::Idle | Pointer::Selected { .. } | Pointer::Line { .. })
+        );
+        if !self.pdf && no_caret && resting {
+            keys.add("SpaceKeys");
+        }
+        if matches!(
+            self.canvas.as_ref().map(|canvas| &canvas.pointer),
+            Some(Pointer::Aiming { .. })
+        ) {
+            keys.add("Aiming");
+        }
         if self.draw.is_none()
             && !self.pdf
             && !self.text_row
@@ -3946,6 +3989,8 @@ impl Render for DocumentEditor {
         {
             keys.add("ToolKeys");
         }
+        let picking = !self.pdf && self.canvas.is_some() && no_caret && self.pick_now().is_some();
+        let writable = picking && self.writable_pick(cx).is_some();
         let caret_block: SharedString = self
             .selection
             .map(|at| at.head.block)
@@ -3953,6 +3998,11 @@ impl Render for DocumentEditor {
             .filter(|_| window.is_a11y_active())
             .and_then(|id| self.document(cx).block(id))
             .map(|block| self.cards.spoken(block).into())
+            .or_else(|| {
+                // A box picked alone says its text, as the caret's block does.
+                let id = self.writable_pick(cx).filter(|_| window.is_a11y_active())?;
+                Some(self.spoken_box(id, cx).into())
+            })
             .unwrap_or_default();
         let keyed = div()
             .id("editor")
@@ -4147,7 +4197,10 @@ impl Render for DocumentEditor {
             }))
             .on_action(cx.listener(|e, Resize(by): &Resize, w, cx| e.resize_by(*by, w, cx)))
             .on_action(cx.listener(|e, MoveImage(down): &MoveImage, w, cx| {
-                if !e.move_image_by(*down, w, cx) {
+                // On a note space the same keys make a picked box taller or
+                // shorter, as a drag of its bottom corner does.
+                let by = if *down { RESIZE_STEP } else { -RESIZE_STEP };
+                if !e.move_image_by(*down, w, cx) && !e.grow_pick(by, w, cx) {
                     cx.propagate();
                 }
             }))
@@ -4163,6 +4216,21 @@ impl Render for DocumentEditor {
                 true => cx.propagate(),
                 false => e.zoom_by_keys(None, cx),
             }))
+            .when(self.canvas.is_some() && !self.pdf, |el| {
+                el.on_action(cx.listener(|e, _: &FitAll, _, cx| e.zoom_to_fit(cx)))
+                    .on_action(cx.listener(|e, _: &AimNewBox, w, cx| e.aim_new_box(w, cx)))
+            })
+            // Only with a pick on a note space, so the palette offers them
+            // only then.
+            .when(picking, |el| {
+                el.on_action(cx.listener(|e, _: &ZoomToPick, w, cx| e.zoom_to_pick(w, cx)))
+                    .on_action(cx.listener(|e, _: &DeletePick, w, cx| {
+                        e.delete_picked(w, cx);
+                    }))
+            })
+            .when(writable, |el| {
+                el.on_action(cx.listener(|e, _: &WritePick, w, cx| e.canvas_enter(w, cx)))
+            })
             .on_action(cx.listener(|e, _: &PickNext, w, cx| e.pick_in_turn(Dir::Forward, w, cx)))
             .on_action(cx.listener(|e, _: &PickPrev, w, cx| e.pick_in_turn(Dir::Back, w, cx)))
             .on_action(cx.listener(|e, _: &ConnectPick, w, cx| e.connect_pick(w, cx)))

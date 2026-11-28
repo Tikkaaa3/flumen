@@ -1,7 +1,8 @@
 # The smoke check of boxes and connectors, in the running app, about ten steps
-# on the main path: a drag from a box's handle that lands on empty canvas and
-# one that lands on its own box both cancel, and one onto another box connects
-# them; moving, resizing, and typing in a box keep the connection on its sides;
+# on the main path: a drag from a box's handle that lands on empty canvas opens
+# a menu, which a press away closes making nothing, one that lands on its own box
+# cancels, and one onto another box connects them; the menu's Box makes a box
+# already joined, as one undo step, and Esc closes it making nothing; moving, resizing, and typing in a box keep the connection on its sides;
 # colour, arrowheads, label, and a border change from the keyboard; deleting a
 # box takes its connections and one undo brings both back; a connection is
 # made, picked, and removed from the keyboard alone; a restart finds the same
@@ -137,7 +138,7 @@ $handle = @(($a.Right + 17), $a.MidY)
 $drag = { param($toX, $toY) @((Move-To $a.MidX $a.MidY), (Move-To $handle[0] $handle[1]), (Down $handle[0] $handle[1]), (Move-To ($handle[0] + 30) ($handle[1] + 30)), (Move-To $toX $toY), (Up $toX $toY)) }
 $run = Invoke-Flumen 'connect' (@(& $drag ($a.Left + 40) $clear) + @(& $drag $a.MidX $a.MidY) + @(& $drag $b.MidX $b.MidY))
 $end = $run[-1]
-Check ($end.Lines.Count -eq 1 -and $end.Lines[0].Seq -eq 0) "a drop on empty canvas and a drop on its own box make nothing, and a drop on another box makes one connection ($($end.Lines.Count))"
+Check ($end.Lines.Count -eq 1 -and $end.Lines[0].Seq -eq 0 -and $end.Boxes.Count -eq 3) "a drop on empty canvas opens its menu, which the next press closes making nothing, a drop on its own box makes nothing, and a drop on another box makes one connection ($($end.Lines.Count) lines, $($end.Boxes.Count) boxes)"
 $c = $end.Lines[0]
 Check ($c.From -eq 0 -and $c.FromSide -eq 'right' -and $c.FromHead -eq 'none' -and $c.To -eq 1 -and $c.ToHead -eq 'arrow') "it leaves by the handle's side with one arrowhead, at its end ($($c.FromSide) to $($c.ToSide))"
 Check ($end.Line -eq '0' -and $end.Pointer -eq 'line') "the new connection is picked ($($end.Pointer))"
@@ -158,6 +159,21 @@ function Test-Attached($snap, [string]$what) {
     Check $true "$what`: every connection is on its sides"
 }
 Test-Attached $end 'after connecting'
+
+# 1a. A drop on empty canvas, on a note space of its own: Esc closes the menu
+# making nothing, and Box makes a box there, joined, with the caret in it,
+# which two undos take back: its text, then the box with its line.
+$main = $dir
+$dir = Join-Path $Data 'join'
+& "$examples\seed.exe" $dir --canvas 3 | Out-Null
+$escaped = Invoke-Flumen 'join-escape' (@(& $drag ($a.Left + 40) $clear) + @(@{ wait = 'menu-join-box' }, (Key 'escape')))
+Check ($escaped[-1].Lines.Count -eq 0 -and $escaped[-1].Boxes.Count -eq 3) "Esc closes the menu a drop on empty canvas opens, and makes nothing ($($escaped[-1].Lines.Count) lines, $($escaped[-1].Boxes.Count) boxes)"
+$joined = Invoke-Flumen 'join' (@(& $drag ($a.Left + 40) $clear) + @(@{ wait = 'menu-join-box' }, @{ click = 'menu-join-box' }, @{ text = 'Next' }, (Key 'escape'), (Key 'ctrl-z'), (Key 'ctrl-z')))
+$made = @($joined | Where-Object { $_.Boxes.Count -eq 4 -and $_.Pointer -eq 'selected' })[-1]
+Check ($null -ne $made -and $made.Lines.Count -eq 1 -and $made.Lines[0].From -eq 0 -and $made.Lines[0].To -eq 3) "Box makes a box where the line was let go, joined from the handle's box, and Esc after typing picks it ($(if ($made) { "$($made.Lines.Count) lines, from $($made.Lines[0].From) to $($made.Lines[0].To)" } else { 'never 4 boxes picked' }))"
+if ($made) { Test-Attached $made 'after making a joined box' }
+Check ($joined[-1].Boxes.Count -eq 3 -and $joined[-1].Lines.Count -eq 0) "two undos take back its text, then the box and its line together ($($joined[-1].Boxes.Count) boxes, $($joined[-1].Lines.Count) lines)"
+$dir = $main
 
 # 1b. The handles stay while the pointer crosses the gap out to one. From
 # inside box 0, off its middle, the pointer goes up past its grip and then

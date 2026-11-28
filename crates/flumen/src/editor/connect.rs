@@ -1095,9 +1095,7 @@ impl DocumentEditor {
                 far(a).total_cmp(&far(b))
             })
             .map(|column| column.id);
-        if target.is_none() {
-            return;
-        }
+        // With no other box to aim at it still aims, so `N` can make one.
         if let Some(canvas) = &mut self.canvas {
             canvas.pointer = Pointer::Aiming { from, target };
         }

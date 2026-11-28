@@ -467,6 +467,11 @@ pub fn canvas_spec(
             "text" => {
                 let text = node.get("text").and_then(Value::as_str).unwrap_or("");
                 out.insert("text".into(), json!(text));
+                // A text node keeps the height the file gave it, as the
+                // least height of its box; its text can still run taller.
+                if node.get("height").is_some() {
+                    out.insert("height".into(), json!(height));
+                }
             }
             "file" => {
                 let file = node.get("file").and_then(Value::as_str).unwrap_or("");
@@ -699,6 +704,7 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
             x: 0.,
             y: 0.,
             width: canvas_image_width(image),
+            height: None,
             border: None,
             markdown: String::new(),
             layer: None,
@@ -900,6 +906,12 @@ mod tests {
         assert_eq!(texts, ["Hello", "[[Notes/Plan]]", "<https://example.com>", "gone.pdf"]);
         assert_eq!(spec.edges.len(), 2, "an edge to nothing and a loop are left out");
         assert_eq!(left_out.len(), 1, "{left_out:?}");
+        let heights: Vec<Option<f32>> = spec.nodes.iter().map(|n| n.height).collect();
+        assert_eq!(
+            heights,
+            [Some(60.), None, None, None],
+            "a text node keeps its height as its least height"
+        );
     }
 
     #[test]

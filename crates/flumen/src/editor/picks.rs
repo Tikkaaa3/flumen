@@ -886,10 +886,13 @@ impl DocumentEditor {
                 id: *id,
                 origin: [x, y],
             });
-            if let Xform::Scale { sx, .. } = xform {
+            if let Xform::Scale { sx, sy, .. } = xform {
+                // A least height scales as the width does; the text still
+                // sets a box that keeps none.
                 resized.push(Edit::ResizeBox {
                     id: *id,
                     width: textbox.width() * sx.abs(),
+                    height: textbox.min_height().map(|h| Some(h * sy.abs())),
                 });
             }
         }

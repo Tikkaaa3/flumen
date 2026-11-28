@@ -75,15 +75,16 @@ pub enum Pointer {
         /// The pick to hold once the move ends, when the move carries more
         /// than the pick: what lies inside a dragged frame.
         keep: Option<Picked>,
-        /// A press on the text of a box that wasn't held: released without
-        /// moving, it is a click there, which puts the caret in the box.
-        click: Option<BoxId>,
+        /// A press on a box's text: released without moving, it is a click
+        /// there, which `release_click` takes.
+        click: Option<Click>,
     },
     /// A box's handle follows the pointer: a text box's left or right edge,
-    /// or an image box's corner, whose height follows its width. `width` is
-    /// what the box shows and wraps at, `start` its width when the press at
-    /// x `from` took the handle. `aspect` is an image's height over its
-    /// width, which a top corner moves the origin by.
+    /// a text box's corner, which sets its least height too, or an image
+    /// box's corner, whose height follows its width. `width` is what the box
+    /// shows and wraps at, `start` its width when the press at `from` took
+    /// the handle. `aspect` is an image's height over its width, which a top
+    /// corner moves the origin by.
     Resizing {
         textbox: BoxId,
         handle: Handle,
@@ -91,6 +92,8 @@ pub enum Pointer {
         start: f32,
         width: f32,
         aspect: f32,
+        /// A text box corner's heights: `Tall`'s start, as the box showed then.
+        tall: Tall,
         then: Rest,
     },
     /// A connection is picked.
@@ -119,6 +122,40 @@ pub enum Pointer {
         drag: Option<Point<Pixels>>,
         then: Rest,
     },
+}
+
+/// How tall a text box's corner drag makes it: the box `start` tall when
+/// the press at y `from` took the corner, `height` tall now, and never below
+/// its `text`'s own height. An edge or an image's corner keeps it as it is.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Tall {
+    pub from: f32,
+    pub start: f32,
+    pub height: f32,
+    pub text: f32,
+}
+
+impl Tall {
+    /// How far the box's top moves when a top corner drags it to `height`:
+    /// what the height lost, so its bottom stays put.
+    fn rise(self) -> f32 {
+        self.start - self.height
+    }
+
+    /// The least height a release keeps: the height dragged to, or none when
+    /// it is no taller than the text, which then sets it alone.
+    pub fn least(self) -> Option<f32> {
+        (self.height > self.text + 0.5).then_some(self.height)
+    }
+}
+
+/// A press on a box's text that may be a click: `writes` when the click
+/// puts the caret where it went down, as on a PDF or in the box being
+/// written in; otherwise a click picks the box.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Click {
+    pub textbox: BoxId,
+    pub writes: bool,
 }
 
 /// What the pointer goes back to when a resize or a pan ends: the caret's
@@ -453,11 +490,13 @@ impl Pointer {
                 start,
                 width,
                 aspect,
+                tall,
                 ..
             } => Reshape::Resized {
                 textbox: *textbox,
                 width: *width,
-                shift: resize_shift(*handle, *start, *width, *aspect),
+                height: matches!(handle, Handle::Size { .. }).then_some(tall.height),
+                shift: resize_shift(*handle, *start, *width, *aspect, tall.rise()),
             },
             _ => Reshape::Still,
         }
@@ -474,24 +513,27 @@ pub enum Reshape {
         boxes: BTreeSet<BoxId>,
         by: [f32; 2],
     },
-    /// A resize has dragged this box to `width`, and its origin by
-    /// `shift` when the left edge or a top corner moved.
+    /// A resize has dragged this box to `width`, a corner of its text to
+    /// `height`, and its origin by `shift` when the left edge or a top corner
+    /// moved.
     Resized {
         textbox: BoxId,
         width: f32,
+        height: Option<f32>,
         shift: [f32; 2],
     },
 }
 
 /// How far a resize from `start` to `width` moves a box's origin: the left
-/// edge moves by what the width gained or lost, and an image's top edge by
-/// what its height did, so the opposite side stays put.
-pub fn resize_shift(handle: Handle, start: f32, width: f32, aspect: f32) -> [f32; 2] {
+/// edge moves by what the width gained or lost, an image's top edge by what
+/// its height did, and a text box's top corner by `rise`, what its height
+/// lost, so the opposite side stays put.
+pub fn resize_shift(handle: Handle, start: f32, width: f32, aspect: f32, rise: f32) -> [f32; 2] {
     let dx = if handle.left() { start - width } else { 0. };
-    let dy = if handle.top() {
-        (start - width) * aspect
-    } else {
-        0.
+    let dy = match handle {
+        Handle::Corner { top: true, .. } => (start - width) * aspect,
+        Handle::Size { top: true, .. } => rise,
+        _ => 0.,
     };
     [dx, dy]
 }
@@ -530,9 +572,13 @@ impl Reshape {
             Reshape::Resized {
                 textbox,
                 width,
+                height,
                 shift: [dx, dy],
             } if *textbox == shown.id => {
                 shown.width = *width;
+                if let Some(height) = height {
+                    shown.min_height = Some(*height);
+                }
                 shown.origin = [shown.origin[0] + dx, shown.origin[1] + dy];
             }
             _ => {}
@@ -689,6 +735,13 @@ impl DocumentEditor {
         cx: &App,
     ) -> Under {
         let doc = self.document(cx);
+        // A text box on a PDF keeps no least height, so its corner takes its
+        // edge.
+        let pdf = self.pdf;
+        let sized = move |handle: Handle| match pdf {
+            true => handle.widthwise(),
+            false => handle,
+        };
         // A picked box's handles come before its connection handles, which
         // sit just past them.
         let held_handle = frame.part_at(at, &self.view).and_then(|(ix, part)| {
@@ -696,7 +749,7 @@ impl DocumentEditor {
             let picked = matches!(self.pointer(), Some(Pointer::Selected { picked }) if lone_box(picked) == Some(id));
             match part {
                 BoxPart::Handle(handle) if picked && !doc.textbox(id).is_some_and(TextBox::locked) => {
-                    Some(Under::Handle(id, handle))
+                    Some(Under::Handle(id, sized(handle)))
                 }
                 _ => None,
             }
@@ -722,7 +775,9 @@ impl DocumentEditor {
             _ => false,
         };
         match part {
-            Some((id, _, BoxPart::Handle(handle))) if held(id) => return Under::Handle(id, handle),
+            Some((id, _, BoxPart::Handle(handle))) if held(id) => {
+                return Under::Handle(id, sized(handle));
+            }
             Some((id, _, BoxPart::Grip)) if held(id) => return Under::Grip(id),
             _ => {}
         }
@@ -741,7 +796,11 @@ impl DocumentEditor {
             // A box that isn't held shows no handles: its edge is its text,
             // and an image's corner is its grip.
             Some((id, _, BoxPart::Handle(Handle::Corner { .. }) | BoxPart::Grip)) => Under::Grip(id),
-            Some((id, _, BoxPart::Handle(Handle::Edge { .. }) | BoxPart::Text)) => Under::Text(id),
+            Some((
+                id,
+                _,
+                BoxPart::Handle(Handle::Edge { .. } | Handle::Size { .. }) | BoxPart::Text,
+            )) => Under::Text(id),
             None => match self.line_at(frame, at, locked, cx) {
                 Some(line) => Under::Line(line),
                 None => self
@@ -1253,14 +1312,15 @@ impl DocumentEditor {
         );
     }
 
-    /// A click on the text of a box that wasn't held, once the button is up
-    /// where it went `down`: the caret goes there, as a press on the text of
-    /// the box with the caret does. Blank space with no text to land on
-    /// picks the box.
+    /// A click that writes in a box, once the button is up where it went
+    /// `down`: the caret goes there, as a press on the text of the box with
+    /// the caret does. Blank space with no text to land on picks the box, or,
+    /// with `or_end`, as a double-click does, writes at the end of its text.
     fn click_into(
         &mut self,
         textbox: BoxId,
         down: Point<Pixels>,
+        or_end: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1278,20 +1338,66 @@ impl DocumentEditor {
             self.set_pointer(Pointer::Selected {
                 picked: Picked::single(textbox),
             });
+            if or_end {
+                self.canvas_enter(window, cx);
+            }
             return;
         };
+        self.leave(&Selected::Text(Selection::caret(caret)), window, cx);
         self.selection = Some(Selection::caret(caret));
         self.set_pointer(Pointer::Editing { textbox });
+        // A double-click on a flashcard's face writes in it where it was
+        // clicked, as a second click on a face always has.
+        let twice = or_end && frame.face_at(at).is_some();
         let event = MouseDownEvent {
             button: MouseButton::Left,
             position: down,
-            click_count: 1,
+            click_count: if twice { 2 } else { 1 },
             ..Default::default()
         };
         self.press_text(&frame, at, &event, window, cx);
         // The button is already up, so no drag extends what it placed.
         self.drag = None;
         window.notify_text_input_changed(&self.focus);
+    }
+
+    /// A click on a box's text, once the button is up where it went `down`,
+    /// with the pointer to rest at. A flashcard's face takes it as it always
+    /// has, and a click that writes puts the caret there. Otherwise the box
+    /// stays picked, and a click on a checkbox ticks it without writing.
+    fn release_click(
+        &mut self,
+        click: Click,
+        rest: Pointer,
+        down: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let frame = self.fresh_frame(window, cx);
+        let at = self.view.to_page(down);
+        if click.writes || frame.face_at(at).is_some() {
+            self.click_into(click.textbox, down, false, window, cx);
+            return;
+        }
+        self.set_pointer(rest);
+        let doc = self.document(cx);
+        let check = frame
+            .checkbox_at(at)
+            .map(|ix| frame.id(ix))
+            .filter(|id| doc.block(*id).and_then(|b| b.textbox()) == Some(click.textbox));
+        if let Some(block) = check {
+            self.toggle_done(block, window, cx);
+        }
+    }
+
+    /// The box a double-click at `at` writes in: the one under it, when it
+    /// is picked and takes a caret.
+    fn box_to_write(&self, frame: &Frame, at: PagePoint, cx: &App) -> Option<BoxId> {
+        let picked = self.pointer().and_then(Pointer::picked)?;
+        let column = &frame.boxes()[frame.box_at(at)?];
+        let doc = self.document(cx);
+        let unlocked = !doc.textbox(column.id).is_some_and(TextBox::locked);
+        (picked.boxes.contains(&column.id) && !column.image && unlocked).then_some(column.id)
     }
 
     /// A left press on a PDF page, which the PDF pane hands on first. The
@@ -1452,11 +1558,17 @@ impl DocumentEditor {
                 let Some(width) = self.document(cx).textbox(id).map(TextBox::width) else {
                     return;
                 };
-                let aspect = frame
-                    .boxes()
-                    .iter()
-                    .find(|column| column.id == id)
-                    .map_or(0., |column| aspect_of(column.bounds));
+                let column = frame.boxes().iter().find(|column| column.id == id);
+                let aspect = column.map_or(0., |column| aspect_of(column.bounds));
+                let tall = column.map_or_else(Tall::default, |column| {
+                    let height = f32::from(column.bounds.size.height);
+                    Tall {
+                        from: at.coords()[1],
+                        start: height,
+                        height,
+                        text: f32::from(column.text_height),
+                    }
+                });
                 self.set_pointer(Pointer::Resizing {
                     textbox: id,
                     handle,
@@ -1464,6 +1576,7 @@ impl DocumentEditor {
                     start: width,
                     width,
                     aspect,
+                    tall,
                     then,
                 });
             }
@@ -1477,6 +1590,18 @@ impl DocumentEditor {
                     && matches!(under, Under::Picked)
                     && self.press_twice(&frame, at, window, cx)
                 {
+                    cx.notify();
+                    return;
+                }
+                // A double-click on a picked box writes in it, with the caret
+                // where it was clicked. On a checkbox the first click ticked it
+                // already, so the second does nothing.
+                if event.click_count >= 2
+                    && let Some(id) = self.box_to_write(&frame, at, cx)
+                {
+                    if frame.checkbox_at(at).is_none() {
+                        self.click_into(id, event.position, true, window, cx);
+                    }
                     cx.notify();
                     return;
                 }
@@ -1499,8 +1624,9 @@ impl DocumentEditor {
                     return;
                 }
                 // A box picked alone, not a card, which a click flips, nor an
-                // image, which takes no caret: a click without a drag writes
-                // in it, as a click on a box not picked does.
+                // image, which takes no caret: a click without a drag ticks a
+                // checkbox, and on a PDF it writes in the box as it always did.
+                let writes = self.pdf;
                 let click = lone_box(&picked)
                     .filter(|_| matches!(under, Under::Picked) && event.click_count <= 1)
                     .filter(|_| self.picked_card(cx).is_none())
@@ -1508,7 +1634,8 @@ impl DocumentEditor {
                         self.frame.as_ref().is_some_and(|frame| {
                             frame.boxes().iter().any(|column| column.id == *id && !column.image)
                         })
-                    });
+                    })
+                    .map(|textbox| Click { textbox, writes });
                 self.set_pointer(Pointer::Moving {
                     picked,
                     from: at,
@@ -1521,15 +1648,18 @@ impl DocumentEditor {
             }
             // A press on the text of a box that isn't being written in picks
             // it up, so a drag from anywhere on it moves it. Released where
-            // it went down, it is a click, which puts the caret there. A box
-            // with nothing written in it yet, such as a card just placed,
-            // has no text to select, so a drag moves it even with the caret.
+            // it went down, it is a click, which picks it; a double-click
+            // writes in it. A box with nothing written in it yet, such as a
+            // card just placed, has no text to select, so a drag moves it even
+            // with the caret, and a click puts the caret back. On a PDF a
+            // click writes in a box, as it always did.
             (Under::Text(id), _)
                 if (pointer != (Pointer::Editing { textbox: id })
                     || (self.box_is_blank(id, cx) && !self.box_is_empty(id, cx)))
                     && event.click_count <= 1
                     && !event.modifiers.shift =>
             {
+                let writes = self.pdf || pointer == (Pointer::Editing { textbox: id });
                 let picked = self.with_groups(Picked::single(id), cx);
                 self.leave(&picked.selected(), window, cx);
                 self.set_pointer(Pointer::Moving {
@@ -1539,7 +1669,7 @@ impl DocumentEditor {
                     down: event.position,
                     moved: false,
                     keep: None,
-                    click: Some(id),
+                    click: Some(Click { textbox: id, writes }),
                 });
             }
             (Under::Text(id), Some(caret)) => {
@@ -1693,6 +1823,7 @@ impl DocumentEditor {
                 start,
                 width: was,
                 aspect,
+                tall,
                 then,
             } => {
                 let widths = handle.widths();
@@ -1717,7 +1848,7 @@ impl DocumentEditor {
                 // The moving edge snaps, as `snap_targets` takes boxes. The
                 // frame shows the box as the last move left it, `was` wide.
                 if let (Some([l, t, r, b]), Some([x, _])) = (column, origin) {
-                    let [shown_dx, _] = resize_shift(handle, start, was, aspect);
+                    let [shown_dx, _] = resize_shift(handle, start, was, aspect, tall.rise());
                     let pads = touch_pads([l, t, r, b], x, shown_dx, was);
                     let (pad_l, pad_r) = pads;
                     let right = x + start;
@@ -1739,6 +1870,19 @@ impl DocumentEditor {
                         self.guide_rect(rect);
                     }
                 }
+                // A text box's corner drags its height too, down to its text's
+                // own and no further, and its top with a top corner.
+                let tall = match handle {
+                    Handle::Size { top, .. } => {
+                        let dy = at.coords()[1] - tall.from;
+                        let height = if top { tall.start - dy } else { tall.start + dy };
+                        Tall {
+                            height: height.clamp(tall.text, TextBox::MAX_HEIGHT.max(tall.text)),
+                            ..tall
+                        }
+                    }
+                    _ => tall,
+                };
                 Pointer::Resizing {
                     textbox,
                     handle,
@@ -1746,6 +1890,7 @@ impl DocumentEditor {
                     start,
                     width,
                     aspect,
+                    tall,
                     then,
                 }
             }
@@ -1815,11 +1960,19 @@ impl DocumentEditor {
             } => then.into(),
             Pointer::Pressed { at, .. } => Pointer::Pending { at },
             Pointer::Connecting {
-                from, side, over, ..
+                from,
+                side,
+                to,
+                over,
             } => {
                 self.set_pointer(Pointer::Idle);
-                if let Some(to) = over {
-                    self.connect_nodes((from, side), to, window, cx);
+                match over {
+                    Some(over) => self.connect_nodes((from, side), over, window, cx),
+                    // Let go on empty canvas, a line opens the menu that
+                    // makes what it joins there.
+                    None => {
+                        self.open_joined_menu(from, side, to, cx);
+                    }
                 }
                 cx.notify();
                 return;
@@ -1853,12 +2006,15 @@ impl DocumentEditor {
                 }
             }
             Pointer::Moving {
-                click: Some(textbox),
+                click: Some(click),
                 moved: false,
                 down,
+                picked,
+                keep,
                 ..
             } => {
-                self.click_into(textbox, down, window, cx);
+                let rest = keep.unwrap_or(picked).rest_pointer();
+                self.release_click(click, rest, down, window, cx);
                 cx.notify();
                 return;
             }
@@ -1905,18 +2061,24 @@ impl DocumentEditor {
                 start,
                 width,
                 aspect,
+                tall,
                 then,
                 ..
             } => {
                 self.set_pointer(then.into());
                 let origin = self.document(cx).textbox(textbox).map(TextBox::origin);
-                if width != start
+                let height = (tall.height != tall.start).then(|| tall.least());
+                if (width != start || height.is_some())
                     && let Some([x, y]) = origin
                 {
                     self.begin_input();
                     let at = self.canvas_selected();
-                    let resize = Edit::ResizeBox { id: textbox, width };
-                    let edit = match resize_shift(handle, start, width, aspect) {
+                    let resize = Edit::ResizeBox {
+                        id: textbox,
+                        width,
+                        height,
+                    };
+                    let edit = match resize_shift(handle, start, width, aspect, tall.rise()) {
                         [0., 0.] => resize,
                         [dx, dy] => Edit::Many {
                             edits: vec![
@@ -2233,9 +2395,58 @@ impl DocumentEditor {
             start,
             width: (start + by).clamp(*widths.start(), *widths.end()),
             aspect: 0.,
+            tall: Tall::default(),
             then: Rest::Selected(picked),
         });
         self.canvas_release(window, cx);
+    }
+
+    /// `Alt+Down` and `Alt+Up` with a lone text box picked on a note space:
+    /// its least height grows or shrinks by `by`, committed as a drag of its
+    /// bottom corner that far is. Shrunk to its text's own height, it keeps
+    /// none. False when no such box is picked, so the key goes on.
+    pub(super) fn grow_pick(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pdf || self.draw.is_some() {
+            return false;
+        }
+        let Some(Pointer::Selected { picked }) = self.pointer().cloned() else {
+            return false;
+        };
+        let Some(id) = lone_box(&picked) else {
+            return false;
+        };
+        let frame = self.fresh_frame(window, cx);
+        let Some(column) = frame
+            .boxes()
+            .iter()
+            .find(|column| column.id == id && column.holds == flumen_model::BoxHolds::Text)
+        else {
+            return false;
+        };
+        let (start, text) = (f32::from(column.bounds.size.height), f32::from(column.text_height));
+        let Some(width) = self.document(cx).textbox(id).map(TextBox::width) else {
+            return false;
+        };
+        self.set_pointer(Pointer::Resizing {
+            textbox: id,
+            handle: Handle::Size {
+                left: false,
+                top: false,
+            },
+            from: 0.,
+            start: width,
+            width,
+            aspect: 0.,
+            tall: Tall {
+                from: 0.,
+                start,
+                height: (start + by).clamp(text, TextBox::MAX_HEIGHT.max(text)),
+                text,
+            },
+            then: Rest::Selected(picked),
+        });
+        self.canvas_release(window, cx);
+        true
     }
 
     /// `Tab` and `Shift+Tab` with no caret pick the box after or before the
@@ -2326,6 +2537,33 @@ impl DocumentEditor {
         });
     }
 
+    /// The box picked alone that **Write** and `Enter` put the caret in: one
+    /// that holds text, not an image.
+    pub(super) fn writable_pick(&self, cx: &App) -> Option<BoxId> {
+        let Some(Pointer::Selected { picked }) = self.pointer() else {
+            return None;
+        };
+        let id = lone_box(picked)?;
+        let doc = self.document(cx);
+        let image = doc
+            .box_blocks(id)?
+            .any(|ix| doc.get(ix).is_some_and(|block| block.kind().is_image()));
+        (!image).then_some(id)
+    }
+
+    /// What a screen reader says of box `id` picked alone: its text, a line
+    /// at a time, as it says the caret's block.
+    pub(super) fn spoken_box(&self, id: BoxId, cx: &App) -> String {
+        let doc = self.document(cx);
+        doc.box_blocks(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|ix| doc.get(ix))
+            .map(|block| self.cards.spoken(block))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// `Enter` with no caret puts the caret at the end of a lone picked
     /// text box. With nothing picked it waits at the view's centre for
     /// typing to start a box there, as a click on empty canvas does.
@@ -2403,6 +2641,11 @@ impl DocumentEditor {
                 "z" | "y" => control && !alt,
                 "=" | "-" | "0" => control && !alt,
                 "l" => control && !alt,
+                // `Shift+1` fits everything and `Shift+2` zooms to the pick.
+                "1" | "2" => shift && plain,
+                "!" | "@" => plain,
+                // `N` while aiming makes a joined box.
+                "n" => aiming && plain && !shift,
                 "c" | "a" => line && plain,
                 "b" => lone && plain,
                 "space" => card && plain,
@@ -2681,8 +2924,10 @@ fn lone_box(picked: &Picked) -> Option<BoxId> {
 fn handle_cursor(handle: Handle) -> CursorStyle {
     match handle {
         Handle::Edge { .. } => CursorStyle::ResizeLeftRight,
-        Handle::Corner { left, top } if left == top => CursorStyle::ResizeUpLeftDownRight,
-        Handle::Corner { .. } => CursorStyle::ResizeUpRightDownLeft,
+        Handle::Corner { left, top } | Handle::Size { left, top } if left == top => {
+            CursorStyle::ResizeUpLeftDownRight
+        }
+        Handle::Corner { .. } | Handle::Size { .. } => CursorStyle::ResizeUpRightDownLeft,
     }
 }
 
@@ -2839,6 +3084,7 @@ mod tests {
             start: 320.,
             width: 140.,
             aspect: 0.,
+            tall: Tall::default(),
             then: Rest::Idle,
         };
         assert_eq!(resizing.reshape().shown(&textbox).width, 140.);
@@ -2850,6 +3096,7 @@ mod tests {
             start: 320.,
             width: 300.,
             aspect: 0.,
+            tall: Tall::default(),
             then: Rest::Idle,
         };
         let shown = from_left.reshape().shown(&textbox);
@@ -2868,6 +3115,7 @@ mod tests {
             start: 320.,
             width: 160.,
             aspect: 0.5,
+            tall: Tall::default(),
             then: Rest::Idle,
         };
         assert_eq!(
@@ -2875,6 +3123,33 @@ mod tests {
             [170., 100.],
             "an image's top-left corner keeps its bottom-right corner"
         );
+        let tall = |height| Tall {
+            from: 20.,
+            start: 60.,
+            height,
+            text: 40.,
+        };
+        let corner = Pointer::Resizing {
+            textbox: bx(1),
+            handle: Handle::Size {
+                left: true,
+                top: true,
+            },
+            from: 10.,
+            start: 320.,
+            width: 300.,
+            aspect: 0.,
+            tall: tall(90.),
+            then: Rest::Idle,
+        };
+        let shown = corner.reshape().shown(&textbox);
+        assert_eq!(
+            (shown.origin, shown.width, shown.min_height),
+            ([30., -10.], 300., Some(90.)),
+            "a text box's top-left corner keeps its bottom-right corner, and it shows its new height"
+        );
+        assert_eq!(tall(90.).least(), Some(90.), "taller than its text, it keeps it");
+        assert_eq!(tall(40.).least(), None, "dragged to its text's height, it keeps none");
         assert_eq!(Pointer::Idle.reshape(), Reshape::Still);
         assert_eq!(Reshape::Still.shown(&textbox), Shown::from(&textbox));
     }

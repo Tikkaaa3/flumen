@@ -1113,6 +1113,8 @@ pub struct Corner {
     pub zoom: SharedString,
     pub undo: bool,
     pub pdf: bool,
+    /// A note space, whose Fit has a key of its own.
+    pub canvas: bool,
 }
 
 /// What a press on a pane's undo and zoom does, for the pane it shows.
@@ -1135,6 +1137,7 @@ fn pane_buttons(
 ) -> Vec<AnyElement> {
     let (zoom_in, zoom_out, fit, fit_tip) = match corner.pdf {
         true => ("pdf-zoom-in", "pdf-zoom-out", "pdf-fit", "Fit to width (Ctrl+0)"),
+        false if corner.canvas => ("pane-zoom-in", "pane-zoom-out", "pane-fit", "Fit (Shift+1)"),
         false => ("pane-zoom-in", "pane-zoom-out", "pane-fit", "Fit"),
     };
     let button = |id: &'static str, glyph: Glyph, tip: &'static str, does: PaneDoes| {

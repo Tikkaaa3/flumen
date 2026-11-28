@@ -720,6 +720,7 @@ impl PdfView {
             zoom: self.zoom_label().into(),
             undo: self.editor.is_some(),
             pdf: true,
+            canvas: false,
         }
     }
 

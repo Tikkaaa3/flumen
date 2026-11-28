@@ -446,6 +446,12 @@ function Drag([double[]]$from, [double[]]$to, [int]$moves = 2) {
     @{ up = @{ x = $to[0]; y = $to[1] } }
 }
 function At-Char([int]$block, [int]$offset) { @{ block = $block; offset = $offset; dx = 0; dy = 13 } }
+# A click on a box picks it, and a double-click writes in it with the caret
+# where it landed (M31e).
+function Write-At([int]$block, [int]$offset) {
+    @{ down = (At-Char $block $offset) }; @{ up = (At-Char $block $offset) }
+    @{ down = (At-Char $block $offset); clicks = 2 }; @{ up = (At-Char $block $offset) }
+}
 function Key([string]$key) { @{ key = $key } }
 function Text([string]$text) { @{ text = $text } }
 function Box-Line($b) { "seq $($b.Seq) at $([Math]::Round($b.X, 2)),$([Math]::Round($b.Y, 2)) w $([Math]::Round($b.Width, 2)) h $([Math]::Round($b.Height, 2)) rows $(($b.Rows | ForEach-Object { "$($_.Kind):$($_.Rows)" }) -join ',')" }
@@ -521,7 +527,7 @@ $resizing = @($m | Where-Object { $_.Pointer -eq 'resizing' } | ForEach-Object {
 $widths = @($resizing | ForEach-Object { [Math]::Round($_.Width, 2) }) -join ','
 $rows = @($resizing | ForEach-Object { $_.Rows[0].Rows }) -join ','
 Check ($widths -eq '320,250,180,180,80') "the handle drags the width live and clamps it at 80 ($widths)"
-Check ($resizing[2].Rows[0].Rows -gt $at320.Rows[0].Rows -and $resizing[4].Rows[0].Rows -gt $resizing[2].Rows[0].Rows -and @($resizing | Where-Object { -not (Near $_.Height ($_.Rows[0].Rows * 26)) -or $_.Rows[0].Widest -gt $_.Width + 0.005 }).Count -eq 0) "rows rewrap while the handle drags, and the box is as tall as its rows ($($at320.Rows[0].Rows) rows at 320, then $rows)"
+Check ($resizing.Count -ge 5 -and $resizing[2].Rows[0].Rows -gt $at320.Rows[0].Rows -and $resizing[4].Rows[0].Rows -gt $resizing[2].Rows[0].Rows -and @($resizing | Where-Object { -not (Near $_.Height ($_.Rows[0].Rows * 26)) -or $_.Rows[0].Widest -gt $_.Width + 0.005 }).Count -eq 0) "rows rewrap while the handle drags, and the box is as tall as its rows ($($at320.Rows[0].Rows) rows at 320, then $rows)"
 $resized = $m[-1].Boxes[0]
 $movedBlocks = Canvas-Blocks (Get-Dump (Join-Path $Data 'move'))
 Check ((Near $resized.Width 180) -and $movedBlocks[0] -match '^box 0 (\S+),(\S+) 180$' -and (Near (Read-Number $Matches[1]) 310) -and (Near (Read-Number $Matches[2]) 197)) "undo takes back the clamped resize to 180, and the file holds the moved, resized box ($($movedBlocks[0]))"
@@ -592,7 +598,7 @@ Check ($dm[-1].Caret -eq '-' -and $dmBlocks[0] -like 'box 0 * 320' -and $dmBlock
 $revealed = Invoke-Text 'reveal' @(
     Click 100 470; Text 'a'; Key 'enter'; Key 'enter'; Key 'enter'; Key 'escape'
     Key 'pagedown'; Key 'pageup'; Key 'pagedown'
-    @{ move = (At-Char 0 0) }; @{ down = (At-Char 0 0) }; @{ up = (At-Char 0 0) }
+    @{ move = (At-Char 0 0) }; Write-At 0 0
 )
 $r = $revealed.Snapshots
 $height = $r[0].H
@@ -661,7 +667,7 @@ $dumped = @($inkDump | Where-Object { $_ -like 'stroke *' })
 $lineOrigin = if ($dumped.Count -eq 2 -and $dumped[1] -match '^stroke 1 canvas (\S+),(\S+) medium ink 2 0,0$') { @((Read-Number $Matches[1]), (Read-Number $Matches[2])) } else { @(0, 0) }
 Check ($dumped.Count -eq 2 -and $dumped[0] -like 'stroke 0 text 0 24 medium ink *' -and (Near $lineOrigin[0] 560) -and (Near $lineOrigin[1] 60)) "the file holds the circle on the text and the line on the canvas ($($dumped -join '; '))"
 
-$typedAbove = Invoke-Ink 'ink-type' @(@{ down = (At-Char 0 0) }; @{ up = (At-Char 0 0) }; Text 'A line above'; Key 'enter') 'ink'
+$typedAbove = Invoke-Ink 'ink-type' @(Write-At 0 0; Text 'A line above'; Key 'enter') 'ink'
 $after = Stroke-Of $typedAbove.Snapshots[-1] 0
 Check ($after.Block -eq 1 -and $after.At -eq 24 -and (Same-Bounds $circled $after 0 34)) "typing a line above the circled word moves the circle with it, onto the new block at the same offset and 34 units down, a row and the space before a paragraph ($(Show-Stroke $after))"
 
@@ -819,7 +825,7 @@ if ($Shots) {
             , @('picked', @(Click 100 100; Text 'alpha beta'; Click 100 250; Text 'gamma delta'; Click 500 400; Text 'far away'; Key 'escape'; Drag @(40, 40) @(480, 320)), 'blank')
             , @('resizing', @(Click 300 200; Text $long; Key 'escape'; @{ down = @{ x = 620; y = 220 } }; @{ move = @{ x = 560; y = 220 } }; @{ move = @{ x = 480; y = 220 } }), 'blank')
             , @('ink', @(Key 'ctrl-d'; Key 'ctrl-d'), 'ink')
-            , @('ink-typed', @(@{ down = (At-Char 0 0) }; @{ up = (At-Char 0 0) }; Text 'A line above'; Key 'enter'), 'ink')
+            , @('ink-typed', @(Write-At 0 0; Text 'A line above'; Key 'enter'), 'ink')
             , @('ink-picked', (@(Key 'ctrl-d') + $otherSteps + @(@{ action = 'editor::SelectLasso' }) + $lassoSteps), 'ink')
             , @('ink-deleted', @(Click 400 180; Key 'delete'), 'ink')
         )) {

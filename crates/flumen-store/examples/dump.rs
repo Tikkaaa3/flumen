@@ -275,6 +275,10 @@ fn print_connections(document: &Document) {
         if textbox.frame() != flumen_model::BoxFrame::default() {
             println!("frame {} {}", textbox.seq(), textbox.frame().key());
         }
+        // Only a box that keeps a least height prints it.
+        if let Some(height) = textbox.min_height() {
+            println!("height {} {}", textbox.seq(), height.round() as i64);
+        }
     }
     let seq = |id| document.textbox(id).map_or(0, |textbox| textbox.seq());
     let mut connections: Vec<_> = document.connections().collect();

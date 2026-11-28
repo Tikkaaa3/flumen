@@ -161,6 +161,9 @@ pub struct CanvasNodeSpec {
     pub x: f32,
     pub y: f32,
     pub width: f32,
+    /// The least height of the node as a read gives its height: its frame,
+    /// its text's padding included. Its text can still make it taller.
+    pub height: Option<f32>,
     pub border: Option<Tint>,
     pub markdown: String,
     pub layer: Option<CanvasLayer>,
@@ -260,6 +263,9 @@ pub struct CanvasNodeUpdate {
     pub x: Option<f32>,
     pub y: Option<f32>,
     pub width: Option<f32>,
+    /// A new least height, as CanvasNodeSpec::height counts it, or
+    /// Some(None) to let its text alone set its height.
+    pub height: Option<Option<f32>>,
     pub border: Option<Option<Tint>>,
     pub markdown: Option<String>,
     pub layer: Option<CanvasLayer>,
@@ -1372,6 +1378,13 @@ impl<P: Persist> Library<P> {
             {
                 return Err(AiNoteError::InvalidOp("node width must be positive".into()));
             }
+            if let Some(Some(h)) = upd.height
+                && !(h.is_finite() && h > 0.0)
+            {
+                return Err(AiNoteError::InvalidOp(
+                    "node height must be positive, or null to fit its text".into(),
+                ));
+            }
         }
         for upd in &ops.update_shapes {
             if let Some(x) = upd.x
@@ -1486,13 +1499,15 @@ impl<P: Persist> Library<P> {
                             )));
                         }
                     }
+                    // What a read gave as its height, before this call changes it.
+                    let read = shown_height(tx.document(), upd.id, measure);
                     let orig = existing.origin();
                     let new_origin = [upd.x.unwrap_or(orig[0]), upd.y.unwrap_or(orig[1])];
                     if new_origin != orig {
                         tx.move_box(upd.id, new_origin);
                     }
                     if let Some(width) = upd.width {
-                        tx.resize_box(upd.id, width);
+                        tx.resize_box(upd.id, width, None);
                     }
                     if let Some(border) = upd.border {
                         tx.set_border(upd.id, border);
@@ -1517,6 +1532,13 @@ impl<P: Persist> Library<P> {
                             )));
                         };
                         tx.set_alt(ix, &alt);
+                    }
+                    // Its least height last, against the text it has now.
+                    if let Some(height) = upd.height
+                        && let Some(least) = least_height(tx.document(), upd.id, height, read, measure)
+                    {
+                        let width = tx.document().textbox(upd.id).map_or(existing.width(), TextBox::width);
+                        tx.resize_box(upd.id, width, Some(least));
                     }
                 }
                 for upd in ops.update_shapes {
@@ -2070,6 +2092,44 @@ fn parse_card_inline(raw: &str) -> (String, Marks) {
     (full_text, marks)
 }
 
+/// How tall box `id` shows, as a read gives a node's height: its text or its
+/// least height, whichever is taller, and its frame's padding.
+fn shown_height(doc: &Document, id: BoxId, measure: MeasureBox<'_>) -> f32 {
+    let kept = doc.textbox(id).and_then(TextBox::min_height).unwrap_or(0.);
+    let [_, text] = measure(doc, id);
+    text.max(kept) + doc.box_pad(id)[1] * 2.
+}
+
+/// What a node's `height` changes about box `id`'s least height, counted
+/// as a read gives a node's height: its frame, padding and all. `None`
+/// changes nothing: a height within a unit of `read`, what a read gave
+/// before the call changed the box, as a node copied back gives even with
+/// new text, or one no taller than its text when it keeps none.
+/// `Some(None)` lets its text alone set its height again, for `null` or a
+/// height its text already fills; `Some(Some(h))` keeps `h` for its text.
+fn least_height(
+    doc: &Document,
+    id: BoxId,
+    height: Option<f32>,
+    read: f32,
+    measure: MeasureBox<'_>,
+) -> Option<Option<f32>> {
+    let kept = doc.textbox(id)?.min_height();
+    let Some(h) = height else {
+        return kept.map(|_| None);
+    };
+    let [_, pad] = doc.box_pad(id);
+    let [_, text] = measure(doc, id);
+    if (h - read).abs() <= 1. {
+        return None;
+    }
+    let least = h - pad * 2.;
+    match least > text + 1. {
+        true => Some(Some(least)),
+        false => kept.map(|_| None),
+    }
+}
+
 fn validate_canvas_additions(
     nodes: &[CanvasNodeSpec],
     shapes: &[CanvasShapeSpec],
@@ -2079,6 +2139,9 @@ fn validate_canvas_additions(
             return Err(AiNoteError::InvalidOp(
                 "node coordinates or width out of range".into(),
             ));
+        }
+        if node.height.is_some_and(|h| !(h.is_finite() && h > 0.0)) {
+            return Err(AiNoteError::InvalidOp("node height must be positive".into()));
         }
     }
     for shape in shapes {
@@ -2241,6 +2304,13 @@ fn apply_linked_additions(
         };
         if node.fill.is_some() {
             tx.set_box_fill(box_id, node.fill);
+        }
+        if let Some(h) = node.height {
+            let read = shown_height(tx.document(), box_id, measure);
+            if let Some(least) = least_height(tx.document(), box_id, Some(h), read, measure) {
+                let width = tx.document().textbox(box_id).map_or(node.width, TextBox::width);
+                tx.resize_box(box_id, width, Some(least));
+            }
         }
         if let Some(ref key) = node.key {
             node_map.insert(key.clone(), box_id);
@@ -2521,7 +2591,7 @@ fn place_label(
     let room = label_room(kind, w);
     let id = match label {
         Some(id) => {
-            tx.resize_box(id, room);
+            tx.resize_box(id, room, None);
             if let Some(copies) = copies {
                 tx.replace_box_blocks(id, copies);
             }
@@ -2545,7 +2615,7 @@ fn place_label(
         true => {
             grow_to_label(tx, shape, id, at, measure);
             let rect = shape_rect(tx.document(), shape)?;
-            tx.resize_box(id, label_room(kind, rect.1[0]));
+            tx.resize_box(id, label_room(kind, rect.1[0]), None);
             rect
         }
         false => ([l, t], [w, h]),
@@ -3476,6 +3546,7 @@ mod tests {
         let mut lib = fresh_lib();
         let spec = CanvasSpec {
             nodes: vec![CanvasNodeSpec {
+                height: None,
                 fill: None,
                 key: Some("n1".into()),
                 x: 0.0,
@@ -3603,6 +3674,7 @@ mod tests {
         // 1. Failing create_ai_canvas (missing edge target) leaves zero ghost spaces.
         let bad_canvas = CanvasSpec {
             nodes: vec![CanvasNodeSpec {
+                height: None,
                 fill: None,
                 key: Some("a".into()),
                 x: 0.0,
@@ -3812,6 +3884,7 @@ mod tests {
         let now = Timestamp::from_millis(7000);
         let mut lib = fresh_lib();
         let node = |key: &str, x: f32| CanvasNodeSpec {
+            height: None,
             fill: None,
             key: Some(key.into()),
             x,
@@ -3971,6 +4044,7 @@ mod tests {
                 None,
                 CanvasOps {
                     update_nodes: vec![CanvasNodeUpdate {
+                        height: None,
                         fill: None,
                         id: typo,
                         x: Some(10.0),
@@ -4218,6 +4292,7 @@ mod tests {
         let now = Timestamp::from_millis(8000);
         let mut lib = fresh_lib();
         let node = |key: &str, x| CanvasNodeSpec {
+            height: None,
             fill: None,
             key: Some(key.into()),
             x,
@@ -4411,6 +4486,7 @@ screen ",
         // A canvas image node, then its alt text changed.
         let spec = CanvasSpec {
             nodes: vec![CanvasNodeSpec {
+                height: None,
                 fill: None,
                 key: Some("shot".into()),
                 x: 0.0,
@@ -4436,6 +4512,7 @@ screen ",
         assert_eq!(alt_of(&lib), "Dashboard");
         let update = |alt: &str| CanvasOps {
             update_nodes: vec![CanvasNodeUpdate {
+                height: None,
                 fill: None,
                 id: node,
                 x: None,

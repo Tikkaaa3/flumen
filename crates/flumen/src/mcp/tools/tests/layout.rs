@@ -609,6 +609,84 @@ fn a_new_background_alone_keeps_the_boxs_gradient() {
     assert_eq!(background(&mut bench), (json!("blue"), Value::Null));
 }
 
+#[test]
+fn a_box_keeps_the_height_it_is_given_as_a_read_gives_it_back() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Tall",
+            "canvas": { "nodes": [{ "id": "a", "text": "Short", "x": 0, "y": 0, "height": 200 }] }
+        }),
+    );
+    let id = ids(&made)["a"].clone();
+    let note = made["id"].clone();
+    let height = |bench: &mut Bench| {
+        let read = bench.ok("read", json!({ "detail": "full", "note": note }));
+        read["canvas"]["nodes"][0]["height"].as_i64().unwrap()
+    };
+    assert_eq!(height(&mut bench), 200, "its frame is as tall as it was given");
+    bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note, "update_nodes": [{ "id": id, "height": 320 }] }),
+    );
+    assert_eq!(height(&mut bench), 320);
+    // A height a read gave, sent back, changes nothing.
+    bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note, "update_nodes": [{ "id": id, "height": 320 }] }),
+    );
+    assert_eq!(height(&mut bench), 320);
+    // null lets its text set it again.
+    bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note, "update_nodes": [{ "id": id, "height": null }] }),
+    );
+    assert!(height(&mut bench) < 100, "one line of text");
+    let err = bench.err(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note, "update_nodes": [{ "id": id, "height": -5 }] }),
+    );
+    assert!(err.contains("height"), "{err}");
+}
+
+#[test]
+fn a_read_height_sent_back_leaves_a_box_free_to_shrink() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Copied back",
+            "canvas": { "nodes": [{ "id": "a", "text": "## Plan\nOne line\nTwo lines\nThree lines", "x": 0, "y": 0 }] }
+        }),
+    );
+    let id = ids(&made)["a"].clone();
+    let note = made["id"].clone();
+    let height = |bench: &mut Bench| {
+        let read = bench.ok("read", json!({ "detail": "full", "note": note }));
+        read["canvas"]["nodes"][0]["height"].as_i64().unwrap()
+    };
+    let tall = height(&mut bench);
+    // A node copied back with its read height, rounded up as a read gives it.
+    bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note, "update_nodes": [{ "id": id, "height": tall }] }),
+    );
+    assert_eq!(height(&mut bench), tall, "nothing changed");
+    // The same height with shorter text: the box keeps no least height.
+    bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note, "update_nodes": [{ "id": id, "text": "Short", "height": tall }] }),
+    );
+    assert!(height(&mut bench) < tall / 2, "the box shrank to its one line");
+    // A height a box with no least height never had sets one.
+    bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note, "update_nodes": [{ "id": id, "height": tall + 40 }] }),
+    );
+    assert_eq!(height(&mut bench), tall + 40);
+}
+
 /// From the review of #95: calls that must move nothing they don't name.
 #[test]
 fn an_empty_list_an_id_in_capitals_and_a_named_frame_move_nothing_unasked() {

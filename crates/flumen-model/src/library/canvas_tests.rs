@@ -1,7 +1,7 @@
 use super::fixture::*;
 use super::*;
 use crate::{
-    BlockKind, DeleteBy, InkAnchor, InkColor, InkWidth, InsertBy, Mark, MarkSet, Marker, Point,
+    BlockKind, BoxSide, DeleteBy, InkAnchor, InkColor, InkWidth, InsertBy, Mark, MarkSet, Marker, Point,
     Selection, StrokeCut, StrokeOrigin, StrokePlacement, Viewport,
 };
 
@@ -222,7 +222,6 @@ fn text_edits_need_a_text_selection() {
             range: range(&lib, point, point),
         },
         Edit::BackspaceAtStart { block: id(1) },
-        Edit::ToggleDone { block: id(1) },
     ];
     for edit in text_edits {
         for at in [Selected::Nothing, picked(&[bx(1)], &[])] {
@@ -235,6 +234,26 @@ fn text_edits_need_a_text_selection() {
         "nothing is saved"
     );
     assert_eq!(boxed_blocks(&lib), vec![(Some(bx(1)), "ab".to_owned())]);
+}
+
+#[test]
+fn a_picked_boxs_checkbox_ticks_without_a_caret_and_the_pick_stays() {
+    let check = BlockKind::Check { done: false };
+    let mut lib = canvas_with(&[&[(check, "todo")]]);
+    let pick = picked(&[bx(1)], &[]);
+    let after = apply_at(&mut lib, pick.clone(), Edit::ToggleDone { block: id(1) });
+    assert_eq!(after, Some(pick.clone()), "the pick stays, with no caret");
+    assert_eq!(
+        doc(&lib).block(id(1)).unwrap().kind(),
+        BlockKind::Check { done: true },
+        "it is ticked"
+    );
+    lib.undo(space_id(), Timestamp::from_millis(5000));
+    assert_eq!(
+        doc(&lib).block(id(1)).unwrap().kind(),
+        check,
+        "one undo unticks it"
+    );
 }
 
 #[test]
@@ -596,7 +615,7 @@ fn a_box_needs_a_canvas_a_place_and_some_text() {
 fn a_resize_clamps_the_width_and_undo_restores_it() {
     let mut lib = canvas_with(&[&[(P, "a")]]);
     let resize =
-        |lib: &mut Lib, id, width| apply_at(lib, Selected::Nothing, Edit::ResizeBox { id, width });
+        |lib: &mut Lib, id, width| apply_at(lib, Selected::Nothing, Edit::ResizeBox { id, width, height: None });
 
     resize(&mut lib, bx(1), 1000.5);
     resize(&mut lib, bx(1), 20.0);
@@ -619,6 +638,125 @@ fn a_resize_clamps_the_width_and_undo_restores_it() {
     );
     assert_eq!(resize(&mut lib, bx(9), 400.0), None, "a missing box");
     assert_eq!(recorded(&mut lib), Vec::<Vec<Change>>::new());
+}
+
+#[test]
+fn a_resize_keeps_a_least_height_that_a_copy_keeps_and_undo_restores() {
+    let mut lib = canvas_with(&[&[(P, "a")]]);
+    let resize = |lib: &mut Lib, height| {
+        let edit = Edit::ResizeBox {
+            id: bx(1),
+            width: 300.,
+            height,
+        };
+        apply_at(lib, Selected::Nothing, edit)
+    };
+    let least = |lib: &Lib| doc(lib).textbox(bx(1)).unwrap().min_height();
+
+    resize(&mut lib, Some(Some(140.)));
+    assert_eq!(least(&lib), Some(140.), "a corner drag keeps the height");
+    resize(&mut lib, None);
+    assert_eq!(least(&lib), Some(140.), "a width alone leaves it");
+    resize(&mut lib, Some(Some(99_999.)));
+    assert_eq!(least(&lib), Some(TextBox::MAX_HEIGHT), "kept within reach");
+    assert_eq!(
+        resize(&mut lib, Some(Some(-4.))),
+        None,
+        "a height below nothing is refused"
+    );
+    resize(&mut lib, Some(None));
+    assert_eq!(least(&lib), None, "none lets the text set it again");
+    lib.undo(space_id(), Timestamp::from_millis(5000));
+    assert_eq!(least(&lib), Some(TextBox::MAX_HEIGHT), "undo brings it back");
+
+    let copy = crate::Paste {
+        boxes: vec![crate::PastedBox {
+            source: bx(1),
+            origin: [0., 400.],
+            group: None,
+            order: 0,
+        }],
+        strokes: vec![],
+        shapes: vec![],
+        lines: vec![],
+    };
+    apply_at(&mut lib, Selected::Nothing, Edit::PasteObjects(copy));
+    let heights: Vec<Option<f32>> = doc(&lib).boxes().map(TextBox::min_height).collect();
+    assert_eq!(
+        heights,
+        vec![Some(TextBox::MAX_HEIGHT); 2],
+        "a pasted copy keeps it"
+    );
+}
+
+#[test]
+fn a_line_let_go_on_empty_canvas_makes_a_joined_box_as_one_step() {
+    let mut lib = canvas_with(&[&[(P, "a")]]);
+    let join = |kind| Edit::AddJoinedBox {
+        from: crate::EndAt::Box {
+            textbox: bx(1),
+            side: BoxSide::Right,
+        },
+        origin: [500., 0.],
+        kind,
+        side: BoxSide::Left,
+    };
+
+    let after = apply_at(&mut lib, Selected::Nothing, join(BlockKind::Card));
+    let new = doc(&lib)
+        .boxes()
+        .map(TextBox::id)
+        .find(|id| *id != bx(1))
+        .unwrap();
+    let first = doc(&lib).box_blocks(new).unwrap().start;
+    let block = doc(&lib).get(first).unwrap();
+    assert_eq!(
+        (block.kind(), block.text()),
+        (BlockKind::Card, "\n"),
+        "an empty card"
+    );
+    assert_eq!(
+        after,
+        Some(caret(Point {
+            block: block.id(),
+            offset: 0
+        })),
+        "the caret goes into it"
+    );
+    let line = doc(&lib).connections().next().unwrap();
+    assert_eq!(
+        (line.from().at, line.to().at),
+        (
+            crate::EndAt::Box {
+                textbox: bx(1),
+                side: BoxSide::Right
+            },
+            crate::EndAt::Box {
+                textbox: new,
+                side: BoxSide::Left
+            }
+        ),
+        "joined from where the line was pulled"
+    );
+    lib.undo(space_id(), Timestamp::from_millis(5000));
+    assert_eq!(
+        (doc(&lib).boxes().count(), doc(&lib).connections().count()),
+        (1, 0),
+        "one undo takes the box and its line"
+    );
+
+    let refused = Edit::AddJoinedBox {
+        from: crate::EndAt::Free { at: [0., 0.] },
+        origin: [500., 0.],
+        kind: P,
+        side: BoxSide::Left,
+    };
+    assert_eq!(apply_at(&mut lib, Selected::Nothing, refused), None, "it joins something");
+    assert_eq!(
+        apply_at(&mut lib, Selected::Nothing, join(CODE)),
+        None,
+        "a box or a flashcard"
+    );
 }
 
 fn kept(n: u8, origin: [f32; 2]) -> StrokeOrigin {

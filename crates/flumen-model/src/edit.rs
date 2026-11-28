@@ -123,10 +123,13 @@ pub enum Edit {
     /// The width a box's handle was dragged to, clamped to
     /// `TextBox::MIN_WIDTH..=TextBox::MAX_WIDTH`. An image box is clamped to
     /// `ImageWidth::MIN..=ImageWidth::MAX`, and the ink on its image scales
-    /// with it.
+    /// with it. `height`, when given, is the least height the box's text
+    /// keeps from now, or none to let its text alone set it; an image box
+    /// keeps none.
     ResizeBox {
         id: BoxId,
         width: f32,
+        height: Option<Option<f32>>,
     },
     /// Stored image files, as one undo step. On Pages they replace the
     /// range and land as `land_images` says. On a canvas each gets a box of
@@ -215,6 +218,18 @@ pub enum Edit {
     RemoveEmptyBox {
         id: BoxId,
         kept: Vec<StrokeOrigin>,
+    },
+    /// A line pulled from a side of a box or a shape and let go on empty
+    /// canvas, where the menu that opened there made what it joins: a new
+    /// box at `origin` holding one empty block of `kind`, a paragraph or a
+    /// card, joined to `from` by the arrow a drop on a box draws, entering
+    /// the new box by `side`. One undo step, with the caret in the new box.
+    /// The new box's id is made inside the step, which `Many` can't name.
+    AddJoinedBox {
+        from: EndAt,
+        origin: [f32; 2],
+        kind: BlockKind,
+        side: BoxSide,
     },
     /// Joins two different boxes of a canvas, leaving and entering at the
     /// given sides, and picks the new connection.
@@ -957,6 +972,30 @@ impl Edit {
                     by,
                 })?
             }
+            Edit::AddJoinedBox {
+                from,
+                origin,
+                kind,
+                side,
+            } => {
+                let joins = match from {
+                    EndAt::Box { textbox: id, .. } => textbox(id).is_some(),
+                    EndAt::Shape { shape, .. } => {
+                        doc.shape(shape).is_some_and(|s| !s.kind().is_frame())
+                    }
+                    EndAt::Free { .. } => false,
+                };
+                let fits = joins
+                    && doc.layout() == Layout::Canvas
+                    && finite(&origin)
+                    && matches!(kind, BlockKind::Paragraph | BlockKind::Card);
+                fits.then_some(Edit::AddJoinedBox {
+                    from,
+                    origin,
+                    kind,
+                    side,
+                })?
+            }
             Edit::AddConnection { from, to } => {
                 textbox(from.0)?;
                 textbox(to.0)?;
@@ -1008,9 +1047,13 @@ impl Edit {
                     by,
                 })?
             }
-            Edit::ResizeBox { id, width } => Edit::ResizeBox {
+            Edit::ResizeBox { id, width, height } => Edit::ResizeBox {
                 id: textbox(id)?,
                 width: finite(&[width]).then_some(width)?,
+                height: match height {
+                    Some(Some(h)) if !(h.is_finite() && h > 0.) => return None,
+                    height => height,
+                },
             },
             Edit::AddImages { images, at } => {
                 let at = match (doc.layout(), at) {
@@ -1402,9 +1445,37 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 class: inserted(*by, &text),
             }
         }
-        Edit::ResizeBox { id, width } => {
-            tx.resize_box(*id, *width);
+        Edit::ResizeBox { id, width, height } => {
+            tx.resize_box(*id, *width, *height);
             standalone(at.clone())
+        }
+        Edit::AddJoinedBox {
+            from,
+            origin,
+            kind,
+            side,
+        } => {
+            let ix = tx.add_box_as(*origin, *kind);
+            if *kind == BlockKind::Card {
+                tx.insert_text(ix, 0, "\n", MarkSet::EMPTY);
+            }
+            let block = tx.block(ix).id();
+            let id = tx.block(ix).textbox()?;
+            match *from {
+                EndAt::Box { textbox, side: out } => {
+                    tx.add_connection((textbox, out), (id, *side));
+                }
+                at => {
+                    let ends = (
+                        End { at, head: Head::None },
+                        End::on_box(id, *side, Head::Arrow),
+                    );
+                    let canvas = InkAnchor::Canvas { origin: [0., 0.] };
+                    let look = Look::plain_line(InkColor::Tint(Tint::Text));
+                    tx.add_line(canvas, ends, LineStyle::Curve, look)?;
+                }
+            }
+            standalone(caret(Point { block, offset: 0 }))
         }
         Edit::AddConnection { from, to } => {
             standalone(Selected::Connection(tx.add_connection(*from, *to)))
@@ -1702,8 +1773,9 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 },
             }))
         }
+        // A caret, or on a note space a pick: a click on a picked box's
+        // checkbox ticks it without writing, and the pick stays.
         Edit::ToggleDone { block } => {
-            at.text()?;
             let ix = tx.ix(*block);
             if let BlockKind::Check { done } = tx.block(ix).kind() {
                 tx.set_kind(ix, BlockKind::Check { done: !done });

@@ -828,8 +828,10 @@ impl<'d> Tx<'d> {
     /// Clamps `width` to the range the box may have, which depends on what
     /// it holds. A box already narrower than that range's least, as a short
     /// one that fits its text is, may stay as narrow. Ink on an image box's
-    /// image scales with it.
-    pub(crate) fn resize_box(&mut self, id: BoxId, width: f32) {
+    /// image scales with it. `height`, when given, is the least height its
+    /// text's rectangle keeps from now, or none to let its text alone set
+    /// its height; an image box keeps none, since its image sets it.
+    pub(crate) fn resize_box(&mut self, id: BoxId, width: f32, height: Option<Option<f32>>) {
         let image = self
             .doc
             .box_blocks(id)
@@ -843,6 +845,11 @@ impl<'d> Tx<'d> {
         let from = textbox.width();
         let widths = TextBox::widths(image.is_some());
         textbox.resize(width, widths.start().min(from)..=*widths.end());
+        if let Some(height) = height
+            && image.is_none()
+        {
+            textbox.set_min_height(height);
+        }
         let to = textbox.width();
         if let Some(block) = image {
             self.scale_ink(block, from, to);
@@ -1296,21 +1303,23 @@ impl<'d> Tx<'d> {
     }
 
     /// A new box at `origin` holding a copy of the text of `source`, at its
-    /// width, with its border, background, frame, and look of its text, above every other box. An
-    /// image box copies its image. Ink on the source stays with the source.
+    /// width and least height, with its border, background, frame, and look
+    /// of its text, above every other box. An image box copies its image.
+    /// Ink on the source stays with the source.
     pub(crate) fn copy_box(&mut self, source: BoxId, origin: [f32; 2]) -> BoxId {
         let width = self
             .doc
             .textbox(source)
             .map_or(TextBox::NEW_WIDTH, TextBox::width);
-        let (border, fill, text, frame) = self.doc.textbox(source).map_or(
-            (None, None, Default::default(), Default::default()),
+        let (border, fill, text, frame, min_height) = self.doc.textbox(source).map_or(
+            (None, None, Default::default(), Default::default(), None),
             |textbox| {
                 (
                     textbox.border(),
                     textbox.fill(),
                     textbox.text(),
                     textbox.frame(),
+                    textbox.min_height(),
                 )
             },
         );
@@ -1327,6 +1336,7 @@ impl<'d> Tx<'d> {
             textbox.set_fill(fill);
             textbox.set_text(text);
             textbox.set_frame(frame);
+            textbox.set_min_height(min_height);
         });
         id
     }

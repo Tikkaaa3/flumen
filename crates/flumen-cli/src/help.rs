@@ -388,6 +388,7 @@ mod tests {
                 "id": { "type": "string", "description": "A key lines in this call use" },
                 "text": { "type": "string", "description": "Markdown" },
                 "width": { "type": "number", "description": "Default 320" },
+                "height": { "type": "number", "description": "Least height; its text can make it taller" },
                 "background": { "type": "string" },
                 "gradient": {
                     "type": ["object", "null"],
@@ -469,7 +470,7 @@ mod tests {
         // A list of objects names its objects' fields on its own line.
         let nodes = line(&text, "      nodes ");
         assert!(nodes.contains("JSON list of objects (") && nodes.contains("). Boxes"), "{nodes}");
-        assert_eq!(fields(&nodes, "id"), ["background", "gradient", "id", "text", "width"], "{nodes}");
+        assert_eq!(fields(&nodes, "id"), ["background", "gradient", "height", "id", "text", "width"], "{nodes}");
         let edges = line(&text, "      edges ");
         assert!(edges.contains("). Lines"), "{edges}");
         assert_eq!(fields(&edges, "dash"), ["dash", "fromNode", "toNode"], "{edges}");

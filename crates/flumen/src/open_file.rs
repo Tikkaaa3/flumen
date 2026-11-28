@@ -614,6 +614,7 @@ fn open_image(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
                     x: 0.,
                     y: 0.,
                     width: canvas_image_width(image),
+                    height: None,
                     border: None,
                     markdown: String::new(),
                     layer: None,

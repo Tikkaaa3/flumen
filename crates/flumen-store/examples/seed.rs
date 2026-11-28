@@ -1447,7 +1447,7 @@ fn write_canvas<P: Persist>(library: &mut Library<P>, space: SpaceId, boxes: usi
             .and_then(|doc| doc.block(caret.block)?.textbox())
             .expect("the caret is in the new box");
         at = library
-            .edit(space, at, Edit::ResizeBox { id, width }, Timestamp::now())
+            .edit(space, at, Edit::ResizeBox { id, width, height: None }, Timestamp::now())
             .expect("a resize of the new box");
         let mut previous: Option<BlockKind> = None;
         for b in 0..1 + k % 4 {
@@ -2333,6 +2333,7 @@ fn seed_export_canvas<P: Persist>(
             Edit::ResizeBox {
                 id: textbox,
                 width: 360.,
+                height: None,
             },
             now,
         )

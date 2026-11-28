@@ -69,6 +69,7 @@ fn node_schema() -> Value {
             "x": { "type": "number" },
             "y": { "type": "number" },
             "width": { "type": "number", "description": "Default 320" },
+            "height": { "type": "number", "description": "Least height; its text can make it taller" },
             "color": { "type": "string", "description": "Border colour" },
             "background": { "type": "string" },
             "gradient": gradient(),
@@ -615,9 +616,12 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
             false => {
                 let mut listed = bare(canvas_schema());
                 let nodes = &mut listed["properties"]["nodes"]["items"]["properties"];
-                // `type` is only there so a box copied from a read is taken.
+                // `type` is only there so a box copied from a read is taken,
+                // and few diagrams give a box a least `height`; `flumen help`
+                // shows both.
                 if let Some(fields) = nodes.as_object_mut() {
                     fields.remove("type");
+                    fields.remove("height");
                 }
                 for list in ["nodes", "shapes", "edges"] {
                     if let Some(fields) =
@@ -686,14 +690,14 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                 ),
             }
         };
-        let (node, node_update) = items(
+        let mut update_node = update_of(
             node_schema(),
-            update_of(
-                node_schema(),
-                &["color", "background", "alt"],
-                &["image", "type"],
-            ),
+            &["color", "background", "alt"],
+            &["image", "type"],
         );
+        // A number, or null to let the text alone set the height again.
+        update_node["properties"]["height"]["type"] = json!(["number", "null"]);
+        let (node, node_update) = items(node_schema(), update_node);
         let (shape, shape_update) = items(
             shape_schema(),
             update_of(shape_schema(), &["label"], &["kind"]),

@@ -431,9 +431,26 @@
                 @{ Page = 'Canvas'; Action = 'Zoom the view'; Pointer = @()
                     Keys = 'ctrl--', 'ctrl--', 'ctrl-0', 'ctrl-='
                     Expect = '^canvas snapshot=\d+ .* zoom=0\.840896 '; After = '^canvas-box seq=1 .* width=280\.00 '; Dump = '^view \S+ 1\.0905077$' }
-                @{ Page = 'Canvas'; Action = 'Type in a picked box'; Pointer = @()
+                # A click picks a box and a double-click writes in it; Enter is
+                # the key for both, as Write is in the settings row.
+                @{ Page = 'Canvas'; Action = 'Type in a picked box'; Pointer = 'panel-write'
                     Keys = 'enter', 'type: more', 'escape', 'pause:800'
                     Dump = '^p \[\] "Two more"$' }
+                @{ Page = 'Canvas'; Action = 'Zoom to the pick'; Pointer = 'panel-zoom-to'
+                    Keys = 'shift-2', 'pause:600'
+                    Expect = '^canvas snapshot=\d+ view=\S+ zoom=1\.000000 size=\S+ pointer=selected boxes=2 ' }
+                @{ Page = 'Canvas'; Action = 'Fit everything'; Pointer = @()
+                    Keys = 'shift-1', 'pause:600'
+                    Expect = '^canvas snapshot=\d+ view=\S+ zoom=(0\.\d+|1\.000000) size=\S+ pointer=selected boxes=2 ' }
+                # Ctrl+L aims a line from the picked box, and N makes a box beside
+                # it joined to it, as the menu a line let go on empty canvas opens
+                # does; `?? ` in it makes it a flashcard.
+                @{ Page = 'Canvas'; Action = 'Make a joined box beside the pick'; Pointer = @()
+                    Keys = 'ctrl-l', 'n', 'type:Three', 'escape', 'pause:800'
+                    Expect = '^canvas-wiring connections=1 '; Dump = '^p \[\] "Three"$' }
+                @{ Page = 'Canvas'; Action = 'Delete a picked box'; Pointer = 'panel-delete'
+                    Keys = 'delete', 'pause:400'
+                    Expect = '^canvas snapshot=\d+ .* pointer=idle boxes=2 ' }
             )
         }
     )

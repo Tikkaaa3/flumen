@@ -489,7 +489,15 @@ where
                         &mut ext_of,
                         style,
                     );
-                    let height = text_node_height(&blocks, width);
+                    // A box that keeps a least height writes it, as a read
+                    // gives it, with its frame's padding; its text, when the
+                    // guess says it runs taller, still wins.
+                    let guess = text_node_height(&blocks, width);
+                    let text_box = doc.box_holds(textbox.id()) == crate::BoxHolds::Text;
+                    let height = match textbox.min_height().filter(|_| text_box) {
+                        Some(least) => guess.max(least + doc.box_pad(textbox.id())[1] * 2.),
+                        None => guess,
+                    };
                     (
                         format!("\"type\":\"text\",\"text\":{}", json_string(&text)),
                         height,

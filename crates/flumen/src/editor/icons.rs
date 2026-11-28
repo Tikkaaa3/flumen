@@ -89,6 +89,11 @@ pub const ZOOM_IN: Glyph =
     glyph("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.3 15.3L20 20M8 10.5h5M10.5 8v5");
 pub const ZOOM_OUT: Glyph = glyph("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.3 15.3L20 20M8 10.5h5");
 pub const FIT: Glyph = glyph("M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4");
+/// Zoom to what is picked: a lens over a box.
+pub const ZOOM_TO: Glyph =
+    glyph("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.3 15.3L20 20M8.5 8.5h4v4h-4z");
+pub const TRASH: Glyph =
+    glyph("M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 10.5v5.5M13.5 10.5v5.5");
 pub const PLUS: Glyph = glyph("M12 6v12M6 12h12");
 pub const NONE: Glyph = glyph("M5 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0M7.1 16.9l9.8-9.8");
 pub const HATCH: Glyph = glyph("M5 5h14v14H5zM5 11l6-6M5 17L17 5M11 19l8-8");

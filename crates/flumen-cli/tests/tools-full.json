@@ -403,6 +403,10 @@
                       "type": "number",
                       "description": "Default 320"
                     },
+                    "height": {
+                      "type": "number",
+                      "description": "Least height; its text can make it taller"
+                    },
                     "color": {
                       "type": "string",
                       "description": "Border colour"
@@ -993,6 +997,10 @@
                   "type": "number",
                   "description": "Default 320"
                 },
+                "height": {
+                  "type": "number",
+                  "description": "Least height; its text can make it taller"
+                },
                 "color": {
                   "type": "string",
                   "description": "Border colour"
@@ -1385,6 +1393,13 @@
                 "width": {
                   "type": "number",
                   "description": "Default 320"
+                },
+                "height": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Least height; its text can make it taller"
                 },
                 "color": {
                   "type": [
