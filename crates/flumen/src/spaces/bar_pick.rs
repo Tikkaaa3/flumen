@@ -353,6 +353,16 @@ pub(super) fn undo_on<P: Persist>(library: &mut Library<P>, undo: &TreeUndo, now
                 let _ = library.set_tag_color(tag, *color);
             }
         }
+        // Back in place only: a tag that took the old name since keeps it,
+        // where renaming onto it would merge the two.
+        TreeUndo::TagRename { tag, before } => {
+            if library
+                .tags()
+                .all(|other| other.id() == *tag || other.key() != before.key())
+            {
+                let _ = library.rename_tag(*tag, before);
+            }
+        }
         TreeUndo::Restore { space } => library.trash_space(*space, now),
         TreeUndo::Trash(trashed) => untrash_all(library, trashed, now),
         TreeUndo::Many(steps) => {

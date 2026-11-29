@@ -1636,6 +1636,7 @@ dependencies = [
  "flumen-model",
  "image",
  "rusqlite",
+ "serde_json",
  "sha2",
  "tempfile",
  "unicode-properties",

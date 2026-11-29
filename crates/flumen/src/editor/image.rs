@@ -84,13 +84,23 @@ pub(super) struct Images {
 }
 
 enum Entry {
-    Decoding,
+    /// Decoding to fit `edge`.
+    Decoding {
+        edge: u32,
+    },
     Ready {
         image: Arc<RenderImage>,
         bytes: usize,
         /// Whether a frame painted it, which uploads it to the atlas.
         uploaded: bool,
         seen: u64,
+        /// The longest side it was decoded to fit.
+        edge: u32,
+        /// A sharper copy decoding, to fit this edge, since the image now
+        /// shows bigger than `edge`.
+        sharper: Option<u32>,
+        /// The copy `image` replaced, which paints until `image` uploads.
+        previous: Option<Arc<RenderImage>>,
     },
     Failed(Failed),
 }
@@ -99,6 +109,21 @@ enum Entry {
 pub(super) struct Wanted {
     pub hash: ImageHash,
     pub in_view: bool,
+    /// The longest side its copy needs, in device pixels, from `fit_edge`.
+    pub edge: u32,
+}
+
+/// The longest side a copy needs to show `shown` device pixels sharp: the
+/// next power of two from 256, so a small zoom decodes nothing again, and
+/// never past `max_edge`. A view of many small images holds small copies,
+/// where each once held one sized for the whole column.
+pub(super) fn fit_edge(shown: f32, scale: f32) -> u32 {
+    let needed = (shown.max(1.)).ceil() as u32;
+    needed
+        .max(256)
+        .checked_next_power_of_two()
+        .unwrap_or(u32::MAX)
+        .min(max_edge(scale))
 }
 
 #[derive(Default)]
@@ -128,7 +153,16 @@ impl Images {
         let mut decoding = self
             .entries
             .values()
-            .filter(|entry| matches!(entry, Entry::Decoding))
+            .filter(|entry| {
+                matches!(
+                    entry,
+                    Entry::Decoding { .. }
+                        | Entry::Ready {
+                            sharper: Some(_),
+                            ..
+                        }
+                )
+            })
             .count();
         for want in wanted {
             let paint = match self.entries.get_mut(&want.hash) {
@@ -136,29 +170,43 @@ impl Images {
                     let ahead = !want.in_view && self.held > CACHE_BYTES;
                     if decoding < DECODES_IN_FLIGHT && !ahead {
                         decoding += 1;
-                        self.entries.insert(want.hash, Entry::Decoding);
+                        self.entries
+                            .insert(want.hash, Entry::Decoding { edge: want.edge });
                         asked.decode.push(want.hash);
                     }
                     ImagePaint::Waiting
                 }
-                Some(Entry::Decoding) => ImagePaint::Waiting,
+                Some(Entry::Decoding { .. }) => ImagePaint::Waiting,
                 Some(Entry::Failed(failed)) => ImagePaint::Failed(*failed),
                 Some(Entry::Ready {
                     image,
                     uploaded,
                     seen,
+                    edge,
+                    sharper,
+                    previous,
                     ..
                 }) => {
                     *seen = self.frame;
                     if !want.in_view {
                         continue;
                     }
+                    if want.edge > *edge && sharper.is_none() && decoding < DECODES_IN_FLIGHT {
+                        decoding += 1;
+                        *sharper = Some(want.edge);
+                        asked.decode.push(want.hash);
+                    }
                     if !*uploaded && asked.uploads < UPLOADS_PER_FRAME {
                         *uploaded = true;
                         asked.uploads += 1;
+                        // The copy it replaced is no longer painted.
+                        self.drops.extend(previous.take());
                     }
                     if *uploaded {
                         ImagePaint::Ready(image.clone())
+                    } else if let Some(previous) = previous {
+                        asked.deferred = true;
+                        ImagePaint::Ready(previous.clone())
                     } else {
                         asked.deferred = true;
                         ImagePaint::Waiting
@@ -195,6 +243,7 @@ impl Images {
             image,
             bytes,
             uploaded,
+            previous,
             ..
         }) = self.entries.remove(&hash)
         {
@@ -202,29 +251,64 @@ impl Images {
             if uploaded {
                 self.drops.push(image);
             }
+            self.drops.extend(previous);
         }
     }
 
     /// Keeps a finished decode, unless its image left the document while
-    /// it ran.
+    /// it ran. A sharper copy replaces the one that shows, which paints
+    /// until the new one uploads; a sharper copy that fails leaves it.
     pub fn finish(&mut self, hash: ImageHash, decoded: Result<Arc<RenderImage>, Failed>) {
-        let Some(entry @ Entry::Decoding) = self.entries.get_mut(&hash) else {
-            return;
+        let bytes_of = |image: &RenderImage| {
+            let size = image.size(0);
+            size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4
         };
-        *entry = match decoded {
-            Ok(image) => {
-                let size = image.size(0);
-                let bytes = size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4;
-                self.held += bytes;
-                Entry::Ready {
-                    image,
-                    bytes,
-                    uploaded: false,
-                    seen: self.frame,
+        match self.entries.get_mut(&hash) {
+            Some(entry @ Entry::Decoding { .. }) => {
+                let Entry::Decoding { edge } = *entry else {
+                    return;
+                };
+                *entry = match decoded {
+                    Ok(image) => {
+                        let bytes = bytes_of(&image);
+                        self.held += bytes;
+                        Entry::Ready {
+                            image,
+                            bytes,
+                            uploaded: false,
+                            seen: self.frame,
+                            edge,
+                            sharper: None,
+                            previous: None,
+                        }
+                    }
+                    Err(failed) => Entry::Failed(failed),
+                };
+            }
+            Some(Entry::Ready {
+                image,
+                bytes,
+                uploaded,
+                edge,
+                sharper: sharper @ Some(_),
+                previous,
+                ..
+            }) => {
+                // A failed one isn't tried again for this size.
+                *edge = sharper.take().unwrap_or(*edge);
+                let Ok(sharp) = decoded else {
+                    return;
+                };
+                let old = std::mem::replace(image, sharp);
+                self.held = self.held - *bytes + bytes_of(image);
+                *bytes = bytes_of(image);
+                if std::mem::take(uploaded) {
+                    // An earlier copy still waiting to go goes now.
+                    self.drops.extend(previous.replace(old));
                 }
             }
-            Err(failed) => Entry::Failed(failed),
-        };
+            _ => {}
+        }
     }
 
     pub fn retain(&mut self, live: &HashSet<ImageHash>) {
@@ -257,13 +341,17 @@ impl Images {
     }
 
     pub fn orphan(&mut self, cx: &mut App) {
-        let uploaded = self.entries.drain().filter_map(|(_, entry)| match entry {
+        let uploaded = self.entries.drain().flat_map(|(_, entry)| match entry {
             Entry::Ready {
                 image,
-                uploaded: true,
+                uploaded,
+                previous,
                 ..
-            } => Some(image),
-            _ => None,
+            } => previous
+                .into_iter()
+                .chain(uploaded.then_some(image))
+                .collect(),
+            _ => vec![],
         });
         let mut orphans: Vec<Arc<RenderImage>> = self.drops.drain(..).chain(uploaded).collect();
         if orphans.is_empty() {
@@ -346,10 +434,19 @@ impl DocumentEditor {
         let faces = frame.face_images();
         let view = self.view.page_bounds();
         let reach = f32::from(view.size.height);
-        let mut near: Vec<(f32, ImageHash)> = pieces
+        let scale = window.scale_factor();
+        let shown = pieces
             .iter()
             .map(|piece| (piece.bounds, piece.hash))
-            .chain(faces.iter().map(|(_, bounds, hash)| (*bounds, *hash)))
+            .chain(faces.iter().map(|(_, bounds, hash)| (*bounds, *hash)));
+        // Each file's copy fits the biggest place it shows in.
+        let mut edges: HashMap<ImageHash, u32> = HashMap::new();
+        for (bounds, hash) in shown.clone() {
+            let side = f32::from(bounds.size.width.max(bounds.size.height)) * scale;
+            let edge = edges.entry(hash).or_default();
+            *edge = (*edge).max(fit_edge(side, scale));
+        }
+        let mut near: Vec<(f32, ImageHash)> = shown
             .map(|(bounds, hash)| (distance(bounds, view), hash))
             .filter(|(d, _)| *d <= reach)
             .collect();
@@ -361,6 +458,7 @@ impl DocumentEditor {
             .map(|(d, hash)| Wanted {
                 hash,
                 in_view: d == 0.,
+                edge: edges.get(&hash).copied().unwrap_or_else(|| max_edge(scale)),
             })
             .collect();
         let asked = match wanted.is_empty() {
@@ -368,7 +466,8 @@ impl DocumentEditor {
             false => self.images.frame(&wanted),
         };
         for hash in &asked.decode {
-            self.decode_image(*hash, window, cx);
+            let edge = edges.get(hash).copied().unwrap_or_else(|| max_edge(scale));
+            self.decode_image(*hash, edge, cx);
         }
         if asked.deferred {
             let editor = cx.entity();
@@ -413,13 +512,12 @@ impl DocumentEditor {
         (shown, on_faces)
     }
 
-    fn decode_image(&mut self, hash: ImageHash, window: &Window, cx: &mut Context<Self>) {
+    fn decode_image(&mut self, hash: ImageHash, max_edge: u32, cx: &mut Context<Self>) {
         let Some(path) = self.images.path.clone() else {
             self.images.finish(hash, Err(Failed::Missing));
             cx.notify();
             return;
         };
-        let max_edge = max_edge(window.scale_factor());
         let main = std::thread::current().id();
         let decoding = cx.background_executor().spawn(async move {
             let started = Instant::now();
@@ -504,6 +602,7 @@ mod tests {
         Wanted {
             hash: hash(n),
             in_view: true,
+            edge: 1284,
         }
     }
 
@@ -511,7 +610,82 @@ mod tests {
         Wanted {
             hash: hash(n),
             in_view: false,
+            edge: 1284,
         }
+    }
+
+    #[test]
+    fn a_copy_fits_the_size_it_shows_at() {
+        assert_eq!(fit_edge(40., 1.), 256, "small ones share one size");
+        assert_eq!(fit_edge(300., 1.), 512);
+        assert_eq!(fit_edge(642., 1.), 1024);
+        assert_eq!(fit_edge(900., 1.), 1024);
+        assert_eq!(fit_edge(1200., 1.), 1284, "never past the cap");
+        assert_eq!(fit_edge(900. * 2., 2.), 2048);
+        // A hundred photos zoomed out to 120 units hold about 20 MB, where
+        // copies sized for the column held about 500 MB.
+        let side = fit_edge(120., 1.) as usize;
+        assert!(100 * side * side * 4 < 30 << 20);
+    }
+
+    #[test]
+    fn an_image_shown_bigger_decodes_sharper_and_the_old_copy_paints_meanwhile() {
+        let mut images = Images::new(None);
+        let small = Wanted {
+            edge: 256,
+            ..want(1)
+        };
+        let big = Wanted {
+            edge: 1024,
+            ..want(1)
+        };
+        images.frame(&[small]);
+        images.finish(hash(1), Ok(copy(256)));
+        let asked = images.frame(&[small]);
+        assert_eq!(names(&asked, &[1]), ["ready"]);
+        assert!(images.frame(&[small]).decode.is_empty(), "fits already");
+
+        let asked = images.frame(&[big]);
+        assert_eq!(asked.decode, vec![hash(1)], "a sharper copy");
+        assert_eq!(names(&asked, &[1]), ["ready"], "the small one shows");
+        assert!(images.frame(&[big]).decode.is_empty(), "asked once");
+        images.finish(hash(1), Ok(copy(1024)));
+        assert_eq!(images.held, 1024 * 1024 * 4);
+        let asked = images.frame(&[big]);
+        assert_eq!(names(&asked, &[1]), ["ready"]);
+        assert_eq!(
+            images.take_drops().len(),
+            1,
+            "the small copy left the atlas"
+        );
+        let ImagePaint::Ready(shown) = &asked.paints[&hash(1)] else {
+            panic!("ready");
+        };
+        assert_eq!(shown.size(0).width.0, 1024);
+
+        // Shown small again, the sharp copy stays: nothing decodes.
+        assert!(images.frame(&[small]).decode.is_empty());
+    }
+
+    #[test]
+    fn a_sharper_copy_that_fails_leaves_the_one_that_shows() {
+        let mut images = Images::new(None);
+        let small = Wanted {
+            edge: 256,
+            ..want(1)
+        };
+        let big = Wanted {
+            edge: 1024,
+            ..want(1)
+        };
+        images.frame(&[small]);
+        images.finish(hash(1), Ok(copy(256)));
+        images.frame(&[small]);
+        images.frame(&[big]);
+        images.finish(hash(1), Err(Failed::Missing));
+        let asked = images.frame(&[big]);
+        assert_eq!(names(&asked, &[1]), ["ready"]);
+        assert!(asked.decode.is_empty(), "not tried again for this size");
     }
 
     fn copy(side: u32) -> Arc<RenderImage> {

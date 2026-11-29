@@ -690,7 +690,7 @@ fn a_snippet_is_a_short_excerpt_around_the_match() {
 }
 
 #[test]
-fn text_holding_the_marker_characters_gets_an_unmarked_snippet() {
+fn text_holding_the_marker_characters_keeps_them_and_its_marks() {
     let dir = tempfile::tempdir().unwrap();
     let (writer, mut library) = open(&dir.path().join("flumen.db"));
     let space = titled(&mut library, "Odd");
@@ -700,12 +700,29 @@ fn text_holding_the_marker_characters_gets_an_unmarked_snippet() {
         BlockKind::Paragraph,
         "odd \u{E001}text\u{E000} here",
     );
-    let hits = search(&writer, "here");
-    let [Hit::Space { snippet, .. }] = hits.as_slice() else {
+    assert_eq!(
+        snippets(&writer, "here"),
+        ["odd \u{E001}text\u{E000} [here]"]
+    );
+    let hits = block_on(writer.search_text("here", 10, Default::default())).unwrap();
+    let [hit] = hits.as_slice() else {
         panic!("{hits:?}");
     };
-    assert_eq!(snippet.text(), "odd text here");
-    assert!(snippet.runs().iter().all(|run| !run.matched()));
+    assert_eq!(hit.snippet.text(), "odd \u{E001}text\u{E000} here");
+    assert!(hit.snippet.runs().iter().any(|run| run.matched()));
+
+    // Text that holds every pair of marks shows unmarked, as it is but for
+    // the first pair.
+    let every = "\u{E000}\u{E001}\u{FDD0}\u{FDD1}\u{FDD2}\u{FDD3}\u{FDD4}\u{FDD5}\u{FDD6}\u{FDD7}";
+    append(
+        &mut library,
+        space,
+        BlockKind::Paragraph,
+        &format!("strange {every} there"),
+    );
+    let strange = snippets(&writer, "strange");
+    assert_eq!(strange.len(), 1);
+    assert!(!strange[0].contains('['), "{strange:?}");
 }
 
 #[test]
@@ -1026,6 +1043,116 @@ fn a_commit_rebuilds_a_damaged_index_and_saves_go_on() {
     }
     drop((library, writer));
     assert_eq!(index_check(&path), Ok(()));
+}
+
+#[test]
+fn a_commit_rebuilds_an_index_whose_structure_record_went_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let (writer, mut library) = open(&path);
+    let space = titled(&mut library, "Stale");
+    writer.flush(Duration::from_secs(5)).unwrap();
+    drop((library, writer));
+    // The structure record from before the index held a segment.
+    let read_structure = || -> Vec<u8> {
+        Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT block FROM block_fts_data WHERE id = 10",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let empty = read_structure();
+
+    let (writer, mut library) = open(&path);
+    let first = append(&mut library, space, BlockKind::Paragraph, "first words");
+    writer.flush(Duration::from_secs(5)).unwrap();
+    drop((library, writer));
+    assert_ne!(read_structure(), empty);
+    // Its segments are still there, so the next one FTS5 writes takes a
+    // number they hold and fails on its own key (1555), not as corrupt.
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE block_fts_data SET block = ?1 WHERE id = 10",
+        [&empty],
+    )
+    .unwrap();
+    let failed = conn
+        .execute(
+            "INSERT INTO block_fts (rowid, text) VALUES (999999, 'probe words')",
+            [],
+        )
+        .unwrap_err();
+    assert_eq!(failed.sqlite_error().map(|e| e.extended_code), Some(1555));
+    assert!(crate::search::is_corrupt(&failed), "{failed}");
+    drop(conn);
+
+    let (writer, mut library) = open(&path);
+    let second = append(&mut library, space, BlockKind::Paragraph, "second words");
+    writer.flush(Duration::from_secs(5)).unwrap();
+    assert_eq!(seen(&writer, "second"), vec![Seen::Block(space, second)]);
+    assert_eq!(seen(&writer, "first"), vec![Seen::Block(space, first)]);
+    drop((library, writer));
+    assert_eq!(index_check(&path), Ok(()));
+}
+
+#[test]
+fn a_word_inside_a_cjk_sentence_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let (writer, mut library) = open(&path);
+    let chinese = titled(&mut library, "日记");
+    let block = append(
+        &mut library,
+        chinese,
+        BlockKind::Paragraph,
+        "我喜欢学习中文。今天很好",
+    );
+    let japanese = titled(&mut library, "メモ");
+    let kana = append(
+        &mut library,
+        japanese,
+        BlockKind::Paragraph,
+        "東京へ行きました",
+    );
+    let latin = titled(&mut library, "Plain");
+    let plain = append(&mut library, latin, BlockKind::Paragraph, "learning words");
+    writer.flush(Duration::from_secs(5)).unwrap();
+
+    assert_eq!(seen(&writer, "学习"), vec![Seen::Block(chinese, block)]);
+    assert_eq!(seen(&writer, "中文"), vec![Seen::Block(chinese, block)]);
+    assert_eq!(seen(&writer, "我喜欢"), vec![Seen::Block(chinese, block)]);
+    assert_eq!(seen(&writer, "很好"), vec![Seen::Block(chinese, block)]);
+    assert_eq!(seen(&writer, "行き"), vec![Seen::Block(japanese, kana)]);
+    assert_eq!(
+        seen(&writer, "学习 很好"),
+        vec![Seen::Block(chinese, block)]
+    );
+    assert_eq!(seen(&writer, "学习 words"), vec![]);
+    assert_eq!(seen(&writer, "汉字"), vec![]);
+    assert_eq!(seen(&writer, "learn"), vec![Seen::Block(latin, plain)]);
+    assert_eq!(
+        seen(&writer, "earn"),
+        vec![],
+        "Latin words still match from their start"
+    );
+    drop((library, writer));
+}
+
+#[test]
+fn a_key_failure_elsewhere_is_not_taken_for_a_damaged_index() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE block_ftsx (id INTEGER PRIMARY KEY); INSERT INTO block_ftsx VALUES (1);",
+    )
+    .unwrap();
+    let failed = conn
+        .execute("INSERT INTO block_ftsx VALUES (1)", [])
+        .unwrap_err();
+    assert_eq!(failed.sqlite_error().map(|e| e.extended_code), Some(1555));
+    assert!(!crate::search::is_corrupt(&failed));
 }
 
 #[test]

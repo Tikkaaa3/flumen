@@ -105,16 +105,24 @@ enum Skip {
     NotAnImage,
     TooLarge,
     Unreadable,
+    /// Read whole, yet its copy couldn't be written, as on a full disk.
+    Unsaved,
 }
 
 impl Skip {
-    const ALL: [Skip; 3] = [Skip::NotAnImage, Skip::TooLarge, Skip::Unreadable];
+    const ALL: [Skip; 4] = [
+        Skip::NotAnImage,
+        Skip::TooLarge,
+        Skip::Unreadable,
+        Skip::Unsaved,
+    ];
 
     fn said(self) -> &'static str {
         match self {
             Skip::NotAnImage => "Not an image",
             Skip::TooLarge => "Too large to show",
             Skip::Unreadable => "Couldn\u{2019}t be read",
+            Skip::Unsaved => "Couldn\u{2019}t be saved",
         }
     }
 }
@@ -144,14 +152,17 @@ fn store_all(store: &ImageStore, offered: Vec<Offered>) -> Stored {
                 Offered::Bitmap(bmp) => png_from_bmp(&bmp),
                 Offered::File(path) => read_image_file(&path),
             };
-            bytes.and_then(|bytes| store.put(&bytes)).map_err(|error| {
-                let skip = match error {
-                    PutError::NotAnImage => Skip::NotAnImage,
-                    PutError::TooLarge => Skip::TooLarge,
-                    PutError::Io(_) => Skip::Unreadable,
-                };
-                (skip, name)
-            })
+            let skip = |error, io| match error {
+                PutError::NotAnImage => Skip::NotAnImage,
+                PutError::TooLarge => Skip::TooLarge,
+                PutError::Io(_) => io,
+            };
+            // An I/O error reading the file is the file's; one storing the
+            // bytes that were read is the data folder's, such as a full disk.
+            let bytes = bytes.map_err(|error| (skip(error, Skip::Unreadable), name.clone()))?;
+            store
+                .put(&bytes)
+                .map_err(|error| (skip(error, Skip::Unsaved), name))
         })
         .collect()
 }

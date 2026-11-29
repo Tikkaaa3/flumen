@@ -866,12 +866,24 @@ impl SpacesPage {
         {
             self.popover = None;
         }
-        let carried = Carried::count(library);
+        // Counting every note's tags costs about 115 µs on 1,000 notes, so
+        // it runs only for a frame that shows or reports the counts, or that
+        // has a picked tag gone from the library to check.
+        let gone = self
+            .filter
+            .tags
+            .iter()
+            .any(|tag| library.tag(*tag).is_none());
+        let carried = if gone || self.filter_open || cx.has_global::<FocusReport>() {
+            Carried::count(library)
+        } else {
+            Carried::default()
+        };
         // A tag no listed note carries has no chip to unpick it by.
         let trash = self.filter.trash;
         self.filter
             .tags
-            .retain(|tag| carried.on(*tag, trash) || library.tag(*tag).is_some());
+            .retain(|tag| library.tag(*tag).is_some() || carried.on(*tag, trash));
         let ids = self.listed(library);
         self.sync_text_search(&ids, cx);
         let library = self.library.read(cx);

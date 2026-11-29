@@ -305,6 +305,49 @@ impl Words {
         (!words.is_empty()).then_some(Words { words })
     }
 
+    /// `unicode61` keeps a run of CJK characters, a sentence up to its
+    /// punctuation, as one token, so a word inside one is no prefix of any
+    /// token. Each word that holds a CJK character also matches every token
+    /// of the indexes that holds it, read from their term lists. Other
+    /// words, and so any Latin query, are left as they are.
+    fn within_cjk_runs(&self, conn: &Connection) -> rusqlite::Result<Words> {
+        let mut words = self.words.clone();
+        for phrase in &mut words {
+            let word = unphrase(phrase);
+            if !word.chars().any(is_cjk) {
+                continue;
+            }
+            let mut held: Vec<String> = vec![];
+            for index in INDEXES {
+                let terms = format!("{index}_terms");
+                conn.execute_batch(&format!(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS temp.{terms}
+                     USING fts5vocab(main, {index}, 'row')"
+                ))?;
+                let mut found = conn.prepare_cached(&format!(
+                    "SELECT term FROM temp.{terms} WHERE instr(term, ?1) > 1 LIMIT ?2"
+                ))?;
+                let mut rows = found.query(params![word, CJK_TERMS_MAX as i64])?;
+                while let Some(row) = rows.next()? {
+                    let term: String = row.get(0)?;
+                    if held.len() < CJK_TERMS_MAX && !held.contains(&term) {
+                        held.push(term);
+                    }
+                }
+            }
+            if held.is_empty() {
+                continue;
+            }
+            let mut any = vec![phrase.clone()];
+            any.extend(
+                held.iter()
+                    .map(|term| format!("\"{}\"", term.replace('"', "\"\""))),
+            );
+            *phrase = format!("({})", any.join(" OR "));
+        }
+        Ok(Words { words })
+    }
+
     /// Matches text that holds every word.
     pub(crate) fn every(&self) -> String {
         self.words.join(" AND ")
@@ -313,6 +356,56 @@ impl Words {
     /// Matches text that holds any word.
     fn any(&self) -> String {
         self.words.join(" OR ")
+    }
+}
+
+/// The most tokens a CJK word is matched within, over all indexes. A
+/// single common character can be in thousands of sentences; past this
+/// many, the ones the index lists first are searched.
+const CJK_TERMS_MAX: usize = 500;
+
+/// The word a `Words` phrase quotes.
+fn unphrase(phrase: &str) -> String {
+    phrase
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix("\"*"))
+        .unwrap_or(phrase)
+        .replace("\"\"", "\"")
+}
+
+/// True for the scripts written without spaces between words, which
+/// `unicode61` reads as one token per run: Han, kana, and Hangul.
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c,
+        '\u{1100}'..='\u{11FF}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{3130}'..='\u{318F}'
+            | '\u{31F0}'..='\u{31FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{A960}'..='\u{A97F}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF66}'..='\u{FF9F}'
+            | '\u{20000}'..='\u{3134F}'
+    )
+}
+
+impl Query {
+    /// The query with each CJK word also matched inside CJK runs, as
+    /// `Words::within_cjk_runs` says.
+    fn within_cjk_runs(&self, conn: &Connection) -> rusqlite::Result<Query> {
+        Ok(match self {
+            Query::Words(words) => Query::Words(words.within_cjk_runs(conn)?),
+            Query::Tagged { tags, words } => Query::Tagged {
+                tags: tags.clone(),
+                words: words
+                    .as_ref()
+                    .map(|words| words.within_cjk_runs(conn))
+                    .transpose()?,
+            },
+        })
     }
 }
 
@@ -331,16 +424,45 @@ fn is_token(c: char) -> bool {
     ) || c.general_category() == GeneralCategory::PrivateUse
 }
 
-/// FTS5 reports a damaged index as corrupt. Each index holds nothing its
-/// table doesn't, so `rebuild` repairs it.
+/// The search indexes, each an FTS5 table kept by triggers.
+const INDEXES: [&str; 4] = ["block_fts", "task_fts", "space_fts", "pdf_fts"];
+
+/// `SQLITE_CONSTRAINT_PRIMARYKEY`.
+const PRIMARY_KEY_FAILED: i32 = 1555;
+
+/// FTS5 reports most damage to an index as corrupt. A damaged structure
+/// record instead makes it write a segment over pages it already holds,
+/// which fails on its own shadow table's key (1555). FTS5 raises that with
+/// the bare "constraint failed", where SQLite names the table of any other
+/// key that fails, so only an unnamed one, or one naming an index's shadow
+/// table, is taken as damage. Each index holds nothing its table doesn't,
+/// so `rebuild` repairs both.
 pub(crate) fn is_corrupt(error: &rusqlite::Error) -> bool {
-    error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseCorrupt)
+    match error {
+        rusqlite::Error::SqliteFailure(failure, message) => {
+            failure.code == rusqlite::ErrorCode::DatabaseCorrupt
+                || (failure.extended_code == PRIMARY_KEY_FAILED
+                    && message.as_deref().is_none_or(is_index_failure))
+        }
+        _ => false,
+    }
 }
 
-/// Builds the three indexes again from their tables, in one transaction.
+/// True when a key failure's `message` names no table, or a search index's
+/// shadow table, as in `UNIQUE constraint failed: block_fts_idx.segid`.
+fn is_index_failure(message: &str) -> bool {
+    message == "constraint failed"
+        || INDEXES.iter().any(|index| {
+            message
+                .match_indices(index)
+                .any(|(at, _)| message[at + index.len()..].starts_with('_'))
+        })
+}
+
+/// Builds the indexes again from their tables, in one transaction.
 pub(crate) fn rebuild(conn: &Connection) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
-    for index in ["block_fts", "task_fts", "space_fts", "pdf_fts"] {
+    for index in INDEXES {
         tx.execute(
             &format!("INSERT INTO {index} ({index}) VALUES ('rebuild')"),
             [],
@@ -351,10 +473,27 @@ pub(crate) fn rebuild(conn: &Connection) -> rusqlite::Result<()> {
 
 /// How many tokens a snippet holds at most, about one row of text.
 const SNIPPET_TOKENS: i64 = 12;
-/// Private-use characters that mark matched words in FTS5's snippet. Text
-/// that holds them itself gets an unmarked snippet.
+/// Private-use characters that mark matched words in FTS5's snippet.
 const OPEN: char = '\u{E000}';
 const CLOSE: char = '\u{E001}';
+/// The marks a snippet is made again with when its text holds `OPEN` or
+/// `CLOSE` itself, so those characters show as they are: the first pair of
+/// noncharacters the text doesn't hold. Text that holds every pair gets an
+/// unmarked snippet.
+const OTHER_MARKS: [(char, char); 4] = [
+    ('\u{FDD0}', '\u{FDD1}'),
+    ('\u{FDD2}', '\u{FDD3}'),
+    ('\u{FDD4}', '\u{FDD5}'),
+    ('\u{FDD6}', '\u{FDD7}'),
+];
+
+/// The marks to make `source`'s snippet with, or `None` when it holds
+/// every pair.
+fn free_marks(source: &str) -> Option<(char, char)> {
+    std::iter::once((OPEN, CLOSE))
+        .chain(OTHER_MARKS)
+        .find(|&(open, close)| !source.contains([open, close]))
+}
 
 /// What a match points at. Each kind is one FTS5 index. A block is known by
 /// its rowid until it is shown, since only the shown ones need their id.
@@ -388,6 +527,36 @@ struct Candidate {
     score: f64,
 }
 
+/// bm25 depends on its own index's row count and text lengths, so a title's
+/// score and a block's can't be compared as they are. Each score is made
+/// relative to the best one its index gave in this search: -1 for that
+/// best, nearer 0 for worse, so lower still ranks first.
+fn relative_scores(candidates: &mut [Candidate]) {
+    let mut best: HashMap<&'static str, f64> = HashMap::new();
+    for candidate in candidates.iter() {
+        let kept = best.entry(candidate.source.index()).or_insert(0.0);
+        *kept = kept.min(candidate.score);
+    }
+    for candidate in candidates.iter_mut() {
+        let of_index = best.get(candidate.source.index()).copied().unwrap_or(0.0);
+        candidate.score = relative(candidate.score, of_index);
+    }
+}
+
+/// One index's scores by rowid, each made relative to their best.
+fn relative_map(mut scores: HashMap<i64, f64>) -> HashMap<i64, f64> {
+    let best = scores.values().copied().fold(0.0, f64::min);
+    for score in scores.values_mut() {
+        *score = relative(*score, best);
+    }
+    scores
+}
+
+/// `score` as a share of `best`, both bm25 of one index: -1 at the best.
+fn relative(score: f64, best: f64) -> f64 {
+    if best < 0.0 { -(score / best) } else { score }
+}
+
 impl Candidate {
     /// Titles that hold every word, a Space's or a task's, come first. Then
     /// the rest by how many words their title or block holds, and then by
@@ -398,9 +567,19 @@ impl Candidate {
                 c.words == of && !matches!(c.source, Source::Block(_) | Source::PdfPage(_));
             (!whole_title, of - c.words)
         };
+        // Scores are relative to each index's best, so two indexes' bests
+        // tie: a Space's title then comes before a task's, and both before
+        // text, rather than rowids of two tables deciding.
+        let kind = |c: &Candidate| match c.source {
+            Source::SpaceTitle(_) => 0,
+            Source::Task(_) => 1,
+            Source::Block(_) => 2,
+            Source::PdfPage(_) => 3,
+        };
         rank(self)
             .cmp(&rank(other))
             .then(self.score.total_cmp(&other.score))
+            .then(kind(self).cmp(&kind(other)))
             .then(self.rowid.cmp(&other.rowid))
     }
 }
@@ -414,6 +593,7 @@ pub(crate) fn search(
     limit: usize,
     more: More,
 ) -> rusqlite::Result<Result<Vec<Hit>, SearchError>> {
+    let query = &query.within_cjk_runs(conn)?;
     Ok(Ok(match query {
         Query::Words(words) => {
             let hits = matching(conn, words, None, limit)?;
@@ -451,6 +631,7 @@ pub(crate) fn search_text(
     limit: usize,
     skip: &HashSet<SpaceId>,
 ) -> rusqlite::Result<Result<Vec<TextHit>, SearchError>> {
+    let query = &query.within_cjk_runs(conn)?;
     let (words, carried) = match query {
         Query::Words(words) => (words, None),
         Query::Tagged {
@@ -564,6 +745,7 @@ pub(crate) fn search_text(
             .map(i64::to_string)
             .collect(),
     )?;
+    let (block_scores, page_scores) = (relative_map(block_scores), relative_map(page_scores));
     let mut best: Vec<(Candidate, usize)> = held
         .into_iter()
         .filter_map(|(space, blocks, pages)| {
@@ -652,24 +834,31 @@ fn snippets(
             .collect::<Vec<_>>()
             .join(",")
     );
+    let any = query.any();
     conn.prepare_cached(&format!(
         "SELECT rowid, snippet({index}, 0, ?3, ?4, '…', ?5), text FROM {index}
          WHERE {index} MATCH ?1 AND +rowid IN (SELECT value FROM json_each(?2))"
     ))?
     .query_map(
         params![
-            query.any(),
+            any,
             listed,
             OPEN.to_string(),
             CLOSE.to_string(),
             SNIPPET_TOKENS
         ],
-        |row| {
-            let marked: String = row.get(1)?;
-            let text: Option<String> = row.get(2)?;
-            Ok((row.get(0)?, runs(&marked, text.as_deref().unwrap_or(""))))
-        },
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?
+    .map(|row| {
+        let (rowid, marked, text): (i64, String, Option<String>) = row?;
+        let snippet = remarked(
+            conn,
+            (index, "text", &any, rowid),
+            marked,
+            text.as_deref().unwrap_or(""),
+        )?;
+        Ok((rowid, snippet))
+    })
     .collect()
 }
 
@@ -747,20 +936,25 @@ fn more_of_each(
 struct Carrying(String);
 
 /// The ids of `tags`, or the first tag, as typed, that no tag's key
-/// matches. Keys are made here rather than with SQLite's `lower`, which
-/// folds ASCII only, so `#études` finds `Études`.
+/// matches. SQLite's `lower` folds ASCII only, which is all a name of ASCII
+/// alone needs, so only names with another character are read and folded
+/// here, and `#études` still finds `Études`.
 fn carrying(conn: &Connection, tags: &[TagName]) -> rusqlite::Result<Result<Carrying, String>> {
-    let mut by_key: HashMap<TagKey, String> = HashMap::new();
-    let mut stored = conn.prepare_cached("SELECT hex(id), name FROM tag")?;
-    let mut rows = stored.query([])?;
-    while let Some(row) = rows.next()? {
-        if let Ok(name) = TagName::parse(row.get_ref(1)?.as_str()?) {
-            by_key.insert(name.key(), row.get(0)?);
-        }
-    }
+    let mut find = conn.prepare_cached(
+        "SELECT hex(id), name FROM tag WHERE lower(name) = ?1 OR name GLOB '*[^ -~]*'",
+    )?;
     let mut ids = vec![];
     for tag in tags {
-        match by_key.get(&tag.key()) {
+        let key: TagKey = tag.key();
+        let mut found: Option<String> = None;
+        let mut rows = find.query([key.as_str()])?;
+        while let Some(row) = rows.next()? {
+            if TagName::parse(row.get_ref(1)?.as_str()?).is_ok_and(|name| name.key() == key) {
+                found = Some(row.get(0)?);
+                break;
+            }
+        }
+        match found {
             Some(id) => ids.push(format!("\"{id}\"")),
             None => return Ok(Err(tag.as_str().to_owned())),
         }
@@ -847,6 +1041,7 @@ fn matching(
             });
         }
     }
+    relative_scores(&mut candidates);
     candidates.sort_by(|a, b| a.before(b, of));
     let mut block_id = conn.prepare_cached("SELECT id FROM block WHERE rowid = ?1")?;
     let mut page_of = conn.prepare_cached("SELECT page FROM pdf_page WHERE rowid = ?1")?;
@@ -1225,33 +1420,74 @@ fn id<K>(row: &Row, column: usize) -> rusqlite::Result<Id<K>> {
 
 fn snippet(conn: &Connection, query: &Words, candidate: &Candidate) -> rusqlite::Result<Snippet> {
     let index = candidate.source.index();
-    let (marked, text): (String, Option<String>) = conn
-        .prepare_cached(&format!(
-            "SELECT snippet({index}, 0, ?3, ?4, '…', ?5), {index}.{column}
-             FROM {index} WHERE {index} MATCH ?1 AND rowid = ?2",
-            column = match candidate.source {
-                Source::Block { .. } | Source::PdfPage(_) => "text",
+    let column = match candidate.source {
+        Source::Block { .. } | Source::PdfPage(_) => "text",
+        Source::SpaceTitle(_) | Source::Task(_) => "title",
+    };
+    let any = query.any();
+    let (marked, text) = mark(conn, index, column, &any, candidate.rowid, (OPEN, CLOSE))?;
+    remarked(
+        conn,
+        (index, column, &any, candidate.rowid),
+        marked,
+        text.as_deref().unwrap_or(""),
+    )
+}
 
-                Source::SpaceTitle(_) | Source::Task(_) => "title",
-            },
-        ))?
-        .query_row(
-            params![
-                query.any(),
-                candidate.rowid,
-                OPEN.to_string(),
-                CLOSE.to_string(),
-                SNIPPET_TOKENS
-            ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-    Ok(runs(&marked, text.as_deref().unwrap_or("")))
+/// `index`'s snippet of row `rowid` for the words `any`, marked with
+/// `marks`, and the `column` it comes from.
+fn mark(
+    conn: &Connection,
+    index: &str,
+    column: &str,
+    any: &str,
+    rowid: i64,
+    (open, close): (char, char),
+) -> rusqlite::Result<(String, Option<String>)> {
+    conn.prepare_cached(&format!(
+        "SELECT snippet({index}, 0, ?3, ?4, '…', ?5), {index}.{column}
+         FROM {index} WHERE {index} MATCH ?1 AND rowid = ?2"
+    ))?
+    .query_row(
+        params![
+            any,
+            rowid,
+            open.to_string(),
+            close.to_string(),
+            SNIPPET_TOKENS
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
+/// The runs of `marked`, a snippet made with `OPEN` and `CLOSE` from
+/// `source`. When `source` holds those itself, the snippet is made again
+/// with marks it doesn't hold, so its own characters show.
+fn remarked(
+    conn: &Connection,
+    (index, column, any, rowid): (&str, &str, &str, i64),
+    marked: String,
+    source: &str,
+) -> rusqlite::Result<Snippet> {
+    Ok(match free_marks(source) {
+        Some((OPEN, CLOSE)) => runs(&marked, Some((OPEN, CLOSE))),
+        Some(marks) => runs(
+            &mark(conn, index, column, any, rowid, marks)?.0,
+            Some(marks),
+        ),
+        None => runs(&marked, None),
+    })
 }
 
 /// Turns FTS5's marked snippet into runs on one line: each stretch of
-/// white space, line breaks included, becomes one space.
-fn runs(marked: &str, source: &str) -> Snippet {
-    let marks_are_text = source.contains([OPEN, CLOSE]);
+/// white space, line breaks included, becomes one space. `marks` are the
+/// characters it was marked with, or `None` when its text holds every pair
+/// and the snippet goes unmarked.
+fn runs(marked: &str, marks: Option<(char, char)>) -> Snippet {
+    let (open, close, marks_are_text) = match marks {
+        Some((open, close)) => (open, close, false),
+        None => (OPEN, CLOSE, true),
+    };
     let mut runs: Vec<Run> = vec![];
     let mut matched = false;
     let mut text = String::new();
@@ -1271,14 +1507,14 @@ fn runs(marked: &str, source: &str) -> Snippet {
     let mut space = false;
     for c in marked.trim().chars() {
         match c {
-            OPEN | CLOSE if marks_are_text => {}
-            OPEN | CLOSE => {
+            c if (c == open || c == close) && marks_are_text => {}
+            c if c == open || c == close => {
                 if space {
                     text.push(' ');
                     space = false;
                 }
                 flush(&mut text, matched, &mut runs);
-                matched = c == OPEN;
+                matched = c == open;
             }
             c if c.is_whitespace() => space = true,
             c => {

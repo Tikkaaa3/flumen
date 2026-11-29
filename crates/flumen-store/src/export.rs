@@ -1,6 +1,7 @@
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use flumen_model::export::{
     Asset, AssetSource, Drawing, canvas_files_dir_name, files_dir_name, is_asset_name,
@@ -90,24 +91,41 @@ fn stage(
     assets: &[Asset],
     mut read_image: impl FnMut(ImageHash) -> io::Result<Vec<u8>>,
 ) -> io::Result<()> {
-    fs::write(staged_md, markdown.as_bytes())?;
+    write_synced(staged_md, markdown.as_bytes())?;
     if !assets.is_empty() {
         fs::create_dir(staged_dir)?;
     }
     for asset in assets {
         let dest = staged_dir.join(&asset.file_name);
         match &asset.source {
-            AssetSource::ImageHash(hash) => fs::write(dest, read_image(*hash)?)?,
-            AssetSource::Bytes(bytes) => fs::write(dest, bytes)?,
+            AssetSource::ImageHash(hash) => write_synced(&dest, &read_image(*hash)?)?,
+            AssetSource::Bytes(bytes) => write_synced(&dest, bytes)?,
         }
     }
     Ok(())
 }
 
+/// The folder the earlier export's assets wait in while the new ones move
+/// in, so a failed move can put them back. Its name is this run's own: a
+/// folder a killed run left holds the only copy of files from before it,
+/// and no later run moves anything over them.
+fn replaced_dir(staged_dir: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut name = staged_dir.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        "-old-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    staged_dir.with_file_name(name)
+}
+
 /// Moves each staged asset over its namesake, then the `.md` last, so the
 /// old `.md` keeps linking files that exist until the new one replaces it.
-/// The emptied staged folder goes after that, and only if nothing holds it
-/// open; the next export's `remove_staged` clears one left behind.
+/// Each earlier asset first moves aside, so when any move fails the earlier
+/// export is put back as it was: no half of its files are replaced. The
+/// emptied staged folders go after that, and only if nothing holds them
+/// open; the next export's `remove_staged` clears ones left behind.
 fn swap_in(
     md_path: &Path,
     staged_md: &Path,
@@ -115,16 +133,52 @@ fn swap_in(
     staged_dir: &Path,
     assets: &[Asset],
 ) -> io::Result<()> {
-    if !assets.is_empty() {
-        fs::create_dir_all(dir)?;
-        for asset in assets {
-            fs::rename(
-                staged_dir.join(&asset.file_name),
-                dir.join(&asset.file_name),
-            )?;
+    let old_dir = replaced_dir(staged_dir);
+    // (asset name, whether an earlier file waits in `old_dir`)
+    let mut moved: Vec<(&str, bool)> = Vec::new();
+    let dir_was_there = dir.exists();
+    let swapped = (|| -> io::Result<()> {
+        if !assets.is_empty() {
+            fs::create_dir_all(dir)?;
+            for asset in assets {
+                let name = asset.file_name.as_str();
+                let dest = dir.join(name);
+                // A file, or a link, which moves aside as itself.
+                let had_old = fs::symlink_metadata(&dest).is_ok_and(|meta| !meta.is_dir());
+                if had_old {
+                    fs::create_dir_all(&old_dir)?;
+                    fs::rename(&dest, old_dir.join(name))?;
+                }
+                // Only a move that happened is undone below: what is at
+                // `dest` after a failed one isn't this export's to move.
+                if let Err(error) = fs::rename(staged_dir.join(name), &dest) {
+                    if had_old {
+                        let _ = fs::rename(old_dir.join(name), &dest);
+                    }
+                    return Err(error);
+                }
+                moved.push((name, had_old));
+            }
         }
+        fs::rename(staged_md, md_path)
+    })();
+    if let Err(error) = swapped {
+        for &(name, had_old) in moved.iter().rev() {
+            let dest = dir.join(name);
+            let _ = fs::rename(&dest, staged_dir.join(name));
+            if had_old {
+                let _ = fs::rename(old_dir.join(name), &dest);
+            }
+        }
+        // Each goes only when empty: a file that couldn't be put back stays
+        // for the person to find, and a folder this export made goes.
+        let _ = fs::remove_dir(&old_dir);
+        if !dir_was_there {
+            let _ = fs::remove_dir(dir);
+        }
+        return Err(error);
     }
-    fs::rename(staged_md, md_path)?;
+    let _ = fs::remove_dir_all(&old_dir);
     let _ = fs::remove_dir(staged_dir);
     Ok(())
 }
@@ -185,20 +239,138 @@ pub fn export_canvas(canvas_path: &Path, doc: &Document, images: &ImageStore) ->
     write_with_assets(canvas_path, &dir, &json, &assets, |hash| images.read(hash))
 }
 
-/// Writes a self-contained exported file (such as SVG or PNG) atomically via a
-/// temporary file beside `path`. If writing or renaming fails, any existing
-/// file at `path` stays untouched and no temporary file is left behind.
+/// Writes a self-contained file (an SVG or PNG export, a settings file, a
+/// published skill) atomically via a temporary file beside it. The temporary
+/// name is unique to this call, so two writers of one file never share it,
+/// and its bytes reach the disk before the rename, so a power cut leaves the
+/// old file or the new one, never an empty one. A symbolic link at `path` is
+/// replaced by the file, never followed: a link planted where Flumen writes
+/// can't send its text anywhere else. If writing or renaming fails, the
+/// existing file stays untouched and no temporary file is left behind.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let staged_path = staged(path);
-    match fs::remove_file(&staged_path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    let written = fs::write(&staged_path, bytes).and_then(|()| fs::rename(&staged_path, path));
+    replace_atomic(path, bytes)
+}
+
+/// [`write_atomic`] for a file of the person's own that Flumen adds a block
+/// to, as an AI app's config or instructions file: when `path` is a symbolic
+/// link, as a dotfiles folder makes, the file it points to is replaced and
+/// the link stays.
+pub fn write_atomic_through_link(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_atomic(&link_target(path)?, bytes)
+}
+
+fn replace_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // What a killed write of an earlier version left under the one fixed name,
+    // and what a killed write of this one left under its own.
+    let _ = fs::remove_file(staged(path));
+    remove_stale_staged(path);
+    let staged_path = unique_staged(path);
+    let written = write_synced(&staged_path, bytes).and_then(|()| fs::rename(&staged_path, path));
     if written.is_err() {
         let _ = fs::remove_file(&staged_path);
     }
-    written
+    written?;
+    sync_parent(path);
+    Ok(())
+}
+
+/// How old a temporary file of [`unique_staged`]'s must be before it counts
+/// as a killed write's. A live write keeps one for milliseconds.
+const STALE_STAGED: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Removes the temporary files killed writes of `path` left behind, so they
+/// neither pile up nor keep a folder from being removed.
+fn remove_stale_staged(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    }) else {
+        return;
+    };
+    let prefix = format!("{}.", name.to_string_lossy());
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let file = file.to_string_lossy();
+        let Some(rest) = file.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some((pid, n)) = rest.strip_suffix(".tmp").and_then(|r| r.split_once('-')) else {
+            continue;
+        };
+        if pid.parse::<u32>().is_err() || n.parse::<u64>().is_err() {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > STALE_STAGED);
+        if old {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The file `path` names once every symbolic link on the way is followed,
+/// or `path` itself when it isn't a link. A link to a file that doesn't
+/// exist yet gives that file.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // The most links followed, as Windows and Linux allow.
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let target = fs::read_link(&path)?;
+                path = match path.parent() {
+                    Some(parent) if target.is_relative() => parent.join(target),
+                    _ => target,
+                };
+            }
+            _ => return Ok(path),
+        }
+    }
+    Err(io::Error::other(format!(
+        "{} is a loop of links",
+        path.display()
+    )))
+}
+
+/// A temporary name beside `path` that no other write shares: the process
+/// id and a counter.
+fn unique_staged(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    path.with_file_name(name)
+}
+
+/// Writes `bytes` to a new file at `path` and waits until they are on disk.
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Makes a rename into `path`'s folder durable where the system needs the
+/// folder itself synced; NTFS journals the rename on its own.
+fn sync_parent(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 #[cfg(test)]
@@ -368,6 +540,48 @@ mod tests {
         assert_eq!(
             fs::read(files.join("image-abababababab.png")).unwrap(),
             b"old image"
+        );
+        assert_eq!(names(dir.path()), ["Plan files", "Plan.md"]);
+    }
+
+    #[test]
+    fn an_export_whose_swap_fails_puts_the_earlier_export_back_whole() {
+        let dir = tempdir().unwrap();
+        let md_path = dir.path().join("Plan.md");
+        write_markdown(
+            &md_path,
+            "old\n",
+            &[
+                drawing("drawing-1.png", b"old one"),
+                drawing("drawing-2.png", b"old two"),
+            ],
+            no_image,
+        )
+        .unwrap();
+        let files = files_dir(&md_path);
+        // A folder of the person's own under the third drawing's name: no
+        // file can be moved over it, so the swap fails after two moves.
+        fs::create_dir(files.join("drawing-3.png")).unwrap();
+        fs::write(files.join("drawing-3.png/mine.txt"), b"mine").unwrap();
+
+        let failed = write_markdown(
+            &md_path,
+            "new\n",
+            &[
+                drawing("drawing-1.png", b"new one"),
+                drawing("drawing-2.png", b"new two"),
+                drawing("drawing-3.png", b"new three"),
+            ],
+            no_image,
+        );
+
+        assert!(failed.is_err());
+        assert_eq!(fs::read_to_string(&md_path).unwrap(), "old\n");
+        assert_eq!(fs::read(files.join("drawing-1.png")).unwrap(), b"old one");
+        assert_eq!(fs::read(files.join("drawing-2.png")).unwrap(), b"old two");
+        assert_eq!(
+            fs::read(files.join("drawing-3.png/mine.txt")).unwrap(),
+            b"mine"
         );
         assert_eq!(names(dir.path()), ["Plan files", "Plan.md"]);
     }
@@ -544,9 +758,109 @@ mod tests {
         fs::create_dir(&dir_target).unwrap();
         let err = write_atomic(&dir_target, b"png-bytes");
         assert!(err.is_err());
-        assert!(
-            !dir.path().join("ExistingDir.png.export-tmp").exists(),
+        assert_eq!(
+            names(dir.path()),
+            ["Board.svg", "ExistingDir.png"],
             "failed atomic write cleans up its temp file"
         );
+    }
+
+    #[test]
+    fn write_atomic_gives_each_write_its_own_temporary_name() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("mcp.json");
+        let first = unique_staged(&target);
+        let second = unique_staged(&target);
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), Some(dir.path()));
+
+        // Two threads writing one file leave it whole, and neither removes
+        // or renames the other's temporary file. Windows may refuse a rename
+        // while the other's is under way; that write fails cleanly.
+        std::thread::scope(|scope| {
+            for n in 0..2u8 {
+                let target = &target;
+                scope.spawn(move || {
+                    for _ in 0..50 {
+                        let _ = write_atomic(target, &[b'0' + n; 64]);
+                    }
+                });
+            }
+        });
+        // Whichever write landed last, the file is one of them, whole.
+        let written = fs::read(&target).unwrap();
+        assert!(
+            written == [b'0'; 64] || written == [b'1'; 64],
+            "a whole write, not a torn or empty one: {written:?}"
+        );
+        assert_eq!(names(dir.path()), ["mcp.json"]);
+    }
+
+    #[test]
+    fn write_atomic_clears_an_old_temporary_file_a_killed_write_left() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("SKILL.md");
+        let old = dir.path().join("SKILL.md.4242-7.tmp");
+        let fresh = dir.path().join("SKILL.md.4243-0.tmp");
+        let other = dir.path().join("SKILL.md.notes.tmp");
+        for file in [&old, &fresh, &other] {
+            fs::write(file, b"left").unwrap();
+        }
+        let long_ago = std::time::SystemTime::now() - STALE_STAGED * 2;
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+
+        write_atomic(&target, b"skill").unwrap();
+
+        assert_eq!(
+            names(dir.path()),
+            ["SKILL.md", "SKILL.md.4243-0.tmp", "SKILL.md.notes.tmp"],
+            "only the old one of its own goes; a write that may be live stays"
+        );
+    }
+
+    #[test]
+    fn only_the_through_link_write_follows_a_symbolic_link() {
+        let dir = tempdir().unwrap();
+        let real = dir.path().join("dotfiles");
+        fs::create_dir(&real).unwrap();
+        let target = real.join("config.json");
+        fs::write(&target, b"old").unwrap();
+        let link = dir.path().join("config.json");
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &link);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&target, &link);
+        if made.is_err() {
+            // Windows makes links only with Developer Mode or as admin.
+            eprintln!("skipped: this account can't make symbolic links");
+            return;
+        }
+
+        write_atomic_through_link(&link, b"new").unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(names(&real), ["config.json"]);
+
+        // The plain write replaces the link, and the file it named stays.
+        write_atomic(&link, b"replaced").unwrap();
+        assert!(
+            !fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&link).unwrap(), b"replaced");
+        assert_eq!(fs::read(&target).unwrap(), b"new");
     }
 }

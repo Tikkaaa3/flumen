@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::Path;
 use std::time::Duration;
 
-use flumen_model::{Layout, Snapshot, SpaceId};
-use rusqlite::{Connection, ErrorCode};
+use flumen_model::{Layout, Snapshot, SpaceId, TagId, TagKey, TagName};
+use rusqlite::{Connection, ErrorCode, params};
 
 use crate::OpenError;
 use crate::migrate::{MIGRATIONS, migrate};
@@ -11,6 +13,8 @@ use crate::rows::{load, load_document, warm};
 pub(crate) fn open_and_load(path: &Path) -> Result<(Connection, Snapshot), OpenError> {
     let mut conn = open(path)?;
     migrate(&mut conn, MIGRATIONS)?;
+    let tabs = path.with_file_name(TABS_FILE);
+    merge_folded_tags(&mut conn, &tabs).map_err(sql_error)?;
     let mut snapshot = load(&conn)?;
     // GPUI spends about 105 ms on setup meanwhile, so the first frame can
     // show the open document's text.
@@ -45,6 +49,84 @@ pub(crate) fn open_and_load(path: &Path) -> Result<(Connection, Snapshot), OpenE
     Ok((conn, snapshot))
 }
 
+/// Makes tags whose names now share a key one tag. Keys were once only lower
+/// case, so `Straße` and `STRASSE` could be two tags; case folding gives them
+/// one key, and load refuses two tags with one key. The oldest keeps its
+/// name, and its colour or else theirs, and every Space that carried any of
+/// them carries it. SQLite's `lower` folds ASCII only, so this runs here
+/// rather than as a migration. A file with no such names is only read.
+///
+/// Saved filters in `tabs` name tags by id, and would drop a merged one, so
+/// they're pointed at the tag that stays first. That file is rewritten
+/// before the merge commits: a kill between the two leaves filters naming a
+/// tag that still exists.
+pub(crate) fn merge_folded_tags(conn: &mut Connection, tabs: &Path) -> rusqlite::Result<()> {
+    let mut merges: Vec<(Vec<u8>, Vec<u8>)> = vec![];
+    {
+        let mut stmt = conn.prepare("SELECT id, name FROM tag ORDER BY created_at, id")?;
+        let mut rows = stmt.query([])?;
+        let mut kept: HashMap<TagKey, Vec<u8>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let id: Vec<u8> = row.get(0)?;
+            // A name that isn't one is load's to report.
+            let Ok(name) = TagName::from_stored(row.get_ref(1)?.as_str()?) else {
+                continue;
+            };
+            match kept.entry(name.key()) {
+                Entry::Occupied(keep) => merges.push((keep.get().clone(), id)),
+                Entry::Vacant(slot) => {
+                    slot.insert(id);
+                }
+            }
+        }
+    }
+    if merges.is_empty() {
+        return Ok(());
+    }
+    point_saved_filters(tabs, &merges);
+    let tx = conn.transaction()?;
+    for (keep, merged) in &merges {
+        tx.execute(
+            "INSERT OR IGNORE INTO space_tag (space, tag)
+             SELECT space, ?1 FROM space_tag WHERE tag = ?2",
+            params![keep, merged],
+        )?;
+        tx.execute(
+            "UPDATE tag SET color = coalesce(color, (SELECT color FROM tag WHERE id = ?2))
+             WHERE id = ?1",
+            params![keep, merged],
+        )?;
+        tx.execute("DELETE FROM tag WHERE id = ?1", [merged])?;
+    }
+    tx.commit()
+}
+
+/// The app's tabs file, beside the database, which holds saved filters.
+const TABS_FILE: &str = "tabs.json";
+
+/// Points the saved filters in `tabs` at each merged tag's kept tag. A tag
+/// id is a UUID, so its text names that tag and nothing else. A file that
+/// can't be read or written keeps its filters as they were: the app then
+/// drops the merged tag from them, as it would without this.
+fn point_saved_filters(tabs: &Path, merges: &[(Vec<u8>, Vec<u8>)]) {
+    let Ok(text) = std::fs::read_to_string(tabs) else {
+        return;
+    };
+    let mut out = text.clone();
+    for (keep, merged) in merges {
+        let (Some(keep), Some(merged)) = (TagId::from_bytes(keep), TagId::from_bytes(merged))
+        else {
+            continue;
+        };
+        out = out.replace(&merged.to_string(), &keep.to_string());
+    }
+    if out != text
+        && let Err(e) = crate::export::write_atomic(tabs, out.as_bytes())
+    {
+        eprintln!("flumen: couldn't point saved filters at merged tags: {e}");
+    }
+}
+
 /// Copies the WAL into the database file, so the WAL starts over and stays
 /// short, and then writes once. The first write of a session, and the
 /// first after a checkpoint that emptied the WAL, starts the WAL file and
@@ -66,8 +148,8 @@ pub(crate) fn checkpoint(conn: &Connection) -> rusqlite::Result<()> {
 pub(crate) const WAL_AUTOCHECKPOINT_PAGES: u32 = 4_000;
 
 /// Room for every statement the writer runs: the commit's, the document
-/// load's, and the search's.
-const STATEMENT_CACHE: usize = 72;
+/// load's, and the search's, CJK term lookups included.
+const STATEMENT_CACHE: usize = 80;
 
 /// Opens the file with the production pragmas. With exclusive locking, a
 /// second Flumen process fails its first read with `SQLITE_BUSY`, so two

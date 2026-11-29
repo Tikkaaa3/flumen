@@ -375,6 +375,14 @@ impl SearchOverlay {
         self.field.read(cx).text()
     }
 
+    /// The field's text up to the caret, where the `#tag` being typed ends:
+    /// a tag typed in the middle of the query is suggested for too.
+    fn before_caret<'a>(&self, cx: &'a App) -> &'a str {
+        let field = self.field.read(cx);
+        let text = field.text();
+        text.get(..field.caret()).unwrap_or(text)
+    }
+
     /// Sends a search for the field's new text. Its reply comes back on the
     /// storage thread's channel, so the UI thread never waits for it.
     fn ask(&mut self, text: String, cx: &mut Context<Self>) {
@@ -438,13 +446,13 @@ impl SearchOverlay {
         cx.emit(SearchEvent::Open(target, query));
     }
 
-    /// The tags the `#tag` being typed at the field's end could be, unless
+    /// The tags the `#tag` being typed at the caret could be, unless
     /// `Escape` closed them since the last edit.
     fn suggestions(&self, cx: &App) -> Vec<TagName> {
         if self.suggest == Suggest::Closed || self.in_commands(cx) {
             return vec![];
         }
-        let Some(typing) = typing_tag(self.query(cx)) else {
+        let Some(typing) = typing_tag(self.before_caret(cx)) else {
             return vec![];
         };
         let library = self.library.read(cx);
@@ -456,7 +464,9 @@ impl SearchOverlay {
 
     /// Replaces the `#tag` being typed with the suggestion at `pick`, or the
     /// selected one, written as the query writes it with a space after,
-    /// and searches for the new text. Says whether there was one to take.
+    /// and searches for the new text. The rest of the word the caret is in
+    /// goes with it, the text after that stays, and the caret lands after
+    /// the tag. Says whether there was one to take.
     fn complete_tag(&mut self, pick: Option<usize>, cx: &mut Context<Self>) -> bool {
         let suggestions = self.suggestions(cx);
         let Suggest::Open { selected } = self.suggest else {
@@ -464,12 +474,17 @@ impl SearchOverlay {
         };
         let (Some(name), Some(typing)) = (
             suggestions.get(pick.unwrap_or(selected)),
-            typing_tag(self.query(cx)),
+            typing_tag(self.before_caret(cx)),
         ) else {
             return false;
         };
-        let text = format!("{}{}", &self.query(cx)[..typing.start], tag_term(name));
-        self.field.update(cx, |field, cx| field.set_text(&text, cx));
+        let (query, caret) = (self.query(cx), self.before_caret(cx).len());
+        let after = query[caret..].trim_start_matches(|c: char| !c.is_whitespace());
+        let head = format!("{}{}", &query[..typing.start], tag_term(name));
+        let text = format!("{head}{}", after.trim_start());
+        let at = head.len();
+        self.field
+            .update(cx, |field, cx| field.set_text_at(&text, at, cx));
         self.suggest = Suggest::Open { selected: 0 };
         self.ask(text, cx);
         true
@@ -1185,7 +1200,7 @@ impl Render for SearchOverlay {
                     .on_click(cx.listener(move |search, _, _, cx| search.run(ix, cx)))
             })
             .collect::<Vec<_>>();
-        let typed = typing_tag(self.query(cx))
+        let typed = typing_tag(self.before_caret(cx))
             .map(|typing| typing.typed.into_owned())
             .unwrap_or_default();
         let showing_tags = !tags.names.is_empty();

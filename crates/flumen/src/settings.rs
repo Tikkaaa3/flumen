@@ -1583,7 +1583,8 @@ impl SettingsPage {
                     .child(format!(
                         "Your current data is kept on this PC in a folder beside Flumen's data \
                          folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. \
-                         Flumen closes and reopens."
+                         Flumen closes and reopens, with AI apps' access to your notes off \
+                         until you turn it on again in Settings, Local AI."
                     )),
             )
             .child(

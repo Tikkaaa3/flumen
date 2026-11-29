@@ -461,6 +461,11 @@ impl Workspace {
                         cx,
                     ));
                 }
+                // What a version can't put back, and where it is undone.
+                rows.push(note_line(
+                    "Renaming a tag, or moving a note to the Trash, isn\u{2019}t a version: undo it from its notice, or restore the note from the Trash.",
+                    theme,
+                ));
             }
         }
         div()

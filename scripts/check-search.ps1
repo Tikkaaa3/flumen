@@ -82,6 +82,9 @@ function Read-Report([string[]]$lines) {
         } elseif ($line -match "^search-tag ix=\d+ name=$q selected=(\w+)$") {
             $searches[$searches.Count - 1].Tags.Add([pscustomobject]@{ Name = Unquote $Matches[1]; Selected = $Matches[2] -eq 'true' })
         } elseif ($line -match "^search-row ix=\d+ kind=(\w+) id=(\S+) title=$q at=(\S+) snippet=(-|$q)$") {
+            # Every list ends with Browse files and Open a folder, which
+            # aren't hits, so the checks read the hits alone.
+            if ($Matches[1] -in 'browse', 'folder') { continue }
             $searches[$searches.Count - 1].Rows.Add([pscustomobject]@{
                     Kind = $Matches[1]; Id = $Matches[2]; Title = Unquote $Matches[3]; HitAt = $Matches[4]
                     Snippet = if ($Matches[5] -eq '-') { '' } else { Unquote $Matches[6] }
@@ -116,7 +119,9 @@ function Show-Search($s) {
     if (-not $s) { return '(none)' }
     if (-not $s.Open) { return 'closed' }
     $rows = @($s.Rows | ForEach-Object { "$($_.Kind):$($_.Title)@$(if ($_.HitAt -like 'block:*') { 'block' } else { $_.HitAt })" })
-    $text = "query=[$($s.Query)] shows=[$($s.Shows)] selected=$($s.Selected) rows=[$($rows -join ' | ')]"
+    # With no hit, the selection stands on Browse files, which isn't one.
+    $selected = if ($s.Rows.Count) { $s.Selected } else { '-' }
+    $text = "query=[$($s.Query)] shows=[$($s.Shows)] selected=$selected rows=[$($rows -join ' | ')]"
     if ($s.Empty) { $text += " empty=[$($s.Empty)]" }
     # A suggestion Enter would take is starred.
     if ($s.Tags.Count) { $text += " tags=[$((@($s.Tags | ForEach-Object { "$($_.Name)$(if ($_.Selected) { '*' })" })) -join ' | ')]" }
@@ -203,7 +208,8 @@ function ToHome { (Wait 'rail') }
 # notes bar. The picker's tag-picker-typed probe paints with how many
 # characters its field holds, so Enter waits for it.
 function Add-Tags([string[]]$names) { (Click 'note-more'); (Wait 'note-menu-tags'); (Click 'note-menu-tags'); (Wait 'tag-picker-field'); foreach ($n in $names) { (Text $n); (Wait 'tag-picker-typed' $n.Length); (Key 'enter') }; (Key 'escape'); (Pause 200) }
-# The notes bar shows beside every page.
+# The notes bar shows beside every page. Its tree lists the notes at the top
+# level newest first, as the flat list did, so a row's place is the same.
 function ToList { (Wait 'notes-bar') }
 # Makes a note from the bar's + and names it in the field at its top, then
 # Enter gives the editor the keys.
@@ -221,7 +227,7 @@ $made = New-Data 'made'
 & "$examples\seed.exe" $made --document 3 | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
 $steps = @(
-    ToHome; ToList; Click 'space-row' 0; Pause 1500
+    ToHome; ToList; Click 'tree-note' 0; Pause 1500
     Key 'ctrl-end'; Key 'enter'; Text 'Remember the Zanzibar trip'; Key 'enter'; Text 'Lunch at the Café Mürren'; Pause 300; Key 'ctrl-home'; Pause 300; Add-Tags 'Work'
     New-Note 'new-canvas' 'Atlas board'
     @{ down = @{ x = 300; y = 200 } }; @{ up = @{ x = 300; y = 200 } }; Text 'Kilimanjaro notes'; Pause 300
@@ -258,7 +264,8 @@ $two = 'query=[sapph] shows=[sapph] selected=0 rows=[pages:Sapphire plans@title 
 $twoAlt = 'query=[sapph] shows=[sapph] selected=0 rows=[task:Call Quixote about the Sapphire ring@title | pages:Sapphire plans@title]'
 Check ($wide -and $narrow -and $wide.Rows.Count -gt $narrow.Rows.Count -and ((Show-Search $narrow) -ceq $two -or (Show-Search $narrow) -ceq $twoAlt)) "typing narrows the rows: s lists $($wide.Rows.Count), sapph the titled Space and the task ($(Show-Search $narrow))"
 $picks = @($run.Searches | Where-Object { $_.Shows -eq 'sapph' } | ForEach-Object Selected) -join ','
-Check ($picks -ceq '0,1,0,1') "Down moves the selection, stopping at the last row, Up moves it back, stopping at the first, and hover selects the row under the mouse ($picks)"
+# The two hits are followed by Browse files and Open a folder, so the
+# second Down reaches the first of those. ($picks -ceq '0,1,2,1,0,1') "Down moves the selection, Up moves it back, stopping at the first, and hover selects the row under the mouse ($picks)"
 $opened = $narrow.Rows[1]
 $closed = @($run.Searches | Where-Object { -not $_.Open })[-1]
 $landed = if ($opened.Kind -eq 'task') { $t = After $run.Tasks $closed.At; $t -and $t.Highlight -ne '-' -and $t.Rows[[int]$t.Highlight] -ceq $opened.Title } else { $s = After $run.Spaces $closed.At; $s -and $s.Space -ceq $opened.Title }
@@ -269,7 +276,7 @@ Check ($landed) "Enter opens the selected row, $($opened.Kind) $($opened.Title)"
 # with its page in view. The document opens at its start, on page 1.
 $fromEditor = New-Data 'editor' 'made'
 $steps = @(
-    ToHome; ToList; Click 'space-row' 2; Pause 1500
+    ToHome; ToList; Click 'tree-note' 2; Pause 1500
     Key 'ctrl-k'; Wait 'search-field'; Text 'zan'; Pause 300; Key 'escape'; Pause 300
     Key 'ctrl-k'; Wait 'search-field'; Pause 200; Key 'ctrl-k'; Pause 300
     Search 'zanz'; Pause 500; Key 'enter'; Pause 1200
@@ -300,7 +307,7 @@ Check ((After $run.Spaces $last.At).Focus -eq 'editor') 'after a jump the editor
 # A canvas hit pans so its box is centred, at the zoom the canvas had. The
 # canvas opens where it was left, far from its one box.
 $canvasHit = New-Data 'canvas' 'made'
-$steps = @(ToHome; ToList; Click 'space-row' 1; Pause 1000; Search 'kilim'; Pause 500; Key 'enter'; Pause 1200)
+$steps = @(ToHome; ToList; Click 'tree-note' 1; Pause 1000; Search 'kilim'; Pause 500; Key 'enter'; Pause 1200)
 $run = Invoke-Flumen $canvasHit (Save-Replay 'canvas' $steps) @('--report-canvas')
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 $hit = @($run.Searches | Where-Object { $_.Shows -eq 'kilim' })[0]
@@ -372,7 +379,7 @@ $steps = @(
     ClearField; Text '#w'; WaitAnswer '#w'; Click 'search-tag' 0; WaitAnswer '#Work '; Text 'sapph'; WaitAnswer '#Work sapph'
     ClearField; Text 'sapph'; WaitAnswer 'sapph'; ClearField; Text '#work sapph'; WaitAnswer '#work sapph'
     ClearField; Text '#'; WaitAnswer '#'; Key 'escape'; Pause 400; Key 'escape'; Pause 400
-    ToList; Click 'space-row' 2; Pause 1500
+    ToList; Click 'tree-note' 2; Pause 1500
     Key 'ctrl-k'; Wait 'search-field'; Text '#work '; WaitAnswer '#work '; Key 'escape'; Pause 300
     Add-Tags '5" pipe'; Key 'ctrl-k'; Wait 'search-field'; Text '#5'; WaitAnswer '#5'; Key 'tab'; WaitAnswer '#"5"" pipe" '
 )
@@ -505,8 +512,8 @@ if ($Shots) {
     }
     foreach ($theme in 'light', 'dark') {
         Save-Shot 'search-empty' $theme @(ToHome; Key 'ctrl-k'; Wait 'search-field')
-        Save-Shot 'search-pages' $theme @(ToHome; ToList; Click 'space-row' 1; Pause 800; Key 'ctrl-k'; Wait 'search-field'; Text 'invoice draft')
-        Save-Shot 'search-canvas' $theme @(ToHome; ToList; Click 'space-row' 0; Pause 800; Key 'ctrl-k'; Wait 'search-field'; Text 'zinyal')
+        Save-Shot 'search-pages' $theme @(ToHome; ToList; Click 'tree-note' 1; Pause 800; Key 'ctrl-k'; Wait 'search-field'; Text 'invoice draft')
+        Save-Shot 'search-canvas' $theme @(ToHome; ToList; Click 'tree-note' 0; Pause 800; Key 'ctrl-k'; Wait 'search-field'; Text 'zinyal')
         Save-Shot 'search-none' $theme @(ToHome; Key 'ctrl-k'; Wait 'search-field'; Text 'zzqx')
         Save-Shot 'search-tags' $theme @(ToHome; Key 'ctrl-k'; Wait 'search-field'; Text '#s'; Key 'down')
     }

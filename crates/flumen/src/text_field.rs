@@ -389,11 +389,27 @@ impl TextField {
         &self.content
     }
 
+    /// The caret's byte offset in the text.
+    pub fn caret(&self) -> usize {
+        self.cursor_offset()
+    }
+
     /// Replaces the text without emitting `Edited`, for showing a different
     /// record.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.set_text_at(text, text.len(), cx);
+    }
+
+    /// `set_text` with the caret at byte `caret`, or at the end when that
+    /// is no character boundary of `text`.
+    pub fn set_text_at(&mut self, text: &str, caret: usize, cx: &mut Context<Self>) {
+        let caret = if text.is_char_boundary(caret) {
+            caret
+        } else {
+            text.len()
+        };
         self.content = SharedString::from(text.to_owned());
-        self.selected_range = text.len()..text.len();
+        self.selected_range = caret..caret;
         self.selection_reversed = false;
         self.marked_range = None;
         self.caret_moved();

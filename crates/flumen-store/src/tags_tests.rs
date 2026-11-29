@@ -116,6 +116,66 @@ fn tags_and_stars_come_back_the_same_after_a_restart() {
     assert_eq!(rows, 4, "a: Books and WORK, b: WORK, c: WORK");
 }
 
+#[test]
+fn tags_whose_names_fold_to_one_key_become_one_tag_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let (writer, snapshot) = open(&path);
+    let mut library = Library::open(snapshot, writer.clone(), t(1000));
+    let a = library.create_space(Layout::Pages, t(1000));
+    let b = library.create_space(Layout::Pages, t(1001));
+    let street = library.tag_space(a, &name("Straße"), t(1100)).unwrap();
+    library.tag_space(a, &name("Shop"), t(1101)).unwrap();
+    library.tag_space(b, &name("Shop"), t(1102)).unwrap();
+    drop((library, writer));
+    // A file from when keys were only lower case could hold both names.
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE tag SET name = 'STRASSE', color = 'teal' WHERE name = 'Shop'",
+        [],
+    )
+    .unwrap();
+    let merged: Vec<u8> = conn
+        .query_row("SELECT id FROM tag WHERE name = 'STRASSE'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    drop(conn);
+    // A saved filter names the tag that merges away.
+    let merged = flumen_model::TagId::from_bytes(&merged)
+        .unwrap()
+        .to_string();
+    let tabs = dir.path().join("tabs.json");
+    std::fs::write(
+        &tabs,
+        format!(r#"{{"saved_filters":[{{"name":"Street","kind":null,"tags":["{merged}"]}}]}}"#),
+    )
+    .unwrap();
+
+    let (writer, snapshot) = open(&path);
+    let library = Library::open(snapshot, writer, t(2000));
+    assert_eq!(
+        seen(&library, &[a, b]),
+        (
+            vec!["Straße".into()],
+            vec![
+                (a, false, vec!["Straße".into()]),
+                (b, false, vec!["Straße".into()]),
+            ]
+        ),
+        "the oldest tag kept its name and took the other's Spaces"
+    );
+    let kept = library.tag(street).unwrap();
+    assert_eq!(kept.picked_color(), Some(flumen_model::TagColor::Teal));
+    let tabs = std::fs::read_to_string(&tabs).unwrap();
+    assert!(
+        tabs.contains(&street.to_string()) && !tabs.contains(&merged),
+        "the saved filter names the kept tag: {tabs}"
+    );
+    drop(library);
+    assert_eq!(space_tag_rows(&path), 2);
+}
+
 fn space_tag_rows(path: &Path) -> i64 {
     Connection::open(path)
         .unwrap()
@@ -192,7 +252,7 @@ fn removals_and_new_carriers_in_one_autosave_window_reach_the_file_whole() {
 }
 
 #[test]
-fn two_tags_whose_names_differ_only_in_case_are_corrupt() {
+fn two_tags_whose_names_differ_only_in_case_open_as_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("flumen.db");
     drop(open(&path));
@@ -208,10 +268,15 @@ fn two_tags_whose_names_differ_only_in_case_are_corrupt() {
     insert(2, "éTUDES");
     drop(conn);
 
-    let Err(OpenError::Corrupt { reason }) = crate::start(path).wait() else {
-        panic!("the file opened");
-    };
-    assert!(reason.starts_with("tag "), "{reason}");
+    // Load would refuse two tags with one key, so open first makes them
+    // one: the older, here by id, keeps its name.
+    let (_writer, snapshot) = open(&path);
+    let names: Vec<&str> = snapshot
+        .tags
+        .iter()
+        .map(|tag| tag.name().as_str())
+        .collect();
+    assert_eq!(names, ["Études"]);
 }
 
 #[test]

@@ -1977,7 +1977,27 @@ impl SpacesPage {
         let mut renamed = Err(flumen_model::Refused);
         self.edit(cx, |library, _| renamed = library.rename_tag(tag, &name));
         let survivor = match renamed {
-            Ok(Renamed::InPlace) | Err(_) => {
+            // Note history keeps the names a note's tags had, not a tag's
+            // own renames, so the notice is where one is taken back.
+            Ok(Renamed::InPlace) => {
+                match old.as_deref().map(TagName::from_stored) {
+                    Some(Ok(before)) if before.as_str() != name.as_str() => {
+                        let text = format!(
+                            "Renamed {} to {}.",
+                            quoted(before.as_str()),
+                            quoted(name.as_str())
+                        );
+                        self.offer_undo(
+                            text,
+                            super::bar_tree::TreeUndo::TagRename { tag, before },
+                            cx,
+                        );
+                    }
+                    _ => self.notice = None,
+                }
+                tag
+            }
+            Err(_) => {
                 self.notice = None;
                 tag
             }

@@ -319,7 +319,8 @@ pub(crate) fn dump(conn: &Connection, space: SpaceId) -> rusqlite::Result<Dump> 
         }
         put_u32(&mut bytes, count);
         bytes.extend(body);
-        // A note with no document rows holds nothing a version keeps.
+        // A note with no document rows holds nothing yet, unless it held
+        // something before: `keep` decides.
         if TABLES.iter().any(|(known, _)| known == table) {
             rows += count as usize;
         }
@@ -364,7 +365,8 @@ fn newest(conn: &Connection, space: SpaceId) -> rusqlite::Result<Option<Newest>>
 }
 
 /// Stores `dump` as `space`'s version at `at`, unless it is the newest
-/// version already or holds nothing, then thins `space`'s history. Returns
+/// version already or holds nothing and the note has no history yet, then
+/// thins `space`'s history. Returns
 /// whether a version was stored. One transaction, so a kill keeps both or
 /// neither.
 ///
@@ -381,12 +383,15 @@ pub(crate) fn keep(
     at: Timestamp,
     author: Option<&AiAuthor>,
 ) -> rusqlite::Result<bool> {
-    if dump.is_empty() {
-        return Ok(false);
-    }
     let author = author.map(stored_author);
     let author = author.as_ref();
     let newest = newest(conn, space)?;
+    // A note that never held anything keeps no history. One emptied, such
+    // as a canvas cleared of every box, keeps its empty state like any
+    // other, so a restore past it can be undone back to it.
+    if dump.is_empty() && newest.is_none() {
+        return Ok(false);
+    }
     if newest.as_ref().and_then(|n| n.hash) == Some(dump.hash) {
         return Ok(false);
     }
@@ -1059,6 +1064,40 @@ mod tests {
         )
         .unwrap();
         (conn, space)
+    }
+
+    #[test]
+    fn an_emptied_note_keeps_a_version_and_one_never_filled_keeps_none() {
+        let (mut conn, space) = one_box();
+        // Before its box, the note held nothing: no version.
+        conn.execute("DELETE FROM block", []).unwrap();
+        conn.execute("DELETE FROM textbox", []).unwrap();
+        let empty = dump(&conn, space).unwrap();
+        assert!(empty.is_empty());
+        assert!(!keep(&mut conn, space, empty, Timestamp::from_millis(1000), None).unwrap());
+        assert!(list(&conn, space).unwrap().is_empty());
+        drop(conn);
+
+        let (mut conn, space) = one_box();
+        let full = dump(&conn, space).unwrap();
+        assert!(keep(&mut conn, space, full, Timestamp::from_millis(1000), None).unwrap());
+        // Cleared of every box, it keeps that empty state too, so a restore
+        // past it can come back to it.
+        conn.execute("DELETE FROM block", []).unwrap();
+        conn.execute("DELETE FROM textbox", []).unwrap();
+        let emptied = dump(&conn, space).unwrap();
+        assert!(emptied.is_empty());
+        assert!(
+            keep(
+                &mut conn,
+                space,
+                emptied,
+                Timestamp::from_millis(2000),
+                None
+            )
+            .unwrap()
+        );
+        assert_eq!(list(&conn, space).unwrap().len(), 2);
     }
 
     #[test]

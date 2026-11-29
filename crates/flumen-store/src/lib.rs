@@ -52,7 +52,8 @@ pub use backup::{
     finish_pending_restore, has_pending_restore, prepare_restore, read_backup_info, restart_self,
 };
 pub use export::{
-    canvas_files_dir, export_canvas, export_markdown, files_dir, write_atomic, write_markdown,
+    canvas_files_dir, export_canvas, export_markdown, files_dir, write_atomic,
+    write_atomic_through_link, write_markdown,
 };
 pub use flumen_model::AiAuthor;
 pub use flumen_model::export::sniff_ext;

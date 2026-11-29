@@ -181,6 +181,13 @@ pub(super) enum TreeUndo {
         name: flumen_model::TagName,
         color: Option<flumen_model::TagColor>,
     },
+    /// A tag's name before it was renamed in place. Note history keeps the
+    /// names of a note's tags, not a tag's own renames, so this is how one
+    /// is taken back.
+    TagRename {
+        tag: flumen_model::TagId,
+        before: flumen_model::TagName,
+    },
     /// Every step of one action on the picks, each put back, the last
     /// first.
     Many(Vec<TreeUndo>),
@@ -655,7 +662,10 @@ impl SpacesPage {
                 self.flash(None, folder, cx);
                 self.flash = notes.into_iter().collect();
             }
-            TreeUndo::Unshare { .. } | TreeUndo::NoteTag { .. } | TreeUndo::Untag { .. } => {
+            TreeUndo::Unshare { .. }
+            | TreeUndo::NoteTag { .. }
+            | TreeUndo::Untag { .. }
+            | TreeUndo::TagRename { .. } => {
                 self.edit(cx, |library, now| bar_pick::undo_on(library, &undo, now));
             }
             TreeUndo::Trash(trashed) => {

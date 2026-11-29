@@ -1699,7 +1699,7 @@ fn write_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Couldn't create {}: {e}", parent.display()))?;
     }
-    flumen_store::write_atomic(path, bytes)
+    flumen_store::write_atomic_through_link(path, bytes)
         .map_err(|e| format!("Couldn't save {}: {e}", file_label(path)))
 }
 

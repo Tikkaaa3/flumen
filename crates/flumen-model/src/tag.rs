@@ -17,7 +17,7 @@ pub enum TagNameError {
     TooLong,
 }
 
-/// What two tag names are compared by: the name in lower case.
+/// What two tag names are compared by: the name case-folded.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct TagKey(String);
 
@@ -52,8 +52,38 @@ impl TagName {
     }
 
     pub fn key(&self) -> TagKey {
-        TagKey(self.0.to_lowercase())
+        TagKey(case_fold(&self.0))
     }
+}
+
+impl TagKey {
+    /// The folded name, as storage compares it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Unicode full case folding, one character at a time: the upper case of
+/// each, in lower case, twice, since the capital `ẞ` lowers to `ß`, which
+/// only then uppers to `SS`. So `ß`, `ẞ` and `SS` all fold to `ss`, `ς` and
+/// `Σ` to `σ`, and `ﬁ` to `fi`, where lower case alone keeps each pair
+/// apart. Dotless `ı` folds to itself, as Unicode's folding has it, so
+/// `ılık` and `ilik` stay two names.
+fn case_fold(text: &str) -> String {
+    let mut folded = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == 'ı' {
+            folded.push(c);
+        } else {
+            folded.extend(
+                c.to_uppercase()
+                    .flat_map(char::to_lowercase)
+                    .flat_map(char::to_uppercase)
+                    .flat_map(char::to_lowercase),
+            );
+        }
+    }
+    folded
 }
 
 /// A tag chip's colour, from a calm fixed palette the theme draws in light
@@ -301,5 +331,14 @@ mod tests {
         let key = |text| TagName::parse(text).unwrap().key();
         assert_eq!(key("Études"), key("éTUDES"));
         assert_ne!(key("Work"), key("Works"));
+        // Full case folding, where lower case alone keeps each pair apart.
+        assert_eq!(key("Straße"), key("STRASSE"));
+        assert_eq!(key("straẞe"), key("strasse"));
+        assert_eq!(key("ΟΔΟΣ"), key("οδος"));
+        assert_eq!(key("ﬁle"), key("FILE"));
+        assert_eq!(key("\u{390}"), key("\u{399}\u{308}\u{301}"));
+        // Dotless i is its own letter, as Unicode folds it.
+        assert_ne!(key("ılık"), key("ilik"));
+        assert_eq!(key("ILIK"), key("ilik"));
     }
 }

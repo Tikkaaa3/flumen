@@ -432,7 +432,7 @@ impl SpacesPage {
                 self.pick_note_item(id, item, window, cx);
             }
             NoteItem::Trash => {
-                self.edit(cx, |library, now| library.trash_space(id, now));
+                self.trash_with_undo(id, cx);
                 self.close_popover(by_key, window, cx);
             }
             NoteItem::Beside => {
@@ -464,6 +464,29 @@ impl SpacesPage {
                 self.popover = None;
                 self.pick_note_item(id, item, window, cx);
             }
+        }
+    }
+
+    /// Moves a note to the Trash with Undo on the notice line, since note
+    /// history keeps a note's text, not where it is.
+    fn trash_with_undo(&mut self, id: SpaceId, cx: &mut Context<Self>) {
+        let title = self
+            .library
+            .read(cx)
+            .space(id)
+            .filter(|space| space.is_active())
+            .map(|space| super::display_title(space).to_string());
+        self.edit(cx, |library, now| library.trash_space(id, now));
+        if let Some(title) = title {
+            let trashed = super::bar_pick::Trashed {
+                notes: vec![id],
+                folders: vec![],
+            };
+            self.offer_undo(
+                format!("Moved \u{201c}{title}\u{201d} to the Trash."),
+                super::bar_tree::TreeUndo::Trash(trashed),
+                cx,
+            );
         }
     }
 
@@ -499,7 +522,7 @@ impl SpacesPage {
                 }
                 crate::editor::toggle_outline(id, cx);
             }
-            NoteItem::Trash => self.edit(cx, |library, now| library.trash_space(id, now)),
+            NoteItem::Trash => self.trash_with_undo(id, cx),
             NoteItem::Beside => self
                 .workspace
                 .update(cx, |workspace, cx| workspace.open_beside(id, window, cx)),

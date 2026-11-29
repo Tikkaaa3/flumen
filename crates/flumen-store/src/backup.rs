@@ -27,6 +27,28 @@ const LEGACY_APP: &str = "focus";
 const IMAGES_PREFIX: &str = "images/";
 /// Kept PDF copies, under `pdfs/<hash>` as in the data folder.
 const PDFS_PREFIX: &str = "pdfs/";
+/// The small settings files of the data folder, under `settings/<name>`.
+const SETTINGS_PREFIX: &str = "settings/";
+/// The settings files a backup keeps and a restore brings back: how the app
+/// looks, the pens, the companion bar, the open tabs and notes bar, and the
+/// keys AI apps gave diagram items. Each belongs to the notes or to the
+/// person's own setup, so it should travel with them.
+const BACKED_UP_SETTINGS: [&str; 5] = [
+    "appearance.json",
+    "drawing.json",
+    "companion.json",
+    "tabs.json",
+    "diagram-keys.json",
+];
+/// The settings files a restore keeps from the folder it replaces and never
+/// takes from a backup. `mcp.json` says which AI apps may reach the notes:
+/// a restore must not widen that access, or switch it on for apps that this
+/// computer never connected. `ai-models.json` only remembers which model
+/// each app last named on this computer.
+const KEPT_SETTINGS: [&str; 2] = ["mcp.json", "ai-models.json"];
+/// The largest settings file a backup takes. Each is a few kilobytes; one
+/// bigger than this is left out rather than letting a restore write it.
+const MAX_SETTINGS_ENTRY: u64 = 16 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BackupSummary {
@@ -355,6 +377,33 @@ pub(crate) fn write_backup_zip(
             .map_err(io_backup_error)?;
         }
 
+        // A settings file the person never changed doesn't exist yet, and
+        // one that can't be read leaves the app's defaults on a restore.
+        // Each is read whole first: the app may rewrite one meanwhile, and
+        // a length read before the bytes could then disagree with them.
+        for name in BACKED_UP_SETTINGS {
+            let path = data_dir.join(name);
+            let Ok(len) = fs::metadata(&path).map(|meta| meta.len()) else {
+                continue;
+            };
+            if len > MAX_SETTINGS_ENTRY {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            if bytes.len() as u64 > MAX_SETTINGS_ENTRY {
+                continue;
+            }
+            zip.write_entry_from_reader(
+                &format!("{SETTINGS_PREFIX}{name}"),
+                &mut bytes.as_slice(),
+                ZipMethod::Deflated,
+                Some(bytes.len() as u64),
+            )
+            .map_err(io_backup_error)?;
+        }
+
         let file = zip.finish().map_err(io_backup_error)?;
         file.sync_all().map_err(io_backup_error)?;
         let len = file.metadata().map_err(io_backup_error)?.len();
@@ -410,7 +459,33 @@ pub fn prepare_restore(zip: &Path, data_dir: &Path) -> Result<RestoreInfo, Resto
         let mut extracted_images = BTreeSet::new();
         let names: Vec<String> = archive.entries.keys().cloned().collect();
         for name in &names {
-            if name == MANIFEST_NAME || name == IMAGES_PREFIX || name == PDFS_PREFIX {
+            if name == MANIFEST_NAME
+                || name == IMAGES_PREFIX
+                || name == PDFS_PREFIX
+                || name == SETTINGS_PREFIX
+            {
+                continue;
+            }
+            if let Some(settings) = name.strip_prefix(SETTINGS_PREFIX) {
+                // A settings file a later version keeps is skipped, and one
+                // this list leaves out, such as `mcp.json`, never comes back.
+                if BACKED_UP_SETTINGS.contains(&settings) {
+                    let declared = archive
+                        .entries
+                        .get(name)
+                        .map_or(0, |entry| entry.uncompressed_size);
+                    if declared > MAX_SETTINGS_ENTRY {
+                        return Err(RestoreError::InvalidArchive {
+                            reason: format!("entry {name} declares {declared} bytes"),
+                        });
+                    }
+                    let mut file =
+                        File::create(staging_dir.join(settings)).map_err(io_restore_error)?;
+                    archive
+                        .read_entry_to(name, &mut file)
+                        .map_err(stream_restore_error)?;
+                    file.sync_all().map_err(io_restore_error)?;
+                }
                 continue;
             }
             if name == DB_NAME || name == LEGACY_DB_NAME {
@@ -596,6 +671,7 @@ pub fn finish_pending_restore(data_dir: &Path) -> io::Result<Option<PathBuf>> {
             return Ok(None);
         }
         let backup_dir = parent.join(format!("{dir_name}-before-restore-{stamp}"));
+        carry_settings(data_dir, &staging_dir);
         rename_with_retry(data_dir, &backup_dir)?;
         rename_with_retry(&staging_dir, data_dir)?;
         remove_pending_marker(&backup_dir);
@@ -609,6 +685,7 @@ pub fn finish_pending_restore(data_dir: &Path) -> io::Result<Option<PathBuf>> {
     {
         let staging_dir = parent.join(&staging_name);
         if is_safe_single_name(&staging_name) && is_staging_complete(&staging_dir) {
+            carry_settings(&backup_dir, &staging_dir);
             rename_with_retry(&staging_dir, data_dir)?;
             remove_pending_marker(&backup_dir);
             return Ok(Some(backup_dir));
@@ -642,6 +719,55 @@ pub fn restart_self() -> io::Result<()> {
         .args(std::env::args_os().skip(1))
         .spawn()?;
     Ok(())
+}
+
+/// Copies into the restored folder the settings files it should keep from
+/// the folder it replaces: the ones a backup never holds, and the ones an
+/// older backup made before it held them. A copy that fails leaves that
+/// setting at the app's default, which is no reason to stop the restore.
+///
+/// The kept files are copied afresh each time, so a restore tried again
+/// after a failed swap takes them as they are now. `mcp.json` comes over
+/// with AI access off: the restored notes, their shared folders, skills and
+/// preferences come from the backup, so AI apps reach them only once the
+/// person turns access on again.
+fn carry_settings(from: &Path, staging_dir: &Path) {
+    for name in KEPT_SETTINGS {
+        let source = from.join(name);
+        let dest = staging_dir.join(name);
+        let _ = fs::remove_file(&dest);
+        if !source.is_file() {
+            continue;
+        }
+        if name == MCP_SETTINGS {
+            if let Some(off) = fs::read(&source).ok().and_then(|b| access_off(&b)) {
+                let _ = crate::export::write_atomic(&dest, &off);
+            }
+        } else {
+            let _ = fs::copy(&source, &dest);
+        }
+    }
+    for name in BACKED_UP_SETTINGS {
+        let source = from.join(name);
+        let dest = staging_dir.join(name);
+        if source.is_file() && !dest.exists() {
+            let _ = fs::copy(&source, &dest);
+        }
+    }
+}
+
+/// The settings file that says whether AI apps may reach the notes.
+const MCP_SETTINGS: &str = "mcp.json";
+
+/// `mcp.json` as it was, but with AI access off. None for a file that isn't
+/// a JSON object, which then isn't carried: the app reads a missing file as
+/// access off.
+fn access_off(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    value
+        .as_object_mut()?
+        .insert("enabled".into(), serde_json::Value::Bool(false));
+    serde_json::to_vec_pretty(&value).ok()
 }
 
 fn is_staging_complete(staging_dir: &Path) -> bool {
@@ -744,8 +870,14 @@ fn validate_entry_names(archive: &ZipReader<File>) -> Result<(), RestoreError> {
             has_db = true;
         } else if name == LEGACY_DB_NAME {
             has_legacy_db = true;
-        } else if name == IMAGES_PREFIX || name == PDFS_PREFIX {
+        } else if name == IMAGES_PREFIX || name == PDFS_PREFIX || name == SETTINGS_PREFIX {
             continue;
+        } else if let Some(settings) = name.strip_prefix(SETTINGS_PREFIX) {
+            if !is_safe_single_name(settings) {
+                return Err(RestoreError::InvalidArchive {
+                    reason: format!("unexpected entry in archive: {name}"),
+                });
+            }
         } else if let Some(hash_str) = name
             .strip_prefix(IMAGES_PREFIX)
             .or_else(|| name.strip_prefix(PDFS_PREFIX))
@@ -2467,6 +2599,81 @@ mod tests {
             fs::read(dst_dir.join("images").join(img.hash.to_hex())).unwrap(),
             img_bytes
         );
+    }
+
+    #[test]
+    fn a_backup_keeps_the_settings_files_and_a_restore_keeps_this_computers_ai_access() {
+        let _exclusive = exclusive();
+        let temp = tempfile::tempdir().unwrap();
+        let src_dir = temp.path().join("Flumen");
+        let (writer, _snapshot) = start(src_dir.join("flumen.db")).wait().unwrap();
+        fs::write(src_dir.join("appearance.json"), b"backed-up look").unwrap();
+        fs::write(src_dir.join("drawing.json"), b"backed-up pens").unwrap();
+        fs::write(src_dir.join("mcp.json"), b"backed-up AI access").unwrap();
+        let zip_path = temp.path().join("settings.zip");
+        writer
+            .backup(&src_dir, &zip_path, Timestamp::from_millis(5_000))
+            .unwrap();
+        drop(writer);
+
+        let archive = ZipReader::open(File::open(&zip_path).unwrap()).unwrap();
+        let settings: Vec<&str> = archive
+            .entries
+            .keys()
+            .filter_map(|name| name.strip_prefix(SETTINGS_PREFIX))
+            .collect();
+        assert_eq!(settings, ["appearance.json", "drawing.json"]);
+        drop(archive);
+
+        // A backup made elsewhere can't carry AI access in: a crafted
+        // `settings/mcp.json`, and a settings file a later version keeps,
+        // are taken as an archive yet never written.
+        let mut archive = ZipReader::open(File::open(&zip_path).unwrap()).unwrap();
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        let names: Vec<String> = archive.entries.keys().cloned().collect();
+        for name in names {
+            let mut bytes = Vec::new();
+            archive.read_entry_to(&name, &mut bytes).unwrap();
+            entries.push((name, bytes));
+        }
+        drop(archive);
+        entries.push(("settings/mcp.json".into(), b"crafted AI access".to_vec()));
+        entries.push(("settings/later.json".into(), b"later".to_vec()));
+        let crafted = temp.path().join("crafted.zip");
+        let borrowed: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        write_custom_zip(&crafted, &borrowed);
+
+        // The folder the restore replaces has its own settings: the backup's
+        // win, AI access stays this computer's, and one the backup lacks stays.
+        let dst_dir = temp.path().join("Restored");
+        fs::create_dir_all(&dst_dir).unwrap();
+        fs::write(dst_dir.join("appearance.json"), b"replaced look").unwrap();
+        fs::write(dst_dir.join("companion.json"), b"kept bar").unwrap();
+        fs::write(
+            dst_dir.join("mcp.json"),
+            br#"{"enabled":true,"notes_access":"read_write"}"#,
+        )
+        .unwrap();
+        fs::write(dst_dir.join("ai-models.json"), b"kept models").unwrap();
+        prepare_restore(&crafted, &dst_dir).unwrap();
+        // The app may still write its settings before it restarts.
+        fs::write(dst_dir.join("drawing.json"), b"replaced pens").unwrap();
+        assert!(finish_pending_restore(&dst_dir).unwrap().is_some());
+
+        let read = |name: &str| fs::read_to_string(dst_dir.join(name)).unwrap();
+        assert_eq!(read("appearance.json"), "backed-up look");
+        assert_eq!(read("drawing.json"), "backed-up pens");
+        assert_eq!(read("companion.json"), "kept bar");
+        // This computer's AI settings stay, with access off until the
+        // person turns it on for the restored notes.
+        let mcp: serde_json::Value = serde_json::from_str(&read("mcp.json")).unwrap();
+        assert_eq!(mcp["enabled"], false);
+        assert_eq!(mcp["notes_access"], "read_write");
+        assert_eq!(read("ai-models.json"), "kept models");
+        assert!(!dst_dir.join("later.json").exists());
     }
 
     #[test]
