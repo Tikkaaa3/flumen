@@ -538,7 +538,7 @@ fn main() {
                     cx.quit();
                     return;
                 }
-                return error_window::open(error, &args.data_dir, cx);
+                return error_window::open(error, &args.data_dir, launch.first, cx);
             }
         };
         pdf::init(&args.data_dir, writer.clone(), cx);

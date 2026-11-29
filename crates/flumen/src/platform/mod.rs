@@ -39,8 +39,8 @@ pub use desk::{
     watch_drag_end, window_rect,
 };
 pub use desk::{
-    Foreground, foreground, monitor_holding, pointer_in_client, pointer_monitor, pointer_over,
-    primary_button_down,
+    Foreground, foreground, monitor_holding, pointer_in_client, pointer_monitor, pointer_on_shape,
+    pointer_over, primary_button_down,
 };
 pub use desk::{set_window_icon, start_drag};
 pub use shortcuts::sync_app_icon_shortcuts;

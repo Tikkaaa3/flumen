@@ -89,7 +89,10 @@ $gates = @(
         Paths = @($spaces, $editor, 'scripts/check-review.ps1') }
     @{ Name = 'check-search'; Run = 'beside'; Args = @()
         Paths = @('crates/flumen/src/search.rs', $editor, $spaces, $tasks, $float, 'scripts/check-search.ps1') }
-    @{ Name = 'check-float'; Run = 'beside'; Long = $true; Args = @('-TwoMonitors')
+    # A check that needs a second monitor runs whenever the PC has one, and
+    # says NOT RUN on a PC with one; -TwoMonitors, for the run that must
+    # prove both, is for a person to pass by hand.
+    @{ Name = 'check-float'; Run = 'beside'; Long = $true; Args = @()
         Paths = @($float, $timer, 'crates/flumen/src/capture.rs', 'scripts/check-float.ps1', 'scripts/float/**') }
     @{ Name = 'check-connections'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, 'scripts/check-connections.ps1') }

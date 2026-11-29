@@ -65,6 +65,10 @@ pub enum FloatEvent {
     /// A press on the disc moved past the drag threshold: the system's move
     /// loop has the window until `DragEnded`.
     DragStarted,
+    /// `WM_CLOSE` reached the disc from outside, as `taskkill` without `/F`
+    /// or an installer's Restart Manager sends it to every window: the app
+    /// quits, saving as Quit does.
+    IconCloseAsked,
 }
 
 impl FloatEvent {
@@ -90,6 +94,7 @@ impl FloatEvent {
             FloatEvent::Dismiss(Dismiss::Done) => "dismiss-done",
             FloatEvent::IconWidth(_) => "icon-width",
             FloatEvent::DragStarted => "drag-started",
+            FloatEvent::IconCloseAsked => "close-icon",
             FloatEvent::OpenMain => "open-main",
             FloatEvent::DisplaysChanged => "displays-changed",
             FloatEvent::CompanionChanged => "companion-changed",
@@ -105,6 +110,7 @@ impl From<OsEvent> for FloatEvent {
             OsEvent::TrayMenu(item) => FloatEvent::TrayMenu(item),
             OsEvent::SecondLaunch => FloatEvent::SecondLaunch,
             OsEvent::DragEnded(hwnd) => FloatEvent::DragEnded(hwnd),
+            OsEvent::WorkAreaChanged => FloatEvent::DisplaysChanged,
         }
     }
 }
@@ -333,6 +339,10 @@ pub struct Float {
     tray: Option<Tray>,
     hotkeys: Hotkeys,
     hotkey: HotkeyStatus,
+    /// Settings is recording a new hotkey, so none is registered: the
+    /// registered one would take its own combination before the recorder
+    /// heard it, and it could never be recorded as itself.
+    hotkey_held: bool,
     /// Open exactly while the companion is on.
     icon: Option<IconWindow>,
     /// Open exactly while the popup shows.
@@ -421,7 +431,9 @@ impl Float {
         let hotkeys = if launch.system_wide {
             Hotkeys::new(&os_events).unwrap_or_else(|error| {
                 eprintln!("flumen: no global hotkey: {error}");
-                Hotkeys::pretend(Vec::new())
+                // Each hotkey is then refused with the reason, so Settings
+                // says it failed rather than that it is only pretend.
+                Hotkeys::broken(error)
             })
         } else {
             Hotkeys::pretend(launch.taken)
@@ -441,6 +453,7 @@ impl Float {
             tray: None,
             hotkeys,
             hotkey: HotkeyStatus::Off,
+            hotkey_held: false,
             icon: None,
             popup: None,
             returning: false,
@@ -541,7 +554,15 @@ impl Float {
                 self.show_main(&mut out, cx)
             }
 
-            FloatEvent::TrayMenu(TrayItem::Quit) => cx.quit(),
+            FloatEvent::TrayMenu(TrayItem::Quit) | FloatEvent::IconCloseAsked => cx.quit(),
+            // The companion may have turned off, or its tray icon gone,
+            // since Close was asked: then the window closes after all, by
+            // its own close handler, rather than ignore the click.
+            FloatEvent::MainCloseAsked
+                if main_closes(self.wanted(cx), self.tray.is_some(), self.icon.is_some()) =>
+            {
+                let _ = platform::request_close(self.main);
+            }
             FloatEvent::MainCloseAsked => out.push(Effect::Hide(self.main)),
             FloatEvent::DragEnded(hwnd) => self.icon_dropped(hwnd, &mut out, cx),
             FloatEvent::DisplaysChanged => self.displays_changed(&mut out, cx),
@@ -555,7 +576,11 @@ impl Float {
     pub fn ignores(&self, event: FloatEvent, cx: &App) -> Option<&'static str> {
         let off = self.wanted(cx) == Wanted::Off;
         match event {
-            FloatEvent::CompanionChanged | FloatEvent::SecondLaunch | FloatEvent::OpenMain => None,
+            FloatEvent::CompanionChanged
+            | FloatEvent::SecondLaunch
+            | FloatEvent::OpenMain
+            | FloatEvent::MainCloseAsked
+            | FloatEvent::IconCloseAsked => None,
             FloatEvent::TrayClick | FloatEvent::TrayMenu(TrayItem::Open | TrayItem::Quit)
                 if self.tray.is_some() =>
             {
@@ -564,7 +589,6 @@ impl Float {
             _ if off => Some("the companion is off"),
             FloatEvent::TrayClick
             | FloatEvent::TrayMenu(TrayItem::Toggle | TrayItem::Open | TrayItem::Quit)
-            | FloatEvent::MainCloseAsked
             | FloatEvent::DragEnded(_) => None,
             FloatEvent::IconWidth(_) | FloatEvent::DragStarted => {
                 self.icon.is_none().then_some("the icon is not open")
@@ -619,16 +643,7 @@ impl Float {
                 if let Some(tray) = &self.tray {
                     tray.set_icon_shown(icon_shown);
                 }
-                self.hotkey = match self.hotkeys.set(Some(hotkey)) {
-                    Ok(()) if self.hotkeys.is_pretend() => HotkeyStatus::Pretend,
-                    Ok(()) => HotkeyStatus::Active,
-                    Err(refusal) => {
-                        // `set` kept the one before. The record no longer
-                        // names it, so it must not go on working.
-                        let _ = self.hotkeys.set(None);
-                        HotkeyStatus::Refused(refusal)
-                    }
-                };
+                self.register_hotkey(hotkey);
                 if self.icon.is_none() {
                     self.open_icon(out, cx);
                 }
@@ -641,6 +656,39 @@ impl Float {
                 }
             }
         }
+    }
+
+    /// While Settings records a new hotkey, none is registered; once it
+    /// stops, the record's is again.
+    pub fn hold_hotkey(&mut self, held: bool, cx: &mut Context<Float>) {
+        if self.hotkey_held == held {
+            return;
+        }
+        self.hotkey_held = held;
+        if held {
+            let _ = self.hotkeys.set(None);
+        } else if let Wanted::On { hotkey, .. } = self.wanted(cx) {
+            self.register_hotkey(hotkey);
+        }
+        cx.notify();
+    }
+
+    /// Registers `hotkey`, unless Settings holds it, and keeps its status.
+    fn register_hotkey(&mut self, hotkey: Hotkey) {
+        if self.hotkey_held {
+            let _ = self.hotkeys.set(None);
+            return;
+        }
+        self.hotkey = match self.hotkeys.set(Some(hotkey)) {
+            Ok(()) if self.hotkeys.is_pretend() => HotkeyStatus::Pretend,
+            Ok(()) => HotkeyStatus::Active,
+            Err(refusal) => {
+                // `set` kept the one before. The record no longer
+                // names it, so it must not go on working.
+                let _ = self.hotkeys.set(None);
+                HotkeyStatus::Refused(refusal)
+            }
+        };
     }
 
     fn new_tray(&self, icon_shown: bool, dark: bool) -> Option<Tray> {
@@ -1435,6 +1483,7 @@ mod tests {
             FloatEvent::CompanionChanged,
             FloatEvent::IconWidth(40),
             FloatEvent::DragStarted,
+            FloatEvent::IconCloseAsked,
         ]
         .into_iter()
         .chain(TrayItem::all().map(FloatEvent::TrayMenu))

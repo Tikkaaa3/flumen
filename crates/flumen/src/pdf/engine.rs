@@ -385,8 +385,8 @@ impl Thread {
                     sizes
                         .into_iter()
                         .map(|rect| PageSize {
-                            width: rect.width().value.abs().max(1.),
-                            height: rect.height().value.abs().max(1.),
+                            width: page_side(rect.width().value),
+                            height: page_side(rect.height().value),
                         })
                         .collect()
                 });
@@ -508,6 +508,21 @@ pub const MAX_SIDE: u32 = 16_384;
 /// The size page `width` pixels wide and `aspect` times as tall renders
 /// at: the same shape, shrunk until no side passes `MAX_SIDE` and the
 /// whole stays within `MAX_PAGE_PIXELS`. Never zero on either side.
+/// The most points a page side shows at: the PDF format's own limit of
+/// 200 inches, a hundred times over for a large `/UserUnit`.
+const MAX_SIDE_PT: f32 = 1_440_000.;
+
+/// A page side as the pane lays it out: at least a point and at most
+/// `MAX_SIDE_PT`, so a malformed box of zero, infinite, or NaN height
+/// never turns the layout's sums and the scroll into NaN.
+pub fn page_side(side: f32) -> f32 {
+    if side.is_finite() {
+        side.abs().clamp(1., MAX_SIDE_PT)
+    } else {
+        1.
+    }
+}
+
 pub fn render_size(width: u32, aspect: f32) -> (u32, u32) {
     let aspect = if aspect.is_finite() && aspect > 0. {
         f64::from(aspect)

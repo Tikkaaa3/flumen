@@ -730,21 +730,40 @@ pub struct MarkArt {
 
 fn paints_of(art: Vec<Art>) -> Vec<ArtPaint> {
     art.into_iter()
-        .map(|art| match art {
+        .flat_map(|art| match art {
+            // A speed-varied pen goes into the file one segment at a time,
+            // each at the width its two points have between them, as the
+            // page draws it. Only an opaque one: a see-through pen's round
+            // ends would overlap darker at every joint.
+            Art::Line {
+                points,
+                width,
+                pace,
+                color,
+                opacity,
+            } if pace.len() == points.len() && points.len() > 1 && opacity >= 100 => points
+                .windows(2)
+                .zip(pace.windows(2))
+                .map(|(ends, paces)| ArtPaint::Line {
+                    points: ends.to_vec(),
+                    width: width * (paces[0] + paces[1]) / 2.,
+                    color: ink_rgb(color),
+                })
+                .collect::<Vec<_>>(),
             Art::Line {
                 points,
                 width,
                 color,
                 ..
-            } => ArtPaint::Line {
+            } => vec![ArtPaint::Line {
                 points,
                 width,
                 color: ink_rgb(color),
-            },
-            Art::Fill { ring, color, .. } => ArtPaint::Fill {
+            }],
+            Art::Fill { ring, color, .. } => vec![ArtPaint::Fill {
                 ring,
                 color: ink_rgb(color),
-            },
+            }],
         })
         .collect()
 }
@@ -873,6 +892,32 @@ mod tests {
 
     use super::*;
     use crate::editor::layout::{BlockLayout, BlockStyle, Row};
+
+    #[test]
+    fn a_speed_varied_pen_goes_to_a_pdf_at_each_segments_width() {
+        let line = |opacity| Art::Line {
+            points: vec![[0., 0.], [10., 0.], [20., 0.]],
+            width: 4.,
+            pace: vec![1.2, 0.8, 0.6],
+            color: InkColor::Ink,
+            opacity,
+        };
+        let widths = |paints: Vec<ArtPaint>| -> Vec<f32> {
+            paints
+                .iter()
+                .map(|paint| match paint {
+                    ArtPaint::Line { width, .. } => (width * 100.).round() / 100.,
+                    ArtPaint::Fill { .. } => 0.,
+                })
+                .collect()
+        };
+        assert_eq!(widths(paints_of(vec![line(100)])), [4., 2.8]);
+        assert_eq!(
+            widths(paints_of(vec![line(60)])),
+            [4.],
+            "a see-through pen stays one line, so no joint shows darker"
+        );
+    }
 
     fn test_text_system() -> WindowTextSystem {
         static TEXT_SYSTEM: OnceLock<Arc<TextSystem>> = OnceLock::new();

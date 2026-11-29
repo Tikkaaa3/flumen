@@ -6,36 +6,54 @@ use gpui::{
     prelude::*, px, size,
 };
 
-use crate::platform::UI_FONT;
+use crate::platform::{FirstInstance, UI_FONT};
 use crate::theme::Theme;
 use crate::titlebar::title_bar;
 
 /// A small window that says why the data couldn't be opened and where it
 /// lives. It writes nothing.
-pub fn open(error: OpenError, data_dir: &Path, cx: &mut App) {
+/// It keeps the folder's single-instance `claim` as long as it shows, so a
+/// second launch wakes this one instead of opening the same data and
+/// showing the same error in a second window.
+pub fn open(error: OpenError, data_dir: &Path, claim: FirstInstance, cx: &mut App) {
     let (heading, detail) = describe(&error);
+    // The claim lives on in the thread that hears second launches.
+    let wakes = claim.wakes();
     let view = ErrorView {
         heading: heading.into(),
         detail: detail.into(),
         folder: format!("Data folder: {}", data_dir.display()).into(),
     };
     let bounds = Bounds::centered(None, size(px(520.), px(240.)), cx);
-    cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Flumen".into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            is_resizable: false,
-            is_minimizable: false,
-            ..Default::default()
-        },
-        |_, cx| cx.new(|_| view),
-    )
-    .expect("open the error window");
+    let handle = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Flumen".into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                is_resizable: false,
+                is_minimizable: false,
+                ..Default::default()
+            },
+            |_, cx| cx.new(|_| view),
+        )
+        .expect("open the error window");
     cx.activate(true);
+    // A second launch brings this window to the front.
+    cx.spawn(async move |cx| {
+        while wakes.recv().await.is_ok() {
+            if handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 fn describe(error: &OpenError) -> (&'static str, String) {

@@ -72,9 +72,11 @@ $icons = @(Get-ToolWindows $run).Count
 Check ($hidden -and $alive -and $mains -eq 0 -and $icons -eq 1) "closing the main window with the companion on leaves the process running, no shown main window, and the icon ($mains main, $icons icon)"
 # The one launch with no replay. The first process holds the data folder,
 # so this one wakes it and exits before it opens a window, a tray icon, or
-# a hotkey.
+# a hotkey. Should it find the folder free after all, --no-companion and
+# --no-activate keep it from registering a real tray icon and hotkey or
+# taking the foreground.
 $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-foreach ($a in @('--data-dir', $tray)) { $psi.ArgumentList.Add($a) }
+foreach ($a in @('--data-dir', $tray, '--no-activate', '--no-companion')) { $psi.ArgumentList.Add($a) }
 $psi.RedirectStandardOutput = $true
 $psi.UseShellExecute = $false
 $second = [Diagnostics.Process]::Start($psi)

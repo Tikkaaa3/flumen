@@ -623,6 +623,12 @@ impl Shell {
             // editors, so an empty scratch note in one goes only when the
             // app quits. Gone sooner, its editor had no note to show.
             let closes = asked.read(cx).main_may_close(cx);
+            // Closing quits the app, and the companion goes with the
+            // window, so the hotkey popup keeps what it holds now, as Quit
+            // has it do.
+            if closes {
+                asked.update(cx, |float, cx| float.before_quit(cx));
+            }
             closing.update(cx, |workspace, cx| {
                 if closes {
                     workspace.discard_empty_scratches(cx);

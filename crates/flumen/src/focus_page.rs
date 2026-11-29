@@ -48,6 +48,24 @@ const CHIPS_PER_ROW: usize = 10;
 const COUNTDOWN_STEP_MS: i64 = 60_000;
 /// How many sessions the history draws before **Show older sessions**.
 const HISTORY_PAGE: usize = 100;
+/// The scroll's first day card, after the fold and the overview.
+const HISTORY_FIRST_CHILD: usize = 2;
+
+/// For a child of the scroll, its height when it was last laid out more
+/// than a viewport away from what shows, or `None` when it is near or
+/// has not been laid out yet.
+fn far_children(scroll: &ScrollHandle) -> impl Fn(usize) -> Option<Pixels> + '_ {
+    let view = scroll.bounds();
+    let offset = scroll.offset().y;
+    let margin = view.size.height;
+    let top = view.top() - offset - margin;
+    let bottom = view.bottom() - offset + margin;
+    move |ix| {
+        let child = scroll.bounds_for_item(ix)?;
+        let far = margin > px(0.) && (child.bottom() < top || child.top() > bottom);
+        far.then_some(child.size.height)
+    }
+}
 /// The History line at the foot of the page, under the card.
 const HISTORY_LINE_H: f32 = 52.;
 /// A task's glyph in Segoe Fluent Icons, as the rail's Tasks has.
@@ -2357,6 +2375,9 @@ pub fn timer_settings(
                     .cursor_pointer()
                     .on_click(move |_, _, cx| {
                         library.update(cx, |library, cx| {
+                            // Step from the value now, not the one drawn, so two
+                            // clicks before the next frame count as two.
+                            let next = setting.step(setting.value(library.prefs()), up);
                             if let Some(changed) = setting.set(library.prefs(), next) {
                                 library.set_prefs(changed);
                                 cx.notify();
@@ -2838,8 +2859,16 @@ impl Render for FocusPage {
             .map(|day| day.total_ms)
             .max()
             .unwrap_or(0);
+        // Only the day cards near the viewport are built; one further away
+        // keeps the height it had when last drawn, so a long history costs
+        // a frame what a screenful does.
+        let scroll = self.scroll.clone();
+        let far = far_children(&scroll);
         let mut day_cards: Vec<AnyElement> = (0..self.history.len())
-            .map(|ix| self.history_day_card(ix, max_day_ms, &theme, cx))
+            .map(|ix| match far(ix + HISTORY_FIRST_CHILD) {
+                Some(height) => div().flex_none().w_full().h(height).into_any_element(),
+                None => self.history_day_card(ix, max_day_ms, &theme, cx),
+            })
             .collect();
         if day_cards.is_empty() {
             let empty_card = if self.history_stats.total_sessions == 0 {

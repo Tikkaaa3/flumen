@@ -355,3 +355,56 @@ fn marks_land_where_they_show_on_a_turned_and_cropped_page() {
         "and nowhere else: {outside:?}"
     );
 }
+
+#[test]
+fn a_typed_note_helvetica_cannot_spell_embeds_a_font_that_draws_it() {
+    let engine = engine();
+    let note = |lines: &[&str], payload: &str| {
+        annot(
+            Kind::Note {
+                lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+                size: 14.,
+                at: [60., 400.],
+            },
+            [0x10, 0x10, 0x10],
+            1.,
+            vec![],
+            payload,
+        )
+    };
+    let write = |marks: Vec<Annot>| {
+        engine
+            .write(Arc::new(page_pdf("")), marks, BTreeSet::new(), false)
+            .recv_blocking()
+            .unwrap()
+            .expect("the note writes")
+    };
+    let embeds = |bytes: &[u8]| bytes.windows(10).any(|w| w == b"/FontFile2");
+    let latin = write(vec![note(&["Caf\u{e9} cr\u{e8}me"], "latin")]);
+    assert!(!embeds(&latin), "Helvetica spells Latin-1 and adds no font");
+
+    let greek = write(vec![
+        note(
+            &["\u{3b3}\u{3b5}\u{3b9}\u{3ac} \u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}"],
+            "one",
+        ),
+        note(
+            &["\u{3b4}\u{3b5}\u{3cd}\u{3c4}\u{3b5}\u{3c1}\u{3bf}"],
+            "two",
+        ),
+    ]);
+    let fonts = greek.windows(10).filter(|w| *w == b"/FontFile2").count();
+    assert_eq!(
+        fonts, 1,
+        "Greek and Cyrillic embed one font, once for both notes"
+    );
+    let page = render(greek, 612);
+    let note_ink = (60..200)
+        .flat_map(|x| (400..420).map(move |y| (x, y)))
+        .filter(|&(x, y)| pixel(&page, [x as f32, y as f32])[0] < 100)
+        .count();
+    assert!(
+        note_ink > 30,
+        "the Greek text draws: {note_ink} dark pixels"
+    );
+}

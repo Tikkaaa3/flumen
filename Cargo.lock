@@ -1578,6 +1578,7 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-sequel",
  "tree-sitter-typescript",
+ "ttf-parser",
  "unicode-normalization",
  "unicode-segmentation",
  "windows 0.62.2",

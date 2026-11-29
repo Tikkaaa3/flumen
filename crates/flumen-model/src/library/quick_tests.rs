@@ -39,12 +39,13 @@ fn each_type_lands_in_a_new_scratch_note_as_the_editors_own_blocks() {
     let mut lib = lib_with(&[(P, "kept")]);
     let note = new_note(
         &mut lib,
-        Quick::Note("call Ann\n\nabout the trip".into()),
+        Quick::Note("\ncall Ann\r\n\n\tabout the trip\n\n".into()),
         10,
     );
     assert_eq!(
         blocks(&lib, note),
-        owned(&[(P, "call Ann"), (P, "about the trip")])
+        owned(&[(P, "call Ann"), (P, ""), (P, "\tabout the trip")]),
+        "a blank line between two lines and a tab stay; blank ends go"
     );
     assert_eq!(title(&lib, note).as_deref(), Some("call Ann"));
     assert!(lib.is_scratch(note));
@@ -286,5 +287,16 @@ fn the_bar_offers_named_notes_the_one_opened_last_first() {
     let ids: Vec<SpaceId> = lib.quick_targets("anat").iter().map(|s| s.id()).collect();
     assert_eq!(ids, vec![a]);
     lib.trash_space(a, t(30));
+    assert!(lib.quick_targets("anat").is_empty());
+}
+
+#[test]
+fn the_bar_offers_an_untitled_note_by_the_name_it_shows() {
+    let mut lib = lib_with(&[(P, "kept")]);
+    let untitled = lib.create_space(Layout::Pages, t(10));
+    let ids: Vec<SpaceId> = lib.quick_targets("").iter().map(|s| s.id()).collect();
+    assert!(ids.contains(&untitled));
+    let ids: Vec<SpaceId> = lib.quick_targets("untit").iter().map(|s| s.id()).collect();
+    assert!(ids.contains(&untitled));
     assert!(lib.quick_targets("anat").is_empty());
 }

@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use flumen_store::{PdfStore, hash_bytes};
 
 use super::PdfFiles;
-use super::engine::{Engine, MAX_PAGE_PIXELS, MAX_SIDE, OpenFailed, PageSize, render_size};
+use super::engine::{
+    Engine, MAX_PAGE_PIXELS, MAX_SIDE, OpenFailed, PageSize, page_side, render_size,
+};
 use super::make;
 use super::view::{CACHE_BYTES, PX_PER_PT, plan_wants};
 
@@ -115,6 +117,28 @@ fn a_render_size_stays_within_the_gpu_limit_and_the_pixel_cap() {
         );
         assert!(u64::from(w) * u64::from(h) <= MAX_PAGE_PIXELS);
         assert!(w <= width.max(1), "never wider than asked");
+    }
+}
+
+#[test]
+fn a_zero_height_page_opens_one_point_tall_and_every_side_is_finite() {
+    let engine = engine();
+    let doc = make::pdf_of_size(&[make::sample_page(1, None)], 612., 0.);
+    let (key, answer) = engine.open(doc);
+    let sizes = answer
+        .recv_blocking()
+        .unwrap()
+        .expect("the flat page opens");
+    engine.close(key);
+    // PDFium may stand a page size of its own in for the empty box.
+    let height = sizes[0].height;
+    assert!(
+        height.is_finite() && height >= 1.,
+        "the page is {height} tall"
+    );
+    for side in [0., -5., f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30] {
+        let shown = page_side(side);
+        assert!(shown.is_finite() && shown >= 1., "{side} shows as {shown}");
     }
 }
 

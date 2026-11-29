@@ -589,6 +589,21 @@ impl SettingsPage {
         cx.observe(&float, |_, _, cx| cx.notify()).detach();
         // The jobs outlive this page, so a reopened one draws their state.
         cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
+        // A main window hidden or left while the recorder listens stops it,
+        // so the hotkey isn't held back while nobody is recording.
+        cx.observe_window_activation(window, |page, window, cx| {
+            if !window.is_window_active() && page.recorder != Recorder::Idle {
+                page.set_recorder(Recorder::Idle, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        // Settings closed while listening gives the hotkey back.
+        cx.on_release(|page, cx| {
+            page.float
+                .update(cx, |float, cx| float.hold_hotkey(false, cx));
+        })
+        .detach();
         let calendars = crate::calendars::get(cx).map(|calendars| {
             let library = library.clone();
             cx.new(|cx| CalendarSettings::new(calendars, library, window, cx))
@@ -614,7 +629,7 @@ impl SettingsPage {
     /// Shows `section`, as a click on its entry does.
     pub fn show(&mut self, section: Section, cx: &mut Context<SettingsPage>) {
         self.section = section;
-        self.recorder = Recorder::Idle;
+        self.set_recorder(Recorder::Idle, cx);
         cx.notify();
     }
 
@@ -682,10 +697,10 @@ impl SettingsPage {
         }
         match hear(keystroke) {
             Heard::Modifier => return true,
-            Heard::Cancel => self.recorder = Recorder::Idle,
-            Heard::Refused => self.recorder = Recorder::Refused,
+            Heard::Cancel => self.set_recorder(Recorder::Idle, cx),
+            Heard::Refused => self.set_recorder(Recorder::Refused, cx),
             Heard::Hotkey(hotkey) => {
-                self.recorder = Recorder::Idle;
+                self.set_recorder(Recorder::Idle, cx);
                 self.library.update(cx, |library, cx| {
                     library.set_companion(library.companion().with_hotkey(hotkey));
                     cx.notify();
@@ -697,7 +712,7 @@ impl SettingsPage {
     }
 
     fn toggle_companion(&mut self, cx: &mut Context<SettingsPage>) {
-        self.recorder = Recorder::Idle;
+        self.set_recorder(Recorder::Idle, cx);
         self.library.update(cx, |library, cx| {
             let record = library.companion();
             library.set_companion(record.with_enabled(!record.enabled()));
@@ -716,11 +731,22 @@ impl SettingsPage {
     }
 
     fn toggle_recording(&mut self, cx: &mut Context<SettingsPage>) {
-        self.recorder = match self.recorder {
+        let next = match self.recorder {
             Recorder::Idle => Recorder::Listening,
             Recorder::Listening | Recorder::Refused => Recorder::Idle,
         };
+        self.set_recorder(next, cx);
         cx.notify();
+    }
+
+    /// Every change of the recorder goes through here: while it listens
+    /// the companion holds its hotkey back, so the combination reaches the
+    /// recorder, even when it is the one registered now.
+    fn set_recorder(&mut self, recorder: Recorder, cx: &mut Context<SettingsPage>) {
+        self.recorder = recorder;
+        let held = recorder != Recorder::Idle;
+        self.float
+            .update(cx, |float, cx| float.hold_hotkey(held, cx));
     }
 
     fn set_reminder_mode(&mut self, mode: ReminderMode, cx: &mut Context<SettingsPage>) {

@@ -25,6 +25,8 @@ pub enum OsEvent {
     SecondLaunch,
     /// The user's move loop on this window ended.
     DragEnded(Hwnd),
+    /// The work area changed, as when the taskbar moves or hides.
+    WorkAreaChanged,
 }
 
 /// A row of the tray menu.
@@ -110,13 +112,21 @@ impl OsEvents {
             }
         }));
         let tray = events.clone();
+        let after_double = AtomicBool::new(false);
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
+            let press = match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => TrayPress::Up,
+                TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => TrayPress::Double,
+                _ => return,
+            };
+            if tray_click(&after_double, press) {
                 tray.send(OsEvent::TrayClick);
             }
         }));
@@ -128,6 +138,27 @@ impl OsEvents {
         }));
         first.listen(events);
         OsEvents(())
+    }
+}
+
+/// A left-button event on the tray icon.
+#[derive(Clone, Copy)]
+enum TrayPress {
+    Up,
+    Double,
+}
+
+/// Whether a left-button tray event is a click to act on. Windows sends a
+/// double click as up, double, up: the second up belongs to the double
+/// click, so it is not a second click, which would hide what the first
+/// showed.
+fn tray_click(after_double: &AtomicBool, press: TrayPress) -> bool {
+    match press {
+        TrayPress::Double => {
+            after_double.store(true, Ordering::SeqCst);
+            false
+        }
+        TrayPress::Up => !after_double.swap(false, Ordering::SeqCst),
     }
 }
 
@@ -256,6 +287,8 @@ enum Registrar {
         refuse: Vec<Hotkey>,
         held: Vec<Hotkey>,
     },
+    /// Windows' hotkey manager could not start, for this reason.
+    Broken(String),
 }
 
 impl Registrar {
@@ -274,6 +307,7 @@ impl Registrar {
                 held.push(hotkey);
                 Ok(())
             }
+            Registrar::Broken(reason) => Err(Refusal::Failed(reason.clone())),
         }
     }
 
@@ -283,6 +317,7 @@ impl Registrar {
                 let _ = manager.unregister(to_os(hotkey));
             }
             Registrar::Pretend { held, .. } => held.retain(|kept| *kept != hotkey),
+            Registrar::Broken(_) => {}
         }
     }
 }
@@ -293,6 +328,15 @@ impl Hotkeys {
             registrar: Registrar::Os(GlobalHotKeyManager::new().map_err(|e| e.to_string())?),
             current: None,
         })
+    }
+
+    /// Registers nothing, and refuses every hotkey with `reason`: Windows'
+    /// hotkey manager could not start.
+    pub fn broken(reason: String) -> Hotkeys {
+        Hotkeys {
+            registrar: Registrar::Broken(reason),
+            current: None,
+        }
     }
 
     /// Registers nothing with Windows, and refuses each hotkey in `refuse`
@@ -433,6 +477,21 @@ mod tests {
     use flumen_model::HotkeyKey;
 
     use super::*;
+
+    #[test]
+    fn a_double_click_on_the_tray_icon_is_one_click() {
+        let after_double = AtomicBool::new(false);
+        let clicks: Vec<bool> = [
+            TrayPress::Up,
+            TrayPress::Double,
+            TrayPress::Up,
+            TrayPress::Up,
+        ]
+        .into_iter()
+        .map(|press| tray_click(&after_double, press))
+        .collect();
+        assert_eq!(clicks, [true, false, false, true]);
+    }
 
     fn hotkey(text: &str) -> Hotkey {
         Hotkey::parse(text).unwrap()

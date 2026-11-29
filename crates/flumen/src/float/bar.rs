@@ -220,6 +220,9 @@ pub struct Bar {
     /// The highlighted row of the open list.
     menu_ix: usize,
     note_to: Dest,
+    /// Whether `note_to` was picked in this bar, so a picked "New scratch
+    /// note" differs from no pick.
+    note_picked: bool,
     cards_to: Dest,
     /// Where this bar's cards go once the card note could not take one,
     /// which leaves `cards_to` as it was.
@@ -227,6 +230,8 @@ pub struct Bar {
     due: DueChip,
     /// Cards saved since the bar opened.
     run: usize,
+    /// The note those cards went to.
+    run_to: Option<SpaceId>,
     confirm: Option<Confirm>,
     hints_seen: bool,
     /// Whether the window has been active. Losing the activation closes the
@@ -373,10 +378,12 @@ impl Bar {
             menu: Menu::None,
             menu_ix: 0,
             note_to: Dest::New,
+            note_picked: false,
             cards_to,
             fallback: None,
             due: DueChip::new(Clock::today(cx)),
             run: 0,
+            run_to: None,
             confirm: None,
             hints_seen: prefs::hints_seen(cx),
             was_active: false,
@@ -427,6 +434,7 @@ impl Bar {
     pub fn reopen(&mut self, view: PopupView, window: &mut Window, cx: &mut Context<Bar>) {
         self.confirm = None;
         self.run = 0;
+        self.run_to = None;
         self.fallback = None;
         self.due = DueChip::new(Clock::today(cx));
         self.was_active = false;
@@ -494,10 +502,10 @@ impl Bar {
         if self.run == 0 {
             return None;
         }
-        let id = match self.card_target() {
+        let id = self.run_to.unwrap_or(match self.card_target() {
             Dest::Note(id) => id,
             Dest::New => SpaceId::INBOX,
-        };
+        });
         let n = self.run;
         let s = if n == 1 { "" } else { "s" };
         Some(Confirm {
@@ -547,10 +555,16 @@ impl Bar {
             .flatten()
     }
 
-    /// Where the next cards go: the card note, or this bar's fallback once
-    /// the card note could not take one.
+    /// Where the next cards go: this bar's fallback once the note they
+    /// were meant for could not take one, else a note picked in this bar
+    /// before the text turned into cards, else the card note.
     fn card_target(&self) -> Dest {
-        self.fallback.map_or(self.cards_to, Dest::Note)
+        match (self.fallback, self.note_to) {
+            (Some(id), _) => Dest::Note(id),
+            (None, Dest::Note(_)) => self.note_to,
+            (None, Dest::New) if self.note_picked => Dest::New,
+            (None, Dest::New) => self.cards_to,
+        }
     }
 
     /// The `/` menu's filter, while a `/` typed asks for it.
@@ -708,9 +722,10 @@ impl Bar {
             if let Dest::Note(id) = dest {
                 prefs::update(cx, |prefs| prefs.cards_to = Some(id));
             }
-        } else {
-            self.note_to = dest;
         }
+        // The pick holds whatever the text turns into next.
+        self.note_to = dest;
+        self.note_picked = true;
         if let Dest::Note(id) = dest {
             self.preload(id, cx);
         }
@@ -840,6 +855,7 @@ impl Bar {
         }
         self.set_kind_only(Kind::Note, cx);
         self.note_to = Dest::New;
+        self.note_picked = false;
         self.due = DueChip::new(Clock::today(cx));
     }
 
@@ -847,6 +863,9 @@ impl Bar {
     /// when that is where the bar said, and a fallback is used for the
     /// rest of this bar without giving the card note up.
     fn cards_kept(&mut self, kept: Option<Kept>, cx: &mut Context<Bar>) {
+        if let Some(Kept::At(id) | Kept::Elsewhere(id)) = kept {
+            self.run_to = Some(id);
+        }
         match kept {
             Some(Kept::At(id)) if self.fallback.is_none() => {
                 self.cards_to = cards_after(self.cards_to, kept);

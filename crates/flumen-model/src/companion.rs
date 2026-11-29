@@ -349,16 +349,28 @@ mod tests {
                 let text = hotkey.to_string();
                 assert_eq!(text, format!("{prefix}{key}"));
                 assert_eq!(Hotkey::parse(&text), Some(hotkey), "{text} reads back");
-                assert!(
-                    (5..=24).contains(&text.len()),
-                    "{text} fits the store's length CHECK"
-                );
+                // The store's only CHECK on the text is that it isn't empty.
+                assert!(!text.is_empty(), "{text} passes the store's CHECK");
             }
             assert_eq!(
                 HotkeyKey::named(&key.to_string().to_lowercase()),
                 Some(key),
                 "GPUI's lowercase name finds {key}"
             );
+        }
+        // Text from elsewhere, such as a hand-edited record, may hold any
+        // character: it reads as no hotkey, and nothing panics on a byte
+        // inside a character.
+        for text in [
+            "Ctrl+\u{c9}",
+            "Ctrl+\u{df}",
+            "\u{c9}+A",
+            "Ctrl+\u{1f600}",
+            "\u{c4}lt+N",
+            "Ctrl+Alt+",
+        ] {
+            assert_eq!(Hotkey::parse(text), None, "{text:?}");
+            assert_eq!(HotkeyKey::named(text), None, "{text:?}");
         }
         for text in ["Ctrl+Alt+N", "Alt+F9", "Ctrl+Shift+Space", "Shift+Win+7"] {
             let canonical = Hotkey::parse(text).map(|hotkey| hotkey.to_string());

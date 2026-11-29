@@ -333,6 +333,9 @@ struct RowData {
     title: SharedString,
     done: bool,
     due: Option<Day>,
+    /// Whether the row sits under a day heading that already names its due
+    /// day, as the open rows of Today and Upcoming do.
+    under_day: bool,
     line: bool,
     /// The trashed Space of a joined line, which makes the row read only.
     trashed_line: Option<SpaceId>,
@@ -406,6 +409,7 @@ impl RowData {
             title: task.display_title().trim().to_owned().into(),
             done: task.is_done(),
             due: task.due(),
+            under_day: false,
             line: line.is_some(),
             trashed_line: line
                 .map(|l| l.space())
@@ -1080,6 +1084,7 @@ impl TasksPage {
                     .inspect(|_| last_day = Some(shown_due));
                 let mut row = RowData::read(task, heading, library);
                 row.due = shown_due;
+                row.under_day = view != TasksView::All && shown_due.is_some();
                 row.done = done;
                 row
             })
@@ -1356,6 +1361,13 @@ impl TasksPage {
             })
             .child(probe("task-title", ix))
             .child(row.title.clone())
+            // Delete clears the due date from the row as from its chip, since
+            // a row under its day's heading shows no chip.
+            .when(row.due.is_some() && row.trashed_line.is_none(), |title| {
+                title.key_context(DUE_CHIP).on_action(
+                    cx.listener(move |page, _: &ClearDue, _, cx| page.set_due(id, None, cx)),
+                )
+            })
             .cursor_pointer()
             .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -1368,13 +1380,18 @@ impl TasksPage {
             .into_any_element(),
         };
 
-        // In Today and Upcoming the day's heading says when a task is due,
-        // so its row names the day only when it is overdue.
-        let view = self.library.read(cx).ui().tasks_view();
-        let show_due = view == TasksView::All || row.overdue(today);
+        // In Today and Upcoming the day's heading says when an open task is
+        // due, so its row shows a chip only to say it is overdue; done rows,
+        // folded under Done, name their day themselves.
+        let overdue = row.overdue(today);
+        let show_due = !row.under_day || overdue;
         let due: Option<AnyElement> = match row.due.filter(|_| show_due) {
             Some(due) => {
-                let overdue = row.overdue(today);
+                let shown = if row.under_day {
+                    "Overdue".to_owned()
+                } else {
+                    dates::chip(due, today)
+                };
                 Some(
                     meta_frame(
                         format!("due-{id}"),
@@ -1393,7 +1410,7 @@ impl TasksPage {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .child(probe("task-due", ix))
-                    .child(dates::chip(due, today))
+                    .child(shown)
                     .cursor_pointer()
                     .on_click(cx.listener(move |page, _, window, cx| {
                         cx.stop_propagation();
@@ -2169,7 +2186,7 @@ impl Render for TasksPage {
             while let Some(day) = lone.next_if(|day| before.is_none_or(|before| *day < before)) {
                 if !shown.contains(&day) {
                     list.push(day_heading(
-                        &dates::heading(day, today),
+                        &dates::past_heading(day, today),
                         Some(day),
                         list.is_empty(),
                     ));

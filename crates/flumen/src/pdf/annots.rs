@@ -41,6 +41,8 @@ const COLOR_INTERIOR: u32 = 1;
 const FLAG_PRINT: c_int = 4;
 const AP_NORMAL: u32 = 0;
 const NO_INCREMENTAL: u32 = 2;
+/// `FPDF_FONT_TRUETYPE`, for a font loaded from a file's bytes.
+const FONT_TRUETYPE: c_int = 2;
 
 /// Where a page's own PDF units sit as it shows: its visible box (the
 /// crop box within the media box), and its turn in quarter turns
@@ -322,6 +324,43 @@ struct RawDoc<'a> {
     doc: FPDF_DOCUMENT,
     // The bytes the document reads, kept until it closes.
     _bytes: &'a [u8],
+    /// The fonts typed notes were written with, by file (empty for
+    /// Helvetica), loaded once per document so each is in the file once.
+    fonts: std::cell::RefCell<HashMap<&'static str, FPDF_FONT>>,
+}
+
+/// Windows fonts a typed note may be written with when Helvetica can't
+/// spell it, tried in order: each is one TrueType face, which PDFium can
+/// embed. Between them they cover Latin, Greek, Cyrillic, Hebrew, Arabic,
+/// Thai, Indic scripts, Korean, and symbols.
+const NOTE_FONTS: [&str; 7] = [
+    "segoeui.ttf",
+    "arial.ttf",
+    "tahoma.ttf",
+    "malgun.ttf",
+    "ebrima.ttf",
+    "gadugi.ttf",
+    "seguisym.ttf",
+];
+
+/// Whether Helvetica, as a standard font in WinAnsi, can spell `text`:
+/// Latin-1's printable characters and the few WinAnsi adds.
+fn helvetica_spells(text: &str) -> bool {
+    text.chars().all(|c| {
+        matches!(u32::from(c), 0x20..=0x7e | 0xa0..=0xff)
+            || "\u{20ac}\u{201a}\u{192}\u{201e}\u{2026}\u{2020}\u{2021}\u{2c6}\u{2030}\u{160}\u{2039}\u{152}\u{17d}\u{2018}\u{2019}\u{201c}\u{201d}\u{2022}\u{2013}\u{2014}\u{2dc}\u{2122}\u{161}\u{203a}\u{153}\u{17e}\u{178}\t"
+                .contains(c)
+    })
+}
+
+/// Whether the font in `data` has a glyph for every character of `text`
+/// but spaces.
+fn font_spells(data: &[u8], text: &str) -> bool {
+    ttf_parser::Face::parse(data, 0).is_ok_and(|face| {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .all(|c| face.glyph_index(c).is_some_and(|glyph| glyph.0 != 0))
+    })
 }
 
 impl<'a> RawDoc<'a> {
@@ -336,11 +375,52 @@ impl<'a> RawDoc<'a> {
             pdfium,
             doc,
             _bytes: bytes,
+            fonts: Default::default(),
         })
     }
 
     fn b(&self) -> &dyn PdfiumLibraryBindings {
         self.pdfium.bindings()
+    }
+
+    /// The font a typed note's `lines` are written with: Helvetica when it
+    /// spells them, else the first of `NOTE_FONTS` that does, and
+    /// Helvetica again when none does (the note's `/Contents` still holds
+    /// its text).
+    fn note_font(&self, lines: &[String]) -> Result<FPDF_FONT, String> {
+        let text = lines.concat();
+        let fonts_dir = std::env::var_os("WINDIR")
+            .map(|dir| std::path::PathBuf::from(dir).join("Fonts"))
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\Fonts"));
+        let file = if helvetica_spells(&text) {
+            None
+        } else {
+            NOTE_FONTS.into_iter().find_map(|name| {
+                let data = std::fs::read(fonts_dir.join(name)).ok()?;
+                font_spells(&data, &text).then_some((name, data))
+            })
+        };
+        let key = file.as_ref().map_or("", |(name, _)| *name);
+        if let Some(&font) = self.fonts.borrow().get(key) {
+            return Ok(font);
+        }
+        let b = self.b();
+        let font = match &file {
+            Some((_, data)) => unsafe {
+                b.FPDFText_LoadFont(self.doc, data.as_ptr(), data.len() as _, FONT_TRUETYPE, 1)
+            },
+            None => std::ptr::null_mut(),
+        };
+        let font = if font.is_null() {
+            unsafe { b.FPDFText_LoadStandardFont(self.doc, "Helvetica") }
+        } else {
+            font
+        };
+        if font.is_null() {
+            return Err("PDFium has no font for a typed note".into());
+        }
+        self.fonts.borrow_mut().insert(key, font);
+        Ok(font)
     }
 
     fn pages(&self) -> i32 {
@@ -392,6 +472,9 @@ impl<'a> RawDoc<'a> {
 
 impl Drop for RawDoc<'_> {
     fn drop(&mut self) {
+        for (_, font) in self.fonts.borrow_mut().drain() {
+            unsafe { self.b().FPDFFont_Close(font) };
+        }
         unsafe { self.b().FPDF_CloseDocument(self.doc) };
     }
 }
@@ -686,8 +769,11 @@ impl RawPage<'_, '_> {
         done
     }
 
-    /// A typed note's appearance: its lines as Helvetica text objects in
-    /// the stamp's appearance, which PDFium writes with their font.
+    /// A typed note's appearance: its lines as text objects in the stamp's
+    /// appearance, which PDFium writes with their font. Text Helvetica can
+    /// spell uses it, which adds nothing to the file; other text uses the
+    /// first Windows font that has every character, embedded, so other
+    /// apps draw it too.
     fn write_note(
         &self,
         handle: FPDF_ANNOTATION,
@@ -698,10 +784,7 @@ impl RawPage<'_, '_> {
         color: [u8; 3],
     ) -> Result<(), String> {
         let b = self.b();
-        let font = unsafe { b.FPDFText_LoadStandardFont(self.doc.doc, "Helvetica") };
-        if font.is_null() {
-            return Err("PDFium has no Helvetica".into());
-        }
+        let font = self.doc.note_font(lines)?;
         let [a, bb, c, d] = frame.text_turn();
         for (n, line) in lines.iter().enumerate() {
             if line.trim().is_empty() {

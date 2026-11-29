@@ -709,6 +709,9 @@ pub struct Probes {
     /// Every probe name that painted in this run, which a check compares
     /// with the controls it knows.
     seen: BTreeSet<&'static str>,
+    /// How many frames each window has begun, so a wait can tell a frame
+    /// drawn after it began from the one before.
+    frames: HashMap<WindowId, u64>,
 }
 
 struct Painted {
@@ -865,9 +868,9 @@ pub fn frame_start() -> impl IntoElement {
         |_, window, cx| {
             if cx.has_global::<Probes>() {
                 let this = window.window_handle().window_id();
-                cx.global_mut::<Probes>()
-                    .painted
-                    .retain(|painted| painted.window != this);
+                let probes = cx.global_mut::<Probes>();
+                probes.painted.retain(|painted| painted.window != this);
+                *probes.frames.entry(this).or_default() += 1;
             }
         },
         |_, _, window, cx| {
@@ -1047,7 +1050,15 @@ async fn steps_of(run: Rc<RefCell<Run>>, shell: WeakEntity<Shell>, cx: &mut Asyn
     let opened_on_editor = shell
         .read_with(cx, |shell, cx| shell.open_editor(cx).is_some())
         .unwrap_or(false);
-    if opened_on_editor && open_editor(&shell, cx).await.is_err() {
+    if opened_on_editor && let Err(reason) = open_editor(&shell, cx).await {
+        // The run fails as a step does, so the exit code says so.
+        let next = run.borrow().next;
+        if !run.borrow().ended {
+            cx.update(|cx| {
+                run.borrow_mut()
+                    .report(next, Err(format!("before it: {reason}")), cx)
+            });
+        }
         return;
     }
     let mut last = Duration::ZERO;
@@ -1533,6 +1544,20 @@ async fn images_added(
 
 async fn wait_for(target: Target, probe: &ProbeAt, cx: &mut AsyncApp) -> Result<(), String> {
     let started = Instant::now();
+    // Only a frame begun after the wait began counts: the last one may
+    // predate what the step before changed. The window is asked to draw
+    // one, since a window with nothing new to show draws none.
+    let since = on(target, cx, |window, cx| {
+        window.refresh();
+        let this = window.window_handle().window_id();
+        Ok(cx
+            .global::<Probes>()
+            .frames
+            .get(&this)
+            .copied()
+            .unwrap_or(0))
+    })
+    .unwrap_or(0);
     loop {
         let missing = match shown(target, cx) {
             Shown::NotOpen => format!("the {target} window is not open after 2 seconds"),
@@ -1540,7 +1565,9 @@ async fn wait_for(target: Target, probe: &ProbeAt, cx: &mut AsyncApp) -> Result<
             Shown::Shows => {
                 let painted = on(target, cx, |window, cx| {
                     let this = window.window_handle().window_id();
-                    Ok(cx.global::<Probes>().find(this, probe).is_some())
+                    let probes = cx.global::<Probes>();
+                    let fresh = probes.frames.get(&this).is_some_and(|&n| n > since);
+                    Ok(fresh && probes.find(this, probe).is_some())
                 });
                 if painted == Ok(true) {
                     return Ok(());

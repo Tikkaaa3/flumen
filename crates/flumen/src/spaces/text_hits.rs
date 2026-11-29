@@ -3,7 +3,8 @@
 //! the notes listed by name and tag. The store looks on its own thread, so
 //! typing never waits for it, and only the answer to the newest text shows.
 //! The last answer stays until the next one comes, so the section doesn't
-//! blink while a word is typed. Each hit is two of the tree's rows, its
+//! blink while a word is typed, or while it is asked again after the notes
+//! changed. Each hit is two of the tree's rows, its
 //! note's name and the excerpt, and a click or `Enter` opens the note with
 //! the caret on the word, as `Ctrl+K` does.
 
@@ -36,6 +37,11 @@ pub(super) struct TextSearch {
     /// The query the newest search was sent for, empty when none is out
     /// or shown.
     asked_for: String,
+    /// How many batches the store had been sent when the newest search
+    /// went out. A search queues behind every batch sent before it, so
+    /// once more are sent the notes may have changed, and it is asked
+    /// again.
+    asked_at: u64,
     shown: Rc<[TextHit]>,
     /// The words of the query `shown` answers, which say where a hit lands.
     words: String,
@@ -105,11 +111,13 @@ impl SpacesPage {
             }
             return;
         }
-        if query == self.text.asked_for {
+        let batches = self.store.batches_sent();
+        if query == self.text.asked_for && batches == self.text.asked_at {
             return;
         }
         self.text.asked += 1;
         let seq = self.text.asked;
+        self.text.asked_at = batches;
         query.clone_into(&mut self.text.asked_for);
         let words = query_words(query);
         let skip: HashSet<SpaceId> = listed.iter().copied().collect();

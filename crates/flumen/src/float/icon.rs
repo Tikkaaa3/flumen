@@ -42,6 +42,12 @@ const IDLE_ALPHA: f32 = 0.45;
 const RUNNING_IDLE_ALPHA: f32 = 0.62;
 /// How quickly opacity settles between dimmed and active.
 const FADE_DURATION: Duration = Duration::from_millis(140);
+/// How long an unanswered "Time's up" pulses before it holds a steady
+/// glow, so a pill nobody looks at stops costing frames.
+const PULSE_FOR: Duration = Duration::from_secs(60);
+/// How often a hidden disc with a running or ringing timer looks again,
+/// only to start moving once it shows.
+const HIDDEN_PACE: Duration = Duration::from_secs(1);
 
 fn dim_color(mut color: Hsla, alpha: f32) -> Hsla {
     color.a *= alpha;
@@ -95,8 +101,10 @@ pub struct IconView {
     /// root, not only the app's own handlers.
     focus: FocusHandle,
     /// Draws the breathing dot, pulse, or opacity fade again, only while one
-    /// moves.
-    motion: Option<Task<()>>,
+    /// moves, at the pace it was started with.
+    motion: Option<(Duration, Task<()>)>,
+    /// When the timer's time came up, while it is up, so the pulse can end.
+    up_since: Option<Instant>,
     /// Looks at the pointer while hovered, and only then, so a fast exit
     /// without a Windows mouse-leave still dims the disc back down.
     watch: Option<Task<()>>,
@@ -126,10 +134,15 @@ impl IconView {
         replay::register(replay::Target::Icon, window, cx);
         cx.on_release(|_, cx| replay::forget(replay::Target::Icon, cx))
             .detach();
-        // Only the controller closes the icon. A `WM_CLOSE` from outside,
-        // as `taskkill` sends every window, would leave it holding a
-        // window that is gone.
-        window.on_window_should_close(cx, |_, _| false);
+        // Only the controller closes the icon: a `WM_CLOSE` from outside,
+        // as `taskkill` without `/F` or an installer sends every window,
+        // would leave it holding a window that is gone. It asks the app to
+        // quit instead, which removes the icon on the way.
+        let closing = events.clone();
+        window.on_window_should_close(cx, move |_, _| {
+            closing.send(FloatEvent::IconCloseAsked);
+            false
+        });
         cx.observe(ticker, |_, _, cx| cx.notify()).detach();
         cx.observe(&library, |icon, library, cx| {
             let state = library.read(cx).timer().state();
@@ -172,6 +185,7 @@ impl IconView {
             press: None,
             hovered: false,
             motion: None,
+            up_since: None,
             watch: None,
             started: Instant::now(),
             dim: Tween::still(IDLE_ALPHA),
@@ -199,18 +213,23 @@ impl IconView {
         }
         let (dx, dy) = (event.position.x - from.x, event.position.y - from.y);
         if dx.abs() > px(DRAG_AFTER) || dy.abs() > px(DRAG_AFTER) {
-            self.press = None;
-            self.shared.pressed.set(false);
-            self.shared.dragging.set(true);
-            self.events.send(FloatEvent::DragStarted);
-            cx.notify();
-            // A replay moves the disc with its own steps, never with the
-            // system's move loop, which follows the real pointer.
-            if !crate::replay::probing(cx)
-                && let Some(hwnd) = self.hwnd
-            {
-                platform::start_drag(hwnd);
-            }
+            self.begin_drag(cx);
+        }
+    }
+
+    /// The press became a drag: the system's move loop takes the window.
+    fn begin_drag(&mut self, cx: &mut Context<IconView>) {
+        self.press = None;
+        self.shared.pressed.set(false);
+        self.shared.dragging.set(true);
+        self.events.send(FloatEvent::DragStarted);
+        cx.notify();
+        // A replay moves the disc with its own steps, never with the
+        // system's move loop, which follows the real pointer.
+        if !crate::replay::probing(cx)
+            && let Some(hwnd) = self.hwnd
+        {
+            platform::start_drag(hwnd);
         }
     }
 
@@ -267,24 +286,27 @@ impl IconView {
         self.reshape(cx);
     }
 
-    /// Keeps a task drawing the icon again while the dot breathes or the
-    /// pill pulses, and none while nothing moves.
-    fn keep_moving(&mut self, moving: bool, cx: &mut Context<IconView>) {
-        match (moving, self.motion.is_some()) {
-            (true, false) => {
-                self.started = Instant::now();
-                self.motion = Some(cx.spawn(async move |icon, cx| {
-                    loop {
-                        cx.background_executor().timer(glass::FRAME).await;
-                        if icon.update(cx, |_, cx| cx.notify()).is_err() {
-                            break;
-                        }
-                    }
-                }));
-            }
-            (false, true) => self.motion = None,
-            _ => {}
+    /// Keeps a task drawing the icon again every `pace` while the dot
+    /// breathes or the pill pulses, and none while nothing moves.
+    fn keep_moving(&mut self, pace: Option<Duration>, cx: &mut Context<IconView>) {
+        let running = self.motion.as_ref().map(|(pace, _)| *pace);
+        if pace == running {
+            return;
         }
+        self.motion = pace.map(|pace| {
+            if running.is_none() {
+                self.started = Instant::now();
+            }
+            let task = cx.spawn(async move |icon, cx| {
+                loop {
+                    cx.background_executor().timer(pace).await;
+                    if icon.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            });
+            (pace, task)
+        });
     }
 
     /// Asks the controller for a window `width` logical pixels wide, and
@@ -371,6 +393,15 @@ impl Render for IconView {
         let running = face.state == FaceState::Running;
         let paused = face.state == FaceState::Paused;
         let pulsing = up && !self.shared.looked.get();
+        match (up, self.up_since) {
+            (true, None) => self.up_since = Some(Instant::now()),
+            (false, Some(_)) => self.up_since = None,
+            _ => {}
+        }
+        let pulse_moves = pulsing && self.up_since.is_some_and(|at| at.elapsed() < PULSE_FOR);
+        // A hidden disc draws nothing anyone sees: it only looks now and
+        // then, to start moving again once the controller shows it.
+        let hidden = self.hwnd.is_some_and(platform::is_hidden);
         let animates = glass::animates();
         let text = match face.state {
             FaceState::Idle => None,
@@ -386,14 +417,29 @@ impl Render for IconView {
         // While the button is down or the disc is being dragged the window
         // keeps the size and shape it had at the press so nothing under the
         // pointer moves.
-        let frozen = self.press.is_some() || self.shared.dragging.get();
         let over = self.pointer_over(window, cx);
+        // A flick can leave the disc in one mouse event, so its window
+        // never hears a move past the threshold: a press still held with
+        // the pointer off the disc's own shape is a drag all the same. A
+        // window above that the press came through doesn't count.
+        let off_shape = !crate::replay::probing(cx)
+            && self
+                .hwnd
+                .is_some_and(|hwnd| !platform::pointer_on_shape(hwnd));
+        if self.press.is_some() && off_shape && platform::primary_button_down() {
+            self.begin_drag(cx);
+        }
+        let frozen = self.press.is_some() || self.shared.dragging.get();
         if self.hovered && !over && !frozen {
             self.hovered = false;
         }
         // While hovered, check the pointer every 100 ms so a fast exit
         // without a Windows mouse-leave still dims the icon back down.
-        self.keep_watching((self.hovered || over) && !frozen, cx);
+        // During a press too, to see a flick leave.
+        self.keep_watching(
+            ((self.hovered || over) && !frozen || self.press.is_some()) && !hidden,
+            cx,
+        );
         let engaged = over || self.hovered || frozen || self.shared.bar_open.get() || up;
         let target_alpha = if engaged {
             1.0
@@ -437,7 +483,12 @@ impl Render for IconView {
         if animates && tweening {
             window.request_animation_frame();
         }
-        self.keep_moving(animates && (running || pulsing), cx);
+        let pace = (animates && (running || pulse_moves)).then_some(if hidden {
+            HIDDEN_PACE
+        } else {
+            glass::FRAME
+        });
+        self.keep_moving(pace, cx);
         let since = self.started.elapsed();
         let ring_color = if breaks { g.muted } else { g.accent };
         let mut slash = motion::lerp_hsla(g.faint, ring_color, shown_active);
@@ -462,9 +513,15 @@ impl Render for IconView {
             radius: p(DISC / 2.),
         }];
         self.send_shape(width, &parts);
-        let edge = dim_color(if up { g.accent } else { g.edge }, alpha);
+        // The glass edge, firmer, so the disc holds against a wallpaper of
+        // its own colour.
+        let firm = Hsla {
+            a: (g.edge.a * 2.5).min(0.45),
+            ..g.edge
+        };
+        let edge = dim_color(if up { g.accent } else { firm }, alpha);
         let mut glow = g.accent_soft;
-        if pulsing && animates {
+        if pulse_moves && animates {
             glow.a *= 0.25 + 0.75 * glass::pulse(since);
         }
         glow = dim_color(glow, alpha);
@@ -509,13 +566,11 @@ impl Render for IconView {
             .gap(px(GAP))
             .h(px(DISC))
             .w(px(pill_w))
-            .when(!idle, |pill| {
-                pill.justify_start()
-                    .pl(px(6.))
-                    .pr(px(14.))
-                    .border_1()
-                    .border_color(edge)
-            })
+            .when(!idle, |pill| pill.justify_start().pl(px(6.)).pr(px(14.)))
+            // A contrasting edge on the disc too, so it holds against a
+            // wallpaper of its own colour.
+            .border_1()
+            .border_color(edge)
             .rounded(px(DISC / 2.))
             .bg(dim_color(g.fill, alpha))
             .when(pulsing, |pill| {

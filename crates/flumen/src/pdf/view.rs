@@ -621,8 +621,10 @@ impl PdfView {
         let (_, height) = self.tops();
         let max_y = (height - view_h).max(0.);
         let max_x = (self.content_width() - view_w).max(0.);
-        self.scroll.y = self.scroll.y.clamp(0., max_y);
-        self.scroll.x = self.scroll.x.clamp(0., max_x);
+        // NaN would stay NaN through a clamp and stop the pane scrolling.
+        let finite = |v: f32| if v.is_finite() { v } else { 0. };
+        self.scroll.y = finite(self.scroll.y).clamp(0., finite(max_y));
+        self.scroll.x = finite(self.scroll.x).clamp(0., finite(max_x));
     }
 
     /// The pages any part of which is within `margin` of the view.

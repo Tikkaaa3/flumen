@@ -36,11 +36,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     HTCAPTION, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindow, IsWindowVisible, LR_SHARED,
     LoadImageW, MONITORINFOF_PRIMARY, PostMessageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
-    SW_HIDE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WM_CLOSE, WM_EXITSIZEMOVE, WM_NCDESTROY, WM_NCLBUTTONDOWN,
-    WM_SETICON, WS_CAPTION, WS_EX_NOACTIVATE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME,
+    SPI_SETWORKAREA, SW_HIDE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WM_EXITSIZEMOVE, WM_NCDESTROY,
+    WM_NCLBUTTONDOWN, WM_SETICON, WM_SETTINGCHANGE, WS_CAPTION, WS_EX_NOACTIVATE, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR};
 
@@ -254,8 +254,13 @@ pub fn is_hidden(hwnd: Hwnd) -> bool {
 
 /// Posts `WM_CLOSE`, as the title bar's Close button does, so the window's
 /// own close handler decides. It returns before the window has heard it.
-/// False when Windows refused the message.
+/// False when Windows refused the message, or when the handle no longer
+/// names a window of this process: a stale handle Windows reused for
+/// another app's window must never get our `WM_CLOSE`.
 pub fn request_close(hwnd: Hwnd) -> bool {
+    if !hwnd.is_ours() {
+        return false;
+    }
     // SAFETY: PostMessageW only queues the message, and fails for a handle
     // that is no longer a window.
     unsafe { PostMessageW(Some(hwnd.raw()), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
@@ -308,19 +313,87 @@ pub fn pointer_in_client(hwnd: Hwnd) -> Option<(i32, i32)> {
     Some((at.x, at.y))
 }
 
-/// Whether the real mouse pointer is over `hwnd`'s shape: the window
-/// Windows would send a click there is `hwnd`. It reads only, so it is safe
-/// while GPUI is borrowed. False when Windows can't report the pointer.
-pub fn pointer_over(hwnd: Hwnd) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
-    let mut at = POINT::default();
-    // SAFETY: all three calls only read, and `at` outlives the first.
+/// Whether `at`, in screen pixels, is inside `window`'s rect and, when the
+/// window has a shape of its own, inside that shape.
+///
+/// # Safety
+///
+/// Every call only reads; the region made here is deleted here.
+unsafe fn holds_point(window: HWND, at: POINT) -> bool {
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, GetWindowRgn, PtInRegion, RGN_ERROR};
+    let mut rect = RECT::default();
+    // SAFETY: as the function's own.
     unsafe {
-        if GetCursorPos(&mut at).is_err() {
+        if GetWindowRect(window, &mut rect).is_err()
+            || !(at.x >= rect.left && at.x < rect.right && at.y >= rect.top && at.y < rect.bottom)
+        {
             return false;
         }
-        let under = WindowFromPoint(at);
-        !under.is_invalid() && GetAncestor(under, GA_ROOT) == hwnd.raw()
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if region.is_invalid() {
+            return true;
+        }
+        let shaped = GetWindowRgn(window, region) != RGN_ERROR;
+        let off = shaped && !PtInRegion(region, at.x - rect.left, at.y - rect.top).as_bool();
+        let _ = DeleteObject(region.into());
+        !off
+    }
+}
+
+/// Whether the real mouse pointer is over `hwnd`'s own shape, whatever is
+/// above it. Reads only, like [`pointer_over`]. A press the disc heard
+/// came through any window above it, so whether the pointer has left the
+/// disc is a question about the disc alone.
+pub fn pointer_on_shape(hwnd: Hwnd) -> bool {
+    let mut at = POINT::default();
+    // SAFETY: every call only reads, and `at` outlives the one that fills it.
+    unsafe {
+        GetCursorPos(&mut at).is_ok()
+            && IsWindowVisible(hwnd.raw()).as_bool()
+            && holds_point(hwnd.raw(), at)
+    }
+}
+
+/// Whether the real mouse pointer is over `hwnd`'s shape and no window
+/// above it covers that point. It reads only and sends no window a
+/// message, so it is safe while GPUI is borrowed: `WindowFromPoint` would
+/// send our own window a hit test from inside its frame. False when
+/// Windows can't report the pointer.
+pub fn pointer_over(hwnd: Hwnd) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDPREV, GetWindow, WS_EX_TRANSPARENT};
+    let mut at = POINT::default();
+    // SAFETY: every call only reads, and `at` and `cloaked` outlive the
+    // calls that fill them.
+    unsafe {
+        if GetCursorPos(&mut at).is_err()
+            || !IsWindowVisible(hwnd.raw()).as_bool()
+            || !holds_point(hwnd.raw(), at)
+        {
+            return false;
+        }
+        // A shown window above ours, of any app, whose shape holds the
+        // point: a shaped window passes clicks through outside its shape.
+        let mut above = GetWindow(hwnd.raw(), GW_HWNDPREV);
+        while let Ok(window) = above {
+            let mut cloaked = 0u32;
+            let covers = IsWindowVisible(window).as_bool()
+                && !IsIconic(window).as_bool()
+                && GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize == 0
+                && DwmGetWindowAttribute(
+                    window,
+                    DWMWA_CLOAKED,
+                    (&mut cloaked as *mut u32).cast(),
+                    size_of::<u32>() as u32,
+                )
+                .map_or(true, |()| cloaked == 0)
+                && holds_point(window, at);
+            if covers {
+                return false;
+            }
+            above = GetWindow(window, GW_HWNDPREV);
+        }
+        true
     }
 }
 
@@ -530,6 +603,14 @@ fn place(hwnd: Hwnd, rect: PhysRect, frame_changed: bool) {
             flags
         };
         let _ = SetWindowPos(hwnd.raw(), None, rect.x, rect.y, rect.w, rect.h, flags);
+        // A rect across two monitors can land the first move's old size
+        // mostly on the other one, so the window takes a DPI the rect
+        // doesn't and Windows scales the size set after it once more. By
+        // now the window is at the DPI it ends at, so setting the rect
+        // again sticks.
+        if window_rect(hwnd) != Some(rect) {
+            let _ = SetWindowPos(hwnd.raw(), None, rect.x, rect.y, rect.w, rect.h, flags);
+        }
     }
 }
 
@@ -680,6 +761,10 @@ pub fn set_window_icon(hwnd: Hwnd, index: u8) {
 /// posts a message, so it is safe while the `App` is borrowed. GPUI gets no
 /// mouse-up after the drag.
 pub fn start_drag(hwnd: Hwnd) {
+    // A stale handle reused by another app's window is not ours to drag.
+    if !hwnd.is_ours() {
+        return;
+    }
     // SAFETY: ReleaseCapture takes no argument, and PostMessageW only queues
     // a message for the window.
     unsafe {
@@ -716,6 +801,11 @@ pub fn watch_drag_end(hwnd: Hwnd, events: &OsSender) {
             match message {
                 WM_EXITSIZEMOVE => {
                     (*(events as *const OsSender)).send(OsEvent::DragEnded(Hwnd(hwnd.0 as isize)))
+                }
+                // The taskbar moved, grew, or hid: the work area the icon
+                // rests in changed, which no display event says.
+                WM_SETTINGCHANGE if wparam.0 == SPI_SETWORKAREA.0 as usize => {
+                    (*(events as *const OsSender)).send(OsEvent::WorkAreaChanged)
                 }
                 WM_NCDESTROY => {
                     let _ = RemoveWindowSubclass(hwnd, Some(watch), id);
@@ -823,6 +913,28 @@ impl RunningInstance {
 impl FirstInstance {
     /// Starts a thread that sends `OsEvent::SecondLaunch` each time a second
     /// launch wakes this one. It runs for the life of the process.
+    /// For a window that has no OS events, as the error window: a channel
+    /// that hears each second launch, for the life of the process.
+    pub fn wakes(self) -> async_channel::Receiver<()> {
+        let (tx, rx) = async_channel::unbounded();
+        if let Some(event) = self.event {
+            let spawned = std::thread::Builder::new()
+                .name("flumen-instance".into())
+                .spawn(move || {
+                    // SAFETY: the thread owns the open event.
+                    while unsafe { WaitForSingleObject(event.raw(), INFINITE) } == WAIT_OBJECT_0 {
+                        if tx.send_blocking(()).is_err() {
+                            break;
+                        }
+                    }
+                });
+            // Without the thread a second launch wakes nothing, as when
+            // Windows refused the event.
+            drop(spawned);
+        }
+        rx
+    }
+
     pub(super) fn listen(self, events: OsSender) {
         let Some(event) = self.event else { return };
         std::thread::Builder::new()

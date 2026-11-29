@@ -55,12 +55,36 @@ fn flat(line: &str) -> String {
         .to_owned()
 }
 
-/// Each line of `text` that isn't blank, made flat.
-fn lines(text: &str) -> Vec<String> {
-    text.split(['\n', '\r'])
-        .map(flat)
-        .filter(|line| !line.trim().is_empty())
-        .collect()
+/// A plain note's lines as they are kept: tabs stay, other control
+/// characters become spaces, and a blank line between two lines stays as
+/// an empty paragraph; blank lines at either end go.
+fn note_lines(text: &str) -> Vec<String> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let rows: Vec<String> = text
+        .split('\n')
+        .map(|row| {
+            row.chars()
+                .map(|c| if c.is_control() && c != '\t' { ' ' } else { c })
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect();
+    let first = rows.iter().position(|row| !row.trim().is_empty());
+    let last = rows.iter().rposition(|row| !row.trim().is_empty());
+    match (first, last) {
+        (Some(first), Some(last)) => rows[first..=last]
+            .iter()
+            .map(|row| {
+                if row.trim().is_empty() {
+                    String::new()
+                } else {
+                    row.clone()
+                }
+            })
+            .collect(),
+        _ => vec![],
+    }
 }
 
 /// Code as it is kept: `\r\n` and `\r` become `\n`, tabs and spaces stay,
@@ -93,7 +117,7 @@ impl Quick {
                 .collect()
         };
         match self {
-            Quick::Note(text) => lines(text)
+            Quick::Note(text) => note_lines(text)
                 .into_iter()
                 .map(|line| Copied::paragraph(line, now))
                 .collect(),
@@ -266,11 +290,13 @@ impl<P: Persist> Library<P> {
                 space.is_active()
                     && !space.is_inbox()
                     && space.layout() != Layout::Pdf
-                    && space.title().is_some()
+                    // An untitled note is offered too, by the name the bar
+                    // gives it.
                     && (query.is_empty()
                         || space
                             .title()
-                            .is_some_and(|title| title.as_str().to_lowercase().contains(&query)))
+                            .map_or("untitled".to_owned(), |title| title.as_str().to_lowercase())
+                            .contains(&query))
             })
             .collect();
         notes.sort_by_key(|space| std::cmp::Reverse((space.last_used(), space.id())));

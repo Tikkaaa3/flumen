@@ -204,10 +204,51 @@ end;
 
 // The flumen command's folder on the per-user PATH (HKCU\Environment). Only
 // that one entry is ever added or removed: every other entry, its order, and
-// the value's REG_EXPAND_SZ type (which keeps %USERPROFILE% and the like
-// working) stay as they were.
+// the value's type stay as they were. REG_EXPAND_SZ keeps %USERPROFILE% and
+// the like working; a REG_SZ Path stays REG_SZ, so nothing in it that looks
+// like a variable starts to expand.
 const
   EnvironmentKey = 'Environment';
+
+// The user Path's type, as reg.exe lists it: 1 for a plain REG_SZ, 2 for
+// REG_EXPAND_SZ or no Path yet (Windows makes a new one expandable), and 0
+// when the type can't be read, as when policy blocks reg.exe. Inno's own
+// calls read both types alike and don't say which.
+function UserPathType(): Integer;
+var
+  Output: TExecOutput;
+  Code, I: Integer;
+begin
+  if not RegValueExists(HKCU, EnvironmentKey, 'Path') then
+  begin
+    Result := 2;
+    exit;
+  end;
+  Result := 0;
+  if ExecAndCaptureOutput(ExpandConstant('{sys}\reg.exe'), 'query "HKCU\Environment" /v Path',
+    '', SW_HIDE, ewWaitUntilTerminated, Code, Output) and (Code = 0) then
+    for I := 0 to GetArrayLength(Output.StdOut) - 1 do
+      if Pos(' REG_EXPAND_SZ ', Output.StdOut[I]) > 0 then
+        Result := 2
+      else if Pos(' REG_SZ ', Output.StdOut[I]) > 0 then
+        Result := 1;
+end;
+
+// Writes the user Path with the type it has. A Path whose type can't be read
+// is left as it is rather than risk changing its type; the flumen command
+// then isn't on PATH, and Connect writes its full path instead.
+function WriteUserPath(Paths: String): Boolean;
+begin
+  case UserPathType() of
+    1: Result := RegWriteStringValue(HKCU, EnvironmentKey, 'Path', Paths);
+    2: Result := RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Paths);
+  else
+    begin
+      Log('The user Path''s type could not be read, so it was left as it was.');
+      Result := False;
+    end;
+  end;
+end;
 
 function CommandDir(): String;
 begin
@@ -274,7 +315,7 @@ begin
     Exit;
   if (Paths <> '') and (Paths[Length(Paths)] <> ';') then
     Paths := Paths + ';';
-  if not RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Paths + Dir) then
+  if not WriteUserPath(Paths + Dir) then
     Log('Could not add ' + Dir + ' to the user PATH');
 end;
 
@@ -290,7 +331,7 @@ begin
     Exit;
   if Kept = '' then
     RegDeleteValue(HKCU, EnvironmentKey, 'Path')
-  else if not RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Kept) then
+  else if not WriteUserPath(Kept) then
     Log('Could not remove ' + Dir + ' from the user PATH');
 end;
 
