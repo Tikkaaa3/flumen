@@ -185,6 +185,26 @@ mod wheel_tests {
             "a touchpad pans both ways at once"
         );
     }
+
+    #[test]
+    fn only_a_block_that_holds_the_caret_on_its_own_terms_gets_a_spare_line() {
+        for kind in [
+            BlockKind::Card,
+            BlockKind::Code(flumen_model::CodeLang::Plain),
+            BlockKind::Divider,
+        ] {
+            assert!(needs_end_line(kind), "{kind:?}");
+        }
+        for kind in [
+            BlockKind::Paragraph,
+            BlockKind::Heading(flumen_model::HeadingLevel::One),
+            BlockKind::Bulleted,
+            BlockKind::Check { done: false },
+            BlockKind::Quote,
+        ] {
+            assert!(!needs_end_line(kind), "{kind:?}");
+        }
+    }
 }
 
 /// What the first frame shaped and how long that took, for
@@ -456,6 +476,22 @@ struct WordsKey {
     selection: Option<Selection>,
 }
 
+/// What the text row's lit state was read from.
+#[derive(Clone, Copy, PartialEq)]
+struct BarKey {
+    rev: Rev,
+    previewing: bool,
+    at: Selection,
+    typing: Option<MarkSet>,
+}
+
+/// The text row's lit state, and what it was read from.
+#[derive(Clone, Copy)]
+struct BarTarget {
+    key: BarKey,
+    target: Option<toolbar::Target>,
+}
+
 /// A note page's words, and the selection's while there is one.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Words {
@@ -472,6 +508,23 @@ impl std::fmt::Display for Words {
             None => write!(f, "{all} {noun}"),
         }
     }
+}
+
+/// Whether a note page's last block of `kind` gets a spare line after it,
+/// for a click below it or a step past its end: what holds the caret only
+/// on its own terms.
+fn needs_end_line(kind: BlockKind) -> bool {
+    matches!(
+        kind,
+        BlockKind::Card
+            | BlockKind::Code(_)
+            | BlockKind::Image { .. }
+            | BlockKind::Table(_)
+            | BlockKind::Callout(_)
+            | BlockKind::Divider
+            | BlockKind::NoteCard { .. }
+            | BlockKind::LinkCard
+    )
 }
 
 /// `n` with a comma between each three digits, as `2,000`.
@@ -539,6 +592,9 @@ pub struct DocumentEditor {
     goal_x: Option<Pixels>,
     /// The IME composition. Its text is real document text in one block.
     marked: Option<(Caret, Caret)>,
+    /// Whether the editor is asking GPUI to end the platform's
+    /// composition, as a press during one does.
+    ending: crate::text_field::Ending,
     /// The view, composition, and selection the IME windows were last
     /// placed for.
     ime_placed: Option<(ViewMap, (Caret, Caret), Option<Selection>)>,
@@ -724,6 +780,14 @@ pub struct DocumentEditor {
     words_now: Option<(WordsKey, Words)>,
     /// Whether the words fit in the corner, as the last frame found.
     words_fit: bool,
+    /// Whether the last Dock drawn for this editor took two lines, in a
+    /// pane too narrow for one. The Dock is drawn by the pane, so this is
+    /// set while it reads the editor.
+    dock_two: std::cell::Cell<bool>,
+    /// The text row's target, kept for the document revision, selection,
+    /// and typing marks it was read for, since the bar state is read
+    /// several times a frame and a huge selection is slow to read.
+    bar_target: std::cell::Cell<Option<BarTarget>>,
     /// Where the last frame painted the note, so the note stays still on
     /// screen as the Ribbon's lines come and go above it, and how far they
     /// have moved the view's top down so far.
@@ -793,6 +857,7 @@ impl DocumentEditor {
             affinity: Affinity::Downstream,
             goal_x: None,
             marked: None,
+            ending: crate::text_field::Ending::default(),
             ime_placed: None,
             typing_marks: None,
             pending_kind: BlockKind::Paragraph,
@@ -869,7 +934,12 @@ impl DocumentEditor {
             _keys: Self::watch_keys(window.window_handle(), cx),
             vim: vim::Vim::default(),
             vim_swallow: None,
-            _vim_blur: cx.on_blur(&focus_for_vim, window, |editor, _, cx| editor.vim_blur(cx)),
+            _vim_blur: cx.on_blur(&focus_for_vim, window, |editor, _, cx| {
+                // The IME commits into whatever takes the focus, so the
+                // composition here is over and its text stays as it is.
+                editor.marked = None;
+                editor.vim_blur(cx)
+            }),
             _activation,
             pdf,
             pane_mark: None,
@@ -877,6 +947,8 @@ impl DocumentEditor {
             page_now: None,
             words_now: None,
             words_fit: true,
+            dock_two: std::cell::Cell::new(false),
+            bar_target: std::cell::Cell::new(None),
             painted_at: None,
             shifted: px(0.),
         };
@@ -1136,7 +1208,7 @@ impl DocumentEditor {
     /// Called while drawing a frame. GPUI places the IME candidate window
     /// only when a composition starts, so a composition that scrolls the
     /// view, grows, or moves its caret asks GPUI to place it again.
-    fn follow_composition(&mut self, window: &Window) {
+    fn follow_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let placed = self
             .marked
             .map(|marked| (self.view, marked, self.selection));
@@ -1144,6 +1216,22 @@ impl DocumentEditor {
             window.invalidate_character_coordinates();
         }
         self.ime_placed = placed;
+        // GPUI asks after this frame's paint whether text is taken, and ends
+        // the composition when it isn't; the next frame takes text again.
+        if self.ending.drawn() {
+            let editor = cx.entity();
+            window.on_next_frame(move |_, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.ending.done();
+                    // The IME's result, if it had one, landed while the
+                    // "no text" frame was painted. A composition still
+                    // marked now is one the IME already ended elsewhere,
+                    // as in a field focused meanwhile, and stays as text.
+                    editor.marked = None;
+                    cx.notify();
+                })
+            });
+        }
     }
 
     /// Called while drawing a frame. GPUI runs next-frame callbacks when the
@@ -2051,9 +2139,10 @@ impl DocumentEditor {
     }
 
     /// Below a note page's last block, when it is a card, an image, code,
-    /// or anything but a paragraph, which can hold the caret only on its
-    /// own terms: a new empty paragraph after it, with the caret in it.
-    /// True when it made one.
+    /// a table, a callout, or a divider, which hold the caret only on their
+    /// own terms: a new empty paragraph after it, with the caret in it. A
+    /// heading, a list item, or a quote takes the caret at its end, and
+    /// Enter goes on from there. True when it made one.
     fn add_end_line(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.canvas.is_some() {
             return false;
@@ -2062,7 +2151,7 @@ impl DocumentEditor {
         let Some((last, _)) = doc.iter().last() else {
             return false;
         };
-        if last.kind() == BlockKind::Paragraph {
+        if !needs_end_line(last.kind()) {
             return false;
         }
         let after = last.id();
@@ -2098,6 +2187,11 @@ impl DocumentEditor {
             return;
         }
         self.end_line = None;
+        // Taking it away is an edit, which would end what redo can bring
+        // back, so the empty line stays while there is something to redo.
+        if self.library.read(cx).has_redo(self.space) {
+            return;
+        }
         let (space, now) = (self.space, Clock::now(cx));
         let edit = Edit::RemoveEndLine { block: line };
         self.library.update(cx, |library, _| {
@@ -2644,7 +2738,7 @@ impl DocumentEditor {
     pub(super) fn foot_room(&self) -> Pixels {
         match self.in_history {
             true => px(0.),
-            false => toolbar::dock_room(),
+            false => toolbar::dock_room(self.dock_two.get()),
         }
     }
 
@@ -2655,8 +2749,8 @@ impl DocumentEditor {
             return px(0.);
         }
         match self.cluster_lifts(&self.corner(), cx) {
-            true => toolbar::cluster_room(true),
-            false => toolbar::dock_room(),
+            true => toolbar::cluster_room(true, self.dock_two.get()),
+            false => toolbar::dock_room(self.dock_two.get()),
         }
     }
 
@@ -2689,6 +2783,7 @@ impl DocumentEditor {
             true => 12.,
             false => f32::from(toolbar::cluster_room(
                 self.cluster_lifts(&self.corner(), cx),
+                self.dock_two.get(),
             )),
         };
         px((pane - outline::TOP - foot).clamp(80., TALLEST))
@@ -2715,11 +2810,16 @@ impl DocumentEditor {
             corner,
             self.pane_mark,
             None,
-            lift,
+            lift.then_some(self.dock_two.get()),
             press,
             theme,
             cx,
         ))
+    }
+
+    /// Whether the last Dock drawn for this editor took two lines.
+    pub fn dock_two(&self) -> bool {
+        self.dock_two.get()
     }
 
     /// Whether this pane's corner rises above the Dock: only the pane with
@@ -2745,7 +2845,7 @@ impl DocumentEditor {
             },
             (None, true) => toolbar::State::Text {
                 at: match self.selection {
-                    Some(at) => toolbar::Target::read(self.document(cx), at, self.typing_marks),
+                    Some(at) => self.bar_target(at, cx),
                     None if self.can_preset_canvas_text() => Some(toolbar::Target::pending(
                         self.pending_kind,
                         self.typing_marks,
@@ -2759,6 +2859,26 @@ impl DocumentEditor {
                 card: self.can_preset_canvas_text() && self.pending_kind == BlockKind::Card,
             },
         }
+    }
+
+    /// What the text row lights for the selection `at`, read again only
+    /// when the document, the selection, or the typing marks changed.
+    fn bar_target(&self, at: Selection, cx: &App) -> Option<toolbar::Target> {
+        let doc = self.document(cx);
+        let key = BarKey {
+            rev: doc.rev(),
+            previewing: self.library.read(cx).previewing(self.space),
+            at,
+            typing: self.typing_marks,
+        };
+        if let Some(kept) = self.bar_target.get()
+            && kept.key == key
+        {
+            return kept.target;
+        }
+        let target = toolbar::Target::read(doc, at, self.typing_marks);
+        self.bar_target.set(Some(BarTarget { key, target }));
+        target
     }
 
     fn toggle_done(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
@@ -3097,9 +3217,10 @@ impl DocumentEditor {
             },
         };
         // Right at the very end of a last card, image, or code block goes
-        // on to a new line after it.
+        // on to a new line after it; a selection only collapses.
         if !select
             && dir == Dir::Forward
+            && selection.is_caret()
             && head == selection.head
             && self.past_end(head, window, cx)
         {
@@ -3305,6 +3426,9 @@ impl DocumentEditor {
         InkReport::pressed(cx);
         self.cancel_camera_tween();
         window.focus(&self.focus, cx);
+        if self.composition_holds_press(cx) {
+            return;
+        }
         if event.button == MouseButton::Left && self.press_table_grip(event.position, window, cx) {
             return;
         }
@@ -4688,6 +4812,7 @@ impl Render for DocumentEditor {
                 .children(layer_menu)
                 .children(self.table_grip_nodes(cx))
                 .children(self.line_tip_nodes())
+                .children(self.handle_tip_nodes())
                 .children(look_menu)
                 .children(link_field)
                 .children(link_tip)

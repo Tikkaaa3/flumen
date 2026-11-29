@@ -801,6 +801,13 @@ impl<P: Persist> Library<P> {
         }
     }
 
+    /// Whether note `space` has an undone step to redo.
+    pub fn has_redo(&self, space: SpaceId) -> bool {
+        self.documents
+            .get(&space)
+            .is_some_and(|loaded| loaded.history.has_redo())
+    }
+
     pub fn undo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selected> {
         let selected = self.step(space, now, History::take_undo, History::push_redo);
         self.follow_titles(vec![space], now);

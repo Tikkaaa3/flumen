@@ -465,8 +465,9 @@ impl DocumentEditor {
     }
 
     /// Gives the picker's block `lang` through the editor's one edit path,
-    /// as one undo step. A caret outside the block moves to its start
-    /// first, so the edit lands where the person was looking.
+    /// as one undo step. The caret stays where it is, so undo brings it
+    /// back there too; with no caret, as on a canvas with a box picked, it
+    /// lands at the block's start.
     fn pick_lang(&mut self, lang: CodeLang, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let Some(open) = self.code.picker.take() else {
@@ -480,7 +481,7 @@ impl DocumentEditor {
         let Some(range) = self.document(cx).range(start, start) else {
             return;
         };
-        let at = match self.selection.filter(|s| s.head.block == open.block) {
+        let at = match self.selection {
             Some(selection) => selection,
             None => {
                 self.place_caret(start, window, cx);
@@ -631,6 +632,15 @@ mod tests {
         assert_eq!(names("ts"), ["TypeScript"], "a stored key matches too");
         assert_eq!(names("c#"), ["C#"]);
         assert!(names("cobol").is_empty());
+    }
+
+    #[test]
+    fn the_label_row_fits_above_the_first_line() {
+        let style = super::super::layout::BlockStyle::of(BlockKind::Code(CodeLang::Rust));
+        assert!(
+            LABEL_INSET + LABEL_HEIGHT <= style.pad,
+            "the label and Copy sit in the pad, not over a long first line"
+        );
     }
 
     #[test]

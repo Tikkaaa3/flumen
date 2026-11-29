@@ -581,6 +581,11 @@ impl<P: Persist> Library<P> {
         );
         link_note_titles(&mut blocks, &|title| names.find(title));
         let (id, _, mut batch) = self.build_page(title, blocks, now);
+        // Opening a file is no undo step: `Ctrl+Z` right after would empty
+        // the page it opened.
+        if let Some(loaded) = self.documents.get_mut(&id) {
+            loaded.history = crate::history::History::default();
+        }
         let mut left_off = None;
         if let Some(mut space) = self.spaces.get(&id).cloned().filter(|_| !tags.is_empty()) {
             left_off = self.tag_named(&mut space, tags, withheld, now, &mut batch);

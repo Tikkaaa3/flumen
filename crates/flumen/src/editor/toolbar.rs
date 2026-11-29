@@ -83,7 +83,8 @@ impl Shape {
 
     /// The kind a press gives every block in `range`: a paragraph when they
     /// all have this shape already, else this shape, with the language of
-    /// the first code block among them for code.
+    /// the first code block among them for code. Code blocks already among
+    /// them keep their own language (`Edit::SetKind` leaves them).
     pub fn applied(self, doc: &Document, range: TextRange) -> BlockKind {
         if Shape::shared(doc, range) == Some(self) {
             return BlockKind::Paragraph;
@@ -789,20 +790,50 @@ const DOCK_NARROWEST: Pixels = px(26.);
 pub const DOCK_GAP: Pixels = px(8.);
 
 /// The room the Dock and the pane's corner take from the pane's foot in the
-/// Dock style: whatever opens near the bottom counts it as no room.
-pub fn dock_room() -> Pixels {
+/// Dock style: whatever opens near the bottom counts it as no room. `two`
+/// when the Dock is on two lines.
+pub fn dock_room(two: bool) -> Pixels {
     match crate::theme::ribbon() {
         true => px(0.),
-        false => DOCK_BOTTOM + DOCK_HEIGHT + DOCK_GAP,
+        false => DOCK_BOTTOM + dock_height(two) + DOCK_GAP,
     }
+}
+
+/// How tall the Dock is on one line or two: a second line of buttons and
+/// the gap above it.
+pub fn dock_height(two: bool) -> Pixels {
+    match two {
+        true => DOCK_HEIGHT + DOCK_BUTTON + px(2.),
+        false => DOCK_HEIGHT,
+    }
+}
+
+/// Whether the Dock goes on two lines in a pane `pane` points across:
+/// when even its narrowest line would not fit, so no button is cut off.
+/// The row's first group goes on the top line, the rest under it.
+pub fn dock_two_lines(state: State, pdf: bool, pane: f32) -> bool {
+    let (groups, _) = state.groups(pdf);
+    groups.len() > 1 && pane > 0. && dock_narrowest(state, pdf) > pane - 24.
+}
+
+/// About how wide the Dock is on one line with every button at its
+/// narrowest.
+fn dock_narrowest(state: State, pdf: bool) -> f32 {
+    let (groups, _) = state.groups(pdf);
+    let buttons: usize = groups.iter().map(Vec::len).sum();
+    let wide = f32::from(DOCK_BUTTON) - f32::from(DOCK_NARROWEST);
+    dock_width(state, pdf) - wide * buttons as f32
 }
 
 /// The Dock for `editor`, at the bottom centre of its pane. Each press goes
 /// to `DocumentEditor::press`, and leaves the keys where they were, then
-/// gives them to `editor`.
+/// gives them to `editor`. In a pane too narrow for one line it takes two.
 pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyElement {
     let state = editor.read(cx).bar_state(cx);
     let pdf = editor.read(cx).is_pdf();
+    let pane = f32::from(editor.read(cx).view.viewport().size.width);
+    let two = dock_two_lines(state, pdf, pane);
+    editor.read(cx).dock_two.set(two);
     state.observe(pdf, cx);
     let (groups, done) = state.groups(pdf);
     let name = state.name().map(|name| {
@@ -814,17 +845,25 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
             .text_color(theme.faint)
             .child(name)
     });
-    let rows = groups.into_iter().enumerate().map(|(ix, group)| {
-        div()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .gap(px(2.))
-            .when(ix > 0, |row| row.child(separator(px(22.), px(5.), theme)))
-            .children(group.into_iter().map(|item| {
-                dock_button(item, item.tip(cx), state, editor.clone(), theme).into_any_element()
-            }))
-    });
+    let mut rows: Vec<AnyElement> = groups
+        .into_iter()
+        .enumerate()
+        .map(|(ix, group)| {
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap(px(2.))
+                // A line's first group has no separator before it.
+                .when(ix > 0 && !(two && ix == 1), |row| {
+                    row.child(separator(px(22.), px(5.), theme))
+                })
+                .children(group.into_iter().map(|item| {
+                    dock_button(item, item.tip(cx), state, editor.clone(), theme).into_any_element()
+                }))
+                .into_any_element()
+        })
+        .collect();
     let done = done.then(|| {
         div()
             .flex()
@@ -839,6 +878,23 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
                 theme,
             ))
     });
+    let line = || div().flex().items_center().min_w_0().gap(px(2.));
+    let lines: Vec<AnyElement> = match two {
+        true => {
+            let rest = rows.split_off(1.min(rows.len()));
+            vec![
+                line().children(name).children(rows).into_any_element(),
+                line().children(rest).children(done).into_any_element(),
+            ]
+        }
+        false => vec![
+            line()
+                .children(name)
+                .children(rows)
+                .children(done)
+                .into_any_element(),
+        ],
+    };
     // A press on the Dock is the Dock's: it never reaches the page under
     // it, which would place a caret or start a box before the button acts.
     let pill = div()
@@ -847,11 +903,12 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
         .role(Role::Toolbar)
         .aria_label("Editor toolbar")
         .flex()
+        .flex_col()
         .flex_shrink(1.)
         .min_w_0()
-        .h(DOCK_HEIGHT)
+        .h(dock_height(two))
         .p(px(5.))
-        .items_center()
+        .justify_center()
         .gap(px(2.))
         .overflow_hidden()
         .rounded(px(18.))
@@ -861,9 +918,7 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
         .shadow_md()
         .cursor_default()
         .font_family(UI_FONT)
-        .children(name)
-        .children(rows)
-        .children(done);
+        .children(lines);
     div()
         .absolute()
         .bottom(DOCK_BOTTOM)
@@ -1221,18 +1276,23 @@ pub fn ribbon_tools(
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .h(RIBBON_TOOLS)
+            .min_h(RIBBON_TOOLS)
             .px(px(12.))
+            .py(px(5.))
             .border_b_1()
             .border_color(theme.border)
             .font_family(UI_FONT)
             .cursor_default()
+            // In a window too narrow for one line, the groups wrap onto
+            // more, so every button stays in reach.
             .child(
                 div()
                     .flex()
+                    .flex_1()
+                    .flex_wrap()
                     .items_center()
+                    .gap_y(px(2.))
                     .min_w_0()
-                    .overflow_hidden()
                     .children(groups),
             )
             .child(div().flex_1())
@@ -1464,13 +1524,14 @@ fn pane_buttons(
 /// The Dock's corner of a pane: a note page's "Page 2 of 5", while split
 /// the pane's icon, then undo, redo, and zoom. `before` sits just left of
 /// it, as a PDF's Save to file chip does, and `lift` raises it above the
-/// Dock in a pane too narrow for both side by side. It takes every press
-/// on it, so none reaches the page under it.
+/// Dock in a pane too narrow for both side by side: `Some` of whether the
+/// Dock is on two lines. It takes every press on it, so none reaches the
+/// page under it.
 pub fn cluster(
     corner: Corner,
     mark: Option<(crate::tabs::Pane, bool)>,
     before: Option<AnyElement>,
-    lift: bool,
+    lift: Option<bool>,
     press: PanePress,
     theme: &Theme,
     cx: &App,
@@ -1534,8 +1595,8 @@ pub fn cluster(
         .absolute()
         .right(CLUSTER_RIGHT)
         .bottom(match lift {
-            true => DOCK_BOTTOM + DOCK_HEIGHT + DOCK_GAP,
-            false => CLUSTER_BOTTOM,
+            Some(dock_two) => DOCK_BOTTOM + dock_height(dock_two) + DOCK_GAP,
+            None => CLUSTER_BOTTOM,
         })
         .flex()
         .items_center()
@@ -1570,10 +1631,11 @@ pub fn cluster_lifts(pane: f32, dock: f32, corner: f32) -> bool {
 }
 
 /// How much of the pane's foot the corner takes, lifted or not, which the
-/// outline and the popups keep clear of.
-pub fn cluster_room(lift: bool) -> Pixels {
+/// outline and the popups keep clear of. `dock_two` when the Dock is on two
+/// lines.
+pub fn cluster_room(lift: bool, dock_two: bool) -> Pixels {
     match lift {
-        true => DOCK_BOTTOM + DOCK_HEIGHT + DOCK_GAP + px(CLUSTER_HEIGHT) + DOCK_GAP,
+        true => DOCK_BOTTOM + dock_height(dock_two) + DOCK_GAP + px(CLUSTER_HEIGHT) + DOCK_GAP,
         false => CLUSTER_BOTTOM + px(CLUSTER_HEIGHT) + DOCK_GAP,
     }
 }

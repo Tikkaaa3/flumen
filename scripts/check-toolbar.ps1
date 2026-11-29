@@ -383,7 +383,8 @@ $spaceSteps = @(
     Key 'f2'; Text 'Tools'; Pause 300; Key 'enter'; Pause 300; @{ blur = $true }; Pause 200
     Click 'bar-draw'; Pause 200; Click 'bar-rectangle'; Pause 200
     @{ down = @{ x = 200; y = 220 } }; @{ move = @{ x = 260; y = 260 } }; @{ up = @{ x = 330; y = 300 } }; Pause 300
-    Click 'bar-pen'; Pause 200
+    # A shape leaves the draw row unless the tool is kept, so it opens again.
+    Click 'bar-draw'; Pause 200; Click 'bar-pen'; Pause 200
     @{ down = @{ x = 200; y = 360 } }; @{ move = @{ x = 260; y = 380 } }; @{ up = @{ x = 330; y = 370 } }; Pause 300
     Click 'bar-done'; Pause 200; Click 'pane-zoom-in'; Pause 200; Click 'pane-zoom-out'; Pause 200
 )

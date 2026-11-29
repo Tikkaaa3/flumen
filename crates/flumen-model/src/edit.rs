@@ -1999,6 +1999,10 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                     head: points[1],
                 })));
             }
+            // Making several lines code keeps each code block's language;
+            // one block alone takes the language asked for, as its label
+            // picks it.
+            let several = first < last;
             for id in ids {
                 let ix = tx.ix(id);
                 if tx.block(ix).kind().is_atom()
@@ -2006,6 +2010,11 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                         (*kind, tx.block(ix).kind()),
                         (BlockKind::Check { .. }, BlockKind::Check { .. })
                     )
+                    || (several
+                        && matches!(
+                            (*kind, tx.block(ix).kind()),
+                            (BlockKind::Code(_), BlockKind::Code(_))
+                        ))
                 {
                     continue;
                 }

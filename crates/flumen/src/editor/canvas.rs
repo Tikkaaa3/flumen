@@ -790,7 +790,7 @@ impl DocumentEditor {
     /// Tweens the canvas camera over `motion::CAMERA` (165 ms ease-out) from
     /// its current view to the target produced by `target_fn` (starting from
     /// the current logical destination so rapid zoom clicks compound cleanly).
-    fn tween_canvas(
+    pub(super) fn tween_canvas(
         &mut self,
         cx: &mut Context<Self>,
         target_fn: impl FnOnce(&mut CanvasView, Bounds<Pixels>),

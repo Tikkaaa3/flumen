@@ -56,6 +56,10 @@ pub const CARD_BELOW: f32 = 22.;
 /// How far each level of a list sits in from the one before it.
 pub const DEPTH_STEP: Pixels = px(24.);
 
+/// The room inside a code block above and below its text: as tall as the
+/// language label with its inset at Pages' zoom (see `code.rs`).
+pub const CODE_PAD: Pixels = px(22.);
+
 /// A callout's text starts this far in, past its icon.
 pub const CALLOUT_INSET: Pixels = px(38.);
 
@@ -144,13 +148,15 @@ impl BlockStyle {
                 before: px(6.),
                 ..text
             },
+            // The pad above the first line holds the language label and
+            // the Copy button, so they never cover a long first line.
             BlockKind::Code(_) => BlockStyle {
                 font_size: px(14.),
                 line_height: px(22.),
                 mono: true,
                 inset: px(16.),
                 right: px(16.),
-                pad: px(12.),
+                pad: CODE_PAD,
                 ..text
             },
         }

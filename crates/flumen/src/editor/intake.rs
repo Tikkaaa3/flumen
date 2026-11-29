@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use flumen_model::{Edit, Image, ImageAt, ImageFit, ImageWidth, NewImage};
+use flumen_model::{Edit, Image, ImageAt, ImageFit, ImageWidth, NewImage, Selected};
 use flumen_store::{ImageStore, PutError, png_from_bmp, read_image_file};
 use gpui::{
     ClipboardEntry, ClipboardItem, Context, ImageFormat, PathPromptOptions, Pixels, Point, Window,
@@ -211,6 +211,18 @@ impl DocumentEditor {
         if offered.is_empty() {
             return;
         }
+        // Images added inside a composition would split it, and a drop
+        // would move the caret away from it, so the IME's text would land
+        // twice. They wait for the composition to end.
+        if self.marked.is_some() {
+            // Counted while they wait, so closing the note meanwhile asks
+            // about them as about any image being added.
+            self.intakes.started += 1;
+            return self.after_composition(window, cx, move |editor, window, cx| {
+                editor.intakes.started -= 1;
+                editor.take_images(offered, landing, window, cx)
+            });
+        }
         self.intakes.started += 1;
         let place = self.place(landing, window, cx);
         let Some(store) = cx.try_global::<Images>().map(|images| images.0.clone()) else {
@@ -313,6 +325,12 @@ impl DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A composition begun while the images were stored ends first.
+        if self.marked.is_some() {
+            return self.after_composition(window, cx, move |editor, window, cx| {
+                editor.land_stored(stored, place, window, cx)
+            });
+        }
         let mut images = vec![];
         let mut skipped = vec![];
         for one in stored {
@@ -395,6 +413,9 @@ impl DocumentEditor {
             at: ImageAt::Canvas(canvas_origins(place, &sizes)),
             images,
         };
+        // The box being written in is left first, so an emptied one goes,
+        // as a click away from it does.
+        self.leave(&Selected::Nothing, window, cx);
         self.commit(self.canvas_selected(), edit, window, cx)
     }
 

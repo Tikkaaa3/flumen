@@ -797,6 +797,11 @@ impl PdfView {
                 view.update(cx, |view, cx| view.press_pane(does, window, cx));
             }
         });
+        let dock_two = self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).dock_two());
+        let lift = lift.then_some(dock_two);
         crate::editor::cluster(corner, self.pane_mark, save, lift, press, theme, cx)
     }
 
@@ -1191,14 +1196,17 @@ impl PdfView {
             MenuRow::new("pdf-menu-copy", "Copy", |view: &mut Self, _, cx| {
                 view.copy(cx)
             })
-            .keys("Ctrl+C")
+            .bound(crate::key_sheet::boxed::<PdfCopy>, crate::key_sheet::PDF)
             .enabled(any),
             MenuRow::new(
                 "pdf-menu-select-all",
                 "Select all",
                 |view: &mut Self, _, cx| view.select_all(cx),
             )
-            .keys("Ctrl+A"),
+            .bound(
+                crate::key_sheet::boxed::<PdfSelectAll>,
+                crate::key_sheet::PDF,
+            ),
         ];
         Some(menu(
             "pdf-menu",

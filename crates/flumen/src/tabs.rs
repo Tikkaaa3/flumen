@@ -251,6 +251,9 @@ fn sync_session_tabs(tabs: &mut Tabs, library: &AppLibrary) -> SessionTabs {
 /// The right-click menu of a tab.
 struct Menu {
     tab: usize,
+    /// The tab it opened on, so a menu left open while the tabs moved
+    /// closes instead of acting on another tab.
+    on: Tab,
     at: Point<Pixels>,
 }
 
@@ -285,8 +288,9 @@ pub struct Workspace {
     /// The notes bar's saved filters, in the order they were saved.
     saved_filters: Vec<SavedFilter>,
     menu: Option<Menu>,
-    /// The tab under the pointer, which shows its `x`.
-    hovered_tab: Option<usize>,
+    /// The tab under the pointer, which shows its `x`, and its place. A
+    /// tab that moved since, as when one before it closed, shows none.
+    hovered_tab: Option<(usize, Tab)>,
     /// While a tab or a row is dragged, and where it would land.
     dragging: bool,
     dropping: Option<Drop>,
@@ -1638,7 +1642,7 @@ impl Workspace {
             Tab::Note(note) => format!("tab-{note}").into(),
             Tab::New => "tab-new-page".into(),
         };
-        let hovered = self.hovered_tab == Some(ix) && !self.dragging;
+        let hovered = self.hovered_tab == Some((ix, tab)) && !self.dragging;
         let keyed = look == TabLook::Keyed;
         let filled = look != TabLook::Plain;
         let fill = self.tab_fill(tab, theme, cx);
@@ -1807,8 +1811,8 @@ impl Workspace {
             .on_hover(cx.listener(move |workspace, hovered: &bool, _, cx| {
                 let was = workspace.hovered_tab;
                 match hovered {
-                    true => workspace.hovered_tab = Some(ix),
-                    false if workspace.hovered_tab == Some(ix) => workspace.hovered_tab = None,
+                    true => workspace.hovered_tab = Some((ix, tab)),
+                    false if was.is_some_and(|(at, _)| at == ix) => workspace.hovered_tab = None,
                     false => {}
                 }
                 if workspace.hovered_tab != was {
@@ -1834,6 +1838,7 @@ impl Workspace {
                 cx.listener(move |workspace, event: &gpui::MouseDownEvent, _, cx| {
                     workspace.menu = Some(Menu {
                         tab: ix,
+                        on: tab,
                         at: event.position,
                     });
                     cx.notify();
@@ -1863,6 +1868,9 @@ impl Workspace {
         let menu = self.menu.as_ref()?;
         let ix = menu.tab;
         let tab = *self.tabs.tabs().get(ix)?;
+        if tab != menu.on {
+            return None;
+        }
         let library = self.library.read(cx);
         let starred = tab
             .note()
@@ -1875,11 +1883,15 @@ impl Workspace {
         let pdf = tab.note().is_some_and(|note| library.pdf(note).is_some());
         use crate::context_menu::{MenuRow, menu as context_menu};
         let at = menu.at;
-        let mut rows = vec![MenuRow::new(
-            "tab-menu-beside",
-            "Open beside",
-            move |workspace: &mut Self, window, cx| workspace.tab_beside(ix, false, window, cx),
-        )];
+        // With one tab and one pane there is nothing to show beside it.
+        let mut rows = vec![];
+        if self.tabs.is_split() || self.tabs.tabs().len() > 1 {
+            rows.push(MenuRow::new(
+                "tab-menu-beside",
+                "Open beside",
+                move |workspace: &mut Self, window, cx| workspace.tab_beside(ix, false, window, cx),
+            ));
+        }
         if self.tabs.is_split() {
             rows.push(MenuRow::new(
                 "tab-menu-other",
@@ -1912,7 +1924,11 @@ impl Workspace {
                         cx,
                     );
                 });
-                rows.push(if k == 0 { row.rule() } else { row });
+                rows.push(if k == 0 && !rows.is_empty() {
+                    row.rule()
+                } else {
+                    row
+                });
             }
         }
         rows.push(
@@ -1921,7 +1937,10 @@ impl Workspace {
                 "Close tab",
                 move |workspace: &mut Self, window, cx| workspace.close(ix, window, cx),
             )
-            .keys("Ctrl+W")
+            .bound(
+                crate::key_sheet::boxed::<CloseTab>,
+                crate::key_sheet::ANYWHERE,
+            )
             .rule(),
         );
         Some(context_menu(

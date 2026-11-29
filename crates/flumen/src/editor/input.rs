@@ -16,6 +16,66 @@ use super::surface::Spot;
 use crate::report::ImeState;
 
 impl DocumentEditor {
+    /// A press during a composition ends it where it is and does nothing
+    /// else, so the next press acts. Moving the caret now would leave the
+    /// composed text where it was and land the IME's next update, or its
+    /// result, a second time at the new caret, because GPUI can't tell the
+    /// IME the caret moved. True when it held this press.
+    pub(super) fn composition_holds_press(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.marked.is_none() {
+            return false;
+        }
+        self.ending.ask();
+        cx.notify();
+        true
+    }
+
+    /// Runs `then` once no composition is open, asking an open one to end
+    /// first, so text the IME still holds can't land around what `then`
+    /// adds, such as images.
+    pub(super) fn after_composition(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.marked.is_none() {
+            return then(self, window, cx);
+        }
+        self.ending.ask();
+        cx.notify();
+        cx.spawn_in(window, async move |editor, cx| {
+            // A note that isn't drawn, as in a hidden tab, never paints the
+            // frame that ends it; after this long the composition counts as
+            // ended where it is.
+            let mut tries = 0;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(30))
+                    .await;
+                tries += 1;
+                let Ok(open) = editor.update(cx, |editor, cx| {
+                    if tries >= 100 {
+                        editor.marked = None;
+                        editor.ending.done();
+                    }
+                    if editor.marked.is_some() {
+                        editor.ending.ask();
+                        cx.notify();
+                    }
+                    editor.marked.is_some()
+                }) else {
+                    return;
+                };
+                if !open {
+                    break;
+                }
+            }
+            let _ = editor.update_in(cx, |editor, window, cx| then(editor, window, cx));
+        })
+        .detach();
+    }
+
     /// Where the IME's string starts in the document's UTF-16 string, and
     /// its length. `None` without a caret.
     fn ime_span(&self, cx: &App) -> Option<(usize, usize)> {
@@ -148,7 +208,9 @@ impl EntityInputHandler for DocumentEditor {
         cx: &mut Context<Self>,
     ) {
         // Letters pick tools while the draw row is open, and text waits.
+        // A composition's result that arrives then ends it as it stands.
         if self.draw.is_some() || !self.loaded(cx) {
+            self.marked = None;
             return;
         }
         // The character of a key Vim took, and in Normal and Visual every
@@ -180,9 +242,10 @@ impl EntityInputHandler for DocumentEditor {
 
     /// Vim's Normal, Visual, and Replace read keys, not text, so the IME
     /// stays off there: with a Japanese IME on, a letter would otherwise
-    /// start a composition instead of reaching Vim as a key.
+    /// start a composition instead of reaching Vim as a key. A press during
+    /// a composition turns text off for one frame, which ends it.
     fn accepts_text_input(&self, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        !self.vim_holds_text(cx)
+        !self.vim_holds_text(cx) && self.ending.takes_text()
     }
 
     fn replace_and_mark_text_in_range(

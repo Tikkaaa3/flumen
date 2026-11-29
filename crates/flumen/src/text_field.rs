@@ -157,6 +157,56 @@ fn selected_spans(rows: &[Row], selected: &Range<u32>) -> Vec<(usize, Range<Pixe
     spans
 }
 
+/// Whether Enter, or Shift+Enter, only commits an IME composition: a
+/// composed text that is still being chosen isn't submitted or replaced
+/// by a line break.
+fn enter_commits(marked: Option<&Range<usize>>) -> bool {
+    marked.is_some_and(|marked| !marked.is_empty())
+}
+
+/// Ending the platform's IME composition. GPUI can't end one on request,
+/// but after each paint it asks whether the focused input takes text, and
+/// when it doesn't, it has the IME commit what it holds. The IME then sends
+/// its result, which replaces the composition where it is, so the composed
+/// text lands once. Text is off from the request until the frame after the
+/// next one is drawn. The note editor and the text field both use it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Ending {
+    /// Text is taken.
+    #[default]
+    Taking,
+    /// The end was asked for; the next frame's paint answers "no text".
+    Asked,
+    /// That frame is drawn; the one after it takes text again.
+    Drawn,
+}
+
+impl Ending {
+    pub(crate) fn ask(&mut self) {
+        if *self == Ending::Taking {
+            *self = Ending::Asked;
+        }
+    }
+
+    /// Called while drawing a frame. True the first time after `ask`, when
+    /// the next frame should take text again.
+    pub(crate) fn drawn(&mut self) -> bool {
+        let first = *self == Ending::Asked;
+        if first {
+            *self = Ending::Drawn;
+        }
+        first
+    }
+
+    pub(crate) fn done(&mut self) {
+        *self = Ending::Taking;
+    }
+
+    pub(crate) fn takes_text(self) -> bool {
+        self == Ending::Taking
+    }
+}
+
 /// What a paste puts in the field: its line breaks as `'\n'` in a
 /// multi-line field, and as spaces in a single line.
 fn pasted(text: &str, multiline: bool) -> String {
@@ -256,6 +306,8 @@ pub struct TextField {
     mono: bool,
     /// A smaller size for the placeholder than for typed text.
     placeholder_size: Option<f32>,
+    /// Whether Enter is asking GPUI to end the IME's composition.
+    ending: Ending,
 }
 
 /// The field's text as the last frame laid it out.
@@ -311,6 +363,7 @@ impl TextField {
             in_bar: None,
             mono: false,
             placeholder_size: None,
+            ending: Ending::Taking,
         }
     }
 
@@ -507,6 +560,9 @@ impl TextField {
     }
 
     fn new_line(&mut self, _: &NewLine, window: &mut Window, cx: &mut Context<Self>) {
+        if enter_commits(self.marked_range.as_ref()) {
+            return self.end_composition(cx);
+        }
         self.replace_text_in_range(None, "\n", window, cx);
     }
 
@@ -567,7 +623,20 @@ impl TextField {
         cx.emit(Cancelled);
     }
 
+    /// Ends the IME's composition where it is. Unmarking it here alone
+    /// would leave the IME composing, and its result would land a second
+    /// time after the text it already shows.
+    fn end_composition(&mut self, cx: &mut Context<Self>) {
+        self.ending.ask();
+        cx.notify();
+    }
+
+    /// Enter during an IME composition only commits it, as in every text
+    /// field; the next Enter submits.
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if enter_commits(self.marked_range.as_ref()) {
+            return self.end_composition(cx);
+        }
         window.blur(cx);
         cx.emit(Submitted);
     }
@@ -770,6 +839,11 @@ impl EntityInputHandler for TextField {
         self.marked_range
             .as_ref()
             .map(|range| self.range_to_utf16(range))
+    }
+
+    /// Off for the frame that ends a composition, as Enter asks.
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.ending.takes_text()
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1056,6 +1130,20 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.field.clone()),
             cx,
         );
+        // This frame's paint answers "no text", which ends the composition;
+        // the next frame takes text again.
+        if self.field.update(cx, |field, _| field.ending.drawn()) {
+            let field = self.field.clone();
+            window.on_next_frame(move |_, cx| {
+                field.update(cx, |field, cx| {
+                    field.ending.done();
+                    // A result landed while "no text" was painted; a range
+                    // still marked is a composition the IME ended elsewhere.
+                    field.marked_range = None;
+                    cx.notify();
+                })
+            });
+        }
         let laid = prepaint.laid.take().expect("prepaint laid the text out");
         let line_height = laid.line_height;
         // A multi-line field clips the rows scrolled out of its box; a
@@ -1215,6 +1303,32 @@ mod tests {
             row(1, &[(6, 0.), (7, 10.)]),
             row(2, &[(8, 0.)]),
         ]
+    }
+
+    #[test]
+    fn ending_a_composition_turns_text_off_for_one_drawn_frame() {
+        let mut ending = Ending::default();
+        assert!(ending.takes_text());
+        assert!(!ending.drawn(), "no frame is asked for before a press");
+        ending.ask();
+        assert!(
+            !ending.takes_text(),
+            "the paint after the ask answers no text"
+        );
+        assert!(ending.drawn(), "the first frame drawn schedules the end");
+        assert!(!ending.drawn(), "and only the first");
+        assert!(!ending.takes_text(), "its paint still answers no text");
+        ending.ask();
+        assert_eq!(ending, Ending::Drawn, "a second ask waits for the same end");
+        ending.done();
+        assert!(ending.takes_text(), "the frame after takes text again");
+    }
+
+    #[test]
+    fn enter_during_a_composition_only_commits_it() {
+        assert!(enter_commits(Some(&(2..5))), "composed text is committed");
+        assert!(!enter_commits(None), "with no composition Enter submits");
+        assert!(!enter_commits(Some(&(3..3))), "nor with an empty one");
     }
 
     #[test]

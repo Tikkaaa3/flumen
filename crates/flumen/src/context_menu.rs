@@ -10,6 +10,7 @@ use gpui::{
     Window, anchored, deferred, div, prelude::*, px,
 };
 
+use crate::key_sheet::{ActionFn, Place};
 use crate::keys;
 use crate::platform::{CAPTION_FONT, GLYPH_CHECK};
 use crate::replay::probe;
@@ -17,11 +18,19 @@ use crate::theme::Theme;
 
 type Act<V> = Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>)>;
 
+/// A row's keys: written out, or read from the live keymap when the menu
+/// shows, as the toolbar's tooltips and the shortcut sheet read theirs.
+#[derive(Clone, Copy)]
+enum Keys {
+    Written(&'static str),
+    Bound(ActionFn, Place),
+}
+
 /// One row of a menu.
 pub struct MenuRow<V> {
     id: &'static str,
     label: &'static str,
-    keys: Option<&'static str>,
+    keys: Option<Keys>,
     enabled: bool,
     /// A thin line above it, which starts a new group of rows.
     rule: bool,
@@ -117,9 +126,17 @@ impl<V: 'static> MenuRow<V> {
         }
     }
 
-    /// The keys that do the same, shown on the right.
+    /// The keys that do the same, shown on the right, for keys no action
+    /// is bound to, such as a check mark.
     pub fn keys(mut self, keys: &'static str) -> Self {
-        self.keys = Some(keys);
+        self.keys = Some(Keys::Written(keys));
+        self
+    }
+
+    /// The keys bound to `action` in `place`, shown on the right as the
+    /// keymap has them when the menu shows; none when nothing is bound.
+    pub fn bound(mut self, action: ActionFn, place: Place) -> Self {
+        self.keys = Some(Keys::Bound(action, place));
         self
     }
 
@@ -166,11 +183,19 @@ pub fn menu_at<V: 'static>(
 ) -> AnyElement {
     let (hover, muted, faint, border) = (theme.hover, theme.muted, theme.faint, theme.border);
     let accent = theme.accent;
+    let hints: Vec<Option<SharedString>> = rows
+        .iter()
+        .map(|row| match row.keys? {
+            Keys::Written(keys) => Some(keys.into()),
+            Keys::Bound(action, place) => crate::key_sheet::first_keys(action, place, cx),
+        })
+        .collect();
     let rows = rows.into_iter().enumerate().map(|(k, row)| {
+        let hint = hints.get(k).cloned().flatten();
         let MenuRow {
             id,
             label,
-            keys: hint,
+            keys: _,
             enabled,
             rule,
             act,

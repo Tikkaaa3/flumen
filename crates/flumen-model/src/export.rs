@@ -355,7 +355,12 @@ where
                 }
             }
             out.push_str(&" ".repeat(indent));
-            out.push_str(&rendered);
+            // A divider first in the file is `***`, since a `---` there
+            // could read back as the start of front matter.
+            match out.is_empty() && block.kind() == BlockKind::Divider {
+                true => out.push_str("***"),
+                false => out.push_str(&rendered),
+            }
             prev_item = Some((block.textbox(), list_kind));
             prev_depth = block.depth();
         }
@@ -1666,6 +1671,26 @@ plain text code
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].text, text);
         assert_eq!(parsed[0].marks, doc.get(0).unwrap().marks().clone());
+    }
+
+    #[test]
+    fn a_divider_first_in_the_file_cant_read_back_as_front_matter() {
+        let blocks = vec![
+            block(1, BlockKind::Divider, ""),
+            block(2, BlockKind::Paragraph, "title: not yaml"),
+            block(3, BlockKind::Divider, ""),
+        ];
+        let doc = Document::pages(space(), blocks, vec![]).unwrap();
+        let (md, _) = markdown(&doc, "Notes", vec![], |_| "png");
+        assert_eq!(md, "***\n\ntitle: not yaml\n\n---\n");
+        let kinds: Vec<BlockKind> = crate::markdown_import::parse_markdown(&md)
+            .iter()
+            .map(|parsed| parsed.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [BlockKind::Divider, BlockKind::Paragraph, BlockKind::Divider]
+        );
     }
 
     #[test]

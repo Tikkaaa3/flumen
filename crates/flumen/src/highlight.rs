@@ -148,6 +148,20 @@ pub fn grammar_now(lang: CodeLang) -> Option<&'static HighlightConfiguration> {
     BUILT[lang as usize].get_or_init(|| build(lang)).as_ref()
 }
 
+/// Rust's operators: those of arithmetic, comparison, logic, and
+/// assignment, ranges, `?`, and the arrows. `<` and `>` count only between
+/// two values, not round a type's arguments.
+const RUST_OPERATORS: &str = r#"
+(binary_expression operator: _ @operator)
+(compound_assignment_expr operator: _ @operator)
+(assignment_expression "=" @operator)
+(let_declaration "=" @operator)
+(unary_expression ["-" "!"] @operator)
+(range_expression [".." "..=" "..."] @operator)
+(try_expression "?" @operator)
+["=>" "->"] @operator
+"#;
+
 fn build(lang: CodeLang) -> Option<HighlightConfiguration> {
     // Where several patterns capture one node, tree-sitter-highlight takes
     // the last. TypeScript's query holds only what JavaScript's lacks, and
@@ -158,9 +172,10 @@ fn build(lang: CodeLang) -> Option<HighlightConfiguration> {
     // spell capture that follows SQL's comments are left out.
     let (language, query): (tree_sitter::Language, Cow<str>) = match lang {
         CodeLang::Plain => return None,
+        // Rust's own query marks only `*`, `&`, and `'` as operators.
         CodeLang::Rust => (
             tree_sitter_rust::LANGUAGE.into(),
-            tree_sitter_rust::HIGHLIGHTS_QUERY.into(),
+            format!("{}\n{RUST_OPERATORS}", tree_sitter_rust::HIGHLIGHTS_QUERY).into(),
         ),
         CodeLang::Python => (
             tree_sitter_python::LANGUAGE.into(),
@@ -340,6 +355,21 @@ mod tests {
         assert!(
             spans(grammar, &over).is_empty(),
             "past the cap it paints plain"
+        );
+    }
+
+    #[test]
+    fn rust_marks_its_operators_but_not_a_types_brackets() {
+        let found = tokens(
+            CodeLang::Rust,
+            "fn f(v: Vec<u8>) -> Option<u8> {\n    let n = v.len() + 1 - 2;\n    if n >= 3 && !v.is_empty() { n += 1; }\n    for i in 0..n {}\n    v.first().copied()?;\n}",
+        );
+        for op in ["=", "+", "-", ">=", "&&", "!", "+=", "..", "?", "->"] {
+            assert!(has(&found, Token::Operator, op), "{op}: {found:?}");
+        }
+        assert!(
+            !has(&found, Token::Operator, "<"),
+            "a type's brackets aren't operators: {found:?}"
         );
     }
 

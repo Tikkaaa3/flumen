@@ -120,7 +120,7 @@ impl Element for DocumentElement {
             editor.note_page(page, cx);
             editor.report_head(cx);
             let prepared = started.elapsed();
-            editor.follow_composition(window);
+            editor.follow_composition(window, cx);
             editor.time_drawn_inputs(window, cx);
             let wheeled = editor.time_frame(started, cx);
             let theme = *cx.global::<Theme>();

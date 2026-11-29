@@ -2065,7 +2065,7 @@ impl DocumentEditor {
         let [_, pop_h] = self.panel.popover.get();
         let corner = self.corner();
         let foot = match self.cluster_lifts(&corner, cx) {
-            true => toolbar::cluster_room(true),
+            true => toolbar::cluster_room(true, self.dock_two.get()),
             false => self.foot_room(),
         };
         let foot = f32::from(foot);

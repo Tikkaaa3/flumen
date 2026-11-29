@@ -140,8 +140,8 @@ $Space = @{}; foreach ($k in 1..5) { $Space[$k] = "Seeded Space $k" }
 function Drag([string]$probe, [int]$nth, [string]$to, [int]$toNth = 0, [double]$dx = 0) { @{ drag = $probe; nth = $nth; to = $to; to_nth = $toNth; dx = $dx } }
 $steps = @(
     # 1. Five notes from the notes bar, each into its own tab.
-    foreach ($ix in 0..4) { Wait 'space-row' $ix; Click 'space-row' $ix; Wait 'note-name'; Pause 150 }
-    Wait 'space-row'; Click 'tab' 4; Wait 'note-name'; Pause 200
+    foreach ($ix in 0..4) { Wait 'tree-note' $ix; Click 'tree-note' $ix; Wait 'note-name'; Pause 150 }
+    Wait 'tree-note'; Click 'tab' 4; Wait 'note-name'; Pause 200
     # 2. The active tab, the fifth, one place left.
     Key 'ctrl-shift-pageup'; Pause 200
     # 3. The first tab closed by its x, the active one by Ctrl+W, and both back,
@@ -169,8 +169,8 @@ $steps = @(
     RightClick 'tab' 3; Wait 'tab-menu-beside'; Click 'tab-menu-beside'; Wait 'pane' 1; Pause 300
     RightClick 'tab' 0; Wait 'tab-menu-other'; Click 'tab-menu-other'; Pause 300
     # 12. A notes-bar row dragged onto the left pane, and a row's Open beside.
-    Drag 'space-row' 0 'drop-left'; Wait 'pane-keyed' 0; Pause 300
-    RightClick 'space-row' 1; Wait 'row-menu-beside'; Click 'row-menu-beside'; Wait 'pane-keyed' 1; Pause 300
+    Drag 'tree-note' 0 'drop-left'; Wait 'pane-keyed' 0; Pause 300
+    RightClick 'tree-note' 1; Wait 'row-menu-beside'; Click 'row-menu-beside'; Wait 'pane-keyed' 1; Pause 300
     # 13. The Tasks page, and back by a click on the tab you were in.
     Key 'ctrl-4'; Wait 'tasks-add'; Pause 200; Click 'tab' 2; Wait 'pane' 1; Pause 300
     # 14. The right note zoomed in, and the divider dragged to the right
@@ -331,8 +331,8 @@ foreach ($k in 1..2) {
     if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
 }
 $switch = @(
-    Wait 'space-row' 0; Click 'space-row' 0; Wait 'note-name'; Pause 1500
-    Wait 'space-row' 1; Click 'space-row' 1; Wait 'note-name'; Pause 1500
+    Wait 'tree-note' 0; Click 'tree-note' 0; Wait 'note-name'; Pause 1500
+    Wait 'tree-note' 1; Click 'tree-note' 1; Wait 'note-name'; Pause 1500
     foreach ($k in 1..8) { Key 'ctrl-tab'; Pause 400 }
 )
 $measured = Invoke-Flumen $speed (Save-Replay 'speed' $switch) @('--report-latency')

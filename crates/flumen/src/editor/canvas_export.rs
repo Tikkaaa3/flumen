@@ -744,6 +744,23 @@ fn emit_card_shows(
         if f32::from(at.y) > bottom - y {
             break;
         }
+        // A callout keeps its tint, as the card on screen shows it.
+        if let BlockKind::Callout(callout) = block.kind()
+            && let Some(panel) = preview.block_panel(block_ix)
+        {
+            let (band, _) = super::callout::colors(callout.look, theme);
+            let (fill, fill_a) = hsla_hex(band);
+            let _ = writeln!(
+                svg,
+                r#"    <rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{fill}"{}/>"#,
+                fmt_f(f32::from(panel.left()) + left),
+                fmt_f(f32::from(panel.top()) + y),
+                fmt_f(f32::from(panel.size.width)),
+                fmt_f(f32::from(panel.size.height)),
+                fmt_f(f32::from(PANEL_RADIUS)),
+                fill_opacity_attr(fill_a),
+            );
+        }
         let at = gpui::point(at.x + px(left), at.y + px(y));
         emit_text_block(svg, block, at, layout, None, &quiet);
     }
@@ -3164,6 +3181,54 @@ mod tests {
         assert!(
             svg.contains(">https://example.com/docs</text>"),
             "and its address: {svg}"
+        );
+    }
+
+    #[test]
+    fn a_note_cards_callout_keeps_its_tint() {
+        use super::super::embed::CardShows;
+        let text_system = test_text_system();
+        let shown = SpaceId::from_bytes(&[9; 16]).unwrap();
+        let textbox = TextBox::from_stored(box_id(1), space_id(), [0.0, 0.0], 280.0, 1).unwrap();
+        let card = make_block(1, box_id(1), BlockKind::NoteCard { target: shown }, "", &[]);
+        let doc = Document::canvas(space_id(), None, vec![textbox], vec![card], vec![]).unwrap();
+        let look = flumen_model::CalloutLook::Warning;
+        let page = Document::pages(
+            shown,
+            vec![
+                Block::from_stored(
+                    block_id(7),
+                    shown,
+                    None,
+                    OrderKey::from_bytes(vec![0x80]).unwrap(),
+                    BlockKind::Callout(flumen_model::Callout::new(look)),
+                    "Mind the gap".into(),
+                    Marks::plain(12),
+                    None,
+                )
+                .unwrap(),
+            ],
+            vec![],
+        )
+        .unwrap();
+        let mut cards = CardsShown::new();
+        cards.insert(
+            shown,
+            CardShows {
+                title: "Trip".into(),
+                below: None,
+                look: CardLook::Live,
+                page: Some(page),
+            },
+        );
+        let svg = canvas_svg(&doc, &text_system, CanvasBackground::Light, &cards, |_| {
+            None
+        });
+        let (band, _) = super::super::callout::colors(look, &Theme::light());
+        let (hex, _) = hsla_hex(band);
+        assert!(
+            svg.contains(&format!(r#"fill="{hex}""#)),
+            "the callout's band under its text: {svg}"
         );
     }
 }

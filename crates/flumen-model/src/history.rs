@@ -186,6 +186,11 @@ impl History {
     pub(crate) fn push_redo(&mut self, step: Step) {
         self.redo.push(step);
     }
+
+    /// Whether a step waits to be redone.
+    pub(crate) fn has_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
 }
 
 impl Step {

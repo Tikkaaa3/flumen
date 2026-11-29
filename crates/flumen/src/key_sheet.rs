@@ -216,6 +216,13 @@ fn study_due() -> Box<dyn Action> {
     Box::new(crate::shell::StudyDue)
 }
 
+/// The keys that resize a picked box or image, which its handles' tooltip
+/// names.
+pub const RESIZE: &[Way] = &[
+    Way::Bound(widen, PICKED_BOX),
+    Way::Bound(narrow, PICKED_BOX),
+];
+
 fn widen() -> Box<dyn Action> {
     Box::new(crate::editor::Resize(crate::editor::RESIZE_STEP))
 }

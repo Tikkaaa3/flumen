@@ -211,6 +211,21 @@ fn an_opened_page_takes_its_tags() {
     assert_eq!(names, ["Deep Work", "work"]);
 }
 
+#[test]
+fn undo_right_after_opening_a_file_keeps_its_text() {
+    let mut lib: Library<Vec<Vec<Change>>> =
+        Library::open(Snapshot::default(), vec![], Timestamp::from_millis(1000));
+    let (id, _) = lib.import_page(Some("Plan"), parse_markdown("Hello"), &[], &[], now());
+    assert_eq!(lib.undo(id, now()), None, "opening a file is no undo step");
+    let text: Vec<&str> = lib
+        .document(id)
+        .unwrap()
+        .iter()
+        .map(|(block, _)| block.text())
+        .collect();
+    assert_eq!(text, ["Hello"]);
+}
+
 /// The tags of note `id`, by name, in order.
 fn tag_names(lib: &Library<Vec<Vec<Change>>>, id: SpaceId) -> Vec<String> {
     let mut names: Vec<String> = lib

@@ -110,13 +110,16 @@ where
     } else {
         control
     };
+    // The ring is drawn inside the control's edge: a shadow outside it is
+    // painted under the whole control, which shows as a filled block on a
+    // control with no background of its own.
     control.tab_index(0).focus_visible(move |s| {
         s.shadow(vec![BoxShadow {
             color: accent,
             offset: point(px(0.), px(0.)),
             blur_radius: px(0.),
             spread_radius: px(2.),
-            inset: false,
+            inset: true,
         }])
     })
 }

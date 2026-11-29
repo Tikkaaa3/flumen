@@ -148,6 +148,38 @@ impl DocumentEditor {
             .collect()
     }
 
+    /// A tooltip over each resize handle of the one box picked on a note
+    /// space, "Resize · Alt+Right, or Alt+Left". It takes no press: the
+    /// painted handle does.
+    pub(super) fn handle_tip_nodes(&self) -> Vec<AnyElement> {
+        let (Some(id), Some(frame)) = (self.lone_box(), self.frame.as_ref()) else {
+            return vec![];
+        };
+        if self.draw.is_some() || self.pdf {
+            return vec![];
+        }
+        let Some(ix) = frame.boxes().iter().position(|column| column.id == id) else {
+            return vec![];
+        };
+        let corner = self.view.viewport().origin;
+        frame
+            .handle_rects(ix, &self.view)
+            .into_iter()
+            .enumerate()
+            .map(|(k, bounds)| {
+                div()
+                    .id(("handle-tip-node", k))
+                    .tooltip(key_sheet::tooltip("Resize", key_sheet::RESIZE))
+                    .absolute()
+                    .left(bounds.left() - corner.x)
+                    .top(bounds.top() - corner.y)
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     /// Which lines carry controls: every line of the Inbox, and the
     /// checklist lines of any other Space.
     fn lines(&self) -> Lines {
@@ -299,6 +331,9 @@ impl DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.composition_holds_press(cx) {
+            return;
+        }
         match control.kind {
             Control::Mark(task) => window.dispatch_action(ShowTask(task).boxed_clone(), cx),
             Control::Track => self.set_tracked(control.id, true, cx),

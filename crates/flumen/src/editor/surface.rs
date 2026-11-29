@@ -322,11 +322,13 @@ impl Surface {
     }
 
     /// What every block is laid out in: the text's width, and the height
-    /// of a sheet's text, which no image grows past.
+    /// of the first sheet's text, under a named note's name and its tags,
+    /// which no image grows past, so an image first in the note fits there.
     pub fn room(&self) -> Room {
+        let paper = &self.paper;
         Room {
-            width: self.paper.text_width(),
-            height: Some(self.paper.size.height - self.paper.margin * 2.),
+            width: paper.text_width(),
+            height: Some(paper.size.height - paper.margin * 2. - paper.head - paper.tags),
             size: Default::default(),
             align: Default::default(),
         }
@@ -1827,6 +1829,44 @@ impl Frame {
     /// goes into it. The handles reach a fixed distance on screen, whatever
     /// the zoom. Only a held box takes a press on its handles, which
     /// `under` in `pointer.rs` decides.
+    /// Where box `ix`'s resize handles take a press, as `part_at` finds
+    /// them, in window pixels: an image's corners, or a text box's two
+    /// edges and, when its height follows the drag, its corners.
+    pub fn handle_rects(&self, ix: usize, view: &ViewMap) -> Vec<Bounds<Pixels>> {
+        let Some(column) = self.boxes().get(ix) else {
+            return vec![];
+        };
+        let square = |x: Pixels, y: Pixels, half: Pixels| {
+            Bounds::new(point(x - half, y - half), size(half * 2., half * 2.))
+        };
+        let corners = |b: Bounds<Pixels>, half: Pixels| {
+            [
+                (b.left(), b.top()),
+                (b.right(), b.top()),
+                (b.left(), b.bottom()),
+                (b.right(), b.bottom()),
+            ]
+            .map(|(x, y)| square(x, y, half))
+        };
+        if column.image {
+            let b = view.rect(column.bounds);
+            return corners(b, IMAGE_HANDLE_REACH / 2.).to_vec();
+        }
+        let o = view.rect(column.outline());
+        let half = IMAGE_HANDLE_REACH / 2.;
+        let edge = |x: Pixels| {
+            Bounds::new(
+                point(x - HANDLE_REACH, o.top() + half),
+                size(HANDLE_REACH * 2., (o.size.height - half * 2.).max(px(1.))),
+            )
+        };
+        let mut rects = vec![edge(o.left()), edge(o.right())];
+        if column.holds == BoxHolds::Text {
+            rects.extend(corners(o, half));
+        }
+        rects
+    }
+
     pub fn part_at(&self, at: PagePoint, view: &ViewMap) -> Option<(usize, BoxPart)> {
         let boxes = self.boxes();
         let reach = view.page_length(HANDLE_REACH);
@@ -5463,8 +5503,8 @@ mod tests {
         ]);
         assert_eq!(
             pieces(&frame),
-            vec![(0, 0, 0..4, 30.), (1, 0, 0..1, 154.), (1, 1, 1..5, 236.)],
-            "a 22-unit row after 8 before and 12 pad fits at 154; the next would end at 198"
+            vec![(0, 0, 0..4, 30.), (1, 0, 0..1, 164.), (1, 1, 1..5, 236.)],
+            "a 22-unit row after 8 before and 22 pad fits at 164; the next would end at 208"
         );
         let panels: Vec<(f32, f32, f32, bool, bool)> = frame
             .pieces
@@ -5483,8 +5523,8 @@ mod tests {
         assert_eq!(
             panels,
             vec![
-                (142., 34., 260., true, false),
-                (236., 100., 260., false, true)
+                (142., 44., 260., true, false),
+                (236., 110., 260., false, true)
             ],
             "pad above the first row and below the last, none at the cut"
         );
@@ -6194,6 +6234,16 @@ mod tests {
         assert_eq!(first.0.y, px(12. + 76. + 28.));
         let (head, _) = unnamed_tagged.head().expect("a head on sheets");
         assert_eq!(head.0.y + HEAD_ROW + HEAD_GAP + TAGS_ROOM, first.0.y);
+    }
+
+    #[test]
+    fn an_image_never_grows_past_the_first_sheet_under_a_name() {
+        let unnamed = Surface::a4().room().height.expect("a height");
+        assert_eq!(unnamed, px(1123. - 76. * 2.));
+        let named = Surface::a4_named(true).room().height.expect("a height");
+        assert_eq!(named, unnamed - HEAD_ROOM - DETAILS_ROOM);
+        let tagged = Surface::a4_headed(true, 1).room().height.expect("a height");
+        assert!(tagged < named, "tags take room on the first sheet too");
     }
 
     fn a4(blocks: Vec<(Metrics, Marker)>) -> Frame {
@@ -7011,10 +7061,10 @@ mod tests {
             pieces,
             vec![
                 (0, 0, 0..2, [100., -50.]),
-                (1, 0, 0..3, [100., 22.]),
+                (1, 0, 0..3, [100., 32.]),
                 (2, 1, 0..1, [-400., 300.]),
             ],
-            "the paragraph ends at 2, then 8 before and 12 pad; the second box starts fresh"
+            "the paragraph ends at 2, then 8 before and 22 pad; the second box starts fresh"
         );
         let bounds: Vec<[f32; 4]> = frame
             .boxes()
@@ -7026,8 +7076,8 @@ mod tests {
             .collect();
         assert_eq!(
             bounds,
-            vec![[100., -50., 320., 150.], [-400., 300., 200., 26.]],
-            "three code rows of 22 and 12 pad below end the first box at 100"
+            vec![[100., -50., 320., 170.], [-400., 300., 200., 26.]],
+            "three code rows of 22 and 22 pad below end the first box at 120"
         );
         let (panel, first, last) = frame.panel(&frame.pieces[1]).unwrap();
         assert_eq!(
@@ -7036,7 +7086,7 @@ mod tests {
                 first,
                 last
             ),
-            ([10., 320., 90.], true, true),
+            ([10., 320., 110.], true, true),
             "a code panel is as wide as its box"
         );
         assert!(frame.measured() && frame.boxes().iter().all(|b| b.measured));

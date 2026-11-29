@@ -201,6 +201,9 @@ pub struct SpacesPage {
     title_shows: Option<SpaceId>,
     /// Whether the rename field shows in place of the name.
     renaming: bool,
+    /// The note being renamed as it was before, which `Esc` puts back:
+    /// each edit is saved as it is typed.
+    rename_was: Option<RenameWas>,
     /// Whether a note space shows its title and tags in full in its
     /// corner. Folded, the corner holds one small pill with the title and
     /// how many tags there are, so the canvas stays clear.
@@ -397,14 +400,32 @@ impl SpacesPage {
         let title = cx.new(|cx| TextField::new("Untitled", cx).named("Note name"));
         cx.subscribe_in(&title, window, |page, _, _: &Submitted, window, cx| {
             page.renaming = false;
+            page.rename_was = None;
             if let Some(home) = page.keys_home(cx) {
                 window.focus(&home, cx);
             }
             cx.notify();
         })
         .detach();
-        cx.subscribe_in(&title, window, |page, _, _: &Cancelled, window, cx| {
+        cx.subscribe_in(&title, window, |page, field, _: &Cancelled, window, cx| {
             page.renaming = false;
+            // Esc puts back the name the note had when renaming began.
+            if let Some(was) = page.rename_was.take()
+                && field.read(cx).text() != was.name
+            {
+                page.edit(cx, |library, now| {
+                    // A name that followed the first line follows it again,
+                    // and a scratch note gets its tag back.
+                    library.rename_space(was.id, if was.auto { "" } else { &was.name }, now);
+                    if was.scratch
+                        && !library.is_scratch(was.id)
+                        && let Ok(name) = flumen_model::TagName::parse(flumen_model::SCRATCH_TAG)
+                    {
+                        let _ = library.tag_space(was.id, &name, now);
+                    }
+                });
+                field.update(cx, |field, cx| field.set_text(&was.name, cx));
+            }
             if let Some(home) = page.keys_home(cx) {
                 window.focus(&home, cx);
             }
@@ -468,6 +489,7 @@ impl SpacesPage {
             title,
             title_shows: None,
             renaming: false,
+            rename_was: None,
             canvas_head_open: false,
             head_hovered: None,
             untag_press: None,
@@ -553,6 +575,12 @@ impl SpacesPage {
             .map_or(String::new(), |title| title.as_str().to_owned());
         self.popover = None;
         self.renaming = true;
+        self.rename_was = Some(RenameWas {
+            id: space.id(),
+            name: text.clone(),
+            auto: space.auto_title(),
+            scratch: library.is_scratch(space.id()),
+        });
         let all = text.encode_utf16().count();
         self.title.update(cx, |field, cx| {
             field.set_text(&text, cx);
@@ -5011,6 +5039,16 @@ impl gpui::Element for SheetHead {
             self.row.paint(window, cx);
         }
     }
+}
+
+/// A note as it was when renaming began.
+struct RenameWas {
+    id: SpaceId,
+    name: String,
+    /// Its name followed its first line.
+    auto: bool,
+    /// It carried the scratch tag, which naming it takes off.
+    scratch: bool,
 }
 
 #[cfg(test)]

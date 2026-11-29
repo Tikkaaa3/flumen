@@ -393,6 +393,36 @@ fn set_kind_to_code_clears_marks_and_joins_nothing() {
 }
 
 #[test]
+fn set_kind_to_code_over_several_blocks_keeps_each_code_language() {
+    let rust = BlockKind::Code(crate::CodeLang::Rust);
+    let python = BlockKind::Code(crate::CodeLang::Python);
+    let mut lib = lib_with(&[(rust, "fn"), (P, "mid"), (python, "def")]);
+
+    let edit = Edit::SetKind {
+        range: range(&lib, at(1, 0), at(3, 1)),
+        kind: rust,
+    };
+    apply_at(&mut lib, caret(at(1, 0)), edit);
+
+    assert_eq!(
+        recorded(&mut lib),
+        vec![vec![changed(id(2), &[0x20], rust, "mid"), touched()]],
+        "the paragraph becomes code, and the Python block stays Python"
+    );
+
+    let edit = Edit::SetKind {
+        range: range(&lib, at(3, 0), at(3, 0)),
+        kind: rust,
+    };
+    apply_at(&mut lib, caret(at(3, 0)), edit);
+    assert_eq!(
+        recorded(&mut lib),
+        vec![vec![changed(id(3), &[0x30], rust, "def")]],
+        "one block alone takes the language asked for"
+    );
+}
+
+#[test]
 fn toggle_mark_adds_unless_everything_has_it_and_skips_code() {
     let mut lib = lib_with(&[(P, "abc"), (CODE, "x"), (P, "def")]);
     let toggle = |lib: &Lib| Edit::ToggleMark {

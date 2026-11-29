@@ -12,9 +12,13 @@ use gpui::{AnyElement, Context, MouseDownEvent, Pixels, Point, Window};
 
 use super::layout::Affinity;
 use super::motion::{Dir, Unit};
-use super::{Copy, Cut, DocumentEditor, Paste, SelectAll};
+use super::{
+    BringToFront, Copy, Cut, Delete, DocumentEditor, FitAll, LockPick, Paste, SelectAll,
+    SendToBack, ToggleDraw, ToggleGrid, ZoomToPick,
+};
 use crate::context_menu::{MenuRow, Swatch, menu};
 use crate::images::Images;
+use crate::key_sheet::{PAGE, PICKED_BOX, SPACE, boxed};
 use crate::replay;
 use crate::theme::Theme;
 
@@ -87,6 +91,9 @@ impl DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.composition_holds_press(cx) {
+            return;
+        }
         if self.canvas.is_some() {
             self.canvas_right_press(event, window, cx);
             return;
@@ -152,22 +159,22 @@ impl DocumentEditor {
                 let card = self.selection?.head.block;
                 let mut rows = vec![
                     MenuRow::new("menu-cut", "Cut", |e: &mut Self, w, cx| e.cut(&Cut, w, cx))
-                        .keys("Ctrl+X")
+                        .bound(boxed::<Cut>, PAGE)
                         .enabled(spans),
                     MenuRow::new("menu-copy", "Copy", |e: &mut Self, w, cx| {
                         e.copy(&Copy, w, cx)
                     })
-                    .keys("Ctrl+C")
+                    .bound(boxed::<Copy>, PAGE)
                     .enabled(spans),
                     MenuRow::new("menu-paste", "Paste", |e: &mut Self, w, cx| {
                         e.paste(&Paste, w, cx)
                     })
-                    .keys("Ctrl+V")
+                    .bound(boxed::<Paste>, PAGE)
                     .enabled(cx.read_from_clipboard().is_some()),
                     MenuRow::new("menu-select-all", "Select all", |e: &mut Self, w, cx| {
                         e.select_all(&SelectAll, w, cx)
                     })
-                    .keys("Ctrl+A")
+                    .bound(boxed::<SelectAll>, PAGE)
                     .rule(),
                 ];
                 // On a note space the box being written in can be copied
@@ -191,7 +198,7 @@ impl DocumentEditor {
                     MenuRow::new("menu-copy-image", "Copy image", |e: &mut Self, w, cx| {
                         e.copy(&Copy, w, cx)
                     })
-                    .keys("Ctrl+C"),
+                    .bound(boxed::<Copy>, PICKED_BOX),
                     MenuRow::new(
                         "menu-save-image",
                         "Save image as\u{2026}",
@@ -208,7 +215,7 @@ impl DocumentEditor {
                         MenuRow::new("menu-duplicate", "Duplicate", |e: &mut Self, w, cx| {
                             e.duplicate_pick(w, cx);
                         })
-                        .keys("Ctrl+D"),
+                        .bound(boxed::<ToggleDraw>, PICKED_BOX),
                     );
                 }
                 if self.canvas.is_some() {
@@ -219,7 +226,7 @@ impl DocumentEditor {
                     MenuRow::new("menu-delete", "Delete", |e: &mut Self, w, cx| {
                         e.delete_from_menu(w, cx)
                     })
-                    .keys("Del")
+                    .bound(boxed::<Delete>, PICKED_BOX)
                     .rule(),
                 );
                 if self.canvas.is_some() {
@@ -234,21 +241,21 @@ impl DocumentEditor {
                 rows.extend(layer_rows());
                 rows.extend([
                     MenuRow::new("menu-cut", "Cut", |e: &mut Self, w, cx| e.cut(&Cut, w, cx))
-                        .keys("Ctrl+X")
+                        .bound(boxed::<Cut>, PICKED_BOX)
                         .rule(),
                     MenuRow::new("menu-copy", "Copy", |e: &mut Self, w, cx| {
                         e.copy(&Copy, w, cx)
                     })
-                    .keys("Ctrl+C"),
+                    .bound(boxed::<Copy>, PICKED_BOX),
                     MenuRow::new("menu-paste", "Paste", |e: &mut Self, w, cx| {
                         e.paste(&Paste, w, cx)
                     })
-                    .keys("Ctrl+V")
+                    .bound(boxed::<Paste>, PICKED_BOX)
                     .enabled(cx.read_from_clipboard().is_some()),
                     MenuRow::new("menu-duplicate", "Duplicate", |e: &mut Self, w, cx| {
                         e.duplicate_pick(w, cx);
                     })
-                    .keys("Ctrl+D"),
+                    .bound(boxed::<ToggleDraw>, PICKED_BOX),
                 ]);
                 // A line's label, which a double click or Enter also opens.
                 if let Some(line) = self.picked_line(cx) {
@@ -275,7 +282,7 @@ impl DocumentEditor {
                     MenuRow::new("menu-delete", "Delete", |e: &mut Self, w, cx| {
                         e.delete_from_menu(w, cx)
                     })
-                    .keys("Del")
+                    .bound(boxed::<Delete>, PICKED_BOX)
                     .rule(),
                 );
                 rows.push(lock_row());
@@ -295,7 +302,7 @@ impl DocumentEditor {
                 MenuRow::new("menu-paste", "Paste", |e: &mut Self, w, cx| {
                     e.paste(&Paste, w, cx)
                 })
-                .keys("Ctrl+V")
+                .bound(boxed::<Paste>, PICKED_BOX)
                 .enabled(cx.read_from_clipboard().is_some()),
                 MenuRow::new(
                     "menu-link-card",
@@ -311,10 +318,10 @@ impl DocumentEditor {
                     },
                     |e: &mut Self, _, cx| e.toggle_grid(cx),
                 )
-                .keys("Ctrl+'")
+                .bound(boxed::<ToggleGrid>, SPACE)
                 .rule(),
                 MenuRow::new("menu-fit", "Fit", |e: &mut Self, _, cx| e.zoom_to_fit(cx))
-                    .keys("Shift+1"),
+                    .bound(boxed::<FitAll>, SPACE),
             ],
         };
         let (id, label) = match kind {
@@ -509,7 +516,7 @@ fn zoom_row() -> MenuRow<DocumentEditor> {
         "Zoom to it",
         |e: &mut DocumentEditor, w, cx| e.zoom_to_pick(w, cx),
     )
-    .keys("Shift+2")
+    .bound(boxed::<ZoomToPick>, PICKED_BOX)
 }
 
 /// Bring to front and Send to back. Stepping one place at a time stays on
@@ -519,7 +526,7 @@ fn lock_row() -> MenuRow<DocumentEditor> {
     MenuRow::new("menu-lock", "Lock", |e: &mut DocumentEditor, w, cx| {
         e.lock_pick(w, cx)
     })
-    .keys("Ctrl+Shift+L")
+    .bound(boxed::<LockPick>, PICKED_BOX)
     .rule()
 }
 
@@ -530,13 +537,13 @@ fn layer_rows() -> Vec<MenuRow<DocumentEditor>> {
             "Bring to front",
             |e: &mut DocumentEditor, w, cx| e.reorder_pick(Reorder::ToFront, w, cx),
         )
-        .keys("Ctrl+Shift+]")
+        .bound(boxed::<BringToFront>, PICKED_BOX)
         .rule(),
         MenuRow::new(
             "layer-back",
             "Send to back",
             |e: &mut DocumentEditor, w, cx| e.reorder_pick(Reorder::ToBack, w, cx),
         )
-        .keys("Ctrl+Shift+["),
+        .bound(boxed::<SendToBack>, PICKED_BOX),
     ]
 }
