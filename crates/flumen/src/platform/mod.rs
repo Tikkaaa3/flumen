@@ -705,4 +705,73 @@ mod tests {
         assert_eq!(setting.ok(), Some(NotificationSetting::Enabled));
         assert!(shown.is_ok());
     }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    /// The first start of the installed app over a Focus 1.0 install, on a
+    /// fake `%APPDATA%`: the old folder moves, `focus.db` becomes
+    /// `flumen.db`, and migration 41 makes each Inbox capture a note. The
+    /// 1.0 folder is the one `scripts/v1-data` made with 1.0's own store.
+    #[test]
+    fn a_1_0_folder_moves_and_opens_with_its_captures_as_notes() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let appdata =
+            std::env::temp_dir().join(format!("flumen-upgrade-{}-{nanos}", std::process::id()));
+        let old = appdata.join(flumen_mcp::data_dir::legacy_folder_name());
+        copy_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../flumen-store/tests/data/focus-1.0"),
+            &old,
+        );
+
+        let (dir, taken) = flumen_mcp::data_dir::take_legacy(&appdata);
+        assert_eq!(dir, appdata.join(flumen_mcp::data_dir::folder_name()));
+        assert_eq!(
+            taken,
+            flumen_mcp::data_dir::Taken::Moved { from: old.clone() }
+        );
+        assert!(!old.exists(), "the old folder is gone");
+        let (db, renamed) = flumen_store::database_path(&dir);
+        assert_eq!(renamed, flumen_store::Renamed::Renamed);
+        let (writer, snapshot) = flumen_store::start(db).wait().unwrap();
+        let mut titles: Vec<&str> = snapshot
+            .spaces
+            .iter()
+            .filter(|space| !space.is_inbox())
+            .filter_map(|space| space.title().map(|title| title.as_str()))
+            .collect();
+        titles.sort();
+        assert_eq!(
+            titles,
+            vec![
+                "A first line much longer than any note name may be, so the",
+                "Buy stamps",
+                "Filed",
+                "Sketch this",
+                "Trip plan",
+                "half a thought",
+            ]
+        );
+        drop(writer);
+        let (again, taken) = flumen_mcp::data_dir::take_legacy(&appdata);
+        assert_eq!(
+            (again, taken),
+            (dir, flumen_mcp::data_dir::Taken::Nothing),
+            "the next start moves nothing"
+        );
+        let _ = std::fs::remove_dir_all(&appdata);
+    }
 }

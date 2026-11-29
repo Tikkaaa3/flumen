@@ -870,21 +870,12 @@ fn every_upgraded_fixture_finds_its_text() {
         // stands for the task.
         expect("milk", 2, vec![milk_line]);
         expect("bank", 5, vec![Seen::Task(fixture_id(0xe0, 0x02))]);
-        let old_idea = seen(&writer, "old idea");
-        assert!(
-            old_idea
-                .iter()
-                .all(|hit| matches!(hit, Seen::Block(space, _) if *space == SpaceId::INBOX)),
-            "v{version}: the deleted task is left out, and from v6 the Inbox holds \
-             \"Ideas\" and \"older\" in two captures: {old_idea:?}"
-        );
-        assert_eq!(old_idea.len(), usize::from(version >= 6), "v{version}");
+        // The deleted task is left out, and from v6 migration 41 puts the
+        // captures "Ideas" and "older" in two notes, so no note holds both.
+        assert_eq!(seen(&writer, "old idea"), vec![], "v{version}");
         expect("canvas", 5, vec![Seen::Task(fixture_id(0xe0, 0x04))]);
-        expect(
-            "plumb",
-            6,
-            vec![Seen::Block(SpaceId::INBOX, fixture_id(0xb2, 0x01))],
-        );
+        // Migration 41 makes the capture a note named after it.
+        expect("plumb", 6, vec![Seen::Title(fixture_id(0xb2, 0x01))]);
         drop(writer);
         assert_eq!(index_check(&path), Ok(()), "v{version}");
     }

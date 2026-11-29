@@ -1,0 +1,22 @@
+# Makes a Focus 1.0 data folder and a 1.0 backup of it with 1.0's own store, for the
+# upgrade tests in crates/flumen-store/tests/upgrade_1_0.rs. Not part of the workspace.
+#
+#   git worktree add scripts/v1-data/focus-v1 v1.0.0
+#   cargo run --release --manifest-path scripts/v1-data/Cargo.toml -- <out-dir>
+#   git worktree remove scripts/v1-data/focus-v1
+#
+# <out-dir> must not exist. It gets `data/` (focus.db and images/, as 1.0 leaves them)
+# and `backup.zip` (1.0's Settings backup of that folder).
+[package]
+name = "v1-data"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+exclude = ["focus-v1"]
+
+[dependencies]
+focus-model = { path = "focus-v1/crates/focus-model" }
+focus-store = { path = "focus-v1/crates/focus-store" }
+image = { version = "=0.25.10", default-features = false, features = ["png"] }

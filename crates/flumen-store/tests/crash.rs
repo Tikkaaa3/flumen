@@ -11,8 +11,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use flumen_model::{
-    BlockKind, CaptureFrom, Captured, Document, Edit, InkAnchor, InkColor, InkWidth, InsertBy,
-    Layout, Library, MarkSet, MoveError, Selected, Selection, SpaceId, TextRange, Timestamp,
+    BlockKind, CaptureFrom, Captured, DEFAULT_AI_TAG, Document, Edit, InkAnchor, InkColor,
+    InkWidth, InsertBy, Layout, Library, MarkSet, MoveError, PageOp, Selected, Selection, SpaceId,
+    TextRange, Timestamp,
 };
 use flumen_store::{AUTOSAVE_WINDOW, Writer, start};
 use rusqlite::Connection;
@@ -24,7 +25,16 @@ const TYPING_CHILD_DB: &str = "FLUMEN_TYPING_CHILD_DB";
 const CANVAS_CHILD_DB: &str = "FLUMEN_CANVAS_CHILD_DB";
 const TASKS_CHILD_DB: &str = "FLUMEN_TASKS_CHILD_DB";
 const CAPTURE_CHILD_DB: &str = "FLUMEN_CAPTURE_CHILD_DB";
-const KILLS: usize = 100;
+const NOTES_CHILD_DB: &str = "FLUMEN_NOTES_CHILD_DB";
+/// How many kills each test runs: 100, or `FLUMEN_CRASH_KILLS` when set, as
+/// `scripts/check-crash.ps1 -Kills 1000` sets it.
+fn kills() -> usize {
+    std::env::var("FLUMEN_CRASH_KILLS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(100)
+}
 
 /// How far a child gets before its kill: one kill in `EARLY` waits for none
 /// of its verbs, and the others for the store to commit the child's Nth
@@ -259,8 +269,10 @@ impl Kills {
 
     fn report(&self, test: &str) {
         eprintln!(
-            "{test} kills: {KILLS}, {} with reported verbs not yet committed, {} before the first commit",
-            self.cut_off, self.before_first_commit
+            "{test} kills: {}, {} with reported verbs not yet committed, {} before the first commit",
+            kills(),
+            self.cut_off,
+            self.before_first_commit
         );
     }
 }
@@ -293,7 +305,7 @@ fn assert_indexes_in_step(conn: &Connection, run: usize) {
 /// neither.
 fn assert_waits(test: &str, mut waits: Vec<Duration>, median: Duration, p95: Duration) {
     assert!(
-        waits.len() > KILLS * 10,
+        waits.len() > kills() * 10,
         "{test}: the children saw {} batches committed",
         waits.len()
     );
@@ -330,6 +342,7 @@ fn crash_child() {
 #[test]
 #[ignore = "100 kills take seconds, so scripts/check-crash.ps1 runs it"]
 fn killed_writers_keep_a_gap_free_prefix() {
+    let runs = kills();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("flumen.db");
     let exe = std::env::current_exe().unwrap();
@@ -339,7 +352,7 @@ fn killed_writers_keep_a_gap_free_prefix() {
     let mut created_total = 0;
     let mut waits = vec![];
 
-    for run in 0..KILLS {
+    for run in 0..runs {
         let child = Command::new(&exe)
             .args(["crash_child", "--exact", "--nocapture", "--test-threads=1"])
             .env(CHILD_DB, &path)
@@ -419,7 +432,7 @@ fn killed_writers_keep_a_gap_free_prefix() {
     }
     kills.report("spaces");
     assert!(
-        created_total > KILLS * 10,
+        created_total > runs * 10,
         "the children did real work, stored {created_total} Spaces"
     );
     assert_waits("spaces", waits, WINDOW_MEDIAN, WINDOW_P95);
@@ -515,6 +528,7 @@ fn typed_counts(line: &str) -> Option<(usize, usize)> {
 #[test]
 #[ignore = "100 kills take seconds, so scripts/check-crash.ps1 runs it"]
 fn killed_typing_keeps_a_prefix_of_what_was_typed() {
+    let runs = kills();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("flumen.db");
     let exe = std::env::current_exe().unwrap();
@@ -524,7 +538,7 @@ fn killed_typing_keeps_a_prefix_of_what_was_typed() {
     let mut strokes_before = 0;
     let mut waits = vec![];
 
-    for run in 0..KILLS {
+    for run in 0..runs {
         let child = Command::new(&exe)
             .args(["typing_child", "--exact", "--nocapture", "--test-threads=1"])
             .env(TYPING_CHILD_DB, &path)
@@ -648,16 +662,16 @@ fn killed_typing_keeps_a_prefix_of_what_was_typed() {
         waits.extend(heard.waits.iter().map(|(_, wait)| *wait));
     }
     eprintln!(
-        "typing crash: {KILLS} kills, {stored_before} characters and {strokes_before} strokes stored"
+        "typing crash: {runs} kills, {stored_before} characters and {strokes_before} strokes stored"
     );
     kills.report("typing");
     assert_waits("typing", waits, WINDOW_MEDIAN, WINDOW_P95);
     assert!(
-        stored_before > KILLS * 10,
+        stored_before > runs * 10,
         "the children did real typing, stored {stored_before} characters"
     );
     assert!(
-        strokes_before > KILLS,
+        strokes_before > runs,
         "the children drew real strokes, stored {strokes_before}"
     );
     let (_, snapshot) = start(path).wait().expect("the killed file opens");
@@ -796,6 +810,7 @@ const BROKEN: &[(&str, &str)] = &[
 #[test]
 #[ignore = "100 kills take seconds, so scripts/check-crash.ps1 runs it"]
 fn killed_task_and_timer_work_keeps_a_prefix_of_tasks_and_every_rule() {
+    let runs = kills();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("flumen.db");
     let exe = std::env::current_exe().unwrap();
@@ -806,7 +821,7 @@ fn killed_task_and_timer_work_keeps_a_prefix_of_tasks_and_every_rule() {
     let mut unlinked_seen = 0;
     let mut waits = vec![];
 
-    for run in 0..KILLS {
+    for run in 0..runs {
         let child = Command::new(&exe)
             .args(["tasks_child", "--exact", "--nocapture", "--test-threads=1"])
             .env(TASKS_CHILD_DB, &path)
@@ -908,11 +923,11 @@ fn killed_task_and_timer_work_keeps_a_prefix_of_tasks_and_every_rule() {
         stored_before = stored;
     }
     eprintln!(
-        "tasks crash: {KILLS} kills, {stored_before} tasks stored, {unlinked_seen} without their link; at most {} stopped sessions, {} open, {} tracked lines, {} done tasks",
+        "tasks crash: {runs} kills, {stored_before} tasks stored, {unlinked_seen} without their link; at most {} stopped sessions, {} open, {} tracked lines, {} done tasks",
         seen[0], seen[1], seen[2], seen[3]
     );
     assert!(
-        stored_before > KILLS * 10,
+        stored_before > runs * 10,
         "the children did real work, stored {stored_before} tasks"
     );
     kills.report("tasks");
@@ -1034,6 +1049,7 @@ fn canvas_child() {
 #[test]
 #[ignore = "100 kills take seconds, so scripts/check-crash.ps1 runs it"]
 fn killed_canvas_typing_keeps_a_prefix_of_its_boxes_and_ink() {
+    let runs = kills();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("flumen.db");
     let exe = std::env::current_exe().unwrap();
@@ -1043,7 +1059,7 @@ fn killed_canvas_typing_keeps_a_prefix_of_its_boxes_and_ink() {
     let mut strokes_before = 0;
     let mut waits = vec![];
 
-    for run in 0..KILLS {
+    for run in 0..runs {
         let child = Command::new(&exe)
             .args(["canvas_child", "--exact", "--nocapture", "--test-threads=1"])
             .env(CANVAS_CHILD_DB, &path)
@@ -1133,10 +1149,10 @@ fn killed_canvas_typing_keeps_a_prefix_of_its_boxes_and_ink() {
         waits.extend(heard.waits.iter().map(|(_, wait)| *wait));
     }
     eprintln!(
-        "canvas crash: {KILLS} kills, {stored_before} characters and {strokes_before} strokes stored"
+        "canvas crash: {runs} kills, {stored_before} characters and {strokes_before} strokes stored"
     );
     assert!(
-        stored_before > KILLS * 10,
+        stored_before > runs * 10,
         "the children did real typing, stored {stored_before} characters"
     );
     kills.report("canvas");
@@ -1351,6 +1367,7 @@ fn stored_captures(conn: &Connection, run: usize) -> BTreeMap<usize, Vec<Place>>
 #[test]
 #[ignore = "100 kills take seconds, so scripts/check-crash.ps1 runs it"]
 fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
+    let runs = kills();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("flumen.db");
     let exe = std::env::current_exe().unwrap();
@@ -1360,7 +1377,7 @@ fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
     let mut capture_waits = vec![];
     let mut seen = [0usize; 3];
 
-    for run in 0..KILLS {
+    for run in 0..runs {
         let child = Command::new(&exe)
             .args([
                 "capture_child",
@@ -1512,11 +1529,11 @@ fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
     kills.report("captures");
     let newest = newest_before.expect("the children captured");
     eprintln!(
-        "capture crash: {KILLS} kills, newest capture {newest}; over all runs {} seen in the Inbox, {} in the Pages Space, {} on the canvas",
+        "capture crash: {runs} kills, newest capture {newest}; over all runs {} seen in the Inbox, {} in the Pages Space, {} on the canvas",
         seen[0], seen[1], seen[2]
     );
     assert!(
-        newest > KILLS * 5,
+        newest > runs * 5,
         "the children did real work, reached capture {newest}"
     );
     assert_waits("captures", capture_waits, CAPTURE_MEDIAN, CAPTURE_P95);
@@ -1553,4 +1570,318 @@ fn killed_captures_stay_whole_and_a_moved_one_is_in_exactly_one_place() {
             "the {layout:?} target loads the {moved} captures moved to it, less the newest at most, as {loaded}"
         );
     }
+}
+
+/// What step `j` of the notes child adds to its note, as `note_shapes`
+/// reads it back: a paragraph typed by hand, a table an AI app appends, or
+/// a callout one appends.
+fn note_step(j: usize) -> String {
+    match j % 3 {
+        0 => format!("p:step {j}"),
+        1 => format!("table:step\t{j}\nx\ty"),
+        _ => format!("callout:step {j}\nbody {j}"),
+    }
+}
+
+/// The Markdown an AI app sends for step `j`, which is never a typed one.
+fn note_markdown(j: usize) -> String {
+    match j % 3 {
+        1 => format!("| step | {j} |\n| --- | --- |\n| x | y |"),
+        _ => format!("> [!tip] step {j}\n> body {j}"),
+    }
+}
+
+/// A note's blocks as `note_step` writes them, without the empty paragraph
+/// a page keeps last and the one a kill between a typed step's Enter and
+/// its text leaves.
+fn note_shapes(document: &Document) -> Vec<String> {
+    let mut shapes: Vec<String> = document
+        .iter()
+        .map(|(block, _)| match block.kind() {
+            BlockKind::Paragraph => format!("p:{}", block.text()),
+            BlockKind::Table(_) => format!("table:{}", block.text()),
+            BlockKind::Callout(_) => format!("callout:{}", block.text()),
+            other => format!("{other:?}:{}", block.text()),
+        })
+        .collect();
+    while shapes.last().is_some_and(|shape| shape == "p:") {
+        shapes.pop();
+    }
+    // A kill between the two presses of Enter that leave a callout leaves
+    // its empty last line.
+    if let Some(last) = shapes.last_mut()
+        && last.starts_with("callout:")
+        && last.ends_with('\n')
+    {
+        last.pop();
+    }
+    shapes
+}
+
+/// Works on one note page every 5 ms, step by step: types a paragraph by
+/// hand, and every second one gets a stroke on its first letter whose
+/// point holds the step's number; or an AI app appends a table or a
+/// callout, which keeps a version of the note first, as every AI change
+/// does. It reports the steps the note holds after each. Each child makes
+/// a new note and opens it first. Returns at once without the variable.
+#[test]
+fn notes_child() {
+    let Some(path) = std::env::var_os(NOTES_CHILD_DB) else {
+        return;
+    };
+    let (writer, snapshot) = start(PathBuf::from(path)).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    // Each child starts a note of its own, so a run costs the same however
+    // many came before it.
+    let (space, _) = library
+        .create_ai_page(
+            Some("Kill notes"),
+            vec![],
+            DEFAULT_AI_TAG,
+            &[],
+            Timestamp::now(),
+        )
+        .unwrap();
+    library.open_space(space, Timestamp::now());
+    if library.document(space).is_none() {
+        let document = block_on(writer.load_document(space, Layout::Pages)).unwrap();
+        library.attach_document(document, Timestamp::now());
+    }
+    let mut report = Report::start(writer);
+    loop {
+        let document = library.document(space).unwrap();
+        let j = note_shapes(document).len();
+        if j.is_multiple_of(3) {
+            let end = document.end().unwrap();
+            // Enter leaves a callout or a table from an empty last line, as
+            // in the editor, so after one it takes two, or one when a kill
+            // came between them.
+            let enters = match document.block(end.block) {
+                Some(b) if b.kind() == BlockKind::Paragraph && b.text().is_empty() => 0,
+                Some(b) if b.kind().is_multiline() && !b.text().ends_with('\n') => 2,
+                _ => 1,
+            };
+            for _ in 0..enters {
+                let document = library.document(space).unwrap();
+                let end = document.end().unwrap();
+                let range = document.range(end, end).unwrap();
+                library
+                    .edit(
+                        space,
+                        Selection::caret(end).into(),
+                        Edit::Break { range },
+                        Timestamp::now(),
+                    )
+                    .unwrap();
+            }
+            let document = library.document(space).unwrap();
+            let end = document.end().unwrap();
+            let range = document.range(end, end).unwrap();
+            let edit = Edit::Insert {
+                range,
+                text: format!("step {j}"),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Typing,
+            };
+            library
+                .edit(space, Selection::caret(end).into(), edit, Timestamp::now())
+                .unwrap();
+            if j.is_multiple_of(2) {
+                let edit = Edit::AddStroke {
+                    anchor: InkAnchor::Text {
+                        block: end.block,
+                        at: 0,
+                    },
+                    width: InkWidth::Fine,
+                    color: InkColor::Green,
+                    points: vec![[j as f32, 0.0]],
+                };
+                library
+                    .edit(space, Selection::caret(end).into(), edit, Timestamp::now())
+                    .unwrap();
+            }
+        } else {
+            library
+                .apply_ai_page_ops(
+                    space,
+                    DEFAULT_AI_TAG,
+                    None,
+                    vec![PageOp::AppendMarkdown {
+                        markdown: note_markdown(j),
+                    }],
+                    Timestamp::now(),
+                )
+                .unwrap();
+        }
+        let held = note_shapes(library.document(space).unwrap()).len();
+        report.verb(&format!("noted {held}"));
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "100 kills take seconds, so scripts/check-crash.ps1 runs it"]
+fn killed_note_work_keeps_a_prefix_of_its_text_tables_callouts_ink_and_history() {
+    let runs = kills();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let exe = std::env::current_exe().unwrap();
+    let mut rng = fastrand::Rng::with_seed(32);
+    let mut kills = Kills::default();
+    // Each note the children made, with the steps it held when last read.
+    let mut notes: BTreeMap<SpaceId, usize> = BTreeMap::new();
+    let mut versions_read = 0;
+    // How many versions each note had when last read: never fewer later.
+    let mut version_counts: BTreeMap<SpaceId, usize> = BTreeMap::new();
+    let mut waits = vec![];
+    let expected: Vec<String> = (0..10_000).map(note_step).collect();
+    let check = |document: &Document, run: usize| -> usize {
+        let shapes = note_shapes(document);
+        let held = shapes.len();
+        assert_eq!(
+            shapes[..],
+            expected[..held],
+            "run {run}: the note holds a prefix of its steps"
+        );
+        // Each stroke is on the first letter of the typed step it names.
+        for stroke in document.strokes() {
+            let InkAnchor::Text { block, at } = stroke.anchor() else {
+                panic!("run {run}: a page stroke is on text");
+            };
+            let j = stroke.points()[0][0] as usize;
+            assert_eq!(
+                (document.block(block).map(|b| b.text().to_owned()), at),
+                (Some(format!("step {j}")), 0),
+                "run {run}: stroke {j} is still on its step"
+            );
+        }
+        // Every inked step keeps its stroke, save perhaps the newest one,
+        // whose stroke may not have been committed when the child died.
+        let want: Vec<usize> = (0..held).filter(|j| j.is_multiple_of(6)).collect();
+        let mut got: Vec<usize> = document
+            .strokes()
+            .map(|stroke| stroke.points()[0][0] as usize)
+            .collect();
+        got.sort_unstable();
+        assert!(
+            got == want || (got.len() + 1 == want.len() && got[..] == want[..got.len()]),
+            "run {run}: strokes on steps {got:?} for inked steps {want:?}"
+        );
+        held
+    };
+
+    for run in 0..runs {
+        let child = Command::new(&exe)
+            .args(["notes_child", "--exact", "--nocapture", "--test-threads=1"])
+            .env(NOTES_CHILD_DB, &path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let heard = kill_midway(
+            child,
+            |line| line.split_once("noted ")?.1.parse::<usize>().ok(),
+            KILL_AFTER,
+            &mut rng,
+            run,
+        );
+        kills.add(&heard);
+
+        let conn = Connection::open(&path).unwrap();
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok", "run {run}: the file is intact");
+        assert_indexes_in_step(&conn, run);
+        let dangling: i64 = conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(dangling, 0, "run {run}: nothing names a missing row");
+        drop(conn);
+
+        // The store reads back the note open last, and every version of it.
+        let (writer, snapshot) = start(path.clone())
+            .wait()
+            .unwrap_or_else(|e| panic!("run {run}: the killed file opens: {e:?}"));
+        let must_survive = heard.committed().copied().max().unwrap_or(0);
+        let last_reported = heard.verbs.last().map_or(0, |(_, n)| *n);
+        let Some(document) = snapshot.open_document else {
+            assert_eq!(must_survive, 0, "run {run}: a note with steps is open");
+            continue;
+        };
+        let space = document.space();
+        let held = check(&document, run);
+        match notes.get(&space) {
+            // The kill came before this child opened its own note, so the
+            // one open is an earlier child's, as that child left it.
+            Some(before) => {
+                assert_eq!(held, *before, "run {run}: an earlier note is unchanged");
+                assert_eq!(must_survive, 0, "run {run}: its own note was never open");
+            }
+            None => {
+                assert!(
+                    held >= must_survive,
+                    "run {run}: kept {held} of the {must_survive} steps the store said it had committed"
+                );
+                assert!(
+                    held <= last_reported + 1,
+                    "run {run}: {held} stored but {last_reported} reported"
+                );
+            }
+        }
+        notes.insert(space, held);
+        let versions = block_on(writer.versions(space)).unwrap();
+        for version in &versions {
+            let old = block_on(writer.read_version(space, version.id, Layout::Pages))
+                .unwrap_or_else(|e| panic!("run {run}: a version reads back: {e}"));
+            let old_shapes = note_shapes(&old);
+            assert!(
+                old_shapes.len() <= held && old_shapes[..] == expected[..old_shapes.len()],
+                "run {run}: a version holds the note as it was: {old_shapes:?}"
+            );
+        }
+        let before = version_counts.insert(space, versions.len()).unwrap_or(0);
+        assert!(
+            versions.len() >= before,
+            "run {run}: the note had {before} versions and now has {}",
+            versions.len()
+        );
+        versions_read += versions.len();
+        drop(writer);
+        waits.extend(heard.waits.iter().map(|(_, wait)| *wait));
+    }
+
+    // Every note still holds what it held when its child was killed.
+    let (writer, snapshot) = start(path).wait().expect("the killed file opens");
+    for (id, before) in &notes {
+        assert!(
+            snapshot
+                .spaces
+                .iter()
+                .any(|s| s.id() == *id && s.is_active()),
+            "every note the children made is still there"
+        );
+        let document = block_on(writer.load_document(*id, Layout::Pages)).unwrap();
+        let held = check(&document, runs);
+        assert_eq!(held, *before, "every note keeps its steps");
+    }
+    let steps: usize = notes.values().sum();
+    eprintln!(
+        "notes crash: {runs} kills, {} notes, {steps} steps stored, {versions_read} versions read back",
+        notes.len()
+    );
+    kills.report("notes");
+    assert!(
+        steps > runs * 5,
+        "the children did real work, stored {steps} steps"
+    );
+    assert!(
+        versions_read > runs / 2,
+        "the AI edits kept versions, {versions_read} read back"
+    );
+    // AI changes commit at once, so the autosave window's bounds don't
+    // apply; there must still be commits to have checked.
+    assert!(waits.len() > runs * 5, "{} commits seen", waits.len());
 }

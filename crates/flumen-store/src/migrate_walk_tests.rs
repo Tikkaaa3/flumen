@@ -11,6 +11,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, params};
 
 use crate::backup::{DbCopy, write_backup_zip};
+use crate::inbox_split::{DRAFT_NOTE, SCRATCH_TAG};
 use crate::migrate::{MIGRATIONS, migrate};
 
 const CAPTURE: &str = "half a thought\non two lines";
@@ -810,6 +811,28 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             ],
         ],
     );
+    // Migration 41: each capture and the draft are scratch notes, named
+    // after their first lines. The draft takes the Inbox's last change.
+    if v >= 6 {
+        let note = |id: &[u8], title: &str, at: i64| {
+            vec![
+                vb(id),
+                vt("pages"),
+                vt(title),
+                vi(at),
+                vi(at),
+                vn(),
+                vn(),
+                vi(0),
+                vi(1),
+                vn(),
+            ]
+        };
+        let spaces = tables.get_mut("space").unwrap();
+        spaces.push(note(&id(0xb2, 1), "Call the plumber", 4000));
+        spaces.push(note(&id(0xb2, 2), "start with the demo", 4500));
+        spaces.push(note(&DRAFT_NOTE, "half a thought", 0));
+    }
 
     tables.insert(
         "ui_state",
@@ -818,7 +841,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vt("focus"),
             vb(&pages),
             vt(if v >= 5 { "today" } else { "all" }),
-            vt(if v >= 6 { CAPTURE } else { "" }),
+            // Migration 41 makes the draft a note.
+            vt(""),
             vi(0),
         ]],
     );
@@ -991,7 +1015,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     if v >= 6 {
         blocks.push(block_row(
             &id(0xb2, 1),
-            &inbox,
+            &id(0xb2, 1),
             &[0x80],
             "p",
             None,
@@ -1004,7 +1028,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
         ));
         blocks.push(block_row(
             &id(0xb2, 2),
-            &inbox,
+            &id(0xb2, 2),
             &[0x81],
             "bullet",
             None,
@@ -1015,6 +1039,24 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vi(4500),
             None,
         ));
+        for (n, text) in [(0u8, "half a thought"), (1, "on two lines")] {
+            let mut block = DRAFT_NOTE;
+            block[0] = b'd';
+            block[12..].copy_from_slice(&u32::from(n).to_be_bytes());
+            blocks.push(block_row(
+                &block,
+                &DRAFT_NOTE,
+                &[0x80, 0x00, 0x00, 0x00, n, 0x01],
+                "p",
+                None,
+                0,
+                text,
+                "",
+                None,
+                vi(0),
+                None,
+            ));
+        }
     }
     if v >= 11 {
         blocks.push(block_row(
@@ -1430,6 +1472,13 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     } else {
         (Vec::new(), Vec::new())
     };
+    let (mut tags, mut space_tags) = (tags, space_tags);
+    if v >= 6 {
+        tags.push(vec![vb(&SCRATCH_TAG), vt("scratch"), vi(0), vn()]);
+        for note in [id(0xb2, 1), id(0xb2, 2), DRAFT_NOTE.to_vec()] {
+            space_tags.push(vec![vb(&note), vb(&SCRATCH_TAG)]);
+        }
+    }
     tables.insert("tag", tags);
     tables.insert("space_tag", space_tags);
     // Migration 25 moves schedules to one per cloze and adds suspended
@@ -1631,8 +1680,19 @@ fn the_app_open_path_upgrades_the_oldest_and_middle_versions() {
                 .expect("the Inbox's document is loaded");
             assert_eq!(
                 inbox.iter().next().map(|(block, _)| block.text()),
+                Some(""),
+                "v{v}: migration 41 empties the Inbox"
+            );
+            let note = SpaceId::from_bytes(&id(0xb2, 1)).unwrap();
+            assert_eq!(
+                snapshot
+                    .spaces
+                    .iter()
+                    .find(|space| space.id() == note)
+                    .and_then(|space| space.title())
+                    .map(|title| title.as_str()),
                 Some("Call the plumber"),
-                "v{v}: the Inbox keeps its captures"
+                "v{v}: each capture is a note"
             );
         }
         if v >= 10 {
@@ -1716,8 +1776,19 @@ fn an_old_schema_backup_restores_and_upgrades() {
                 .expect("the restored Inbox is loaded");
             assert_eq!(
                 inbox.iter().next().map(|(block, _)| block.text()),
+                Some(""),
+                "v{v}: migration 41 empties the Inbox"
+            );
+            let note = SpaceId::from_bytes(&id(0xb2, 1)).unwrap();
+            assert_eq!(
+                snapshot
+                    .spaces
+                    .iter()
+                    .find(|space| space.id() == note)
+                    .and_then(|space| space.title())
+                    .map(|title| title.as_str()),
                 Some("Call the plumber"),
-                "v{v}: the restored Inbox keeps its captures"
+                "v{v}: each restored capture is a note"
             );
         }
         drop(writer);

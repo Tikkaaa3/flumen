@@ -46,7 +46,17 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0038_note_history.sql"),
     include_str!("../migrations/0039_local_ai.sql"),
     include_str!("../migrations/0040_canvas_blocks.sql"),
+    include_str!("../migrations/0041_inbox_to_notes.sql"),
 ];
+
+/// Rust that runs in a migration's transaction just before its SQL, for a step
+/// SQL alone can't plan. Frozen with its migration, as the SQL is.
+fn before_sql(version: u32) -> Option<fn(&Connection) -> rusqlite::Result<()>> {
+    match version {
+        41 => Some(crate::inbox_split::plan),
+        _ => None,
+    }
+}
 
 /// Brings the file up to `migrations.len()`. Each step commits together with
 /// its new version, so a crash mid-step leaves the previous version intact.
@@ -73,6 +83,9 @@ pub(crate) fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), 
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_error)?;
+        if let Some(plan) = before_sql(version) {
+            plan(&tx).map_err(sql_error)?;
+        }
         tx.execute_batch(sql).map_err(sql_error)?;
         tx.pragma_update(None, "user_version", version)
             .map_err(sql_error)?;
@@ -286,7 +299,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=40 => {
+            11..=41 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -374,7 +387,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=40 => {
+            11..=41 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -391,39 +404,122 @@ mod tests {
         }
     }
 
-    /// The Inbox's blocks each fixture loads at startup, with the time each
-    /// one's text began.
+    /// The Inbox's blocks each fixture loads at startup. Migration 41 moves
+    /// every capture out, so each loads empty.
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
-            0..=5 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
-            6..=40 => vec![
-                (
+            0..=41 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
+            _ => panic!("add the expected Inbox for fixture v{version}"),
+        }
+    }
+
+    /// The scratch notes migration 41 makes of a fixture's Inbox, with the
+    /// blocks each holds: from v6 on, its three captures and the capture
+    /// box's draft. The line from before blocks had a time keeps none, and
+    /// its note takes the Inbox's last change.
+    fn expected_notes(version: usize) -> Vec<(SpaceId, &'static str, i64, DocumentRows)> {
+        if version < 6 {
+            return vec![];
+        }
+        let draft = SpaceId::from_bytes(&crate::inbox_split::DRAFT_NOTE).unwrap();
+        vec![
+            (
+                row(0xb2, 0x01),
+                "Call the plumber",
+                4000,
+                vec![(
                     BlockKind::Paragraph,
                     "Call the plumber".into(),
                     vec![],
                     Some(4000),
-                ),
-                (
-                    BlockKind::Paragraph,
-                    "Ideas for the talk".into(),
-                    vec![],
-                    Some(4500),
-                ),
-                (
-                    BlockKind::Bulleted,
-                    "start with the demo".into(),
-                    vec![span(Mark::Bold, 11, 19)],
-                    Some(4500),
-                ),
-                (
+                )],
+            ),
+            (
+                row(0xb2, 0x02),
+                "Ideas for the talk",
+                4500,
+                vec![
+                    (
+                        BlockKind::Paragraph,
+                        "Ideas for the talk".into(),
+                        vec![],
+                        Some(4500),
+                    ),
+                    (
+                        BlockKind::Bulleted,
+                        "start with the demo".into(),
+                        vec![span(Mark::Bold, 11, 19)],
+                        Some(4500),
+                    ),
+                ],
+            ),
+            (
+                row(0xb2, 0x04),
+                "an older line",
+                5000,
+                vec![(
                     BlockKind::Check { done: false },
                     "an older line".into(),
                     vec![],
                     None,
-                ),
-            ],
-            _ => panic!("add the expected Inbox for fixture v{version}"),
+                )],
+            ),
+            (
+                draft,
+                "half a thought",
+                5000,
+                vec![
+                    (
+                        BlockKind::Paragraph,
+                        "half a thought".into(),
+                        vec![],
+                        Some(5000),
+                    ),
+                    (
+                        BlockKind::Paragraph,
+                        "on two lines".into(),
+                        vec![],
+                        Some(5000),
+                    ),
+                ],
+            ),
+        ]
+    }
+
+    /// `snapshot` with what migration 41 adds to a fixture: its scratch
+    /// notes, the scratch tag they carry, and the draft cleared.
+    fn emptied_inbox(mut snapshot: Snapshot, version: usize) -> Snapshot {
+        let notes = expected_notes(version);
+        if notes.is_empty() {
+            return snapshot;
         }
+        let scratch: flumen_model::TagId =
+            flumen_model::Id::from_bytes(&crate::inbox_split::SCRATCH_TAG).unwrap();
+        for (id, title, at, _) in notes {
+            snapshot.spaces.push(
+                Space::from_stored(
+                    id,
+                    Layout::Pages,
+                    Some(Title::parse(title).unwrap()),
+                    Lifecycle::Active,
+                    t(at),
+                    t(at),
+                    None,
+                    false,
+                    BTreeSet::from([scratch]),
+                )
+                .unwrap()
+                .with_auto_title(true),
+            );
+        }
+        snapshot.spaces.sort_by_key(Space::id);
+        snapshot.tags.push(Tag::from_stored(
+            scratch,
+            TagName::parse("scratch").unwrap(),
+            t(4000),
+        ));
+        snapshot.capture_draft = String::new();
+        snapshot
     }
 
     /// The id of row `n` of the kind whose fixture ids end in `kind`, such
@@ -780,6 +876,8 @@ mod tests {
             // of block, and a note's other names and details, and no seeded
             // note has any but the default frame.
             40 => expected(39),
+            // Migration 41 empties the Inbox, which `emptied_inbox` adds.
+            41 => expected(40),
             // Migration 25 keys schedules by cloze, the old one becoming
             // cloze 0, and adds suspended cards.
             25 => {
@@ -869,14 +967,24 @@ mod tests {
             );
             assert_eq!(
                 inbox.captures(),
-                if version >= 6 { 3 } else { 0 },
-                "fixture v{version} holds its captures"
+                0,
+                "fixture v{version} keeps no capture in the Inbox"
             );
             assert_eq!(
                 snapshot,
-                expected(version),
+                emptied_inbox(expected(version), version),
                 "fixture v{version} loads its rows"
             );
+            let conn = Connection::open(&frozen).unwrap();
+            for (id, title, _, rows) in expected_notes(version) {
+                let note = crate::rows::load_document(&conn, id, Layout::Pages).unwrap();
+                assert_eq!(
+                    document_rows(&note),
+                    rows,
+                    "fixture v{version}: the note {title:?} holds its capture"
+                );
+            }
+            drop(conn);
             assert_eq!(
                 user_version(&frozen),
                 MIGRATIONS.len() as u32,

@@ -292,9 +292,31 @@ fn a_version_10_file_keeps_every_block_with_its_rowid_and_every_stroke() {
         (13, 4),
         "fixture v10 holds 13 blocks and 4 strokes"
     );
+    // Migration 41 moves each Inbox capture into a note named by its first
+    // block's id, and adds the capture box's draft after the fixture's rows.
+    let inbox = rusqlite::types::Value::Blob(flumen_model::SpaceId::INBOX.to_bytes().to_vec());
+    let mut moved = before.0.clone();
+    let mut note = None;
+    for row in &mut moved {
+        if row[2] == inbox {
+            let starts = !matches!(&row[10], rusqlite::types::Value::Integer(at)
+                if note.as_ref().is_some_and(|(_, was)| was == at));
+            if starts {
+                let at = match &row[10] {
+                    rusqlite::types::Value::Integer(at) => Some(*at),
+                    _ => None,
+                };
+                note = Some((row[1].clone(), at.unwrap_or(i64::MIN)));
+            }
+            row[2] = note.as_ref().unwrap().0.clone();
+        } else {
+            note = None;
+        }
+    }
+    let after = rows(&conn, blocks);
     assert_eq!(
-        (rows(&conn, blocks), rows(&conn, strokes)),
-        before,
+        (after[..moved.len()].to_vec(), rows(&conn, strokes)),
+        (moved, before.1.clone()),
         "every block keeps its rowid and columns, and every stroke its row"
     );
     let lifted: Vec<Vec<rusqlite::types::Value>> = seqs_before

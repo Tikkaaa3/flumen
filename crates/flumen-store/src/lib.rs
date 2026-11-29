@@ -8,6 +8,9 @@ mod backup;
 mod connections_tests;
 pub mod export;
 mod images;
+mod inbox_split;
+#[cfg(test)]
+mod inbox_split_tests;
 mod legacy;
 mod migrate;
 #[cfg(test)]
