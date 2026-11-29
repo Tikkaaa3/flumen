@@ -467,9 +467,7 @@ mod tests {
             "unknown field \"archived\" in edit_page; known fields: note, tags, limit, alt, point, ops"
         );
         assert_eq!(
-            err(
-                json!({ "note": "x", "ops": [{ "op": "change", "colour": "red" }] })
-            ),
+            err(json!({ "note": "x", "ops": [{ "op": "change", "colour": "red" }] })),
             "unknown field \"colour\" in ops[0]; did you mean \"color\"?"
         );
         assert_eq!(
@@ -529,9 +527,7 @@ mod tests {
             "point needs at least 2 items, got 1"
         );
         assert_eq!(
-            err(
-                json!({ "note": "x", "ops": [{ "op": "change", "done": "true" }] })
-            ),
+            err(json!({ "note": "x", "ops": [{ "op": "change", "done": "true" }] })),
             "ops[0].done must be true or false, got a string; send true without quotes"
         );
         assert_eq!(

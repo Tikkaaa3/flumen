@@ -28,13 +28,13 @@ use windows::Win32::Graphics::Gdi::{
     DeleteObject,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, GetCursor, HCURSOR, HTBORDER, HTLEFT, ICONINFO, IDC_ARROW, IDC_CROSS,
     IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
     LoadCursorW, SetCursor, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WM_SETTINGCHANGE, WM_USER,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::core::PCWSTR;
 
 use super::desk::Hwnd;
@@ -476,7 +476,9 @@ pub fn adopt_cursors(hwnd: Hwnd) {
                 // and a disabled window its class cursor. With no cursor
                 // shown, as while GPUI hides it as you type, GPUI decides.
                 WM_SETCURSOR
-                    if IsWindowEnabled(hwnd).as_bool() && !edge(lparam) && !GetCursor().is_invalid() =>
+                    if IsWindowEnabled(hwnd).as_bool()
+                        && !edge(lparam)
+                        && !GetCursor().is_invalid() =>
                 {
                     set_target(hwnd);
                     return LRESULT(1);

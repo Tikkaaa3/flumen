@@ -5,8 +5,8 @@
 //! any size.
 
 use gpui::{
-    AnyElement, Bounds, Hsla, PathBuilder, PathStyle, Pixels, Point, StrokeOptions, canvas,
-    point, prelude::*, px,
+    AnyElement, Bounds, Hsla, PathBuilder, PathStyle, Pixels, Point, StrokeOptions, canvas, point,
+    prelude::*, px,
 };
 use lyon::tessellation::{LineCap, LineJoin};
 
@@ -44,19 +44,22 @@ pub const IMAGE: Glyph = glyph(
 );
 pub const PARAGRAPH: Glyph = glyph("M11 19V5M15 19V5M17.5 5H9.5a4 4 0 0 0 0 8H11");
 /// A note card: a page with its corner turned down and two lines on it.
-pub const NOTE_CARD: Glyph = glyph("M6 4.5h8.5l3.5 3.5v11.5H6zM14.5 4.5V8H18M8.5 12h7M8.5 15.5h4.5");
+pub const NOTE_CARD: Glyph =
+    glyph("M6 4.5h8.5l3.5 3.5v11.5H6zM14.5 4.5V8H18M8.5 12h7M8.5 15.5h4.5");
 /// Opens what a card shows: an arrow out of a box.
-pub const OPEN: Glyph = glyph("M13 5h6v6M19 5l-8 8M17 14v4.5a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5v-11a.5.5 0 0 1 .5-.5H10");
+pub const OPEN: Glyph = glyph(
+    "M13 5h6v6M19 5l-8 8M17 14v4.5a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5v-11a.5.5 0 0 1 .5-.5H10",
+);
 pub const HEADING: Glyph = glyph("M7 5.5v13M17 5.5v13M7 12h10");
 pub const LIST: Glyph = filled(
     "M10 7h10M10 12h10M10 17h10",
     "M4 7a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0M4 12a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0M4 17a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0",
 );
 pub const CHECK: Glyph = glyph("M4 7.5l1.8 1.8L9 6M4 16.5l1.8 1.8L9 15M12.5 8h7.5M12.5 17h7.5");
-pub const QUOTE: Glyph = glyph(
-    "M5 17.5c2.2-1 3.5-3 3.5-6.5V7H5v4.5h3.5M13.5 17.5c2.2-1 3.5-3 3.5-6.5V7h-3.5v4.5H17",
-);
-pub const BOLD: Glyph = glyph("M7.5 5h5.5a3.5 3.5 0 0 1 0 7H7.5zM7.5 12h6.5a3.5 3.5 0 0 1 0 7H7.5z");
+pub const QUOTE: Glyph =
+    glyph("M5 17.5c2.2-1 3.5-3 3.5-6.5V7H5v4.5h3.5M13.5 17.5c2.2-1 3.5-3 3.5-6.5V7h-3.5v4.5H17");
+pub const BOLD: Glyph =
+    glyph("M7.5 5h5.5a3.5 3.5 0 0 1 0 7H7.5zM7.5 12h6.5a3.5 3.5 0 0 1 0 7H7.5z");
 pub const ITALIC: Glyph = glyph("M10.5 5H18M6 19h7.5M14.5 5l-5 14");
 pub const LINK: Glyph = glyph(
     "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
@@ -71,7 +74,8 @@ pub const LOCK: Glyph = glyph(
     "M7 11h10a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1zM9 11V8a3 3 0 0 1 6 0v3",
 );
 pub const PEN: Glyph = glyph("M4.5 19.5l1-4L15.8 5.2a2 2 0 0 1 2.9 2.9L8.5 18.5zM13.8 7.2l3 3");
-pub const HIGHLIGHTER: Glyph = glyph("M4 20h7M7.5 17l-2 2M7 12.5L15 4.5l4.5 4.5-8 8zM7 12.5l4.5 4.5");
+pub const HIGHLIGHTER: Glyph =
+    glyph("M4 20h7M7.5 17l-2 2M7 12.5L15 4.5l4.5 4.5-8 8zM7 12.5l4.5 4.5");
 pub const ERASER: Glyph =
     glyph("M4.5 15.5l9-9a2 2 0 0 1 2.8 0l2.7 2.7a2 2 0 0 1 0 2.8L12 19H8zM9 11l5.5 5.5M12 19h8");
 pub const STROKE_ERASER: Glyph =
@@ -91,13 +95,13 @@ pub const UNDO: Glyph = glyph("M9 14.5L4.5 10 9 5.5M4.5 10H14a5.5 5.5 0 0 1 0 11
 pub const REDO: Glyph = glyph("M15 14.5l4.5-4.5L15 5.5M19.5 10H10a5.5 5.5 0 0 0 0 11h3");
 pub const ZOOM_IN: Glyph =
     glyph("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.3 15.3L20 20M8 10.5h5M10.5 8v5");
-pub const ZOOM_OUT: Glyph = glyph("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.3 15.3L20 20M8 10.5h5");
+pub const ZOOM_OUT: Glyph =
+    glyph("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.3 15.3L20 20M8 10.5h5");
 pub const FIT: Glyph = glyph("M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4");
 /// Zoom to what is picked: a lens over a box.
 pub const ZOOM_TO: Glyph =
     glyph("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.3 15.3L20 20M8.5 8.5h4v4h-4z");
-pub const TRASH: Glyph =
-    glyph("M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 10.5v5.5M13.5 10.5v5.5");
+pub const TRASH: Glyph = glyph("M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 10.5v5.5M13.5 10.5v5.5");
 pub const PLUS: Glyph = glyph("M12 6v12M6 12h12");
 pub const NONE: Glyph = glyph("M5 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0M7.1 16.9l9.8-9.8");
 pub const HATCH: Glyph = glyph("M5 5h14v14H5zM5 11l6-6M5 17L17 5M11 19l8-8");
@@ -125,9 +129,8 @@ pub const GRADIENT_TOP_LEFT: Glyph = glyph("M5 5h14v14H5zM8.5 8.5l7 7M15.5 11v4.
 pub const GRADIENT_BOTTOM_LEFT: Glyph = glyph("M5 5h14v14H5zM8.5 15.5l7-7M11 8.5h4.5V13");
 pub const BOX: Glyph = glyph("M5 5h14v14H5z");
 /// A box's frame: a card, its text in a rounded panel, or plain text.
-pub const CARD_FRAME: Glyph = glyph(
-    "M7 5h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3zM8 10.5h8M8 14h5",
-);
+pub const CARD_FRAME: Glyph =
+    glyph("M7 5h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3zM8 10.5h8M8 14h5");
 pub const PLAIN_FRAME: Glyph = glyph("M5 8h14M5 12h14M5 16h9");
 pub const ALIGN_LEFT: Glyph = glyph("M4.5 4v16M7.5 7h11v4h-11zM7.5 14h7v4h-7z");
 pub const ALIGN_CENTRE: Glyph = glyph("M12 4v16M6.5 7h11v4h-11zM8.5 14h7v4h-7z");
@@ -162,7 +165,8 @@ pub const CALLOUT_TIP: Glyph = glyph(
     "M9.5 18h5M10.5 21h3M12 3.5a5.5 5.5 0 0 0-3.3 9.9c.5.4.8 1 .8 1.6v.5h5V15c0-.6.3-1.2.8-1.6A5.5 5.5 0 0 0 12 3.5z",
 );
 pub const CALLOUT_WARNING: Glyph = glyph("M12 4.5L3.5 19h17zM12 10v4M12 16.5v.01");
-pub const CALLOUT_DANGER: Glyph = glyph("M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM9.5 9.5l5 5M14.5 9.5l-5 5");
+pub const CALLOUT_DANGER: Glyph =
+    glyph("M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM9.5 9.5l5 5M14.5 9.5l-5 5");
 pub const CALLOUT_QUESTION: Glyph = glyph(
     "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM9.7 9.6a2.4 2.4 0 1 1 3.4 2.2c-.7.3-1.1.9-1.1 1.6v.3M12 16.5v.01",
 );
@@ -205,7 +209,13 @@ pub fn drawn(glyph: Glyph, pen: Pen, color: Hsla) -> AnyElement {
 }
 
 /// Paints `glyph` into `bounds`, its 24 units scaled to the box's width.
-pub fn paint(glyph: Glyph, pen: Pen, color: Hsla, bounds: Bounds<Pixels>, window: &mut gpui::Window) {
+pub fn paint(
+    glyph: Glyph,
+    pen: Pen,
+    color: Hsla,
+    bounds: Bounds<Pixels>,
+    window: &mut gpui::Window,
+) {
     let scale = f32::from(bounds.size.width) / 24.;
     let origin = bounds.origin;
     let at = |x: f32, y: f32| point(origin.x + px(x * scale), origin.y + px(y * scale));
@@ -214,7 +224,8 @@ pub fn paint(glyph: Glyph, pen: Pen, color: Hsla, bounds: Bounds<Pixels>, window
             .with_line_width(pen.weight * scale)
             .with_line_cap(LineCap::Round)
             .with_line_join(LineJoin::Round);
-        let mut path = PathBuilder::stroke(px(pen.weight * scale)).with_style(PathStyle::Stroke(options));
+        let mut path =
+            PathBuilder::stroke(px(pen.weight * scale)).with_style(PathStyle::Stroke(options));
         if let Some([on, off]) = pen.dash {
             path = path.dash_array(&[px(on * scale), px(off * scale)]);
         }
@@ -236,12 +247,7 @@ pub fn paint(glyph: Glyph, pen: Pen, color: Hsla, bounds: Bounds<Pixels>, window
 /// vertical lines, cubic and quadratic curves with their smooth forms,
 /// arcs, and closes, absolute and relative. `at` places a point of the
 /// 24-unit box, and `scale` sizes an arc's radii the same way.
-pub fn trace(
-    d: &str,
-    path: &mut PathBuilder,
-    at: &dyn Fn(f32, f32) -> Point<Pixels>,
-    scale: f32,
-) {
+pub fn trace(d: &str, path: &mut PathBuilder, at: &dyn Fn(f32, f32) -> Point<Pixels>, scale: f32) {
     let mut tokens = Tokens::new(d);
     let (mut x, mut y) = (0f32, 0f32);
     let (mut start_x, mut start_y) = (0f32, 0f32);
@@ -258,7 +264,9 @@ pub fn trace(
         let mut quad = None;
         match command.to_ascii_uppercase() {
             'M' => {
-                let (Some(nx), Some(ny)) = (tokens.number(), tokens.number()) else { return };
+                let (Some(nx), Some(ny)) = (tokens.number(), tokens.number()) else {
+                    return;
+                };
                 (x, y) = (ox + nx, oy + ny);
                 (start_x, start_y) = (x, y);
                 path.move_to(at(x, y));
@@ -267,7 +275,9 @@ pub fn trace(
                 command = if rel { 'l' } else { 'L' };
             }
             'L' => {
-                let (Some(nx), Some(ny)) = (tokens.number(), tokens.number()) else { return };
+                let (Some(nx), Some(ny)) = (tokens.number(), tokens.number()) else {
+                    return;
+                };
                 (x, y) = (ox + nx, oy + ny);
                 path.line_to(at(x, y));
             }
@@ -284,7 +294,9 @@ pub fn trace(
             'C' | 'S' => {
                 let (ax, ay) = match command.to_ascii_uppercase() {
                     'C' => {
-                        let (Some(a), Some(b)) = (tokens.number(), tokens.number()) else { return };
+                        let (Some(a), Some(b)) = (tokens.number(), tokens.number()) else {
+                            return;
+                        };
                         (ox + a, oy + b)
                     }
                     _ => match last_cubic {
@@ -292,9 +304,12 @@ pub fn trace(
                         None => (x, y),
                     },
                 };
-                let (Some(bx), Some(by), Some(nx), Some(ny)) =
-                    (tokens.number(), tokens.number(), tokens.number(), tokens.number())
-                else {
+                let (Some(bx), Some(by), Some(nx), Some(ny)) = (
+                    tokens.number(),
+                    tokens.number(),
+                    tokens.number(),
+                    tokens.number(),
+                ) else {
                     return;
                 };
                 let (bx, by) = (ox + bx, oy + by);
@@ -305,7 +320,9 @@ pub fn trace(
             'Q' | 'T' => {
                 let (cx, cy) = match command.to_ascii_uppercase() {
                     'Q' => {
-                        let (Some(a), Some(b)) = (tokens.number(), tokens.number()) else { return };
+                        let (Some(a), Some(b)) = (tokens.number(), tokens.number()) else {
+                            return;
+                        };
                         (ox + a, oy + b)
                     }
                     _ => match last_quad {
@@ -313,7 +330,9 @@ pub fn trace(
                         None => (x, y),
                     },
                 };
-                let (Some(nx), Some(ny)) = (tokens.number(), tokens.number()) else { return };
+                let (Some(nx), Some(ny)) = (tokens.number(), tokens.number()) else {
+                    return;
+                };
                 (x, y) = (ox + nx, oy + ny);
                 path.curve_to(at(x, y), at(cx, cy));
                 quad = Some((cx, cy));
@@ -460,7 +479,12 @@ mod tests {
         );
         assert_eq!([tokens.flag(), tokens.flag()], [Some(false), Some(true)]);
         assert_eq!(
-            [tokens.number(), tokens.number(), tokens.number(), tokens.number()],
+            [
+                tokens.number(),
+                tokens.number(),
+                tokens.number(),
+                tokens.number()
+            ],
             [Some(2.9), Some(2.9), Some(-0.3), Some(0.5)]
         );
         assert_eq!(tokens.command_or_repeat('a'), None);
@@ -469,17 +493,84 @@ mod tests {
     #[test]
     fn every_icon_builds_a_path() {
         let all = [
-            HAND, SELECT, TEXT, CARD, NOTE_CARD, OPEN, DRAW, IMAGE, PARAGRAPH, HEADING, LIST, CHECK, QUOTE, BOLD,
-            ITALIC, LINK, CODE, HIGHLIGHT, STRIKE, LOCK, PEN, HIGHLIGHTER, ERASER, STROKE_ERASER,
-            LASSO, RECTANGLE, DIAMOND, ELLIPSE, FRAME, LINE, ARROW, UNDO, REDO, ZOOM_IN, ZOOM_OUT,
-            FIT, PLUS, NONE, HATCH, CROSS, SOLID, ACROSS, ROUGH_NONE, ROUGH_SOME, ROUGH_FULL,
-            SHARP, ROUND, STRAIGHT, CURVE, ELBOW, HEAD_START, HEAD_END, HEAD_BOTH, GRADIENT_DOWN,
-            GRADIENT_RIGHT, GRADIENT_TOP_LEFT, GRADIENT_BOTTOM_LEFT, BOX, ALIGN_LEFT,
-            ALIGN_CENTRE, ALIGN_RIGHT, ALIGN_TOP, ALIGN_MIDDLE, ALIGN_BOTTOM, SPREAD_ACROSS,
-            SPREAD_DOWN, TEXT_LEFT, TEXT_CENTRE, TEXT_RIGHT, SPEED, CHEVRON_DOWN, CHEVRON_UP,
+            HAND,
+            SELECT,
+            TEXT,
+            CARD,
+            NOTE_CARD,
+            OPEN,
+            DRAW,
+            IMAGE,
+            PARAGRAPH,
+            HEADING,
+            LIST,
+            CHECK,
+            QUOTE,
+            BOLD,
+            ITALIC,
+            LINK,
+            CODE,
+            HIGHLIGHT,
+            STRIKE,
+            LOCK,
+            PEN,
+            HIGHLIGHTER,
+            ERASER,
+            STROKE_ERASER,
+            LASSO,
+            RECTANGLE,
+            DIAMOND,
+            ELLIPSE,
+            FRAME,
+            LINE,
+            ARROW,
+            UNDO,
+            REDO,
+            ZOOM_IN,
+            ZOOM_OUT,
+            FIT,
+            PLUS,
+            NONE,
+            HATCH,
+            CROSS,
+            SOLID,
+            ACROSS,
+            ROUGH_NONE,
+            ROUGH_SOME,
+            ROUGH_FULL,
+            SHARP,
+            ROUND,
+            STRAIGHT,
+            CURVE,
+            ELBOW,
+            HEAD_START,
+            HEAD_END,
+            HEAD_BOTH,
+            GRADIENT_DOWN,
+            GRADIENT_RIGHT,
+            GRADIENT_TOP_LEFT,
+            GRADIENT_BOTTOM_LEFT,
+            BOX,
+            ALIGN_LEFT,
+            ALIGN_CENTRE,
+            ALIGN_RIGHT,
+            ALIGN_TOP,
+            ALIGN_MIDDLE,
+            ALIGN_BOTTOM,
+            SPREAD_ACROSS,
+            SPREAD_DOWN,
+            TEXT_LEFT,
+            TEXT_CENTRE,
+            TEXT_RIGHT,
+            SPEED,
+            CHEVRON_DOWN,
+            CHEVRON_UP,
             CALLOUT_CHECK,
         ];
-        assert_ne!(HIGHLIGHT, HIGHLIGHTER, "highlight and the highlighter differ");
+        assert_ne!(
+            HIGHLIGHT, HIGHLIGHTER,
+            "highlight and the highlighter differ"
+        );
         let at = |x: f32, y: f32| point(px(x), px(y));
         for glyph in all {
             for d in [glyph.stroke, glyph.fill] {

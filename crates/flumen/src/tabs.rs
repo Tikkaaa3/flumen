@@ -856,8 +856,9 @@ impl Workspace {
     pub fn open_empty_scratch(&self, cx: &App) -> Option<usize> {
         let library = self.library.read(cx);
         self.tabs.tabs().iter().position(|tab| {
-            tab.note()
-                .is_some_and(|note| !self.storing_images(note, cx) && library.is_empty_scratch(note))
+            tab.note().is_some_and(|note| {
+                !self.storing_images(note, cx) && library.is_empty_scratch(note)
+            })
         })
     }
 
@@ -2100,32 +2101,35 @@ impl Workspace {
         let in_history = note.is_some() && note == self.history_note();
         let editor = self.keyed_editor(cx);
         let pdf = note.and_then(|note| self.pdfs.get(&note).cloned());
-        let corner: Option<(crate::editor::Corner, crate::editor::PanePress)> = match (&pdf, &editor) {
-            (Some(view), _) => {
-                let corner = view.read(cx).corner();
-                let view = view.downgrade();
-                let press: crate::editor::PanePress = std::rc::Rc::new(move |does, window, cx| {
-                    if let Some(view) = view.upgrade() {
-                        view.update(cx, |view, cx| view.press_pane(does, window, cx));
-                    }
-                });
-                Some((corner, press))
-            }
-            (None, Some(editor)) => {
-                let corner = editor.read(cx).corner();
-                let editor = editor.downgrade();
-                let press: crate::editor::PanePress = std::rc::Rc::new(move |does, window, cx| {
-                    if let Some(editor) = editor.upgrade() {
-                        editor.update(cx, |editor, cx| {
-                            window.focus(&editor.focus_handle(cx), cx);
-                            editor.press_pane(does, window, cx)
+        let corner: Option<(crate::editor::Corner, crate::editor::PanePress)> =
+            match (&pdf, &editor) {
+                (Some(view), _) => {
+                    let corner = view.read(cx).corner();
+                    let view = view.downgrade();
+                    let press: crate::editor::PanePress =
+                        std::rc::Rc::new(move |does, window, cx| {
+                            if let Some(view) = view.upgrade() {
+                                view.update(cx, |view, cx| view.press_pane(does, window, cx));
+                            }
                         });
-                    }
-                });
-                Some((corner, press))
-            }
-            (None, None) => None,
-        };
+                    Some((corner, press))
+                }
+                (None, Some(editor)) => {
+                    let corner = editor.read(cx).corner();
+                    let editor = editor.downgrade();
+                    let press: crate::editor::PanePress =
+                        std::rc::Rc::new(move |does, window, cx| {
+                            if let Some(editor) = editor.upgrade() {
+                                editor.update(cx, |editor, cx| {
+                                    window.focus(&editor.focus_handle(cx), cx);
+                                    editor.press_pane(does, window, cx)
+                                });
+                            }
+                        });
+                    Some((corner, press))
+                }
+                (None, None) => None,
+            };
         let target = crate::editor::RibbonTarget {
             editor: editor.clone(),
             corner,
@@ -2470,9 +2474,11 @@ impl Workspace {
             .gap(px(10.))
             .bg(theme.background)
             .child(
-                button("new-tab-open", "Open").cursor_pointer().on_click(|_, window, cx| {
-                    window.dispatch_action(ToggleSearch.boxed_clone(), cx)
-                }),
+                button("new-tab-open", "Open")
+                    .cursor_pointer()
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(ToggleSearch.boxed_clone(), cx)
+                    }),
             )
             .child(
                 button("new-tab-space", "New note space")

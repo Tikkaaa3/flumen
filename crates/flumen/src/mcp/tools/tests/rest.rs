@@ -147,7 +147,12 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
     assert_eq!(find(&edited["nodes"], "key", "cli")["change"], "added");
     assert_eq!(find(&edited["nodes"], "id", &app_id)["change"], "updated");
     // Given too narrow for its label, the diamond grew to fit it.
-    assert!(find(&edited["shapes"], "id", &gate_id)["width"].as_i64().unwrap() > 320);
+    assert!(
+        find(&edited["shapes"], "id", &gate_id)["width"]
+            .as_i64()
+            .unwrap()
+            > 320
+    );
     assert!(edited.get("tight").is_none(), "{edited}");
     assert_eq!(
         edited["removed"]["edges"][0]["name"],
@@ -183,7 +188,10 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
     let now = bench.host.now;
     let note = flumen_model::SpaceId::parse_str(read["id"].as_str().unwrap()).unwrap();
     bench.host.library().undo(note, now);
-    let undone = bench.ok("read", json!({ "note": note.to_string(), "detail": "full" }));
+    let undone = bench.ok(
+        "read",
+        json!({ "note": note.to_string(), "detail": "full" }),
+    );
     assert_eq!(undone["canvas"]["nodes"].as_array().unwrap().len(), 2);
     assert_eq!(
         find(&undone["canvas"]["nodes"], "id", &app_id)["background"],
@@ -228,7 +236,10 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
         let err = bench.err("edit_canvas", args);
         assert!(err.contains(starts), "{err}\n  should hold: {starts}");
     }
-    let after = bench.ok("read", json!({ "note": note.to_string(), "detail": "full" }));
+    let after = bench.ok(
+        "read",
+        json!({ "note": note.to_string(), "detail": "full" }),
+    );
     assert_eq!(after["canvas"], undone["canvas"]);
     let err = bench.err(
         "create_canvas",

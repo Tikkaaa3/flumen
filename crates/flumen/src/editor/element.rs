@@ -209,7 +209,12 @@ impl Element for DocumentElement {
                     .tables
                     .bands
                     .iter()
-                    .map(|(block, outline)| (*block, window.insert_hitbox(*outline, HitboxBehavior::Normal)))
+                    .map(|(block, outline)| {
+                        (
+                            *block,
+                            window.insert_hitbox(*outline, HitboxBehavior::Normal),
+                        )
+                    })
                     .collect();
             }
             prepaint.table_hitboxes = prepaint
@@ -339,11 +344,7 @@ impl Element for DocumentElement {
             .own_cursor(shown)
             .filter(|&(_, dragging)| dragging || hitbox.is_hovered(window))
             .map(|(cursor, _)| cursor);
-        crate::platform::want_cursor(
-            self.editor.entity_id().as_u64(),
-            own,
-            window.scale_factor(),
-        );
+        crate::platform::want_cursor(self.editor.entity_id().as_u64(), own, window.scale_factor());
         if let Some(radius) = editor.eraser_ring() {
             paint_ring(window.mouse_position(), radius, view, &theme, window);
         }
@@ -472,7 +473,9 @@ impl Element for DocumentElement {
                 if phase == DispatchPhase::Bubble
                     && event.button == MouseButton::Left
                     && pressed.is_hovered(window)
-                    && editor.update(cx, |editor, cx| editor.press_table_grip(event.position, window, cx))
+                    && editor.update(cx, |editor, cx| {
+                        editor.press_table_grip(event.position, window, cx)
+                    })
                 {
                     cx.stop_propagation();
                 }
@@ -675,7 +678,13 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
 
 /// A callout's chevron: pointing right while it is folded, down while it
 /// is open, muted, on a tint under the pointer.
-fn paint_fold(folded: bool, bounds: Bounds<Pixels>, pressed: bool, theme: &Theme, window: &mut Window) {
+fn paint_fold(
+    folded: bool,
+    bounds: Bounds<Pixels>,
+    pressed: bool,
+    theme: &Theme,
+    window: &mut Window,
+) {
     if pressed {
         window.paint_quad(fill(bounds, theme.hover).corner_radii(bounds.size.height / 4.));
     }

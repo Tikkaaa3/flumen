@@ -30,8 +30,8 @@ use serde_json::{Value, json};
 
 use super::{
     Api, ApiError, LEGACY_TASK_CALENDAR, LEGACY_TASK_CALENDAR_MARK, Remote, TASK_CALENDAR,
-    TASK_CALENDAR_MARK, day_text, done_title, event_id_for, moved,
-    properties, remote_of, task_body, task_of, time_from_text, written_done,
+    TASK_CALENDAR_MARK, day_text, done_title, event_id_for, moved, properties, remote_of,
+    task_body, task_of, time_from_text, written_done,
 };
 
 /// One task as the sync sees it.

@@ -236,7 +236,11 @@ fn a_pages_image_and_a_canvas_image_box_come_back_from_the_writer() {
         "the canvas comes back with its image box beside the text box and its ink"
     );
     // Clearing the alt text drops its row.
-    let image_block = written_pages.block(id(0xb0, 2)).unwrap().clone().with_alt("");
+    let image_block = written_pages
+        .block(id(0xb0, 2))
+        .unwrap()
+        .clone()
+        .with_alt("");
     writer.persist(vec![Change::Block(image_block)]);
     assert_eq!(writer.flush(Duration::from_secs(5)), Ok(()));
     drop(writer);

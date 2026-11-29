@@ -183,10 +183,7 @@ const JOBS: [(Job, &str); 11] = [
         Job::Write,
         r#"- A preference the user states (no topic: every task): `{{call:create_page kind="preference" topic="Rust" rule="Use anyhow in binaries."}}`"#,
     ),
-    (
-        Job::Read,
-        r#"- Find: `{{call:search query="sync plan"}}`"#,
-    ),
+    (Job::Read, r#"- Find: `{{call:search query="sync plan"}}`"#),
     (
         Job::Read,
         r#"- Read up to 10 notes: `{{call:read note=["Projects/Flumen/Log", "Index"]}}`"#,
@@ -234,7 +231,9 @@ pub fn one_call_jobs(flavor: &SkillFlavor, reads: bool) -> String {
         .collect();
     match lines.is_empty() {
         true => String::new(),
-        false => render_skill(&lines.join("\n"), flavor).trim_end().to_owned(),
+        false => render_skill(&lines.join("\n"), flavor)
+            .trim_end()
+            .to_owned(),
     }
 }
 
@@ -1006,7 +1005,8 @@ mod tests {
             r#"create_task {"title": "Write notes", "labels": ["work", "home"], "done": true, "depth": 2, "checklist": ["A, then B"]}"#
         );
         // Items with spaces show as JSON, the form that keeps their commas.
-        let spaced = r#"{{call:decide title="X" options=["Files", "SQLite"] consequences=["One file."]}}"#;
+        let spaced =
+            r#"{{call:decide title="X" options=["Files", "SQLite"] consequences=["One file."]}}"#;
         assert_eq!(
             render_line(spaced, &command),
             r#"flumen decide title=X options=Files,SQLite consequences='["One file."]'"#
@@ -1054,7 +1054,8 @@ mod tests {
     #[test]
     fn text_that_only_looks_like_a_mark_is_left_alone() {
         let flavor = flavor(SkillVia::Mcp);
-        let line = "?? The capital of France is {{c1::Paris::a city}}, see `<!-- flumen:start -->`.";
+        let line =
+            "?? The capital of France is {{c1::Paris::a city}}, see `<!-- flumen:start -->`.";
         assert_eq!(render_line(line, &flavor), line);
         let pages = render_skill(
             include_str!("../../skill/flumen/rulebooks/pages.md"),
@@ -1178,9 +1179,9 @@ mod tests {
         let all = flavor(SkillVia::Command);
         let jobs = one_call_jobs(&all, true);
         assert_eq!(jobs.lines().count(), 10, "{jobs}");
-        assert!(jobs.contains(
-            "- Read up to 10 notes: `flumen read note=Projects/Flumen/Log,Index`"
-        ));
+        assert!(
+            jobs.contains("- Read up to 10 notes: `flumen read note=Projects/Flumen/Log,Index`")
+        );
         let mcp = one_call_jobs(&flavor(SkillVia::Mcp), true);
         assert!(mcp.contains(
             r#"- The timer: `timer {"action": "start", "minutes": 25, "task": "Renew my passport"}`"#

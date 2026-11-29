@@ -479,7 +479,11 @@ fn a_boxs_text_look_and_border_change_as_one_step_for_every_box_named() {
     let frame = |lib: &Lib, n: u8| doc(lib).textbox(bx(n)).unwrap().frame();
     assert_eq!(frame(&lib, 2), crate::BoxFrame::Plain);
     lib.undo(space_id(), NOW);
-    assert_eq!(frame(&lib, 2), crate::BoxFrame::Card, "a box starts as a card");
+    assert_eq!(
+        frame(&lib, 2),
+        crate::BoxFrame::Card,
+        "a box starts as a card"
+    );
     lib.redo(space_id(), NOW);
     let want = BoxText {
         color: PINK,
@@ -575,7 +579,11 @@ fn a_new_box_takes_the_text_tool_look_in_the_step_that_starts_it() {
     assert!(lib.style_new_box(space_id(), id, (text, plain), fill, Some(PINK), NOW));
     let textbox = doc(&lib).textbox(id).unwrap();
     assert_eq!(textbox.text(), text);
-    assert_eq!(textbox.frame(), plain, "a new box takes the frame last chosen");
+    assert_eq!(
+        textbox.frame(),
+        plain,
+        "a new box takes the frame last chosen"
+    );
     assert_eq!(textbox.fill(), fill);
     assert_eq!(textbox.border(), Some(PINK));
 
@@ -596,15 +604,25 @@ fn a_box_is_padded_as_a_card_unless_plain_or_holding_a_card_or_code_alone() {
     let card = BlockKind::Card;
     let mut lib = canvas_with(&[
         &[(P, "text")],
-        &[(card, "Q
-A"), (P, "")],
+        &[
+            (
+                card, "Q
+A",
+            ),
+            (P, ""),
+        ],
         &[(CODE, "x")],
         &[(P, "one"), (CODE, "x")],
     ]);
     let holds = |lib: &Lib, n: u8| doc(lib).box_holds(bx(n));
     assert_eq!(
         [1, 2, 3, 4].map(|n| holds(&lib, n)),
-        [BoxHolds::Text, BoxHolds::Card, BoxHolds::Code, BoxHolds::Text],
+        [
+            BoxHolds::Text,
+            BoxHolds::Card,
+            BoxHolds::Code,
+            BoxHolds::Text
+        ],
         "a spare line after a card takes no room"
     );
     let pad = |lib: &Lib, n: u8| doc(lib).box_pad(bx(n));

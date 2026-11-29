@@ -52,12 +52,15 @@ impl CameraTween {
         if !motion::enabled() || self.duration.is_zero() {
             return (self.to, false);
         }
-        let t = now.saturating_duration_since(self.started).as_secs_f32()
-            / self.duration.as_secs_f32();
+        let t =
+            now.saturating_duration_since(self.started).as_secs_f32() / self.duration.as_secs_f32();
         if t >= 1. {
             (self.to, false)
         } else {
-            (CanvasView::interpolate(self.from, self.to, t, viewport), true)
+            (
+                CanvasView::interpolate(self.from, self.to, t, viewport),
+                true,
+            )
         }
     }
 }
@@ -495,8 +498,7 @@ impl DocumentEditor {
                     // A box taller or wider than the view, centred, can still
                     // leave the caret out of it.
                     target.reveal(rect, viewport);
-                    let has_room =
-                        viewport.size.width > px(0.) && viewport.size.height > px(0.);
+                    let has_room = viewport.size.width > px(0.) && viewport.size.height > px(0.);
                     if canvas.painted && has_room && motion::enabled() && target != before {
                         canvas.tween_to(target, motion::CAMERA);
                         tween_running = canvas.tween.is_some();
@@ -909,7 +911,10 @@ impl DocumentEditor {
         };
         let clear = Bounds::new(
             viewport.origin,
-            gpui::size(viewport.size.width, (viewport.size.height - foot).max(px(1.))),
+            gpui::size(
+                viewport.size.width,
+                (viewport.size.height - foot).max(px(1.)),
+            ),
         );
         canvas.view.fit(bounds.bounds(), clear);
         canvas.fit_first = FitFirst::after(Some(canvas.view), last && frame.measured());
@@ -944,7 +949,10 @@ impl DocumentEditor {
             Some(bounds) => {
                 let clear = Bounds::new(
                     viewport.origin,
-                    gpui::size(viewport.size.width, (viewport.size.height - foot).max(px(1.))),
+                    gpui::size(
+                        viewport.size.width,
+                        (viewport.size.height - foot).max(px(1.)),
+                    ),
                 );
                 view.fit(bounds, clear)
             }
@@ -970,7 +978,10 @@ impl DocumentEditor {
         self.tween_canvas(cx, |view, viewport| {
             let clear = Bounds::new(
                 viewport.origin,
-                gpui::size(viewport.size.width, (viewport.size.height - foot).max(px(1.))),
+                gpui::size(
+                    viewport.size.width,
+                    (viewport.size.height - foot).max(px(1.)),
+                ),
             );
             view.fit(rect.bounds(), clear)
         });
@@ -1054,10 +1065,24 @@ mod fit_first_tests {
             FitFirst::Fitted(fitted),
             "text still to measure keeps fitting"
         );
-        assert!(FitFirst::Fitted(fitted).wants(fitted), "the next paint fits again");
-        assert!(!FitFirst::Fitted(fitted).wants(moved), "a pan or a zoom stops it");
-        assert_eq!(FitFirst::after(Some(fitted), true), FitFirst::Off, "measured, it stops");
-        assert_eq!(FitFirst::after(None, false), FitFirst::Off, "an empty note space keeps its inset");
+        assert!(
+            FitFirst::Fitted(fitted).wants(fitted),
+            "the next paint fits again"
+        );
+        assert!(
+            !FitFirst::Fitted(fitted).wants(moved),
+            "a pan or a zoom stops it"
+        );
+        assert_eq!(
+            FitFirst::after(Some(fitted), true),
+            FitFirst::Off,
+            "measured, it stops"
+        );
+        assert_eq!(
+            FitFirst::after(None, false),
+            FitFirst::Off,
+            "an empty note space keeps its inset"
+        );
         assert!(!FitFirst::Off.wants(fitted));
         assert_ne!(fitted, moved);
     }
@@ -1121,6 +1146,9 @@ mod tests {
         canvas.cancel_tween();
         assert!(canvas.tween.is_none());
         assert_eq!(canvas.view, mid_view);
-        assert_eq!(canvas.advance_tween(t0 + motion::CAMERA, viewport), (false, false));
+        assert_eq!(
+            canvas.advance_tween(t0 + motion::CAMERA, viewport),
+            (false, false)
+        );
     }
 }

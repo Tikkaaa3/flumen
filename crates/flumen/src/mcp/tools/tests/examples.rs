@@ -130,7 +130,12 @@ fn the_one_call_jobs_work_as_shown() {
         .filter(|(name, _)| name == "create_page")
         .map(|(_, reply)| reply)
         .collect();
-    assert!(reply("decide")["path"].as_str().unwrap().contains("Use SQLite"));
+    assert!(
+        reply("decide")["path"]
+            .as_str()
+            .unwrap()
+            .contains("Use SQLite")
+    );
     // A new milestone goes at the end with its steps; the tick then
     // finds the new one alone.
     assert_eq!(pages[0]["path"], "Projects/Flumen/Roadmap", "{}", pages[0]);
@@ -188,7 +193,10 @@ fn the_skill_s_examples_work_as_shown() {
     }
     let plan = bench.ok("read", json!({ "note": "Projects/Flumen/Plans/Sync plan" }));
     assert!(
-        plan["markdown"].as_str().unwrap().contains("- [ ] Pick a format"),
+        plan["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("- [ ] Pick a format"),
         "{plan}"
     );
     bench.assert_nothing_private();
@@ -196,10 +204,7 @@ fn the_skill_s_examples_work_as_shown() {
 
 /// The calls of the rulebook at `path`, as the skill's files hold it.
 fn rulebook_calls(path: &str) -> Vec<(String, Value)> {
-    let (_, text) = skill_files()
-        .into_iter()
-        .find(|(p, _)| *p == path)
-        .unwrap();
+    let (_, text) = skill_files().into_iter().find(|(p, _)| *p == path).unwrap();
     template_calls(text)
 }
 
@@ -208,18 +213,28 @@ fn the_diagram_rulebook_s_calls_work_as_shown_by_their_keys() {
     let mut bench = working();
     let replies = run(&mut bench, rulebook_calls("rulebooks/canvas.md"));
     let tools: Vec<&str> = replies.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(tools.iter().filter(|t| **t == "edit_canvas").count(), 6, "{tools:?}");
+    assert_eq!(
+        tools.iter().filter(|t| **t == "edit_canvas").count(),
+        6,
+        "{tools:?}"
+    );
     let (_, made) = &replies[0];
     assert_eq!(made["path"], "Projects/Flumen/Diagrams/AI access", "{made}");
     // The insert put the cache between app and store, by keys; the line
     // and the box removed by key are gone.
-    let read = bench.ok("read", json!({ "note": "Projects/Flumen/Diagrams/AI access" }));
+    let read = bench.ok(
+        "read",
+        json!({ "note": "Projects/Flumen/Diagrams/AI access" }),
+    );
     let text = read.to_string();
     assert!(
         text.contains("app -> cache") && text.contains("cache -> store"),
         "{read}"
     );
-    assert!(!text.contains("disk: Disk") && !text.contains("pipe -> app"), "{read}");
+    assert!(
+        !text.contains("disk: Disk") && !text.contains("pipe -> app"),
+        "{read}"
+    );
     assert!(text.contains("The main window"), "{read}");
     bench.assert_nothing_private();
 }
@@ -237,5 +252,8 @@ fn the_tasks_rulebook_s_calls_work_as_shown() {
     let replies = run(&mut bench, rulebook_calls("rulebooks/tasks.md"));
     let (_, last) = replies.last().unwrap();
     assert_eq!(last["remaining_seconds"], 25 * 60, "{last}");
-    assert!(last.to_string().contains("Write the release notes"), "{last}");
+    assert!(
+        last.to_string().contains("Write the release notes"),
+        "{last}"
+    );
 }

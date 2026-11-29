@@ -239,9 +239,21 @@ mod tests {
     #[test]
     fn the_side_a_line_enters_sits_where_it_was_let_go() {
         let (size, pad) = ([100., 20.], [16., 12.]);
-        assert_eq!(origin_for([500., 300.], BoxSide::Left, size, pad), [516., 290.]);
-        assert_eq!(origin_for([500., 300.], BoxSide::Right, size, pad), [384., 290.]);
-        assert_eq!(origin_for([500., 300.], BoxSide::Top, size, pad), [450., 312.]);
-        assert_eq!(origin_for([500., 300.], BoxSide::Bottom, size, pad), [450., 268.]);
+        assert_eq!(
+            origin_for([500., 300.], BoxSide::Left, size, pad),
+            [516., 290.]
+        );
+        assert_eq!(
+            origin_for([500., 300.], BoxSide::Right, size, pad),
+            [384., 290.]
+        );
+        assert_eq!(
+            origin_for([500., 300.], BoxSide::Top, size, pad),
+            [450., 312.]
+        );
+        assert_eq!(
+            origin_for([500., 300.], BoxSide::Bottom, size, pad),
+            [450., 268.]
+        );
     }
 }

@@ -19,14 +19,7 @@ fn indent(lib: &mut Lib, a: Point, b: Point, out: bool) -> Option<Selected> {
         range: range(lib, a, b),
         out,
     };
-    apply_at(
-        lib,
-        Selected::Text(Selection {
-            anchor: a,
-            head: b,
-        }),
-        edit,
-    )
+    apply_at(lib, Selected::Text(Selection { anchor: a, head: b }), edit)
 }
 
 fn web(url: &str) -> LinkTarget {
@@ -181,10 +174,7 @@ fn a_link_covers_a_selection_and_comes_off_again() {
     apply_at(&mut lib, caret(at(1, 4)), edit);
     assert_eq!(
         links(&lib),
-        vec![
-            vec![("the docs".into(), "https://x.test".into())],
-            vec![]
-        ],
+        vec![vec![("the docs".into(), "https://x.test".into())], vec![]],
         "code takes no link"
     );
     type_text(&mut lib, at(1, 12), "!", InsertBy::Typing);
@@ -199,7 +189,10 @@ fn a_link_covers_a_selection_and_comes_off_again() {
         link: None,
     };
     apply_at(&mut lib, caret(at(1, 4)), edit);
-    assert_eq!(links(&lib)[0], vec![("docs".into(), "https://x.test".into())]);
+    assert_eq!(
+        links(&lib)[0],
+        vec![("docs".into(), "https://x.test".into())]
+    );
     lib.undo(space_id(), NOW);
     assert_eq!(links(&lib)[0].len(), 1);
 }
@@ -300,10 +293,17 @@ fn a_typed_crlf_after_accented_text_does_not_panic() {
 
 #[test]
 fn an_address_with_a_hidden_or_turning_character_is_no_link() {
-    for bad in ["https://x.test/\u{202E}gpj", "https://x\u{200B}.test", "https://x.test/\u{FEFF}"] {
+    for bad in [
+        "https://x.test/\u{202E}gpj",
+        "https://x\u{200B}.test",
+        "https://x.test/\u{FEFF}",
+    ] {
         assert_eq!(WebUrl::parse(bad), None, "{bad:?}");
     }
-    assert!(WebUrl::parse("https://例え.test/é").is_some(), "other letters are fine");
+    assert!(
+        WebUrl::parse("https://例え.test/é").is_some(),
+        "other letters are fine"
+    );
 }
 
 #[test]
@@ -344,7 +344,10 @@ fn a_fragment_pastes_back_with_its_kinds_depths_marks_and_links() {
     let kinds: Vec<BlockKind> = blocks(&lib).into_iter().map(|(k, _)| k).collect();
     assert_eq!(kinds, vec![P, BULLET, BULLET, BULLET, BULLET]);
     assert_eq!(depths(&lib), vec![0, 0, 1, 0, 1]);
-    assert_eq!(links(&lib)[4], vec![("two".into(), "https://x.test".into())]);
+    assert_eq!(
+        links(&lib)[4],
+        vec![("two".into(), "https://x.test".into())]
+    );
 
     let edit = Edit::PasteFragment {
         range: range(&lib, at(1, 2), at(1, 2)),
@@ -401,17 +404,33 @@ fn dashes_then_enter_make_a_divider_and_backspace_after_it_takes_it() {
         "the line becomes a divider and the caret goes on below it"
     );
     assert_eq!(next.head.block, id_at(&lib, 1));
-    assert!(!doc(&lib).get(0).unwrap().is_blank(), "a divider is content");
+    assert!(
+        !doc(&lib).get(0).unwrap().is_blank(),
+        "a divider is content"
+    );
     let line = id_at(&lib, 1);
     let Some(Selected::Text(after)) = apply_at(
         &mut lib,
-        caret(Point { block: line, offset: 0 }),
+        caret(Point {
+            block: line,
+            offset: 0,
+        }),
         Edit::BackspaceAtStart { block: line },
     ) else {
         panic!("a caret");
     };
-    assert_eq!(blocks(&lib), vec![(P, String::new())], "Backspace after it removes it");
-    assert_eq!(after.head, Point { block: line, offset: 0 });
+    assert_eq!(
+        blocks(&lib),
+        vec![(P, String::new())],
+        "Backspace after it removes it"
+    );
+    assert_eq!(
+        after.head,
+        Point {
+            block: line,
+            offset: 0
+        }
+    );
     lib.undo(space_id(), NOW);
     assert_eq!(blocks(&lib)[0].0, DIVIDER, "undo brings it back");
 }
@@ -462,7 +481,11 @@ fn the_caret_sits_before_a_divider_so_typing_and_enter_go_before_it() {
     );
     let mut lib = lib_with(&[(P, "a"), (DIVIDER, ""), (P, "b")]);
     delete(&mut lib, at(1, 1), at(3, 0), DeleteBy::Selection);
-    assert_eq!(blocks(&lib), vec![(P, "ab".into())], "a selection over it removes it");
+    assert_eq!(
+        blocks(&lib),
+        vec![(P, "ab".into())],
+        "a selection over it removes it"
+    );
 }
 
 #[test]

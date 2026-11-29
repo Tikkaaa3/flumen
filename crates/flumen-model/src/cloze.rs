@@ -82,7 +82,12 @@ pub fn parse_clozes(text: &str) -> Vec<ClozeSpan> {
     out
 }
 
-fn parse_inner(inner: &str, full_start: usize, inner_start: usize, full_end: usize) -> Option<ClozeSpan> {
+fn parse_inner(
+    inner: &str,
+    full_start: usize,
+    inner_start: usize,
+    full_end: usize,
+) -> Option<ClozeSpan> {
     if inner.trim().is_empty() {
         return None;
     }
@@ -112,10 +117,7 @@ fn parse_inner(inner: &str, full_start: usize, inner_start: usize, full_end: usi
             if rest.trim().is_empty() {
                 return None;
             }
-            (
-                inner_start + rest_offset..inner_start + inner.len(),
-                None,
-            )
+            (inner_start + rest_offset..inner_start + inner.len(), None)
         }
     };
     Some(ClozeSpan {
@@ -185,12 +187,7 @@ pub fn render_cloze_card(text: &str, marks: &Marks, active: u16, revealed: bool)
 /// Renders `text` with cloze index `active` either blanked (`[...]` / `[hint]`)
 /// or revealed inline, while keeping all other cloze indices as their inner
 /// text and preserving inline `Marks`.
-pub fn render_cloze_slice(
-    text: &str,
-    marks: &Marks,
-    active: u16,
-    revealed: bool,
-) -> RenderedCloze {
+pub fn render_cloze_slice(text: &str, marks: &Marks, active: u16, revealed: bool) -> RenderedCloze {
     let spans = parse_clozes(text);
     if spans.is_empty() {
         return RenderedCloze {
@@ -208,7 +205,13 @@ pub fn render_cloze_slice(
     let mut cursor = 0usize;
     for cloze in spans {
         if cloze.full.start > cursor {
-            append_mapped(&mut out, &mut out_spans, text, &src_spans, cursor..cloze.full.start);
+            append_mapped(
+                &mut out,
+                &mut out_spans,
+                text,
+                &src_spans,
+                cursor..cloze.full.start,
+            );
         }
         if cloze.index == active {
             let start = out.len();
@@ -242,7 +245,13 @@ pub fn render_cloze_slice(
         cursor = cloze.full.end;
     }
     if cursor < text.len() {
-        append_mapped(&mut out, &mut out_spans, text, &src_spans, cursor..text.len());
+        append_mapped(
+            &mut out,
+            &mut out_spans,
+            text,
+            &src_spans,
+            cursor..text.len(),
+        );
     }
 
     let rendered_marks =
@@ -454,7 +463,10 @@ mod tests {
         assert_eq!(spans.len(), 3);
         assert_eq!(spans[0].index, 1);
         assert_eq!(&text[spans[0].content.clone()], "mitochondria");
-        assert_eq!(spans[0].hint.as_ref().map(|r| &text[r.clone()]), Some("organelle"));
+        assert_eq!(
+            spans[0].hint.as_ref().map(|r| &text[r.clone()]),
+            Some("organelle")
+        );
         assert_eq!(spans[1].index, 2);
         assert_eq!(&text[spans[1].content.clone()], "ATP");
         assert_eq!(spans[1].hint, None);

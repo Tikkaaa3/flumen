@@ -84,13 +84,19 @@ fn a_note_card_to_a_private_note_says_note_card_and_nothing_more() {
     let text = bench.ok("read", json!({ "note": path }));
     let boxes = text["boxes"].to_string();
     assert_eq!(boxes.matches("note card").count(), 6, "{boxes}");
-    assert!(boxes.contains("note card Projects/Flumen/Plans/Sync plan"), "{boxes}");
+    assert!(
+        boxes.contains("note card Projects/Flumen/Plans/Sync plan"),
+        "{boxes}"
+    );
     assert_eq!(paths(&text["links"]), ["Projects/Flumen/Plans/Sync plan"]);
     let full = bench.ok("read", json!({ "note": path, "detail": "full" }));
     let nodes = full["canvas"]["nodes"].as_array().unwrap();
     let notes: Vec<&Value> = nodes.iter().filter_map(|node| node.get("note")).collect();
     assert_eq!(notes, [&json!("Projects/Flumen/Plans/Sync plan")]);
-    assert!(nodes.iter().all(|node| node["card"] == "note card"), "{nodes:?}");
+    assert!(
+        nodes.iter().all(|node| node["card"] == "note card"),
+        "{nodes:?}"
+    );
     bench.ok("read", json!({ "note": path, "blocks": true }));
     bench.ok("read", json!({ "note": board.to_string(), "render": true }));
     // The picture's cards: only the note the agent sees is named.
@@ -118,7 +124,13 @@ fn a_note_card_to_a_private_note_says_note_card_and_nothing_more() {
     );
     assert!(made.to_string().contains("note card"), "{made}");
     // A card by the key a read gave it, which says nothing of its note.
-    let first = text["boxes"][0].as_str().unwrap().split(':').next().unwrap().to_owned();
+    let first = text["boxes"][0]
+        .as_str()
+        .unwrap()
+        .split(':')
+        .next()
+        .unwrap()
+        .to_owned();
     assert!(first.starts_with("note_card"), "{first}");
     let moved = bench.ok(
         "edit_canvas",
@@ -338,7 +350,10 @@ fn no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path() {
     );
     // A private note is never offered as the nearest.
     let near = bench.ok("read", json!({ "note": "Hidden ide" }));
-    assert!(!near.to_string().to_lowercase().contains("hidden idea"), "{near}");
+    assert!(
+        !near.to_string().to_lowercase().contains("hidden idea"),
+        "{near}"
+    );
     let by_path = bench.ok("read", json!({ "note": "Hidden loose" }));
     assert_eq!(
         bare(by_path).replace("Hidden loose", "X"),

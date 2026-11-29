@@ -211,7 +211,12 @@ fn choice(id: SharedString, label: &'static str, on: bool, theme: &Theme) -> Sta
 }
 
 /// A quick-pick button in the inspector's 3-column quick strips.
-fn quick_pill(id: &'static str, label: impl Into<SharedString>, on: bool, theme: &Theme) -> Stateful<Div> {
+fn quick_pill(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    on: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
     let label: SharedString = label.into();
     let hover = theme.hover;
     keys::tab_stop(div().id(id), Role::Button, label.clone(), theme)
@@ -280,7 +285,12 @@ fn save_pill(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<D
         .child(label)
 }
 
-fn subtle_link(id: &'static str, label: &'static str, accent: bool, theme: &Theme) -> Stateful<Div> {
+fn subtle_link(
+    id: &'static str,
+    label: &'static str,
+    accent: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
     let hover = theme.hover;
     keys::tab_stop(div().id(id), Role::Button, label, theme)
         .relative()
@@ -471,14 +481,17 @@ impl TasksPage {
         let e_sub = cx.subscribe_in(&estimate_field, window, |page, _, _: &Submitted, _, cx| {
             page.save_inspector_estimate(cx);
         });
-        let e_cancel =
-            cx.subscribe_in(&estimate_field, window, |page, _, _: &Cancelled, window, cx| {
+        let e_cancel = cx.subscribe_in(
+            &estimate_field,
+            window,
+            |page, _, _: &Cancelled, window, cx| {
                 if let Some(insp) = &mut page.inspector {
                     insp.open = None;
                 }
                 window.focus(&page.focus, cx);
                 cx.notify();
-            });
+            },
+        );
 
         let shown = task.due().unwrap_or(today);
         let (y, m, _) = shown.civil();
@@ -598,11 +611,8 @@ impl TasksPage {
             InspectorProp::Repeat => {
                 let due = task.due().unwrap_or(today);
                 let repeat = task.repeat();
-                let custom = repeat.is_some_and(|r| {
-                    !presets(due)
-                        .iter()
-                        .any(|(_, rule)| *rule == Some(r.rule()))
-                });
+                let custom = repeat
+                    .is_some_and(|r| !presets(due).iter().any(|(_, rule)| *rule == Some(r.rule())));
                 if let Some(insp) = &mut self.inspector {
                     insp.note_picker = None;
                     insp.repeat_draft = Draft::of(repeat, due);
@@ -720,7 +730,12 @@ impl TasksPage {
         }
     }
 
-    fn set_inspector_reminder(&mut self, task: TaskId, reminder: Option<Reminder>, cx: &mut Context<Self>) {
+    fn set_inspector_reminder(
+        &mut self,
+        task: TaskId,
+        reminder: Option<Reminder>,
+        cx: &mut Context<Self>,
+    ) {
         self.change(cx, |library, now| library.set_reminder(task, reminder, now));
         if reminder.is_some() && !crate::replay::probing(cx) {
             crate::platform::register_toasts();
@@ -784,11 +799,12 @@ impl TasksPage {
     }
 
     fn save_inspector_estimate(&mut self, cx: &mut Context<Self>) {
-        let Some((task, text)) = self
-            .inspector
-            .as_ref()
-            .map(|insp| (insp.task, insp.estimate_field.read(cx).text().trim().to_owned()))
-        else {
+        let Some((task, text)) = self.inspector.as_ref().map(|insp| {
+            (
+                insp.task,
+                insp.estimate_field.read(cx).text().trim().to_owned(),
+            )
+        }) else {
             return;
         };
         let estimate = Estimate::parse(&text);
@@ -1091,7 +1107,15 @@ impl TasksPage {
                 cx,
             ))
             .when(insp.open == Some(InspectorProp::Reminder), |s| {
-                s.child(self.inspector_reminder_editor(id, insp, due, repeat.is_some(), today, theme, cx))
+                s.child(self.inspector_reminder_editor(
+                    id,
+                    insp,
+                    due,
+                    repeat.is_some(),
+                    today,
+                    theme,
+                    cx,
+                ))
             });
 
         let repeat_section = div()
@@ -1125,74 +1149,92 @@ impl TasksPage {
                 cx,
             ))
             .when(insp.open == Some(InspectorProp::Estimate), |s| {
-                s.child(self.inspector_estimate_editor(id, insp, estimate.is_some(), worked_ms, theme, cx))
+                s.child(self.inspector_estimate_editor(
+                    id,
+                    insp,
+                    estimate.is_some(),
+                    worked_ms,
+                    theme,
+                    cx,
+                ))
             });
 
         // Linked notes section (inline pills + toggleable inline note picker).
-        let note_pills = linked_notes.into_iter().enumerate().map(|(ix, (sid, title, trashed, is_line))| {
-            let open_line = is_line.then(|| line.map(|l| l.block())).flatten();
-            let hover = theme.hover;
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .h(px(24.))
-                .pl(px(9.))
-                .pr(px(4.))
-                .rounded(px(6.))
-                .bg(theme.surface)
-                .border_1()
-                .border_color(theme.border)
-                .text_size(px(12.))
-                .child(
-                    keys::tab_stop(
-                        div().id(SharedString::from(format!("insp-note-open-{sid}"))),
-                        Role::Link,
-                        title.clone(),
-                        theme,
-                    )
-                    .max_w(px(190.))
-                    .truncate()
-                    .text_color(if trashed { theme.muted } else { theme.link })
-                    .when(trashed, |t| t.line_through())
-                    .hover(|s| s.underline())
-                    .child(title)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, window, cx| {
-                        if let Some(block) = open_line {
-                            window.dispatch_action(OpenLine { space: sid, block }.boxed_clone(), cx);
-                        } else {
-                            let now = Clock::now(cx);
-                            page.library.update(cx, |library, cx| {
-                                library.open_space(sid, now);
-                                cx.notify();
-                            });
-                        }
-                    })),
-                )
-                .child(
-                    keys::tab_stop(
-                        div().id(SharedString::from(format!("insp-note-rm-{ix}"))),
-                        Role::Button,
-                        "Unlink note",
-                        theme,
-                    )
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(18.))
-                    .rounded(px(5.))
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(8.))
-                    .text_color(theme.faint)
-                    .hover(move |s| s.bg(hover).text_color(theme.text))
-                    .child(GLYPH_CLOSE)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.toggle_link(id, sid, true, cx);
-                    })),
-                )
-        });
+        let note_pills =
+            linked_notes
+                .into_iter()
+                .enumerate()
+                .map(|(ix, (sid, title, trashed, is_line))| {
+                    let open_line = is_line.then(|| line.map(|l| l.block())).flatten();
+                    let hover = theme.hover;
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .h(px(24.))
+                        .pl(px(9.))
+                        .pr(px(4.))
+                        .rounded(px(6.))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_size(px(12.))
+                        .child(
+                            keys::tab_stop(
+                                div().id(SharedString::from(format!("insp-note-open-{sid}"))),
+                                Role::Link,
+                                title.clone(),
+                                theme,
+                            )
+                            .max_w(px(190.))
+                            .truncate()
+                            .text_color(if trashed { theme.muted } else { theme.link })
+                            .when(trashed, |t| t.line_through())
+                            .hover(|s| s.underline())
+                            .child(title)
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |page, _, window, cx| {
+                                    if let Some(block) = open_line {
+                                        window.dispatch_action(
+                                            OpenLine { space: sid, block }.boxed_clone(),
+                                            cx,
+                                        );
+                                    } else {
+                                        let now = Clock::now(cx);
+                                        page.library.update(cx, |library, cx| {
+                                            library.open_space(sid, now);
+                                            cx.notify();
+                                        });
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            keys::tab_stop(
+                                div().id(SharedString::from(format!("insp-note-rm-{ix}"))),
+                                Role::Button,
+                                "Unlink note",
+                                theme,
+                            )
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.))
+                            .rounded(px(5.))
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(8.))
+                            .text_color(theme.faint)
+                            .hover(move |s| s.bg(hover).text_color(theme.text))
+                            .child(GLYPH_CLOSE)
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |page, _, _, cx| {
+                                    page.toggle_link(id, sid, true, cx);
+                                },
+                            )),
+                        )
+                });
 
         let add_note = keys::tab_stop(
             div().id("inspector-link-note"),
@@ -1372,7 +1414,10 @@ impl TasksPage {
         )
     }
 
-    #[expect(clippy::too_many_arguments, reason = "inspector due editor needs task state and theme")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "inspector due editor needs task state and theme"
+    )]
     fn inspector_due_editor(
         &self,
         task: TaskId,
@@ -1391,21 +1436,23 @@ impl TasksPage {
             .child(
                 quick_pill("date-today", "Today", due == Some(today), theme)
                     .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| page.set_due(task, Some(today), cx))),
+                    .on_click(
+                        cx.listener(move |page, _, _, cx| page.set_due(task, Some(today), cx)),
+                    ),
             )
             .child(
                 quick_pill("date-tomorrow", "Tomorrow", due == Some(tomorrow), theme)
                     .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.set_due(task, Some(tomorrow), cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |page, _, _, cx| page.set_due(task, Some(tomorrow), cx)),
+                    ),
             )
             .child(
                 quick_pill("date-monday", "Next Mon", due == Some(monday), theme)
                     .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.set_due(task, Some(monday), cx)
-                    })),
+                    .on_click(
+                        cx.listener(move |page, _, _, cx| page.set_due(task, Some(monday), cx)),
+                    ),
             );
         let step = |name: &'static str, glyph: &'static str, by: i32| {
             let label = if by < 0 { "Last month" } else { "Next month" };
@@ -1508,27 +1555,29 @@ impl TasksPage {
                         .items_center()
                         .justify_between()
                         .pt(px(2.))
+                        .child(div().text_size(px(11.5)).text_color(theme.faint).child(
+                            if repeating {
+                                "Moves this occurrence \u{00b7} Clear stops repeat"
+                            } else {
+                                "Anchors reminder & repeat"
+                            },
+                        ))
                         .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.faint)
-                                .child(if repeating {
-                                    "Moves this occurrence \u{00b7} Clear stops repeat"
-                                } else {
-                                    "Anchors reminder & repeat"
-                                }),
-                        )
-                        .child(
-                            subtle_link("date-clear", "Clear date", false, theme).cursor_pointer().on_click(
-                                cx.listener(move |page, _, _, cx| page.set_due(task, None, cx)),
-                            ),
+                            subtle_link("date-clear", "Clear date", false, theme)
+                                .cursor_pointer()
+                                .on_click(
+                                    cx.listener(move |page, _, _, cx| page.set_due(task, None, cx)),
+                                ),
                         ),
                 )
             })
             .into_any_element()
     }
 
-    #[expect(clippy::too_many_arguments, reason = "inspector editor needs task state and theme")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "inspector editor needs task state and theme"
+    )]
     fn inspector_reminder_editor(
         &self,
         task: TaskId,
@@ -1569,196 +1618,214 @@ impl TasksPage {
             )
             .when(has_reminder, |h| {
                 h.child(
-                    subtle_link("reminder-clear", "Clear", false, theme).cursor_pointer().on_click(cx.listener(
-                        move |page, _, _, cx| page.set_inspector_reminder(task, None, cx),
-                    )),
+                    subtle_link("reminder-clear", "Clear", false, theme)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.set_inspector_reminder(task, None, cx)
+                        })),
                 )
             });
 
-        let (quick, when_row, nudge_row): (AnyElement, AnyElement, Option<AnyElement>) =
-            if due.is_some() {
-                let due_9 = Reminder::on_due(0, 9, 0).expect("valid");
-                let due_18 = Reminder::on_due(0, 18, 0).expect("valid");
-                let prev_9 = Reminder::on_due(-1, 9, 0).expect("valid");
-                let quick = div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(
-                        quick_pill("reminder-due-morning", "Due · 09:00", current == Some(due_9), theme)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                page.set_inspector_reminder(task, Some(due_9), cx);
-                            })),
+        let (quick, when_row, nudge_row): (AnyElement, AnyElement, Option<AnyElement>) = if due
+            .is_some()
+        {
+            let due_9 = Reminder::on_due(0, 9, 0).expect("valid");
+            let due_18 = Reminder::on_due(0, 18, 0).expect("valid");
+            let prev_9 = Reminder::on_due(-1, 9, 0).expect("valid");
+            let quick = div()
+                .flex()
+                .gap(px(6.))
+                .child(
+                    quick_pill(
+                        "reminder-due-morning",
+                        "Due · 09:00",
+                        current == Some(due_9),
+                        theme,
                     )
-                    .child(
-                        quick_pill("reminder-due-evening", "Due · 18:00", current == Some(due_18), theme)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                page.set_inspector_reminder(task, Some(due_18), cx);
-                            })),
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.set_inspector_reminder(task, Some(due_9), cx);
+                    })),
+                )
+                .child(
+                    quick_pill(
+                        "reminder-due-evening",
+                        "Due · 18:00",
+                        current == Some(due_18),
+                        theme,
                     )
-                    .child(
-                        quick_pill("reminder-due-before", "1d before", current == Some(prev_9), theme)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                page.set_inspector_reminder(task, Some(prev_9), cx);
-                            })),
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.set_inspector_reminder(task, Some(due_18), cx);
+                    })),
+                )
+                .child(
+                    quick_pill(
+                        "reminder-due-before",
+                        "1d before",
+                        current == Some(prev_9),
+                        theme,
                     )
-                    .into_any_element();
-                let when_row = div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(caption("When", theme))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                step_button(
-                                    "reminder-offset-earlier",
-                                    "\u{2212}",
-                                    "Earlier day",
-                                    theme,
-                                )
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.set_inspector_reminder(task, Some(prev_9), cx);
+                    })),
+                )
+                .into_any_element();
+            let when_row = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(caption("When", theme))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            step_button(
+                                "reminder-offset-earlier",
+                                "\u{2212}",
+                                "Earlier day",
+                                theme,
+                            )
+                            .cursor_pointer()
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                if let Some(insp) = &mut page.inspector {
+                                    insp.rem_offset = (insp.rem_offset - 1).max(-30);
+                                }
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(94.))
+                                .text_center()
+                                .text_size(px(12.5))
+                                .child(offset_label(insp.rem_offset)),
+                        )
+                        .child(
+                            step_button("reminder-offset-later", "+", "Later day", theme)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|page, _, _, cx| {
                                     if let Some(insp) = &mut page.inspector {
-                                        insp.rem_offset = (insp.rem_offset - 1).max(-30);
+                                        insp.rem_offset = (insp.rem_offset + 1).min(0);
                                     }
                                     cx.notify();
                                 })),
-                            )
-                            .child(
-                                div()
-                                    .min_w(px(94.))
-                                    .text_center()
-                                    .text_size(px(12.5))
-                                    .child(offset_label(insp.rem_offset)),
-                            )
-                            .child(
-                                step_button("reminder-offset-later", "+", "Later day", theme)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|page, _, _, cx| {
-                                        if let Some(insp) = &mut page.inspector {
-                                            insp.rem_offset = (insp.rem_offset + 1).min(0);
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .into_any_element();
-                let nudges = div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pt(px(4.))
-                    .border_t_1()
-                    .border_color(theme.sheet_border)
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.faint)
-                            .child("One-off nudge"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .child(
-                                subtle_link("reminder-15m", "In 15m", false, theme).cursor_pointer().on_click(
-                                    cx.listener(move |page, _, _, cx| {
-                                        page.set_inspector_reminder(
-                                            task,
-                                            Some(Reminder::at(in_15m)),
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                            )
-                            .child(
-                                subtle_link("reminder-1h", "In 1h", false, theme).cursor_pointer().on_click(
-                                    cx.listener(move |page, _, _, cx| {
-                                        page.set_inspector_reminder(
-                                            task,
-                                            Some(Reminder::at(in_1h)),
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                            ),
-                    )
-                    .into_any_element();
-                (quick, when_row, Some(nudges))
-            } else {
-                let tom_9 = crate::platform::local_to_timestamp(today.plus(1), 9, 0);
-                let quick = div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(
-                        quick_pill("reminder-15m", "In 15 min", false, theme).cursor_pointer().on_click(
-                            cx.listener(move |page, _, _, cx| {
-                                page.set_inspector_reminder(task, Some(Reminder::at(in_15m)), cx);
-                            }),
                         ),
-                    )
-                    .child(
-                        quick_pill("reminder-1h", "In 1 hour", false, theme).cursor_pointer().on_click(
-                            cx.listener(move |page, _, _, cx| {
-                                page.set_inspector_reminder(task, Some(Reminder::at(in_1h)), cx);
-                            }),
+                )
+                .into_any_element();
+            let nudges = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pt(px(4.))
+                .border_t_1()
+                .border_color(theme.sheet_border)
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(theme.faint)
+                        .child("One-off nudge"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            subtle_link("reminder-15m", "In 15m", false, theme)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    page.set_inspector_reminder(
+                                        task,
+                                        Some(Reminder::at(in_15m)),
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            subtle_link("reminder-1h", "In 1h", false, theme)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    page.set_inspector_reminder(
+                                        task,
+                                        Some(Reminder::at(in_1h)),
+                                        cx,
+                                    );
+                                })),
                         ),
-                    )
-                    .child(
-                        quick_pill("reminder-tomorrow", "Tom 09:00", false, theme).cursor_pointer().on_click(
-                            cx.listener(move |page, _, _, cx| {
-                                page.set_inspector_reminder(task, Some(Reminder::at(tom_9)), cx);
-                            }),
+                )
+                .into_any_element();
+            (quick, when_row, Some(nudges))
+        } else {
+            let tom_9 = crate::platform::local_to_timestamp(today.plus(1), 9, 0);
+            let quick = div()
+                .flex()
+                .gap(px(6.))
+                .child(
+                    quick_pill("reminder-15m", "In 15 min", false, theme)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.set_inspector_reminder(task, Some(Reminder::at(in_15m)), cx);
+                        })),
+                )
+                .child(
+                    quick_pill("reminder-1h", "In 1 hour", false, theme)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.set_inspector_reminder(task, Some(Reminder::at(in_1h)), cx);
+                        })),
+                )
+                .child(
+                    quick_pill("reminder-tomorrow", "Tom 09:00", false, theme)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.set_inspector_reminder(task, Some(Reminder::at(tom_9)), cx);
+                        })),
+                )
+                .into_any_element();
+            let when_row = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(caption("Day", theme))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            step_button("reminder-day-prev", "\u{2212}", "Previous day", theme)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|page, _, _, cx| {
+                                    if let Some(insp) = &mut page.inspector {
+                                        insp.rem_day = insp.rem_day.plus(-1);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(94.))
+                                .text_center()
+                                .text_size(px(12.5))
+                                .child(dates::chip(insp.rem_day, today)),
+                        )
+                        .child(
+                            step_button("reminder-day-next", "+", "Next day", theme)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|page, _, _, cx| {
+                                    if let Some(insp) = &mut page.inspector {
+                                        insp.rem_day = insp.rem_day.plus(1);
+                                    }
+                                    cx.notify();
+                                })),
                         ),
-                    )
-                    .into_any_element();
-                let when_row = div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(caption("Day", theme))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                step_button("reminder-day-prev", "\u{2212}", "Previous day", theme)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|page, _, _, cx| {
-                                        if let Some(insp) = &mut page.inspector {
-                                            insp.rem_day = insp.rem_day.plus(-1);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .min_w(px(94.))
-                                    .text_center()
-                                    .text_size(px(12.5))
-                                    .child(dates::chip(insp.rem_day, today)),
-                            )
-                            .child(
-                                step_button("reminder-day-next", "+", "Next day", theme).cursor_pointer().on_click(
-                                    cx.listener(|page, _, _, cx| {
-                                        if let Some(insp) = &mut page.inspector {
-                                            insp.rem_day = insp.rem_day.plus(1);
-                                        }
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
-                    )
-                    .into_any_element();
-                (quick, when_row, None)
-            };
+                )
+                .into_any_element();
+            (quick, when_row, None)
+        };
 
         let time_row = div()
             .flex()
@@ -1779,11 +1846,11 @@ impl TasksPage {
                             .child(probe("reminder-time", 0)),
                     )
                     .child(
-                        save_pill("reminder-save", "Save", theme).cursor_pointer().on_click(cx.listener(
-                            |page, _, _, cx| {
+                        save_pill("reminder-save", "Save", theme)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|page, _, _, cx| {
                                 page.save_inspector_reminder(cx);
-                            },
-                        )),
+                            })),
                     ),
             );
 
@@ -1848,33 +1915,38 @@ impl TasksPage {
         let from = repeat.map_or(RepeatFrom::Due, Repeat::from);
         // The ready-made repeats as small pills, lined up with the values.
         let hover = theme.hover;
-        let items = presets(due).into_iter().enumerate().filter_map(|(k, (label, rule))| {
-            let rule = rule?;
-            let picked = repeat.is_some_and(|r| r.rule() == rule);
-            let name = SharedString::from(format!("repeat-preset-{k}"));
-            Some(
-                menu_item_id(name, label.clone(), theme)
-                    .aria_selected(picked)
-                    .flex_none()
-                    .h(px(24.))
-                    .px(px(9.))
-                    .text_size(px(12.))
-                    .border_1()
-                    .when(picked, |item| {
-                        item.bg(theme.accent_soft)
-                            .border_color(gpui::transparent_black())
-                            .text_color(theme.accent)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
-                    .when(!picked, |item| item.bg(theme.surface).border_color(theme.border))
-                    .child(probe("repeat-preset", k))
-                    .child(label)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.set_inspector_repeat(task, rule, from, today, cx);
-                    })),
-            )
-        });
+        let items = presets(due)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(k, (label, rule))| {
+                let rule = rule?;
+                let picked = repeat.is_some_and(|r| r.rule() == rule);
+                let name = SharedString::from(format!("repeat-preset-{k}"));
+                Some(
+                    menu_item_id(name, label.clone(), theme)
+                        .aria_selected(picked)
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(9.))
+                        .text_size(px(12.))
+                        .border_1()
+                        .when(picked, |item| {
+                            item.bg(theme.accent_soft)
+                                .border_color(gpui::transparent_black())
+                                .text_color(theme.accent)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                        })
+                        .when(!picked, |item| {
+                            item.bg(theme.surface).border_color(theme.border)
+                        })
+                        .child(probe("repeat-preset", k))
+                        .child(label)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.set_inspector_repeat(task, rule, from, today, cx);
+                        })),
+                )
+            });
         let custom_on = insp.repeat_custom;
         let custom = keys::tab_stop(
             div().id("repeat-custom"),
@@ -1895,7 +1967,11 @@ impl TasksPage {
         .px(px(9.))
         .rounded(px(6.))
         .border_1()
-        .border_color(if custom_on { theme.accent } else { theme.border })
+        .border_color(if custom_on {
+            theme.accent
+        } else {
+            theme.border
+        })
         .bg(theme.surface)
         .text_size(px(12.))
         .text_color(if custom_on { theme.accent } else { theme.text })
@@ -1921,20 +1997,20 @@ impl TasksPage {
                         .items_center()
                         .gap(px(10.))
                         .child(
-                            subtle_link("task-menu-skip", "Skip next", false, theme).cursor_pointer().on_click(
-                                cx.listener(move |page, _, _, cx| {
+                            subtle_link("task-menu-skip", "Skip next", false, theme)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |page, _, _, cx| {
                                     page.change(cx, |library, now| {
                                         library.skip_repeat(task, today, now)
                                     });
-                                }),
-                            ),
+                                })),
                         )
                         .child(
-                            subtle_link("task-menu-end", "End", false, theme).cursor_pointer().on_click(
-                                cx.listener(move |page, _, _, cx| {
+                            subtle_link("task-menu-end", "End", false, theme)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |page, _, _, cx| {
                                     page.change(cx, |library, now| library.end_repeat(task, now));
-                                }),
-                            ),
+                                })),
                         ),
                 )
             });
@@ -1993,13 +2069,13 @@ impl TasksPage {
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        step_button("repeat-every-less", "\u{2212}", "Fewer", theme).cursor_pointer().on_click(
-                            cx.listener(|page, _, _, cx| {
+                        step_button("repeat-every-less", "\u{2212}", "Fewer", theme)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
                                     d.every = d.every.saturating_sub(1).max(1)
                                 });
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         div()
@@ -2009,13 +2085,13 @@ impl TasksPage {
                             .child(draft.every.to_string()),
                     )
                     .child(
-                        step_button("repeat-every-more", "+", "More", theme).cursor_pointer().on_click(
-                            cx.listener(|page, _, _, cx| {
+                        step_button("repeat-every-more", "+", "More", theme)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
                                     d.every = (d.every + 1).min(MOST_EVERY)
                                 });
-                            }),
-                        ),
+                            })),
                     ),
             );
         let units = div()
@@ -2069,13 +2145,13 @@ impl TasksPage {
                     }),
                 ),
             );
-        let save = save_pill("repeat-save", "Save repeat", theme).cursor_pointer().on_click(cx.listener(
-            move |page, _, _, cx| {
+        let save = save_pill("repeat-save", "Save repeat", theme)
+            .cursor_pointer()
+            .on_click(cx.listener(move |page, _, _, cx| {
                 if let Some(rule) = draft.rule(due) {
                     page.set_inspector_repeat(task, rule, draft.from, today, cx);
                 }
-            },
-        ));
+            }));
         div()
             .flex()
             .flex_col()
@@ -2149,13 +2225,13 @@ impl TasksPage {
                             .child(date.to_string()),
                     )
                     .child(
-                        step_button("repeat-day-more", "+", "A later day", theme).cursor_pointer().on_click(
-                            cx.listener(move |page, _, _, cx| {
+                        step_button("repeat-day-more", "+", "A later day", theme)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
                                     d.month_day = MonthDay::On((date + 1).min(LAST_DATE));
                                 });
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         choice("repeat-last-day".into(), "Last", last, theme)
@@ -2186,15 +2262,16 @@ impl TasksPage {
         let current = self.library.read(cx).task(task).and_then(Task::estimate);
         let quick_est = |id: &'static str, label: &'static str, mins: u32| {
             let est = Estimate::from_minutes(mins);
-            quick_pill(id, label, current == est, theme).cursor_pointer().on_click(cx.listener(
-                move |page, _, _, cx| {
+            quick_pill(id, label, current == est, theme)
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, _, cx| {
                     page.change(cx, |library, now| library.set_estimate(task, est, now));
                     if let Some(insp) = &mut page.inspector {
                         insp.estimate_refused = false;
-                        insp.estimate_field.update(cx, |f, cx| f.set_text(label, cx));
+                        insp.estimate_field
+                            .update(cx, |f, cx| f.set_text(label, cx));
                     }
-                },
-            ))
+                }))
         };
         let worked_note = if worked_ms > 0 {
             format!("{} worked on this task", minutes(worked_ms))
@@ -2231,11 +2308,11 @@ impl TasksPage {
                             .child(probe("estimate-field", 0)),
                     )
                     .child(
-                        save_pill("estimate-save", "Save", theme).cursor_pointer().on_click(cx.listener(
-                            |page, _, _, cx| {
+                        save_pill("estimate-save", "Save", theme)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|page, _, _, cx| {
                                 page.save_inspector_estimate(cx);
-                            },
-                        )),
+                            })),
                     ),
             )
             .child(
@@ -2260,18 +2337,17 @@ impl TasksPage {
                     )
                     .when(has_estimate, |row| {
                         row.child(
-                            subtle_link("estimate-clear", "Clear", false, theme).cursor_pointer().on_click(
-                                cx.listener(move |page, _, _, cx| {
+                            subtle_link("estimate-clear", "Clear", false, theme)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |page, _, _, cx| {
                                     page.change(cx, |library, now| {
                                         library.set_estimate(task, None, now)
                                     });
                                     if let Some(insp) = &mut page.inspector {
                                         insp.estimate_refused = false;
-                                        insp.estimate_field
-                                            .update(cx, |f, cx| f.set_text("", cx));
+                                        insp.estimate_field.update(cx, |f, cx| f.set_text("", cx));
                                     }
-                                }),
-                            ),
+                                })),
                         )
                     }),
             )

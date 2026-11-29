@@ -258,7 +258,11 @@ impl DetectedClient {
     pub fn files_for(&self, way: WayIn) -> String {
         let mut shown: Vec<String> = Vec::new();
         if let Some(dir) = &self.files.skills_dir {
-            shown.push(format!("{}\\{}", self.short(dir), super::publish::FLUMEN_SKILL));
+            shown.push(format!(
+                "{}\\{}",
+                self.short(dir),
+                super::publish::FLUMEN_SKILL
+            ));
         }
         match way {
             WayIn::Command => {
@@ -560,14 +564,11 @@ fn status_of(
     }
     let skill_ok = || {
         !settings.notes_access.can_read()
-            || files
-                .skills_dir
-                .as_ref()
-                .is_none_or(|dir| {
-                    dir.join(super::publish::FLUMEN_SKILL)
-                        .join(super::publish::MARKER)
-                        .is_file()
-                })
+            || files.skills_dir.as_ref().is_none_or(|dir| {
+                dir.join(super::publish::FLUMEN_SKILL)
+                    .join(super::publish::MARKER)
+                    .is_file()
+            })
     };
     let ok = match way {
         WayIn::Mcp => mcp == ClientStatus::Connected && skill_ok(),
@@ -1742,7 +1743,10 @@ mod tests {
         assert_eq!(val["mcpServers"]["other"]["command"], "npx");
         assert_eq!(val["mcpServers"]["flumen"]["command"], exe);
         assert_eq!(val["mcpServers"]["flumen"]["args"], json!(["--mcp"]));
-        assert_eq!(read_json_command(SERVER_KEY, &merged).unwrap(), Some(entry(exe)));
+        assert_eq!(
+            read_json_command(SERVER_KEY, &merged).unwrap(),
+            Some(entry(exe))
+        );
 
         // Disconnecting removes only `flumen` and keeps everything else intact.
         let removed = remove_json_str(SERVER_KEY, &merged).unwrap().unwrap();
@@ -1774,7 +1778,10 @@ mod tests {
         let with_extra = format!("{merged}startup_timeout_sec = 20\n");
         let new_exe = r"D:\Flumen\flumen.exe";
         let updated = merge_toml_str(&with_extra, &entry(new_exe)).unwrap();
-        assert_eq!(read_toml_command(SERVER_KEY, &updated), Some(entry(new_exe)));
+        assert_eq!(
+            read_toml_command(SERVER_KEY, &updated),
+            Some(entry(new_exe))
+        );
         assert_eq!(updated.matches("args = ").count(), 1);
         assert!(updated.contains("startup_timeout_sec = 20"));
 
@@ -1818,14 +1825,26 @@ mod tests {
         assert!(read_toml_command(LEGACY_SERVER_KEY, toml).is_some_and(|e| is_legacy_entry(&e)));
         let without = remove_toml_str(LEGACY_SERVER_KEY, toml).unwrap();
         assert!(!without.contains("mcp_servers.focus") && without.contains("[mcp_servers.flumen]"));
-        let json = r#"{"mcpServers":{"focus":{"command":"focus.exe"},"flumen":{"command":"flumen.exe"}}}"#;
+        let json =
+            r#"{"mcpServers":{"focus":{"command":"focus.exe"},"flumen":{"command":"flumen.exe"}}}"#;
         let val: Value =
-            serde_json::from_str(&remove_json_str(LEGACY_SERVER_KEY, json).unwrap().unwrap()).unwrap();
-        assert!(val["mcpServers"].get("focus").is_none() && val["mcpServers"].get("flumen").is_some());
+            serde_json::from_str(&remove_json_str(LEGACY_SERVER_KEY, json).unwrap().unwrap())
+                .unwrap();
+        assert!(
+            val["mcpServers"].get("focus").is_none() && val["mcpServers"].get("flumen").is_some()
+        );
         let open = r#"{"mcp":{"focus":{"type":"local","command":["focus.exe","--mcp"]}}}"#;
-        assert!(read_opencode_command(LEGACY_SERVER_KEY, open).unwrap().is_some_and(|e| is_legacy_entry(&e)));
+        assert!(
+            read_opencode_command(LEGACY_SERVER_KEY, open)
+                .unwrap()
+                .is_some_and(|e| is_legacy_entry(&e))
+        );
         let vscode = r#"{"servers":{"focus":{"type":"stdio","command":"focus.exe"}}}"#;
-        assert!(remove_vscode_str(LEGACY_SERVER_KEY, vscode).unwrap().is_some());
+        assert!(
+            remove_vscode_str(LEGACY_SERVER_KEY, vscode)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -1920,8 +1939,7 @@ mod tests {
 
     #[test]
     fn a_flumen_entry_over_several_lines_is_refused_and_a_right_one_is_not_rewritten() {
-        let multi =
-            "[mcp_servers.flumen]\ncommand = \"C:\\\\F\\\\flumen.exe\"\nargs = [\n  \"--mcp\",\n]\n";
+        let multi = "[mcp_servers.flumen]\ncommand = \"C:\\\\F\\\\flumen.exe\"\nargs = [\n  \"--mcp\",\n]\n";
         assert!(merge_toml_str(multi, &entry(r"C:\F\flumen.exe")).is_err());
         let root = temp_root("unchanged");
         let path = root.join("config.toml");

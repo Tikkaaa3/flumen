@@ -1135,17 +1135,18 @@ mod versions;
 pub use versions::VersionCard;
 
 pub(crate) use ai::label_room;
-pub use ai_tagging::AiTagging;
-pub use ai_scope::{
-    AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiScope, AiTopic, INDEX_LINE_MAX, INDEX_TITLE, PREFERENCES_FOLDER,
-    PROJECT_INDEX_MAX, PathError, SKILLS_FOLDER,
-};
 pub use ai::{
-    AiNoteError, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate, CanvasLayer, CanvasLookPatch,
-    CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, LINK_CARD_WIDTH, NOTE_CARD_SIZE, NodeCard, CanvasShapeSpec, CanvasShapeUpdate, CanvasSpec,
-    AddedCards, CreatedCanvas, DEFAULT_AI_TAG, InsertAt, LabelAt, MeasureBox, PageEdits, PageOp, ShapeLabel,
-    Removed, UpdatedCanvas, label_shape, parse_allowlist_tag, shape_label, shape_labels,
+    AddedCards, AiNoteError, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate, CanvasLayer,
+    CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec,
+    CanvasShapeUpdate, CanvasSpec, CreatedCanvas, DEFAULT_AI_TAG, InsertAt, LINK_CARD_WIDTH,
+    LabelAt, MeasureBox, NOTE_CARD_SIZE, NodeCard, PageEdits, PageOp, Removed, ShapeLabel,
+    UpdatedCanvas, label_shape, parse_allowlist_tag, shape_label, shape_labels,
 };
+pub use ai_scope::{
+    AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiScope, AiTopic, INDEX_LINE_MAX,
+    INDEX_TITLE, PREFERENCES_FOLDER, PROJECT_INDEX_MAX, PathError, SKILLS_FOLDER,
+};
+pub use ai_tagging::AiTagging;
 
 pub use capture::{CaptureFrom, Captured, MoveError, ToTask};
 pub use focus::{Blocked, Chime};
@@ -1204,6 +1205,8 @@ mod ai_tagging_tests;
 #[cfg(test)]
 mod board_tests;
 #[cfg(test)]
+mod callout_tests;
+#[cfg(test)]
 mod canvas_tests;
 #[cfg(test)]
 mod capture_tests;
@@ -1219,6 +1222,8 @@ mod edit_tests;
 mod fixture;
 #[cfg(test)]
 mod focus_tests;
+#[cfg(test)]
+mod folders_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
@@ -1236,17 +1241,13 @@ mod quick_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
-mod callout_tests;
-#[cfg(test)]
-mod table_tests;
-#[cfg(test)]
 mod rich_tests;
 #[cfg(test)]
 mod shape_tests;
 #[cfg(test)]
 mod style_tests;
 #[cfg(test)]
-mod folders_tests;
+mod table_tests;
 #[cfg(test)]
 mod tags_tests;
 #[cfg(test)]

@@ -144,7 +144,12 @@ pub fn frame_tint(look: flumen_model::Look, theme: &Theme) -> Option<Background>
         flumen_model::InkColor::Ink | flumen_model::InkColor::Tint(Tint::Text)
     );
     let alpha = f32::from(look.opacity) / 100.;
-    coloured.then(|| theme.ink(look.stroke).opacity(alpha * FRAME_TINT_ALPHA).into())
+    coloured.then(|| {
+        theme
+            .ink(look.stroke)
+            .opacity(alpha * FRAME_TINT_ALPHA)
+            .into()
+    })
 }
 
 /// A frame as the canvas paints it, under everything else: its rectangle
@@ -869,9 +874,7 @@ impl Handle {
     /// Whether the drag moves the box's left edge, so its origin.
     pub fn left(self) -> bool {
         match self {
-            Handle::Edge { left } | Handle::Corner { left, .. } | Handle::Size { left, .. } => {
-                left
-            }
+            Handle::Edge { left } | Handle::Corner { left, .. } | Handle::Size { left, .. } => left,
         }
     }
 
@@ -2567,8 +2570,7 @@ impl Frame {
             .collect();
         let y = caret.top() + caret.size.height / 2. + distance;
         let inset = |piece: &Piece| self.blocks[piece.block].style().inset;
-        let Some((piece, row)) =
-            self.nearest_row(pieces.iter().copied(), y, |p| goal_x - inset(p))
+        let Some((piece, row)) = self.nearest_row(pieces.iter().copied(), y, |p| goal_x - inset(p))
         else {
             return Landing::Start;
         };
@@ -2925,9 +2927,10 @@ impl Frame {
         let rows = layout.face?;
         let (frame, top, bottom) = self.panel(piece)?;
         let row_top = |row: usize| {
-            piece.rows.contains(&row).then(|| {
-                piece.origin.y + layout.line_height() * (row - piece.rows.start) as f32
-            })
+            piece
+                .rows
+                .contains(&row)
+                .then(|| piece.origin.y + layout.line_height() * (row - piece.rows.start) as f32)
         };
         let band = rows.band.and_then(row_top).map(|top| {
             Bounds::new(
@@ -3379,7 +3382,8 @@ impl Frame {
             paint_label(&shaped, style.font_size, at, color, window);
             if card.look == CardLook::Gone {
                 let middle = piece.origin.y + style.line_height / 2.;
-                let strike = view.rect(Bounds::new(point(left, middle), size(shaped.width, px(0.))));
+                let strike =
+                    view.rect(Bounds::new(point(left, middle), size(shaped.width, px(0.))));
                 let strike = Bounds::new(strike.origin, size(strike.size.width, px(1.)));
                 window.paint_quad(fill(strike, theme.muted));
             }
@@ -3812,11 +3816,14 @@ impl Frame {
         let joined = piece.rows.start == 0
             && piece.block > 0
             && quotes.contains(&(piece.block - 1))
-            && self.pieces_of(piece.block - 1).last().is_some_and(|before| {
-                before.page == piece.page
-                    && (before.origin.y + self.piece_height(before) - piece.origin.y).abs()
-                        <= style.before + px(0.5)
-            });
+            && self
+                .pieces_of(piece.block - 1)
+                .last()
+                .is_some_and(|before| {
+                    before.page == piece.page
+                        && (before.origin.y + self.piece_height(before) - piece.origin.y).abs()
+                            <= style.before + px(0.5)
+                });
         let up = if joined { style.before } else { px(0.) };
         let bounds = Bounds::new(
             point(piece.origin.x + px(4.) * style.scale, piece.origin.y - up),
@@ -3868,7 +3875,13 @@ impl Frame {
     /// While the caret is in a callout: a faint Title on its empty title,
     /// and a faint Write here on its body while that is one empty line, on
     /// whichever of `piece`'s rows they fall.
-    fn paint_callout_hints(&self, piece: &Piece, view: &ViewMap, theme: &Theme, window: &mut Window) {
+    fn paint_callout_hints(
+        &self,
+        piece: &Piece,
+        view: &ViewMap,
+        theme: &Theme,
+        window: &mut Window,
+    ) {
         let Some(layout) = self.blocks[piece.block].layout() else {
             return;
         };
@@ -3972,7 +3985,8 @@ impl Frame {
             let rows: Vec<(usize, Bounds<Pixels>)> = (first_band..=last_band)
                 .map(|band| {
                     let at = &table.bands[band];
-                    let rect = Bounds::new(point(left, top + at.top), size(table.width(), at.height));
+                    let rect =
+                        Bounds::new(point(left, top + at.top), size(table.width(), at.height));
                     (band, rect)
                 })
                 .collect();
@@ -4011,7 +4025,11 @@ impl Frame {
         // What starts right under each table: the next block's first line,
         // when it is on the same sheet or in the same box.
         for shape in &mut shapes {
-            let Some(last) = self.pieces.iter().rposition(|piece| piece.block == shape.block) else {
+            let Some(last) = self
+                .pieces
+                .iter()
+                .rposition(|piece| piece.block == shape.block)
+            else {
                 continue;
             };
             shape.below = self
@@ -4031,12 +4049,17 @@ impl Frame {
             Ground::Canvas(columns) => columns[piece.page].bounds.size.width,
         };
         let middle = piece.origin.y + self.piece_height(piece) / 2.;
-        let rect = view.rect(Bounds::new(point(piece.origin.x, middle), size(width, px(0.))));
+        let rect = view.rect(Bounds::new(
+            point(piece.origin.x, middle),
+            size(width, px(0.)),
+        ));
         let line = Bounds::new(
             point(rect.origin.x, rect.origin.y.floor()),
             size(rect.size.width, px(1.)),
         );
-        let color = self.text_tint(piece).map_or(theme.border, |tint| theme.tint(tint).opacity(0.5));
+        let color = self
+            .text_tint(piece)
+            .map_or(theme.border, |tint| theme.tint(tint).opacity(0.5));
         window.paint_quad(fill(line, color));
     }
 
@@ -4079,7 +4102,11 @@ impl Frame {
                 });
             }
             Marker::Number(n, depth) => {
-                let line = label(Marker::number_label(n, depth).into(), style.font_size, window);
+                let line = label(
+                    Marker::number_label(n, depth).into(),
+                    style.font_size,
+                    window,
+                );
                 let x = at.x + style.inset - px(6.) * style.scale - line.width;
                 let place = Place {
                     origin: view.point(point(x, at.y)),
@@ -6140,15 +6167,26 @@ mod tests {
         let hidden = Surface::a4_named(true).place(blocks);
         let shown = Surface::a4_named(true).place(placed(vec![paragraph(2), paragraph(1)]));
         let origins = |frame: &Frame, skip: usize| -> Vec<f32> {
-            frame.pieces[skip..].iter().map(|p| p.origin.y.into()).collect()
+            frame.pieces[skip..]
+                .iter()
+                .map(|p| p.origin.y.into())
+                .collect()
         };
         assert_eq!(origins(&hidden, 1), origins(&shown, 0), "no room");
         assert_eq!(hidden.head(), shown.head());
         let (spot, _) = hidden.hit(hidden.head().expect("a head").0).expect("a hit");
         assert_eq!(spot.block, 1, "a click over the head lands below it");
-        assert!(hidden.visible(px(0.), px(2000.)).all(|piece| piece.block != 0));
+        assert!(
+            hidden
+                .visible(px(0.), px(2000.))
+                .all(|piece| piece.block != 0)
+        );
         let up = hidden.landing(spot, Affinity::Downstream, px(0.), px(-40.), 0..3);
-        assert_eq!(up, Landing::Start, "Up from the first line goes to the start");
+        assert_eq!(
+            up,
+            Landing::Start,
+            "Up from the first line goes to the start"
+        );
 
         // A note with no name keeps its head: no details line.
         let unnamed_tagged = Surface::a4_headed(false, 1).place(placed(vec![paragraph(1)]));
@@ -6359,7 +6397,11 @@ mod tests {
             corner(false, false),
             "8 px either way of the corner at 300,250"
         );
-        assert_eq!(part(100., 100.), corner(true, true), "every corner resizes it");
+        assert_eq!(
+            part(100., 100.),
+            corner(true, true),
+            "every corner resizes it"
+        );
         assert_eq!(part(300., 100.), corner(false, true));
         assert_eq!(part(100., 250.), corner(true, false));
         assert_eq!(part(309., 250.), None);
@@ -6834,7 +6876,11 @@ mod tests {
         );
         assert!(!column.lone_card);
         assert_eq!(column.spare, 2..2);
-        assert_eq!(column.outline(), card_outline(column.bounds), "a card pads its text");
+        assert_eq!(
+            column.outline(),
+            card_outline(column.bounds),
+            "a card pads its text"
+        );
     }
 
     #[test]
@@ -7074,7 +7120,11 @@ mod tests {
             let column = &frame.boxes()[0];
             assert_eq!(column.card(), card, "{layout:?}, label {label}");
             if !card {
-                assert_eq!(column.outline(), column.bounds.dilate(px(4.)), "the thin outline");
+                assert_eq!(
+                    column.outline(),
+                    column.bounds.dilate(px(4.)),
+                    "the thin outline"
+                );
                 assert_eq!(column.touch(), column.bounds, "touched by its text");
             }
         }
@@ -7097,16 +7147,30 @@ mod tests {
         assert_eq!(part(215., 13.), right, "the handle sits on the card's edge");
         assert_eq!(part(220., 13.), right, "and reaches 5 px past it");
         assert_eq!(part(222., 13.), None);
-        assert_eq!(part(205., 13.), Some((0, BoxPart::Grip)), "the padding moves the card");
+        assert_eq!(
+            part(205., 13.),
+            Some((0, BoxPart::Grip)),
+            "the padding moves the card"
+        );
         assert_eq!(part(100., -8.), Some((0, BoxPart::Grip)));
         assert_eq!(part(100., 13.), Some((0, BoxPart::Text)));
-        assert_eq!(frame.box_at(at(100., -10.)), Some(0), "a press in the padding is on the box");
+        assert_eq!(
+            frame.box_at(at(100., -10.)),
+            Some(0),
+            "a press in the padding is on the box"
+        );
         assert_eq!(frame.box_at(at(100., -14.)), None);
         let [top, right, ..] = frame.connector_spots(0, &view).map(|(_, at)| at.0);
-        assert_eq!(top.y, px(-12.) - CONNECTOR_TOP, "the dots sit outside the card");
+        assert_eq!(
+            top.y,
+            px(-12.) - CONNECTOR_TOP,
+            "the dots sit outside the card"
+        );
         assert_eq!(right.x, px(216.) + CONNECTOR_RIGHT);
         assert_eq!(
-            frame.drop_target(at(100., -10.), &view, None).map(|(_, side)| side),
+            frame
+                .drop_target(at(100., -10.), &view, None)
+                .map(|(_, side)| side),
             Some(BoxSide::Top),
             "a line dropped on the padding lands on the box"
         );
@@ -7147,16 +7211,28 @@ mod tests {
         let at_100 = canvas_view([0., 0.], 1., 800., 600.);
         let part = |x, y| frame.part_at(at(x, y), &at_100);
         let right = Some((0, BoxPart::Handle(Handle::Edge { left: false })));
-        assert_eq!(part(199., 40.), right, "2 px inside x 200, 5 px past the outline at 204");
+        assert_eq!(
+            part(199., 40.),
+            right,
+            "2 px inside x 200, 5 px past the outline at 204"
+        );
         assert_eq!(part(209., 40.), right);
         assert_eq!(part(210., 40.), None);
-        assert_eq!(part(197., 40.), Some((0, BoxPart::Text)), "the end of a row");
+        assert_eq!(
+            part(197., 40.),
+            Some((0, BoxPart::Text)),
+            "the end of a row"
+        );
         assert_eq!(
             part(-4., 40.),
             Some((0, BoxPart::Handle(Handle::Edge { left: true }))),
             "the left edge resizes too"
         );
-        assert_eq!(part(3., 40.), Some((0, BoxPart::Text)), "the start of a row");
+        assert_eq!(
+            part(3., 40.),
+            Some((0, BoxPart::Text)),
+            "the start of a row"
+        );
         assert_eq!(
             part(200., 20.),
             Some((1, BoxPart::Text)),
@@ -7181,12 +7257,24 @@ mod tests {
         let (r, b) = (f32::from(o.right()), f32::from(o.bottom()));
         assert_eq!(
             part(r - 3., b + 2.),
-            Some((0, BoxPart::Handle(Handle::Size { left: false, top: false }))),
+            Some((
+                0,
+                BoxPart::Handle(Handle::Size {
+                    left: false,
+                    top: false
+                })
+            )),
             "the bottom-right corner"
         );
         assert_eq!(
             part(-5., -2.),
-            Some((0, BoxPart::Handle(Handle::Size { left: true, top: true }))),
+            Some((
+                0,
+                BoxPart::Handle(Handle::Size {
+                    left: true,
+                    top: true
+                })
+            )),
             "the top-left corner"
         );
         assert_eq!(frame.box_of(1), Some(1));

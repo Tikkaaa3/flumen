@@ -647,9 +647,7 @@ impl FocusPage {
     }
 
     fn unpick_space(&mut self, space: SpaceId, cx: &mut Context<Self>) {
-        self.verb("pick", cx, |library, now| {
-            library.unpick_space(space, now)
-        });
+        self.verb("pick", cx, |library, now| library.unpick_space(space, now));
     }
 
     fn pick_task(&mut self, task: TaskId, picked: bool, cx: &mut Context<Self>) {
@@ -1765,7 +1763,10 @@ impl FocusPage {
                 (0, _) => "No sessions this week".to_owned(),
                 (1, _) => "1 session".to_owned(),
                 (n, days) if days > 0 => {
-                    format!("{n} sessions \u{00b7} {}/day", minutes(stats.week_ms / days as i64))
+                    format!(
+                        "{n} sessions \u{00b7} {}/day",
+                        minutes(stats.week_ms / days as i64)
+                    )
                 }
                 (n, _) => format!("{n} sessions"),
             };
@@ -1780,7 +1781,11 @@ impl FocusPage {
                     format!(
                         "Best: {} {}",
                         stats.best_streak,
-                        if stats.best_streak == 1 { "day" } else { "days" }
+                        if stats.best_streak == 1 {
+                            "day"
+                        } else {
+                            "days"
+                        }
                     )
                 } else {
                     "Focus today to start".to_owned()
@@ -1791,10 +1796,7 @@ impl FocusPage {
                 "Personal best".to_owned()
             };
 
-            let stat_col = |label: &'static str,
-                            value: String,
-                            sub: String,
-                            accent: bool| {
+            let stat_col = |label: &'static str, value: String, sub: String, accent: bool| {
                 div()
                     .flex()
                     .flex_col()
@@ -1894,13 +1896,7 @@ impl FocusPage {
                             .justify_center()
                             .w_full()
                             .h(px(42.))
-                            .child(
-                                div()
-                                    .w(px(18.))
-                                    .h(px(bar_h))
-                                    .rounded(px(4.))
-                                    .bg(bar_color),
-                            ),
+                            .child(div().w(px(18.)).h(px(bar_h)).rounded(px(4.)).bg(bar_color)),
                     )
                     .child(
                         div()
@@ -1945,7 +1941,14 @@ impl FocusPage {
                                 .child(peak_label),
                         ),
                 )
-                .child(div().flex().items_end().gap(px(4.)).pt(px(6.)).children(bar_cols));
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(px(4.))
+                        .pt(px(6.))
+                        .children(bar_cols),
+                );
 
             div()
                 .flex()
@@ -1995,7 +1998,14 @@ impl FocusPage {
         };
         let rows: Vec<AnyElement> = (0..session_len)
             .map(|row_ix| {
-                self.history_session_row(day_ix, row_ix, row_ix == 0, row_ix + 1 == session_len, theme, cx)
+                self.history_session_row(
+                    day_ix,
+                    row_ix,
+                    row_ix == 0,
+                    row_ix + 1 == session_len,
+                    theme,
+                    cx,
+                )
             })
             .collect();
 

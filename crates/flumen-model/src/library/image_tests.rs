@@ -862,8 +862,17 @@ fn resizing_an_image_box_keeps_an_images_range_and_scales_the_ink_on_it() {
     ];
     let mut lib = canvas_with_ink(&[&[(boxed_image(1), "")], &[(P, "ab")]], &anchors);
     let start = state(&lib);
-    let resize =
-        |lib: &mut Lib, id, width| apply_at(lib, Selected::Nothing, Edit::ResizeBox { id, width, height: None });
+    let resize = |lib: &mut Lib, id, width| {
+        apply_at(
+            lib,
+            Selected::Nothing,
+            Edit::ResizeBox {
+                id,
+                width,
+                height: None,
+            },
+        )
+    };
 
     resize(&mut lib, bx(1), 640.0);
     assert_eq!(

@@ -99,7 +99,12 @@ impl<P: Persist> Writer<'_, P> {
             .expect("a Pages document holds a block")
     }
 
-    fn apply(&mut self, from: Point, to: Point, edit: impl FnOnce(flumen_model::TextRange) -> Edit) {
+    fn apply(
+        &mut self,
+        from: Point,
+        to: Point,
+        edit: impl FnOnce(flumen_model::TextRange) -> Edit,
+    ) {
         let range = self
             .library
             .document(self.space)

@@ -247,7 +247,10 @@ fn keep_what_stays(doc: &Document, ops: &mut CanvasOps, ops_json: &Value) -> Vec
             stayed.push(shape_name(doc, upd.id));
         }
     }
-    stayed.into_iter().map(auto_layout::locked_warning).collect()
+    stayed
+        .into_iter()
+        .map(auto_layout::locked_warning)
+        .collect()
 }
 
 /// What `remove` names, each id as the kind of item it is.

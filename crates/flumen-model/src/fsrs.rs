@@ -7,8 +7,8 @@ use crate::review::{Grade, Sight};
 
 /// Standard FSRS-4.5 default parameters.
 const W: [f64; 17] = [
-    0.4072, 1.1829, 3.1262, 15.4722, 7.2102, 0.5316, 1.0651, 0.0234, 1.616, 0.1544, 1.0824,
-    1.9813, 0.0953, 0.2975, 2.2042, 0.2407, 2.9466,
+    0.4072, 1.1829, 3.1262, 15.4722, 7.2102, 0.5316, 1.0651, 0.0234, 1.616, 0.1544, 1.0824, 1.9813,
+    0.0953, 0.2975, 2.2042, 0.2407, 2.9466,
 ];
 
 const FACTOR: f64 = 19.0 / 81.0;
@@ -100,7 +100,13 @@ impl CardSchedule {
                 let (next_s, next_d) = next_state(s, d, elapsed, grade);
                 let interval = intervals[grade.index()];
                 let lapses = prev.lapses.saturating_add(u32::from(grade == Grade::Again));
-                (next_s, next_d, prev.reps.saturating_add(1), lapses, interval)
+                (
+                    next_s,
+                    next_d,
+                    prev.reps.saturating_add(1),
+                    lapses,
+                    interval,
+                )
             }
         };
         CardSchedule {
@@ -252,10 +258,8 @@ fn next_state(s: f64, d: f64, elapsed_days: f64, grade: Grade) -> (f64, f64) {
         (W[7] * W[4] + (1.0 - W[7]) * (d - W[6] * (g - 3.0))).clamp(MIN_DIFFICULTY, MAX_DIFFICULTY);
     let next_s = match grade {
         Grade::Again => {
-            let s_f = W[11]
-                * d.powf(-W[12])
-                * ((s + 1.0).powf(W[13]) - 1.0)
-                * (W[14] * (1.0 - r)).exp();
+            let s_f =
+                W[11] * d.powf(-W[12]) * ((s + 1.0).powf(W[13]) - 1.0) * (W[14] * (1.0 - r)).exp();
             s_f.clamp(MIN_STABILITY, s.min(MAX_INTERVAL_DAYS as f64))
         }
         Grade::Hard | Grade::Good | Grade::Easy => {

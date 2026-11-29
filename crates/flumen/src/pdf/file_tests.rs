@@ -167,7 +167,11 @@ fn a_key_spelled_with_a_hex_escape_is_found_by_the_scan_the_write_agrees_with() 
     );
     assert!(may_hold_marks(&pdf), "the bytes are read past the escape");
     let scanned = scan(&pdf, &BTreeSet::new(), false);
-    assert_eq!(scanned.flumen.len(), 1, "the scan finds Flumen's annotation");
+    assert_eq!(
+        scanned.flumen.len(),
+        1,
+        "the scan finds Flumen's annotation"
+    );
     assert!(
         foreign(&scanned.shown.unwrap(), &BTreeSet::new()).is_empty(),
         "the view shows it as Flumen's, not as another app's"

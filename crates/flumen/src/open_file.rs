@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use flumen_model::{
-    CanvasNodeSpec, CanvasSpec, DEFAULT_AI_TAG, Document, ImportNote, SpaceId, VaultBuild,
-    FrontMatter, hash_tags, parse_canvas_markdown, parse_cards_tsv, parse_markdown_report,
+    CanvasNodeSpec, CanvasSpec, DEFAULT_AI_TAG, Document, FrontMatter, ImportNote, SpaceId,
+    VaultBuild, hash_tags, parse_canvas_markdown, parse_cards_tsv, parse_markdown_report,
     read_front_matter,
 };
 use gpui::{
@@ -207,12 +207,7 @@ fn open_each(paths: Vec<PathBuf>, library: Entity<AppLibrary>, ask: bool, cx: &m
 
 /// Reads a `.tsv` flashcard file and adds its cards to `into`, or to a new
 /// note page named after the file, which opens.
-pub fn open_cards(
-    path: PathBuf,
-    into: Option<SpaceId>,
-    library: Entity<AppLibrary>,
-    cx: &mut App,
-) {
+pub fn open_cards(path: PathBuf, into: Option<SpaceId>, library: Entity<AppLibrary>, cx: &mut App) {
     let name = file_name(&path);
     let read = cx.background_executor().spawn(async move {
         let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
@@ -279,7 +274,8 @@ fn open_canvas(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
             let wts = WindowTextSystem::new(cx.text_system().clone());
             let measure = |doc: &Document, id| measure_box(doc, id, &wts);
             let made = library.update(cx, |library, cx| {
-                let made = library.import_canvas_file(Some(&stem(&name)), spec, &frames, &measure, now);
+                let made =
+                    library.import_canvas_file(Some(&stem(&name)), spec, &frames, &measure, now);
                 cx.notify();
                 made
             });
@@ -430,7 +426,10 @@ fn open_folder(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
     let name = file_name(&path);
     let busy = cx.default_global::<FolderBusy>();
     if busy.0 {
-        return say("Flumen is still opening a folder; open this one when it's done.".into(), cx);
+        return say(
+            "Flumen is still opening a folder; open this one when it's done.".into(),
+            cx,
+        );
     }
     busy.0 = true;
     say(format!("Opening {name}\u{2026}"), cx);
@@ -804,7 +803,9 @@ fn changed_notice(name: &str, notes: &[ImportNote]) -> Option<Notice> {
 /// Why an image wasn't stored, in words.
 fn put_error(error: flumen_store::PutError) -> String {
     match error {
-        flumen_store::PutError::NotAnImage => "it isn't a PNG, JPEG, GIF, WebP, or BMP image".into(),
+        flumen_store::PutError::NotAnImage => {
+            "it isn't a PNG, JPEG, GIF, WebP, or BMP image".into()
+        }
         flumen_store::PutError::TooLarge => "the image is too large".into(),
         flumen_store::PutError::Io(error) => error.to_string(),
     }

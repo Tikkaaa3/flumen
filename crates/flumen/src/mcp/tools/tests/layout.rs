@@ -19,17 +19,29 @@ fn rects(reply: &Value) -> HashMap<String, [i64; 4]> {
     let mut out = HashMap::new();
     for node in reply["nodes"].as_array().unwrap() {
         let (x, y) = (node["x"].as_i64().unwrap(), node["y"].as_i64().unwrap());
-        let (w, h) = (node["width"].as_i64().unwrap(), node["height"].as_i64().unwrap());
+        let (w, h) = (
+            node["width"].as_i64().unwrap(),
+            node["height"].as_i64().unwrap(),
+        );
         out.insert(
-            node["key"].as_str().unwrap_or(node["id"].as_str().unwrap()).to_owned(),
+            node["key"]
+                .as_str()
+                .unwrap_or(node["id"].as_str().unwrap())
+                .to_owned(),
             [x - PX, y - PY, x + w + PX, y - PY + h],
         );
     }
     for shape in reply["shapes"].as_array().unwrap() {
         let (x, y) = (shape["x"].as_i64().unwrap(), shape["y"].as_i64().unwrap());
-        let (w, h) = (shape["width"].as_i64().unwrap(), shape["height"].as_i64().unwrap());
+        let (w, h) = (
+            shape["width"].as_i64().unwrap(),
+            shape["height"].as_i64().unwrap(),
+        );
         out.insert(
-            shape["key"].as_str().unwrap_or(shape["id"].as_str().unwrap()).to_owned(),
+            shape["key"]
+                .as_str()
+                .unwrap_or(shape["id"].as_str().unwrap())
+                .to_owned(),
             [x, y, x + w, y + h],
         );
     }
@@ -74,7 +86,11 @@ fn no_major(reply: &Value) -> usize {
     assert_eq!(reply["hidden"], json!([]), "{reply}");
     let crossings = reply["crossings"].as_array().unwrap();
     for crossing in crossings {
-        assert_eq!(crossing["minor"], json!(true), "a major crossing: {crossing}");
+        assert_eq!(
+            crossing["minor"],
+            json!(true),
+            "a major crossing: {crossing}"
+        );
     }
     crossings.len()
 }
@@ -214,7 +230,10 @@ fn each_direction_runs_the_lines_its_way() {
     );
     let read = bench.ok("read", json!({ "detail": "full", "note": made["id"] }));
     let line = &read["canvas"]["edges"][0];
-    assert_eq!((&line["fromSide"], &line["toSide"]), (&json!("left"), &json!("top")));
+    assert_eq!(
+        (&line["fromSide"], &line["toSide"]),
+        (&json!("left"), &json!("top"))
+    );
 }
 
 #[test]
@@ -240,7 +259,10 @@ fn a_box_placed_beside_another_sits_its_gap_away() {
     // The gap is between the drawn edges, and the box is centred on its
     // anchor across.
     assert!((r["b"][0] - r["a"][2] - 120).abs() <= 1, "{r:?}");
-    assert!(((r["b"][1] + r["b"][3]) - (r["a"][1] + r["a"][3])).abs() <= 2, "{r:?}");
+    assert!(
+        ((r["b"][1] + r["b"][3]) - (r["a"][1] + r["a"][3])).abs() <= 2,
+        "{r:?}"
+    );
     assert!((r["c"][1] - r["a"][3] - 60).abs() <= 1, "{r:?}");
     assert!((r["a"][0] - r["d"][2] - 60).abs() <= 1, "{r:?}");
 
@@ -263,7 +285,11 @@ fn a_box_placed_beside_another_sits_its_gap_away() {
         assert_eq!(after[id], *at, "a box that was there moved");
     }
     let e = rects(&edited)["e"];
-    assert!((e[1] - r["c"][3] - 80).abs() <= 1, "{e:?} under {:?}", r["c"]);
+    assert!(
+        (e[1] - r["c"][3] - 80).abs() <= 1,
+        "{e:?} under {:?}",
+        r["c"]
+    );
 
     for (args, says) in [
         (
@@ -327,9 +353,17 @@ fn relayout_moves_only_what_it_names_and_pinned_keeps_what_it_names() {
     );
     assert!(after[&d] != before[&d] || after[&e] != before[&e]);
     // Laid out right: d, then e, in one row.
-    assert!(after[&d][0] < after[&e][0], "{:?} {:?}", after[&d], after[&e]);
+    assert!(
+        after[&d][0] < after[&e][0],
+        "{:?} {:?}",
+        after[&d],
+        after[&e]
+    );
     // The shape's label went with it.
-    let read = bench.ok("read", json!({ "detail": "full", "note": note.to_string() }));
+    let read = bench.ok(
+        "read",
+        json!({ "detail": "full", "note": note.to_string() }),
+    );
     assert_eq!(read["overlaps"], json!([]), "{read}");
     assert_eq!(read["hidden"], json!([]), "{read}");
 
@@ -386,7 +420,10 @@ fn relayout_moves_only_what_it_names_and_pinned_keeps_what_it_names() {
         "create_canvas",
         json!({ "detail": "full", "title": "X", "relayout": ["a"], "canvas": { "nodes": [node("a", "A")] } }),
     );
-    assert!(err.starts_with("unknown field \"relayout\" in create_canvas"), "{err}");
+    assert!(
+        err.starts_with("unknown field \"relayout\" in create_canvas"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -407,7 +444,10 @@ fn boxes_added_without_places_go_around_the_ones_there() {
     for (id, at) in &before {
         assert_eq!(after[id], *at, "a box that was there moved");
     }
-    let read = bench.ok("read", json!({ "detail": "full", "note": note.to_string() }));
+    let read = bench.ok(
+        "read",
+        json!({ "detail": "full", "note": note.to_string() }),
+    );
     assert_eq!(read["overlaps"], json!([]), "{read}");
 }
 
@@ -436,8 +476,14 @@ fn a_call_that_places_some_boxes_stays_manual() {
             .unwrap()
             .clone()
     };
-    assert_eq!((find("a")["x"].clone(), find("a")["y"].clone()), (json!(500), json!(300)));
-    assert_eq!((find("b")["x"].clone(), find("b")["y"].clone()), (json!(0), json!(0)));
+    assert_eq!(
+        (find("a")["x"].clone(), find("a")["y"].clone()),
+        (json!(500), json!(300))
+    );
+    assert_eq!(
+        (find("b")["x"].clone(), find("b")["y"].clone()),
+        (json!(0), json!(0))
+    );
 
     // layout: "auto" with some places keeps those and lays out the rest.
     let made = bench.ok(
@@ -456,7 +502,11 @@ fn a_call_that_places_some_boxes_stays_manual() {
         }),
     );
     let r = rects(&made);
-    assert_eq!([r["a"][0], r["a"][1]], [484, 288], "its card, 16 and 12 out from 500, 300");
+    assert_eq!(
+        [r["a"][0], r["a"][1]],
+        [484, 288],
+        "its card, 16 and 12 out from 500, 300"
+    );
     no_two_meet(&r);
     assert_eq!(made["overlaps"], json!([]), "{made}");
 }
@@ -550,7 +600,10 @@ fn a_locked_box_or_shape_stays_put_through_relayout_and_updates() {
     let b = BoxId::parse_str(&ids["b"]).unwrap();
     assert_ne!(after[&b], before[&b], "the rest is laid out");
     let warnings = edited["warnings"].to_string();
-    assert!(warnings.contains("is locked in Flumen, so it stayed where it is"), "{warnings}");
+    assert!(
+        warnings.contains("is locked in Flumen, so it stayed where it is"),
+        "{warnings}"
+    );
 
     // An update that moves them leaves them too, and says so, while the
     // rest of the update applies.
@@ -565,7 +618,10 @@ fn a_locked_box_or_shape_stays_put_through_relayout_and_updates() {
     assert_eq!(corners(&mut bench, note)[&a], before[&a]);
     assert_eq!(shape_at(&mut bench), shape_before);
     assert_eq!(edited["warnings"].as_array().unwrap().len(), 2, "{edited}");
-    let read = bench.ok("read", json!({ "detail": "full", "note": note.to_string() }));
+    let read = bench.ok(
+        "read",
+        json!({ "detail": "full", "note": note.to_string() }),
+    );
     let box_a = read["canvas"]["nodes"]
         .as_array()
         .unwrap()
@@ -599,7 +655,10 @@ fn a_new_background_alone_keeps_the_boxs_gradient() {
     );
     assert_eq!(
         background(&mut bench),
-        (json!("green"), json!({ "to": "purple", "direction": "right" }))
+        (
+            json!("green"),
+            json!({ "to": "purple", "direction": "right" })
+        )
     );
     // gradient: null takes it off.
     bench.ok(
@@ -625,7 +684,11 @@ fn a_box_keeps_the_height_it_is_given_as_a_read_gives_it_back() {
         let read = bench.ok("read", json!({ "detail": "full", "note": note }));
         read["canvas"]["nodes"][0]["height"].as_i64().unwrap()
     };
-    assert_eq!(height(&mut bench), 200, "its frame is as tall as it was given");
+    assert_eq!(
+        height(&mut bench),
+        200,
+        "its frame is as tall as it was given"
+    );
     bench.ok(
         "edit_canvas",
         json!({ "detail": "full", "note": note, "update_nodes": [{ "id": id, "height": 320 }] }),
@@ -678,7 +741,10 @@ fn a_read_height_sent_back_leaves_a_box_free_to_shrink() {
         "edit_canvas",
         json!({ "detail": "full", "note": note, "update_nodes": [{ "id": id, "text": "Short", "height": tall }] }),
     );
-    assert!(height(&mut bench) < tall / 2, "the box shrank to its one line");
+    assert!(
+        height(&mut bench) < tall / 2,
+        "the box shrank to its one line"
+    );
     // A height a box with no least height never had sets one.
     bench.ok(
         "edit_canvas",
@@ -696,7 +762,10 @@ fn an_empty_list_an_id_in_capitals_and_a_named_frame_move_nothing_unasked() {
 
     // An empty pinned list asks for nothing; with an add, only the add is
     // placed.
-    let err = bench.err("edit_canvas", json!({ "detail": "full", "note": note.to_string(), "pinned": [] }));
+    let err = bench.err(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note.to_string(), "pinned": [] }),
+    );
     assert!(err.starts_with("nothing to change"), "{err}");
     bench.ok(
         "edit_canvas",
@@ -704,7 +773,10 @@ fn an_empty_list_an_id_in_capitals_and_a_named_frame_move_nothing_unasked() {
     );
     let after = corners(&mut bench, note);
     for (id, at) in &before {
-        assert_eq!(after[id], *at, "an empty list laid out a box placed by hand");
+        assert_eq!(
+            after[id], *at,
+            "an empty list laid out a box placed by hand"
+        );
     }
 
     // An update's id in capitals is the same box: its place is kept
@@ -729,7 +801,11 @@ fn an_empty_list_an_id_in_capitals_and_a_named_frame_move_nothing_unasked() {
         }),
     );
     let after = corners(&mut bench, note);
-    assert!((after[&c][0] - 5000.).abs() < 1. && after[&c][1] > 5000., "{:?}", after[&c]);
+    assert!(
+        (after[&c][0] - 5000.).abs() < 1. && after[&c][1] > 5000.,
+        "{:?}",
+        after[&c]
+    );
 
     // A frame named in relayout stays with what it holds, and says so.
     let made = bench.ok(
@@ -747,7 +823,12 @@ fn an_empty_list_an_id_in_capitals_and_a_named_frame_move_nothing_unasked() {
         "edit_canvas",
         json!({ "detail": "full", "note": made["id"], "relayout": [frame] }),
     );
-    assert!(edited["warnings"].to_string().contains("is a frame, so it stayed where it is"), "{edited}");
+    assert!(
+        edited["warnings"]
+            .to_string()
+            .contains("is a frame, so it stayed where it is"),
+        "{edited}"
+    );
     let read = bench.ok("read", json!({ "detail": "full", "note": made["id"] }));
     let shape = &read["canvas"]["shapes"][0];
     assert_eq!((&shape["x"], &shape["y"]), (&json!(0), &json!(0)));
@@ -1456,7 +1537,10 @@ fn cards_are_sized_so_the_layout_places_them_apart() {
         height("plan") >= flumen_model::NOTE_CARD_SIZE[1] as i64,
         "a note card keeps room for its note: {made}"
     );
-    assert!(height("docs") > height("b"), "a link card's address takes a row: {made}");
+    assert!(
+        height("docs") > height("b"),
+        "a link card's address takes a row: {made}"
+    );
     let nodes = made["nodes"].as_array().unwrap();
     let docs = nodes.iter().find(|n| n["key"] == "docs").unwrap();
     assert_eq!(
@@ -1489,13 +1573,21 @@ fn an_update_keeps_what_it_leaves_out_of_a_link_card() {
         json!({ "note": note, "update_nodes": [{ "id": "docs", "url": "example.com/guide" }] }),
     );
     let read = bench.ok("read", json!({ "note": note, "detail": "full" }));
-    assert_eq!(card(&read), (json!("https://example.com/guide"), json!("Docs")), "a new address keeps the title");
+    assert_eq!(
+        card(&read),
+        (json!("https://example.com/guide"), json!("Docs")),
+        "a new address keeps the title"
+    );
     bench.ok(
         "edit_canvas",
         json!({ "note": note, "update_nodes": [{ "id": "docs", "title": "Guide" }] }),
     );
     let read = bench.ok("read", json!({ "note": note, "detail": "full" }));
-    assert_eq!(card(&read), (json!("https://example.com/guide"), json!("Guide")), "a new title keeps the address");
+    assert_eq!(
+        card(&read),
+        (json!("https://example.com/guide"), json!("Guide")),
+        "a new title keeps the address"
+    );
     let err = bench.err(
         "edit_canvas",
         json!({ "note": note, "update_nodes": [{ "id": "plan", "title": "Nope" }] }),

@@ -280,7 +280,11 @@ impl SpacesPage {
             .w(px(12. * scale))
             .font_family(CAPTION_FONT)
             .text_size(px(8. * scale))
-            .child(if open { platform::GLYPH_DOWN } else { platform::GLYPH_RIGHT });
+            .child(if open {
+                platform::GLYPH_DOWN
+            } else {
+                platform::GLYPH_RIGHT
+            });
         let line = self
             .details_control(
                 Control::DetailsLine,
@@ -308,10 +312,13 @@ impl SpacesPage {
             })
             .tooltip(crate::key_sheet::tooltip(
                 "Note details",
-                &[crate::key_sheet::PRESS, crate::key_sheet::Way::Bound(
-                    crate::key_sheet::boxed::<ShowDetails>,
-                    crate::key_sheet::DETAILS_LINE,
-                )],
+                &[
+                    crate::key_sheet::PRESS,
+                    crate::key_sheet::Way::Bound(
+                        crate::key_sheet::boxed::<ShowDetails>,
+                        crate::key_sheet::DETAILS_LINE,
+                    ),
+                ],
             ))
             .child(chevron)
             .child(div().min_w_0().truncate().child(text))
@@ -751,7 +758,10 @@ mod tests {
         );
         assert_eq!(line_parts(day(1), day(1), &[], 0, 1)[1..], ["1 detail"]);
         // Many long names are cut short.
-        let long = ["Ownership and borrowing in Rust", "Flashcards about Rust ownership"];
+        let long = [
+            "Ownership and borrowing in Rust",
+            "Flashcards about Rust ownership",
+        ];
         let names = &line_parts(day(1), day(1), &long, 0, 0)[1];
         assert!(names.starts_with("Also called Ownership and borrowing in Rust, Flash"));
         assert!(names.ends_with('\u{2026}'), "{names}");

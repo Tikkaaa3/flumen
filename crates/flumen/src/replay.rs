@@ -798,7 +798,10 @@ pub fn probing(cx: &App) -> bool {
 /// clipboard is left alone.
 pub fn copy_text(text: String, cx: &mut App) {
     if probing(cx) {
-        println!("clipboard-copy chars={} text={text:?}", text.chars().count());
+        println!(
+            "clipboard-copy chars={} text={text:?}",
+            text.chars().count()
+        );
         return;
     }
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));

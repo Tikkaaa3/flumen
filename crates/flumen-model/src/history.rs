@@ -60,7 +60,9 @@ impl History {
         let open = self.open.take();
         let relabeled = self.relabeled.take();
         let caret = after.text().map(|after| after.head);
-        let held = self.held.is_some_and(|from| latest && self.undo.len() > from);
+        let held = self
+            .held
+            .is_some_and(|from| latest && self.undo.len() > from);
         let joins = |top: &Step| match class {
             _ if held => true,
             Class::EmptyBoxRemoval(id) => latest && top.emptied(id),

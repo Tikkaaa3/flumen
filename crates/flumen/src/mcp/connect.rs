@@ -30,9 +30,12 @@ const SKILL_NOTES_MAX: usize = 100;
 /// `flumen-cli.exe` beside the app in a dev build.
 pub fn command_exe(app_exe: &Path) -> Option<PathBuf> {
     let dir = app_exe.parent()?;
-    [dir.join("bin").join("flumen.exe"), dir.join("flumen-cli.exe")]
-        .into_iter()
-        .find(|path| path.is_file())
+    [
+        dir.join("bin").join("flumen.exe"),
+        dir.join("flumen-cli.exe"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
 }
 
 /// `%VAR%` in a `PATH` entry, expanded from this process's environment.

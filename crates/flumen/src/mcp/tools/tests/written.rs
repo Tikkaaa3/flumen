@@ -94,9 +94,18 @@ fn read_takes_a_list_sent_as_json_text() {
         .iter()
         .map(|note| note["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths, ["Projects/Flumen/Roadmap", "Projects/Flumen/Plans/Sync plan"]);
+    assert_eq!(
+        paths,
+        ["Projects/Flumen/Roadmap", "Projects/Flumen/Plans/Sync plan"]
+    );
     // A title that only starts with a bracket is still one note.
-    let draft = bench.page("[Draft] plan", "Text.", Some(bench.world.flumen), false, &[]);
+    let draft = bench.page(
+        "[Draft] plan",
+        "Text.",
+        Some(bench.world.flumen),
+        false,
+        &[],
+    );
     let one = bench.ok("read", json!({ "note": "Projects/Flumen/[Draft] plan" }));
     assert_eq!(one["id"], draft.to_string());
 }
@@ -113,7 +122,11 @@ fn a_log_line_takes_only_spaces_colons_dashes_and_bars_from_the_last_entry() {
         bench.page("Log", last, Some(bench.world.flumen), false, &[]);
         let logged = bench.ok("log", json!({ "text": "Saved the plan." }));
         let entry = logged["entry"].as_str().unwrap();
-        assert_eq!(&entry[10..], format!("{sep}Saved the plan. (Claude Code)"), "{last}");
+        assert_eq!(
+            &entry[10..],
+            format!("{sep}Saved the plan. (Claude Code)"),
+            "{last}"
+        );
     }
 }
 
@@ -122,7 +135,11 @@ fn text_that_only_looks_dated_gets_a_date() {
     let mut bench = in_focus();
     let logged = bench.ok("log", json!({ "text": "Decreased 5 2048-byte pages." }));
     let entry = logged["entry"].as_str().unwrap();
-    assert_eq!(&entry[10..], ": Decreased 5 2048-byte pages. (Claude Code)", "{entry}");
+    assert_eq!(
+        &entry[10..],
+        ": Decreased 5 2048-byte pages. (Claude Code)",
+        "{entry}"
+    );
 }
 
 #[test]
@@ -140,16 +157,25 @@ fn a_ticked_step_and_a_plan_title_are_logged_as_written() {
     assert_eq!(made["logged"], true, "{made}");
     let log = block_texts(&mut bench, "Projects/Flumen/Log");
     assert!(
-        log.iter().any(|line| line.contains("Ticked Rename __init__.py in Roadmap.")),
+        log.iter()
+            .any(|line| line.contains("Ticked Rename __init__.py in Roadmap.")),
         "{log:?}"
     );
     assert!(
-        log.iter().any(|line| line.contains("Saved the plan \"Use [x] | y\".")),
+        log.iter()
+            .any(|line| line.contains("Saved the plan \"Use [x] | y\".")),
         "{log:?}"
     );
-    assert!(log.iter().all(|line| !line.contains('\\') && !line.contains("[[")), "{log:?}");
+    assert!(
+        log.iter()
+            .all(|line| !line.contains('\\') && !line.contains("[[")),
+        "{log:?}"
+    );
     // A title Markdown can link still links.
-    bench.ok("create_page", json!({ "kind": "plan", "title": "Sync *now*", "goal": "Go." }));
+    bench.ok(
+        "create_page",
+        json!({ "kind": "plan", "title": "Sync *now*", "goal": "Go." }),
+    );
     let md = markdown(&mut bench, "Projects/Flumen/Log");
     assert!(md.contains("Saved the plan [[Sync *now*]]."), "{md}");
 }
@@ -161,7 +187,10 @@ fn tick_checks_the_project_it_is_given_before_ticking() {
         "tick",
         json!({ "note": "Projects/Flumen/Roadmap", "step": "M1 Notes", "project": "Projects/Typo" }),
     );
-    assert!(err.starts_with("project:") && err.contains("flumen tick"), "{err}");
+    assert!(
+        err.starts_with("project:") && err.contains("flumen tick"),
+        "{err}"
+    );
     assert_eq!(
         markdown(&mut bench, "Projects/Flumen/Roadmap").trim_end(),
         "- [ ] M1 Notes\n- [ ] M2 Sync"
@@ -191,10 +220,16 @@ fn plan_steps_keep_their_state_and_add_no_structure() {
     assert!(md.contains("- [x] Already done"), "{md}");
     assert!(md.contains("- [ ] Next"), "{md}");
     let kinds = block_kinds(&mut bench, "Projects/Flumen/Plans/Steps plan");
-    let headings = kinds.iter().filter(|kind| kind.starts_with("Heading")).count();
+    let headings = kinds
+        .iter()
+        .filter(|kind| kind.starts_with("Heading"))
+        .count();
     // Its Steps section, and nothing from a step.
     assert_eq!(headings, 1, "{kinds:?}\n{md}");
-    let items = kinds.iter().filter(|kind| kind.starts_with("Check")).count();
+    let items = kinds
+        .iter()
+        .filter(|kind| kind.starts_with("Check"))
+        .count();
     assert_eq!(items, 3, "{kinds:?}\n{md}");
     assert_eq!(kinds.len(), 4, "{kinds:?}\n{md}");
 }
@@ -210,19 +245,38 @@ fn create_page_drops_no_argument_without_a_word() {
         json!({ "kind": "plan", "title": "File plan", "file": file.to_string_lossy(), "goal": "Ship it." }),
     );
     let md = markdown(&mut bench, "Projects/Flumen/Plans/File plan");
-    assert!(md.contains("Ship it.") && md.contains("From the file."), "{md}");
+    assert!(
+        md.contains("Ship it.") && md.contains("From the file."),
+        "{md}"
+    );
     // Appending to a note of that title puts the tags on it.
     let appended = bench.ok(
         "create_page",
         json!({ "title": "Sync plan", "folder": "Projects/Flumen/Plans", "markdown": "More.", "if_exists": "append", "tags": ["sync"] }),
     );
     assert_eq!(appended["appended"], 1, "{appended}");
-    let read = bench.ok("read", json!({ "note": "Projects/Flumen/Plans/Sync plan", "detail": "full" }));
-    assert!(read["tags"].as_array().unwrap().iter().any(|tag| tag == "sync"), "{read}");
+    let read = bench.ok(
+        "read",
+        json!({ "note": "Projects/Flumen/Plans/Sync plan", "detail": "full" }),
+    );
+    assert!(
+        read["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tag| tag == "sync"),
+        "{read}"
+    );
     // A project without a kind places the note there.
     let mut bench = Bench::new();
-    let placed = bench.ok("create_page", json!({ "title": "Loose", "markdown": "x", "project": "Flumen" }));
+    let placed = bench.ok(
+        "create_page",
+        json!({ "title": "Loose", "markdown": "x", "project": "Flumen" }),
+    );
     assert_eq!(placed["path"], "Projects/Flumen/Loose");
-    let bad = bench.err("create_page", json!({ "title": "Loose", "markdown": "x", "project": "Typo" }));
+    let bad = bench.err(
+        "create_page",
+        json!({ "title": "Loose", "markdown": "x", "project": "Typo" }),
+    );
     assert!(bad.starts_with("project:"), "{bad}");
 }

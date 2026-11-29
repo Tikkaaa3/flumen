@@ -546,8 +546,8 @@ impl PdfView {
                 ("pdf-underline", "Underline", MarkupKind::Underline),
                 ("pdf-strike", "Strike out", MarkupKind::Strike),
             ] {
-                row = row
-                    .child(small(id, label).cursor_pointer().on_click(
+                row =
+                    row.child(small(id, label).cursor_pointer().on_click(
                         cx.listener(move |view, _, _, cx| view.mark_selection(kind, cx)),
                     ));
             }
@@ -611,19 +611,21 @@ impl PdfView {
                         .on_click(cx.listener(|view, _, w, cx| view.save(true, w, cx))),
                 )
                 .child(
-                    small("pdf-save-instead", "Save a copy…").cursor_pointer().on_click(cx.listener(
-                        |view, _, w, cx| {
+                    small("pdf-save-instead", "Save a copy…")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|view, _, w, cx| {
                             view.saving = Saving::Idle;
                             view.save_copy(w, cx)
-                        },
-                    )),
+                        })),
                 )
-                .child(small("pdf-save-cancel", "Cancel").cursor_pointer().on_click(cx.listener(
-                    |view, _, _, cx| {
-                        view.saving = Saving::Idle;
-                        cx.notify();
-                    },
-                )));
+                .child(
+                    small("pdf-save-cancel", "Cancel")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.saving = Saving::Idle;
+                            cx.notify();
+                        })),
+                );
             return Some(row.into_any_element());
         }
         any.then(|| row.into_any_element())
@@ -1152,7 +1154,10 @@ mod tests {
             ImageHash::from_bytes([1; 32]),
             ImageHash::from_bytes([2; 32]),
         );
-        assert!(!asks_first(false, false, Some(a), a), "the bytes Flumen saw");
+        assert!(
+            !asks_first(false, false, Some(a), a),
+            "the bytes Flumen saw"
+        );
         assert!(
             asks_first(false, false, Some(a), b),
             "another app changed it"

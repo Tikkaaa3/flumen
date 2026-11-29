@@ -297,9 +297,11 @@ impl DocumentEditor {
                 })
                 .keys("Ctrl+V")
                 .enabled(cx.read_from_clipboard().is_some()),
-                MenuRow::new("menu-link-card", "Link card...", move |e: &mut Self, w, cx| {
-                    e.link_card_here(at, w, cx)
-                })
+                MenuRow::new(
+                    "menu-link-card",
+                    "Link card...",
+                    move |e: &mut Self, w, cx| e.link_card_here(at, w, cx),
+                )
                 .rule(),
                 MenuRow::new(
                     "menu-grid",
@@ -474,14 +476,18 @@ impl DocumentEditor {
         let mut rows = vec![];
         if self.writable_pick(cx).is_some() {
             rows.push(
-                MenuRow::new("menu-write", "Write", |e: &mut Self, w, cx| e.canvas_enter(w, cx))
-                    .keys("Enter"),
+                MenuRow::new("menu-write", "Write", |e: &mut Self, w, cx| {
+                    e.canvas_enter(w, cx)
+                })
+                .keys("Enter"),
             );
         }
         if self.card_pick(cx).is_some() {
             rows.push(
-                MenuRow::new("menu-open-card", "Open", |e: &mut Self, w, cx| e.canvas_enter(w, cx))
-                    .keys("Enter"),
+                MenuRow::new("menu-open-card", "Open", |e: &mut Self, w, cx| {
+                    e.canvas_enter(w, cx)
+                })
+                .keys("Enter"),
             );
         }
         if self.link_card_picked(cx) {
@@ -498,9 +504,11 @@ impl DocumentEditor {
 
 /// Zooms to what is picked.
 fn zoom_row() -> MenuRow<DocumentEditor> {
-    MenuRow::new("menu-zoom-to", "Zoom to it", |e: &mut DocumentEditor, w, cx| {
-        e.zoom_to_pick(w, cx)
-    })
+    MenuRow::new(
+        "menu-zoom-to",
+        "Zoom to it",
+        |e: &mut DocumentEditor, w, cx| e.zoom_to_pick(w, cx),
+    )
     .keys("Shift+2")
 }
 

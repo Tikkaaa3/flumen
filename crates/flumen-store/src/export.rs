@@ -167,7 +167,9 @@ pub fn export_markdown(
         .unwrap_or("Untitled");
     let (md, assets) =
         flumen_model::export::markdown(doc, stem, drawings, |hash| images.sniff_ext(hash));
-    write_markdown(md_path, &format!("{front}{md}"), &assets, |hash| images.read(hash))
+    write_markdown(md_path, &format!("{front}{md}"), &assets, |hash| {
+        images.read(hash)
+    })
 }
 
 /// Exports a note space to `canvas_path`, a JSON Canvas file, with its images
@@ -177,7 +179,8 @@ pub fn export_canvas(canvas_path: &Path, doc: &Document, images: &ImageStore) ->
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Untitled");
-    let (json, assets) = flumen_model::export::json_canvas(doc, stem, |hash| images.sniff_ext(hash));
+    let (json, assets) =
+        flumen_model::export::json_canvas(doc, stem, |hash| images.sniff_ext(hash));
     let dir = canvas_files_dir(canvas_path);
     write_with_assets(canvas_path, &dir, &json, &assets, |hash| images.read(hash))
 }

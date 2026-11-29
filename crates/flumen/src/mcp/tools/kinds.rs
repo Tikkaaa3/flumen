@@ -288,7 +288,11 @@ pub(super) fn checklist_items(args: &Value, key: &str) -> Vec<(String, String, b
         .into_iter()
         .map(|item| {
             let mark = if item.done { "- [x] " } else { "- [ ] " };
-            (format!("{mark}{}", item_line(&item.text)), item.text, item.done)
+            (
+                format!("{mark}{}", item_line(&item.text)),
+                item.text,
+                item.done,
+            )
         })
         .collect()
 }
@@ -518,7 +522,10 @@ mod tests {
             "Status: accepted, 2026-11-27.",
         )
         .unwrap();
-        assert_eq!(theirs, "**Status:** superseded\n\n## Context\nWhy.\n\nMore.");
+        assert_eq!(
+            theirs,
+            "**Status:** superseded\n\n## Context\nWhy.\n\nMore."
+        );
         let later = decision_markdown(
             &json!({ "markdown": "Why.\n\nStatus: ok" }),
             &[],
@@ -547,6 +554,9 @@ mod tests {
         )
         .unwrap();
         assert!(decision.contains("## Options\n- One # Two\n"), "{decision}");
-        assert!(decision.contains("## Consequences\n- First\n- Second"), "{decision}");
+        assert!(
+            decision.contains("## Consequences\n- First\n- Second"),
+            "{decision}"
+        );
     }
 }

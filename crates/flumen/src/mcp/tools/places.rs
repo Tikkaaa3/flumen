@@ -62,10 +62,7 @@ impl Naming {
             return None;
         }
         let after = &example[start + digits.len()..];
-        let separator: String = after
-            .chars()
-            .take_while(|c| !c.is_alphanumeric())
-            .collect();
+        let separator: String = after.chars().take_while(|c| !c.is_alphanumeric()).collect();
         Some(Naming {
             prefix: example[..start].to_owned(),
             width: digits.len(),
@@ -591,11 +588,21 @@ mod tests {
             ("ADR-001 Title", "ADR-", 3, " ", "ADR-004 Use SQLite"),
             ("D1 Title", "D", 1, " ", "D4 Use SQLite"),
             ("ADR-001 - Title", "ADR-", 3, " - ", "ADR-004 - Use SQLite"),
-            ("Decisions/D-0001: Title.", "D-", 4, ": ", "D-0004: Use SQLite"),
+            (
+                "Decisions/D-0001: Title.",
+                "D-",
+                4,
+                ": ",
+                "D-0004: Use SQLite",
+            ),
         ] {
             let naming = Naming::from_example(example).unwrap();
             assert_eq!(
-                (naming.prefix.as_str(), naming.width, naming.separator.as_str()),
+                (
+                    naming.prefix.as_str(),
+                    naming.width,
+                    naming.separator.as_str()
+                ),
                 (prefix, width, separator),
                 "{example}"
             );
@@ -612,7 +619,13 @@ mod tests {
         assert_eq!(d.number_of("D-0007 Keep it"), Some(7));
         assert_eq!(d.number_of("d-0012"), Some(12));
         assert_eq!(d.number_of("D-12345 Wide"), Some(12345));
-        for title in ["0007 Old style", "D-07 Short", "Design notes", "D-0007x", "Index"] {
+        for title in [
+            "0007 Old style",
+            "D-07 Short",
+            "Design notes",
+            "D-0007x",
+            "Index",
+        ] {
             assert_eq!(d.number_of(title), None, "{title}");
         }
         let short = Naming::from_example("D1 Title").unwrap();
@@ -651,7 +664,12 @@ mod tests {
         }
         let bare = Naming::default();
         assert!(bare.carries_number("0004 Use SQLite"));
-        for title in ["UTF-8 only input", "Use v2 of the API", "Version 3 rollout", "100 users"] {
+        for title in [
+            "UTF-8 only input",
+            "Use v2 of the API",
+            "Version 3 rollout",
+            "100 users",
+        ] {
             assert!(!bare.carries_number(title), "{title}");
         }
     }
@@ -669,13 +687,19 @@ mod tests {
         // An `Archive` line from an Index setup wrote before M31c changes
         // nothing.
         assert_eq!(places.quick, Quick::Folder("Inbox/Quick".into()));
-        assert_eq!((places.roadmap.as_str(), places.log.as_str()), ("Plan", "Journal"));
+        assert_eq!(
+            (places.roadmap.as_str(), places.log.as_str()),
+            ("Plan", "Journal")
+        );
         assert_eq!(places.decisions, "ADR");
         assert_eq!(places.naming, Naming::default());
         // Named pages are found by name, wherever they are in the list.
         let mut named = Places::default();
         named.apply(&lines("- In a project: Index, Log, Roadmap"), Lines::All);
-        assert_eq!((named.roadmap.as_str(), named.log.as_str()), ("Roadmap", "Log"));
+        assert_eq!(
+            (named.roadmap.as_str(), named.log.as_str()),
+            ("Roadmap", "Log")
+        );
     }
 
     #[test]
@@ -695,12 +719,17 @@ mod tests {
         let mut places = Places::default();
         places.apply(&lines(SETUP), Lines::All);
         places.apply(
-            &lines("- Decisions: Choices, named ADR-001 Title\n- Topics: Elsewhere\n- Log: Changes"),
+            &lines(
+                "- Decisions: Choices, named ADR-001 Title\n- Topics: Elsewhere\n- Log: Changes",
+            ),
             Lines::InProject,
         );
         assert_eq!(places.decisions, "Choices");
         assert_eq!(places.naming.label(2), "ADR-002");
         assert_eq!(places.log, "Changes");
-        assert_eq!(places.topics, "Topics", "a project can't move the top level");
+        assert_eq!(
+            places.topics, "Topics",
+            "a project can't move the top level"
+        );
     }
 }

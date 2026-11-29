@@ -1123,7 +1123,8 @@ fn shape_table(
             let share = table.align(c).share();
             for (k, (mut cell_row, row_ink)) in cell_rows.into_iter().zip(cell_ink).enumerate() {
                 let reach = cell_row.stops.last().map_or(px(0.), |(_, x)| *x);
-                let shift = col_geom[c.min(cols - 1)].0 + pad_x + ((width - reach) * share).max(px(0.));
+                let shift =
+                    col_geom[c.min(cols - 1)].0 + pad_x + ((width - reach) * share).max(px(0.));
                 for (_, x) in &mut cell_row.stops {
                     *x += shift;
                 }
@@ -1523,24 +1524,24 @@ fn text_runs(block: &Block, style: &BlockStyle) -> Vec<TextRun> {
             .filter(|(range, _)| !range.is_empty())
     });
     runs.map(|(range, set)| {
-            let mut run = base.clone();
-            run.len = (range.end - range.start) as usize;
-            run.font.weight = if set.contains(Mark::Bold) {
-                FontWeight::BOLD
-            } else if range.start < title_end {
-                title_weight
-            } else {
-                style.weight
-            };
-            if set.contains(Mark::Italic) {
-                run.font.style = FontStyle::Italic;
-            }
-            if set.contains(Mark::Code) {
-                run.font.family = MONO_FONT.into();
-            }
-            run
-        })
-        .collect()
+        let mut run = base.clone();
+        run.len = (range.end - range.start) as usize;
+        run.font.weight = if set.contains(Mark::Bold) {
+            FontWeight::BOLD
+        } else if range.start < title_end {
+            title_weight
+        } else {
+            style.weight
+        };
+        if set.contains(Mark::Italic) {
+            run.font.style = FontStyle::Italic;
+        }
+        if set.contains(Mark::Code) {
+            run.font.family = MONO_FONT.into();
+        }
+        run
+    })
+    .collect()
 }
 
 /// Shaped layouts by block, each at the width it was shaped for. An entry
@@ -1757,10 +1758,7 @@ pub(crate) mod tests {
             "Pages: its own width"
         );
         assert_eq!(
-            shown(
-                &picture(640, 480, ImageFit::Box),
-                wide(500.)
-            ),
+            shown(&picture(640, 480, ImageFit::Box), wide(500.)),
             (500., 375.),
             "a canvas: its box's width, at any height"
         );
@@ -1797,7 +1795,8 @@ pub(crate) mod tests {
     fn an_image_is_laid_out_without_shaping_and_cached_by_rev_and_width() {
         let block = picture(640, 480, own(320));
         let mut cache = Cache::default();
-        let doc = flumen_model::Document::pages(block.space(), vec![block.clone()], vec![]).unwrap();
+        let doc =
+            flumen_model::Document::pages(block.space(), vec![block.clone()], vec![]).unwrap();
         let rev = doc.rev();
         let layout = cache.image(&block, rev, PAGES).unwrap();
         assert_eq!(cache.shapes(), 0, "no text system call");
@@ -1834,9 +1833,17 @@ pub(crate) mod tests {
         assert_eq!(huge.line_height, card.line_height * 2.25);
         assert_eq!(
             (huge.inset, huge.right, huge.before, huge.pad),
-            (card.inset * 2.25, card.right * 2.25, card.before * 2.25, card.pad * 2.25)
+            (
+                card.inset * 2.25,
+                card.right * 2.25,
+                card.before * 2.25,
+                card.pad * 2.25
+            )
         );
-        assert_eq!((huge.scale, huge.whole, huge.weight), (2.25, card.whole, card.weight));
+        assert_eq!(
+            (huge.scale, huge.whole, huge.weight),
+            (2.25, card.whole, card.weight)
+        );
     }
 
     #[test]
@@ -2323,7 +2330,11 @@ pub(crate) mod tests {
         assert_eq!(units.len(), 2, "one unit per table row");
         assert_eq!(units[0], (0..3, line * 2. + TABLE_PAD_Y * 2.));
         assert_eq!(layout.span(3..5), line + TABLE_PAD_Y * 2.);
-        assert_eq!(layout.row_offset(3, 4), TABLE_PAD_Y, "a piece starts at its band");
+        assert_eq!(
+            layout.row_offset(3, 4),
+            TABLE_PAD_Y,
+            "a piece starts at its band"
+        );
         assert_eq!(layout.row_offset(0, 1), TABLE_PAD_Y + line);
     }
 
@@ -2331,14 +2342,29 @@ pub(crate) mod tests {
     fn a_point_in_a_table_finds_its_cell_and_up_and_down_keep_the_column() {
         let layout = table_layout();
         let line = layout.line_height();
-        assert_eq!(layout.row_near(0..5, TABLE_PAD_Y + line + px(2.), px(20.)), 1);
-        assert_eq!(layout.row_near(0..5, TABLE_PAD_Y + line + px(2.), px(150.)), 2, "a short cell's last line");
+        assert_eq!(
+            layout.row_near(0..5, TABLE_PAD_Y + line + px(2.), px(20.)),
+            1
+        );
+        assert_eq!(
+            layout.row_near(0..5, TABLE_PAD_Y + line + px(2.), px(150.)),
+            2,
+            "a short cell's last line"
+        );
         assert_eq!(layout.row_near(0..5, line * 3., px(150.)), 4);
-        assert_eq!(layout.row_step(0, true, px(20.)), Some(1), "the next line in its cell");
+        assert_eq!(
+            layout.row_step(0, true, px(20.)),
+            Some(1),
+            "the next line in its cell"
+        );
         assert_eq!(layout.row_step(1, true, px(20.)), Some(3), "the cell below");
         assert_eq!(layout.row_step(2, true, px(150.)), Some(4));
         assert_eq!(layout.row_step(4, true, px(150.)), None, "past the table");
-        assert_eq!(layout.row_step(3, false, px(20.)), Some(1), "the cell above's last line");
+        assert_eq!(
+            layout.row_step(3, false, px(20.)),
+            Some(1),
+            "the cell above's last line"
+        );
         assert_eq!(layout.edge_row(true, px(150.)), 4);
         assert_eq!(layout.edge_row(false, px(150.)), 2);
     }
@@ -2347,6 +2373,9 @@ pub(crate) mod tests {
     fn columns_that_fit_keep_their_width_and_the_rest_share_what_is_left() {
         let wants = [px(50.), px(400.), px(300.)];
         assert_eq!(shared_widths(&wants, px(800.)), wants.to_vec(), "all fit");
-        assert_eq!(shared_widths(&wants, px(450.)), vec![px(50.), px(200.), px(200.)]);
+        assert_eq!(
+            shared_widths(&wants, px(450.)),
+            vec![px(50.), px(200.), px(200.)]
+        );
     }
 }

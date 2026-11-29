@@ -638,7 +638,8 @@ impl PageReport {
                     if face.answer { "answer" } else { "question" },
                     face.blank,
                     face.picked,
-                    face.band.map_or(String::new(), |band| format!(" band={band}")),
+                    face.band
+                        .map_or(String::new(), |band| format!(" band={band}")),
                 ));
             }
         }

@@ -82,6 +82,10 @@ impl Note {
     }
 }
 
+/// An action wanted in the palette: its name, the action, whether it
+/// applies wherever the keys are, and keys that are no binding of its own.
+type Wanted = (&'static str, Box<dyn Action>, bool, Option<String>);
+
 /// Every action that applies where the keys are now, in the palette's
 /// order: the note's own, then those of the keys sheet's table in its
 /// order, which names them.
@@ -93,7 +97,7 @@ pub fn entries(
 ) -> Vec<Entry> {
     // An action the app takes wherever the keys are, whatever the path, and
     // the keys an entry has that are no binding of its own.
-    let mut wanted: Vec<(&str, Box<dyn Action>, bool, Option<String>)> = vec![];
+    let mut wanted: Vec<Wanted> = vec![];
     if let Some(note) = &note {
         let item = |item: NoteItem| -> Box<dyn Action> {
             Box::new(NoteMenu {
@@ -125,7 +129,11 @@ pub fn entries(
             wanted.push((snap, ToggleSnap.boxed_clone(), false, None));
         }
         wanted.push(("Rename note", item(NoteItem::Rename), true, None));
-        let star = if note.starred { "Unstar note" } else { "Star note" };
+        let star = if note.starred {
+            "Unstar note"
+        } else {
+            "Star note"
+        };
         wanted.push((star, item(NoteItem::Star), true, None));
         wanted.push(("Tags\u{2026}", item(NoteItem::Tags), true, None));
         if note.details {
@@ -195,7 +203,9 @@ fn listed(entries: &[Entry], recent: &[SharedString], query: &str) -> Vec<usize>
         .iter()
         .filter_map(|name| entries.iter().position(|e| &e.name == name))
         .collect();
-    let rest: Vec<usize> = (0..entries.len()).filter(|ix| !order.contains(ix)).collect();
+    let rest: Vec<usize> = (0..entries.len())
+        .filter(|ix| !order.contains(ix))
+        .collect();
     order.extend(rest);
     order.retain(|ix| matches(&entries[*ix].name, query));
     order
@@ -228,7 +238,12 @@ mod tests {
 
     #[test]
     fn typing_narrows_by_words_and_the_last_used_come_first() {
-        let entries = [entry("Study cards"), entry("Export\u{2026}"), entry("Split"), entry("Other pane")];
+        let entries = [
+            entry("Study cards"),
+            entry("Export\u{2026}"),
+            entry("Split"),
+            entry("Other pane"),
+        ];
         assert_eq!(listed(&entries, &[], ""), [0, 1, 2, 3]);
         assert_eq!(listed(&entries, &["Split".into()], ""), [2, 0, 1, 3]);
         assert_eq!(listed(&entries, &[], "exp"), [1]);

@@ -1341,7 +1341,14 @@ fn list_depth_quotes_and_links_come_back_and_a_bad_row_is_corrupt() {
         },
     );
     let r = range(&library, at(1, 0), at(1, 0));
-    edit(&mut library, at(1, 0), Edit::Indent { range: r, out: false });
+    edit(
+        &mut library,
+        at(1, 0),
+        Edit::Indent {
+            range: r,
+            out: false,
+        },
+    );
     let r = range(&library, at(1, 8), at(1, 12));
     let url = LinkTarget::Web(WebUrl::parse("https://x.test/a?b=c").unwrap());
     edit(
@@ -1378,7 +1385,11 @@ fn list_depth_quotes_and_links_come_back_and_a_bad_row_is_corrupt() {
 
     let (writer, _) = start(path.clone()).wait().unwrap();
     let loaded = block_on(writer.load_document(pages, Layout::Pages)).unwrap();
-    assert_eq!(blocks_of(&loaded), written, "depth, the link, and the quote");
+    assert_eq!(
+        blocks_of(&loaded),
+        written,
+        "depth, the link, and the quote"
+    );
     drop(writer);
     let conn = Connection::open(&path).unwrap();
     let marks: String = conn
@@ -1448,7 +1459,12 @@ fn a_divider_comes_back_and_a_divider_row_on_another_kind_is_corrupt() {
         marks: MarkSet::EMPTY,
         by: InsertBy::Paste,
     };
-    library.edit(pages, Selection::caret(first).into(), edit, Timestamp::now());
+    library.edit(
+        pages,
+        Selection::caret(first).into(),
+        edit,
+        Timestamp::now(),
+    );
     let ids: Vec<_> = library
         .document(pages)
         .unwrap()
@@ -1466,7 +1482,11 @@ fn a_divider_comes_back_and_a_divider_row_on_another_kind_is_corrupt() {
     let written = blocks_of(library.document(pages).unwrap());
     assert_eq!(
         written.iter().map(|b| b.kind()).collect::<Vec<_>>(),
-        vec![BlockKind::Paragraph, BlockKind::Divider, BlockKind::Paragraph]
+        vec![
+            BlockKind::Paragraph,
+            BlockKind::Divider,
+            BlockKind::Paragraph
+        ]
     );
     drop((library, writer));
     let (writer, _) = start(path.clone()).wait().unwrap();
@@ -1509,7 +1529,12 @@ fn a_callout_comes_back_with_its_look_name_and_fold_and_a_bad_row_is_corrupt() {
         marks: MarkSet::EMPTY,
         by: InsertBy::Paste,
     };
-    library.edit(pages, Selection::caret(first).into(), edit, Timestamp::now());
+    library.edit(
+        pages,
+        Selection::caret(first).into(),
+        edit,
+        Timestamp::now(),
+    );
     let ids: Vec<_> = library
         .document(pages)
         .unwrap()
@@ -1523,9 +1548,19 @@ fn a_callout_comes_back_with_its_look_name_and_fold_and_a_bad_row_is_corrupt() {
     let r = range(&library, first, end);
     let kind = BlockKind::Callout(Callout::of_type("success", false));
     let edit = Edit::SetKind { range: r, kind };
-    library.edit(pages, Selection::caret(first).into(), edit, Timestamp::now());
+    library.edit(
+        pages,
+        Selection::caret(first).into(),
+        edit,
+        Timestamp::now(),
+    );
     let edit = Edit::ToggleFold { block: ids[0] };
-    library.edit(pages, Selection::caret(first).into(), edit, Timestamp::now());
+    library.edit(
+        pages,
+        Selection::caret(first).into(),
+        edit,
+        Timestamp::now(),
+    );
     writer.flush(Duration::from_secs(2)).unwrap();
     let written = blocks_of(library.document(pages).unwrap());
     assert_eq!(written.len(), 1, "the lines join one callout");
@@ -1558,8 +1593,7 @@ fn a_callout_comes_back_with_its_look_name_and_fold_and_a_bad_row_is_corrupt() {
 }
 
 #[test]
-fn note_cards_and_link_cards_come_back_count_as_links_and_a_card_row_on_another_kind_is_corrupt()
-{
+fn note_cards_and_link_cards_come_back_count_as_links_and_a_card_row_on_another_kind_is_corrupt() {
     use flumen_model::{NewCard, StoredNoteLink, WebUrl};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("flumen.db");
@@ -1646,7 +1680,11 @@ fn note_cards_and_link_cards_come_back_count_as_links_and_a_card_row_on_another_
     assert_eq!(blocks_of(&loaded), written, "both cards");
     let library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let from: Vec<SpaceId> = library.linked_from(plan).iter().map(|l| l.space).collect();
-    assert_eq!(from, vec![board], "Linked from counts the card before its note loads");
+    assert_eq!(
+        from,
+        vec![board],
+        "Linked from counts the card before its note loads"
+    );
     drop((library, writer));
 
     let conn = Connection::open(&path).unwrap();
@@ -1795,15 +1833,31 @@ fn a_table_comes_back_with_its_columns_and_a_bad_row_is_corrupt() {
     let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
     let pages = library.create_space(Layout::Pages, Timestamp::now());
     let first = library.document(pages).unwrap().start().unwrap();
-    let r = library.document(pages).unwrap().range(first, first).unwrap();
+    let r = library
+        .document(pages)
+        .unwrap()
+        .range(first, first)
+        .unwrap();
     let edit = Edit::Insert {
         range: r,
         text: "a\tb\nc\td".into(),
         marks: MarkSet::EMPTY,
         by: InsertBy::Paste,
     };
-    library.edit(pages, Selection::caret(first).into(), edit, Timestamp::now());
-    let id = library.document(pages).unwrap().iter().next().unwrap().0.id();
+    library.edit(
+        pages,
+        Selection::caret(first).into(),
+        edit,
+        Timestamp::now(),
+    );
+    let id = library
+        .document(pages)
+        .unwrap()
+        .iter()
+        .next()
+        .unwrap()
+        .0
+        .id();
     let at = flumen_model::Point {
         block: id,
         offset: 2,
@@ -1830,8 +1884,11 @@ fn a_table_comes_back_with_its_columns_and_a_bad_row_is_corrupt() {
     assert_eq!(Table::from_stored(2, true, "-c"), Some(table));
 
     let conn = Connection::open(&path).unwrap();
-    conn.execute("UPDATE block SET kind = 'h2' WHERE id = ?1", [id.to_bytes()])
-        .unwrap();
+    conn.execute(
+        "UPDATE block SET kind = 'h2' WHERE id = ?1",
+        [id.to_bytes()],
+    )
+    .unwrap();
     drop(conn);
     assert_eq!(
         start(path.clone()).wait().map(|_| ()),
@@ -1853,7 +1910,10 @@ fn a_table_a_callout_a_note_card_and_a_link_card_in_one_note_all_come_back() {
     let board = library.create_space(Layout::Canvas, Timestamp::now());
     let boxes = [
         (BlockKind::Table(Table::new(2, true)), "a\tb\nc\td"),
-        (BlockKind::Callout(Callout::new(CalloutLook::Tip)), "Mind\nthe gap"),
+        (
+            BlockKind::Callout(Callout::new(CalloutLook::Tip)),
+            "Mind\nthe gap",
+        ),
     ];
     for (n, (kind, text)) in boxes.into_iter().enumerate() {
         let edit = Edit::AddBox {
@@ -1863,7 +1923,11 @@ fn a_table_a_callout_a_note_card_and_a_link_card_in_one_note_all_come_back() {
             marks: MarkSet::EMPTY,
             by: InsertBy::Paste,
         };
-        assert!(library.edit(board, Selected::Nothing, edit, Timestamp::now()).is_some());
+        assert!(
+            library
+                .edit(board, Selected::Nothing, edit, Timestamp::now())
+                .is_some()
+        );
     }
     let cards = [
         NewCard::Note {
@@ -1883,7 +1947,11 @@ fn a_table_a_callout_a_note_card_and_a_link_card_in_one_note_all_come_back() {
             height: None,
             from: None,
         };
-        assert!(library.edit(board, Selected::Nothing, edit, Timestamp::now()).is_some());
+        assert!(
+            library
+                .edit(board, Selected::Nothing, edit, Timestamp::now())
+                .is_some()
+        );
     }
     library.open_space(board, Timestamp::now());
     writer.flush(Duration::from_secs(2)).unwrap();
@@ -1903,5 +1971,9 @@ fn a_table_a_callout_a_note_card_and_a_link_card_in_one_note_all_come_back() {
     drop((library, writer));
     let (writer, _) = start(path.clone()).wait().unwrap();
     let loaded = block_on(writer.load_document(board, Layout::Canvas)).unwrap();
-    assert_eq!(blocks_of(&loaded), written, "every kind loads as it was written");
+    assert_eq!(
+        blocks_of(&loaded),
+        written,
+        "every kind loads as it was written"
+    );
 }

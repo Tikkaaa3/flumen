@@ -775,7 +775,9 @@ impl PdfView {
         }
         let corner = self.corner();
         let keyed = self.pane_mark.is_none_or(|(_, keyed)| keyed);
-        let width = self.bounds.map_or(0., |bounds| f32::from(bounds.size.width));
+        let width = self
+            .bounds
+            .map_or(0., |bounds| f32::from(bounds.size.width));
         let dock = self.editor.as_ref().map(|editor| {
             let editor = editor.read(cx);
             crate::editor::dock_width(editor.bar_state(cx), true)
@@ -1186,12 +1188,16 @@ impl PdfView {
         let at = self.menu?;
         let any = self.selection.is_some_and(|(a, b)| a != b);
         let rows = vec![
-            MenuRow::new("pdf-menu-copy", "Copy", |view: &mut Self, _, cx| view.copy(cx))
-                .keys("Ctrl+C")
-                .enabled(any),
-            MenuRow::new("pdf-menu-select-all", "Select all", |view: &mut Self, _, cx| {
-                view.select_all(cx)
+            MenuRow::new("pdf-menu-copy", "Copy", |view: &mut Self, _, cx| {
+                view.copy(cx)
             })
+            .keys("Ctrl+C")
+            .enabled(any),
+            MenuRow::new(
+                "pdf-menu-select-all",
+                "Select all",
+                |view: &mut Self, _, cx| view.select_all(cx),
+            )
             .keys("Ctrl+A"),
         ];
         Some(menu(

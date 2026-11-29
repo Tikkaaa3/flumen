@@ -123,7 +123,13 @@ const RAIL: [(Rail, &str, &str, crate::key_sheet::ActionFn, &str); 4] = [
         "\u{E82D}",
     ),
     // Focus draws the app's mark instead of a glyph; see `rail_focus_mark`.
-    (Rail::Page(Page::Focus), "focus", "Focus", crate::key_sheet::go_focus, ""),
+    (
+        Rail::Page(Page::Focus),
+        "focus",
+        "Focus",
+        crate::key_sheet::go_focus,
+        "",
+    ),
     (
         Rail::Page(Page::Tasks),
         "tasks",
@@ -166,7 +172,11 @@ impl Render for RailTip {
             .text_color(theme.text)
             .text_size(px(11.5))
             .child(self.name)
-            .children(self.key.clone().map(|key| div().text_color(theme.muted).child(key)))
+            .children(
+                self.key
+                    .clone()
+                    .map(|key| div().text_color(theme.muted).child(key)),
+            )
     }
 }
 
@@ -725,10 +735,10 @@ impl Shell {
         let restore = window.focused(cx);
         let entries = crate::palette::entries(note, restore.as_ref(), window, cx);
         let (library, store) = (self.library.clone(), self.store.clone());
-        let search = cx.new(|cx| {
-            SearchOverlay::new(library, store, restore, entries, commands, window, cx)
-        });
-        cx.subscribe_in(&search, window, Self::search_event).detach();
+        let search =
+            cx.new(|cx| SearchOverlay::new(library, store, restore, entries, commands, window, cx));
+        cx.subscribe_in(&search, window, Self::search_event)
+            .detach();
         self.search = Some(search);
         cx.notify();
     }
@@ -1030,7 +1040,10 @@ impl Shell {
                         gear.text_color(theme.muted).hover(move |s| s.bg(hover))
                     })
                     .cursor_pointer()
-                    .tooltip(rail_tip("Settings", crate::key_sheet::boxed::<ToggleSettings>))
+                    .tooltip(rail_tip(
+                        "Settings",
+                        crate::key_sheet::boxed::<ToggleSettings>,
+                    ))
                     .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(window, cx)))
                     .child(GLYPH_SETTINGS),
             )
@@ -1133,78 +1146,76 @@ impl Shell {
             .pt(px(6.))
             .pb(px(10.))
             .bg(theme.chrome)
-            .children(
-                RAIL.into_iter()
-                    .enumerate()
-                    .map(|(ix, (entry, id, label, action, glyph))| {
-                        let hint = crate::key_sheet::first_keys(action, crate::key_sheet::ANYWHERE, cx);
-                        let selected = match entry {
-                            Rail::Scratch => false,
-                            Rail::Notes => current == Some(None),
-                            Rail::Page(page) => current == Some(Some(page)),
-                        };
-                        div()
-                            .id(id)
-                            .role(Role::Tab)
-                            .aria_label(match &hint {
-                                Some(hint) => format!("{label} ({hint})"),
-                                None => label.to_owned(),
-                            })
-                            .aria_selected(selected)
-                            .when(entry == Rail::Notes, |item| item.aria_expanded(bar_open))
-                            .relative()
-                            .child(replay::probe("rail", ix))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(36.))
-                            .rounded(px(9.))
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(16.))
-                            .when(selected, |item| {
-                                item.bg(theme.selected)
-                                    .text_color(theme.accent)
-                                    .child(rail_pip(theme))
-                            })
-                            .when(!selected, |item| {
-                                item.text_color(theme.muted).hover(move |s| s.bg(hover))
-                            })
-                            // A running session shows on Focus in the link
-                            // blue, with its ring, so it never reads as
-                            // where you are.
-                            .when(
-                                entry == Rail::Page(Page::Focus) && in_session && !selected,
-                                |item| item.text_color(theme.link),
-                            )
-                            // Straight to the shell, not through an action,
-                            // which starts from the control that last had
-                            // the keys and is lost once that control has
-                            // left the screen.
-                            .cursor_pointer()
-                            .tooltip(rail_tip(label, action))
-                            .on_click(cx.listener(move |shell, _, window, cx| match entry {
-                                Rail::Scratch => shell.scratch_from_anywhere(window, cx),
-                                Rail::Notes => shell.toggle_notes(false, window, cx),
-                                Rail::Page(page) => {
-                                    window.dispatch_action(Navigate(page).boxed_clone(), cx)
-                                }
-                            }))
-                            .map(|item| {
-                                if entry == Rail::Page(Page::Focus) {
-                                    let color = if selected {
-                                        theme.accent
-                                    } else if in_session {
-                                        theme.link
-                                    } else {
-                                        theme.muted
-                                    };
-                                    item.child(rail_focus_mark(color, ring, paused, theme))
+            .children(RAIL.into_iter().enumerate().map(
+                |(ix, (entry, id, label, action, glyph))| {
+                    let hint = crate::key_sheet::first_keys(action, crate::key_sheet::ANYWHERE, cx);
+                    let selected = match entry {
+                        Rail::Scratch => false,
+                        Rail::Notes => current == Some(None),
+                        Rail::Page(page) => current == Some(Some(page)),
+                    };
+                    div()
+                        .id(id)
+                        .role(Role::Tab)
+                        .aria_label(match &hint {
+                            Some(hint) => format!("{label} ({hint})"),
+                            None => label.to_owned(),
+                        })
+                        .aria_selected(selected)
+                        .when(entry == Rail::Notes, |item| item.aria_expanded(bar_open))
+                        .relative()
+                        .child(replay::probe("rail", ix))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(36.))
+                        .rounded(px(9.))
+                        .font_family(CAPTION_FONT)
+                        .text_size(px(16.))
+                        .when(selected, |item| {
+                            item.bg(theme.selected)
+                                .text_color(theme.accent)
+                                .child(rail_pip(theme))
+                        })
+                        .when(!selected, |item| {
+                            item.text_color(theme.muted).hover(move |s| s.bg(hover))
+                        })
+                        // A running session shows on Focus in the link
+                        // blue, with its ring, so it never reads as
+                        // where you are.
+                        .when(
+                            entry == Rail::Page(Page::Focus) && in_session && !selected,
+                            |item| item.text_color(theme.link),
+                        )
+                        // Straight to the shell, not through an action,
+                        // which starts from the control that last had
+                        // the keys and is lost once that control has
+                        // left the screen.
+                        .cursor_pointer()
+                        .tooltip(rail_tip(label, action))
+                        .on_click(cx.listener(move |shell, _, window, cx| match entry {
+                            Rail::Scratch => shell.scratch_from_anywhere(window, cx),
+                            Rail::Notes => shell.toggle_notes(false, window, cx),
+                            Rail::Page(page) => {
+                                window.dispatch_action(Navigate(page).boxed_clone(), cx)
+                            }
+                        }))
+                        .map(|item| {
+                            if entry == Rail::Page(Page::Focus) {
+                                let color = if selected {
+                                    theme.accent
+                                } else if in_session {
+                                    theme.link
                                 } else {
-                                    item.child(glyph)
-                                }
-                            })
-                    }),
-            )
+                                    theme.muted
+                                };
+                                item.child(rail_focus_mark(color, ring, paused, theme))
+                            } else {
+                                item.child(glyph)
+                            }
+                        })
+                },
+            ))
             .child(div().flex_1())
             .child(self.rail_foot(theme, cx))
     }
@@ -1355,7 +1366,13 @@ impl Render for Shell {
                 let title = study.title.clone();
                 let spaces = study.spaces.clone();
                 shell.spaces.update(cx, |page, cx| {
-                    page.start_multi_review(title, spaces, crate::spaces::ReviewMode::Due, window, cx)
+                    page.start_multi_review(
+                        title,
+                        spaces,
+                        crate::spaces::ReviewMode::Due,
+                        window,
+                        cx,
+                    )
                 });
             }))
             .on_action(cx.listener(|shell, menu: &NoteMenu, window, cx| {
@@ -1485,7 +1502,6 @@ impl Render for Shell {
                     ),
             )
             .children(self.search.clone())
-
             .children(self.keys_sheet.clone())
             .child(frame_end())
     }

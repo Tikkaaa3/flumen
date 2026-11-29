@@ -48,7 +48,9 @@ pub fn pick_files(
 
 /// Shows the folder dialog over `owner`. It answers with the folder picked,
 /// none when it was closed, or why it couldn't open.
-pub fn pick_folder(owner: Option<Hwnd>) -> async_channel::Receiver<Result<Option<PathBuf>, String>> {
+pub fn pick_folder(
+    owner: Option<Hwnd>,
+) -> async_channel::Receiver<Result<Option<PathBuf>, String>> {
     let (send, answer) = async_channel::bounded(1);
     let owner = owner.map(|hwnd| hwnd.raw().0 as isize);
     let spawned = std::thread::Builder::new()

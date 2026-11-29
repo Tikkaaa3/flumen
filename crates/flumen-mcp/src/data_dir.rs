@@ -168,7 +168,11 @@ mod tests {
         );
         assert_eq!(std::fs::read(dir.join("focus.db")).unwrap(), b"notes");
         assert!(!appdata.join("Focus").exists());
-        assert!(taken_note(&dir, &taken).unwrap().contains("moved the data folder"));
+        assert!(
+            taken_note(&dir, &taken)
+                .unwrap()
+                .contains("moved the data folder")
+        );
 
         // Both there: the Flumen folder wins, and the old one stays as it is.
         std::fs::create_dir(appdata.join("Focus")).unwrap();
@@ -193,13 +197,18 @@ mod tests {
             let held = std::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
+                .truncate(false)
                 .share_mode(0)
                 .open(old.join("focus.db"))
                 .unwrap();
             let (dir, taken) = take(&appdata, "Flumen", "Focus");
             assert_eq!(dir, old);
             assert!(matches!(taken, Taken::Kept { .. }), "{taken:?}");
-            assert!(taken_note(&dir, &taken).unwrap().contains("next start tries again"));
+            assert!(
+                taken_note(&dir, &taken)
+                    .unwrap()
+                    .contains("next start tries again")
+            );
             assert!(!appdata.join("Flumen").exists());
             drop(held);
             // The next start moves it.

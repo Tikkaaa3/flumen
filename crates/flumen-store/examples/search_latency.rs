@@ -230,7 +230,11 @@ fn carriers(snapshot: &flumen_model::Snapshot, query: &str) -> Option<usize> {
             Some(quoted) => quoted.split_once('"').expect("a closed quote"),
             None => rest.split_once(' ').unwrap_or((rest, "")),
         };
-        names.push(flumen_model::TagName::parse(name).expect("a tag name").key());
+        names.push(
+            flumen_model::TagName::parse(name)
+                .expect("a tag name")
+                .key(),
+        );
         rest = after;
     }
     if names.is_empty() {

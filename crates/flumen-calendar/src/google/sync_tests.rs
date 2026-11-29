@@ -646,5 +646,10 @@ fn a_sign_in_after_the_rename_keeps_the_calendar_focus_made() {
         None,
         "no second calendar is made"
     );
-    assert!(w.fake.with(|s| s.calendar("focus-made").unwrap().events.contains_key(&event_id_for(task))));
+    assert!(w.fake.with(|s| {
+        s.calendar("focus-made")
+            .unwrap()
+            .events
+            .contains_key(&event_id_for(task))
+    }));
 }

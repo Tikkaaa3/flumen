@@ -540,7 +540,8 @@ impl Render for LocalAiSettings {
                 el.on_click(cx.listener(move |this, _, _, cx| this.set_notes_access(each, cx)))
             })
         });
-        let notes_group = segments("settings-mcp-notes", "AI note access", &theme).children(note_modes);
+        let notes_group =
+            segments("settings-mcp-notes", "AI note access", &theme).children(note_modes);
 
         // 2b. Trash switch: only with Read & Edit/Create.
         let can_trash = enabled && settings.notes_access.can_write();
@@ -570,7 +571,12 @@ impl Render for LocalAiSettings {
         // 3. Allowlist tag field + Save button.
         let apply_btn = button_frame(
             keys::disabled(
-                keys::tab_stop(div().id("settings-mcp-tag-apply"), Role::Button, "Save", &theme),
+                keys::tab_stop(
+                    div().id("settings-mcp-tag-apply"),
+                    Role::Button,
+                    "Save",
+                    &theme,
+                ),
                 !enabled,
             ),
             enabled,
@@ -1045,8 +1051,11 @@ impl Render for LocalAiSettings {
             .child(group_heading("Other tools", &theme))
             .child(row(
                 "Tasks",
-                detail_text("Allow listing, creating, and updating Flumen tasks.", &theme)
-                    .into_any_element(),
+                detail_text(
+                    "Allow listing, creating, and updating Flumen tasks.",
+                    &theme,
+                )
+                .into_any_element(),
                 tasks_switch,
                 !enabled,
             ))

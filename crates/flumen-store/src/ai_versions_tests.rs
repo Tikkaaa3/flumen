@@ -265,7 +265,6 @@ fn a_burst_counts_five_minutes_from_its_first_change_and_never_stretches() {
     assert_eq!(versions(&writer, note).len(), 5);
 }
 
-
 #[test]
 fn an_unchanged_note_keeps_no_ai_version() {
     let dir = tempfile::tempdir().unwrap();
@@ -292,19 +291,53 @@ fn an_apps_name_is_kept_short_and_on_one_line_and_never_empty() {
     let mut library = Library::open(snapshot, writer.clone(), t(1000));
     let note = library.save_scratch("draft", t(1000)).unwrap();
     let long = "x".repeat(10_000);
-    ai_write(&writer, &mut library, note, "one", author("  ", Some("   ")), 2000);
+    ai_write(
+        &writer,
+        &mut library,
+        note,
+        "one",
+        author("  ", Some("   ")),
+        2000,
+    );
     let kept = versions(&writer, note);
     assert_eq!(kept.len(), 2, "an app with no name still keeps a version");
     assert_eq!(kept[0].ai_app.as_deref(), Some("AI app"));
     assert_eq!(kept[0].ai_model, None);
-    ai_write(&writer, &mut library, note, "two", author(&long, Some(&long)), 3000);
+    ai_write(
+        &writer,
+        &mut library,
+        note,
+        "two",
+        author(&long, Some(&long)),
+        3000,
+    );
     let kept = versions(&writer, note);
     assert_eq!(kept.len(), 3);
-    assert_eq!(kept[0].ai_app.as_ref().unwrap().chars().count(), crate::AI_NAME_MAX);
-    assert_eq!(kept[0].ai_model.as_ref().unwrap().chars().count(), crate::AI_NAME_MAX);
+    assert_eq!(
+        kept[0].ai_app.as_ref().unwrap().chars().count(),
+        crate::AI_NAME_MAX
+    );
+    assert_eq!(
+        kept[0].ai_model.as_ref().unwrap().chars().count(),
+        crate::AI_NAME_MAX
+    );
     // The same app and model, written another way, still fold together.
-    ai_write(&writer, &mut library, note, "three", author(" Codex\n", Some("GPT  6")), 4000);
-    ai_write(&writer, &mut library, note, "four", author("Codex", Some("GPT 6")), 4500);
+    ai_write(
+        &writer,
+        &mut library,
+        note,
+        "three",
+        author(" Codex\n", Some("GPT  6")),
+        4000,
+    );
+    ai_write(
+        &writer,
+        &mut library,
+        note,
+        "four",
+        author("Codex", Some("GPT 6")),
+        4500,
+    );
     let kept = versions(&writer, note);
     assert_eq!(kept.len(), 4);
     assert_eq!(kept[0].ai_app.as_deref(), Some("Codex"));

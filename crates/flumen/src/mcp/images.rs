@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use flumen_model::export::{Asset, AssetSource};
-use flumen_model::{BlockId, BlockKind, BoxId, Document, Image, ImageHash, ImportNote, ParsedBlock};
+use flumen_model::{
+    BlockId, BlockKind, BoxId, Document, Image, ImageHash, ImportNote, ParsedBlock,
+};
 use flumen_store::{ImageStore, PutError, read_image_file};
 use serde_json::{Value, json};
 
@@ -640,8 +642,7 @@ mod tests {
         // The error names the node by its place in the call.
         assert!(err.starts_with("canvas.nodes[0].image "), "{err}");
         let mut web = json!([{ "text": "x" }, { "image": "https://x.test/a.png" }]);
-        let err =
-            resolve_canvas_images(Some(&mut web), &store, "add_nodes").unwrap_err();
+        let err = resolve_canvas_images(Some(&mut web), &store, "add_nodes").unwrap_err();
         assert!(err.contains("doesn't download"), "{err}");
         assert!(err.starts_with("add_nodes[1].image "), "{err}");
     }

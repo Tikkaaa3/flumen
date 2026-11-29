@@ -344,7 +344,11 @@ mod tests {
         };
         let exe = r#""C:\Program Files\Flumen\flumen.exe""#;
         assert_eq!(
-            line(&["--tray", "--data-dir", r"C:\Users\me\AppData\Roaming\Flumen"]),
+            line(&[
+                "--tray",
+                "--data-dir",
+                r"C:\Users\me\AppData\Roaming\Flumen"
+            ]),
             format!(r"{exe} --tray --data-dir C:\Users\me\AppData\Roaming\Flumen")
         );
         assert_eq!(line(&[r"C:\my data\"]), format!(r#"{exe} "C:\my data\\""#));

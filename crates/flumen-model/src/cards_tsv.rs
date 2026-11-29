@@ -358,8 +358,8 @@ fn normalize_clozes_preserving_marks(text: &str, marks: &Marks) -> (String, Mark
         offset = line_end;
     }
 
-    let remapped = Marks::from_spans(&out, &out_spans)
-        .unwrap_or_else(|_| Marks::plain(out.len() as u32));
+    let remapped =
+        Marks::from_spans(&out, &out_spans).unwrap_or_else(|_| Marks::plain(out.len() as u32));
     (out, remapped)
 }
 

@@ -121,7 +121,8 @@ fn layout_fields(props: &mut Value, said: bool) {
     match said {
         false => {
             props["layout"] = json!({ "type": "string", "enum": ["auto", "manual"], "description": "Default auto: Flumen places what has no x and y" });
-            props["direction"] = json!({ "type": "string", "enum": ["down", "right", "up", "left"] });
+            props["direction"] =
+                json!({ "type": "string", "enum": ["down", "right", "up", "left"] });
             props["render"] = json!({ "type": "boolean", "description": "Send a picture too" });
         }
         true => {

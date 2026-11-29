@@ -368,20 +368,21 @@ impl DocumentEditor {
             window,
             cx,
         );
-        let shows = !opened && self.frame.as_ref().is_some_and(|frame| {
-            let Some(block) = frame.index_of(hit.block) else {
-                return false;
-            };
-            let spot = |offset| Spot { block, offset };
-            let rects = [
-                frame.caret_rect(spot(hit.range.start), Affinity::Downstream),
-                frame.caret_rect(spot(hit.range.end), Affinity::Upstream),
-            ];
-            let viewport = self.view.viewport();
-            rects
-                .into_iter()
-                .all(|rect| rect.is_some_and(|rect| inside(self.view.to_screen(rect), viewport)))
-        });
+        let shows = !opened
+            && self.frame.as_ref().is_some_and(|frame| {
+                let Some(block) = frame.index_of(hit.block) else {
+                    return false;
+                };
+                let spot = |offset| Spot { block, offset };
+                let rects = [
+                    frame.caret_rect(spot(hit.range.start), Affinity::Downstream),
+                    frame.caret_rect(spot(hit.range.end), Affinity::Upstream),
+                ];
+                let viewport = self.view.viewport();
+                rects.into_iter().all(|rect| {
+                    rect.is_some_and(|rect| inside(self.view.to_screen(rect), viewport))
+                })
+            });
         let start = Caret {
             block: hit.block,
             offset: hit.range.start,

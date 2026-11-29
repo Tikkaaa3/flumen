@@ -105,7 +105,11 @@ where
             | Role::ListBoxOption
     );
     let control = control.role(role).aria_label(name);
-    let control = if pressed { control.cursor_pointer() } else { control };
+    let control = if pressed {
+        control.cursor_pointer()
+    } else {
+        control
+    };
     control.tab_index(0).focus_visible(move |s| {
         s.shadow(vec![BoxShadow {
             color: accent,

@@ -99,7 +99,10 @@ fn walk(root: &Path, left_out: &mut Vec<String>) -> Vec<Found> {
             break;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            left_out.push(format!("{} (Flumen couldn't read the folder)", shown(&prefix)));
+            left_out.push(format!(
+                "{} (Flumen couldn't read the folder)",
+                shown(&prefix)
+            ));
             continue;
         };
         for entry in entries.flatten() {
@@ -135,7 +138,10 @@ fn walk(root: &Path, left_out: &mut Vec<String>) -> Vec<Found> {
         }
     }
     if links > 0 {
-        left_out.push(format!("{} (Flumen doesn't follow links)", count(links, "link")));
+        left_out.push(format!(
+            "{} (Flumen doesn't follow links)",
+            count(links, "link")
+        ));
     }
     if other > 0 {
         left_out.push(format!(
@@ -153,9 +159,11 @@ fn walk(root: &Path, left_out: &mut Vec<String>) -> Vec<Found> {
     // `[[link]]` to that name finds the Markdown note.
     found.sort_by_key(|f| {
         let lower = f.rel.to_lowercase();
-        let (stem, _) = lower.rsplit_once('.').map_or((lower.clone(), String::new()), |(s, e)| {
-            (s.to_owned(), e.to_owned())
-        });
+        let (stem, _) = lower
+            .rsplit_once('.')
+            .map_or((lower.clone(), String::new()), |(s, e)| {
+                (s.to_owned(), e.to_owned())
+            });
         (stem, f.kind != FileKind::Markdown, lower)
     });
     found
@@ -401,7 +409,9 @@ fn read_image(path: &Path) -> Result<Vec<u8>, String> {
 /// Why an image wasn't stored, in words.
 fn put_error(error: flumen_store::PutError) -> String {
     match error {
-        flumen_store::PutError::NotAnImage => "it isn't a PNG, JPEG, GIF, WebP, or BMP image".into(),
+        flumen_store::PutError::NotAnImage => {
+            "it isn't a PNG, JPEG, GIF, WebP, or BMP image".into()
+        }
         flumen_store::PutError::TooLarge => "the image is too large".into(),
         flumen_store::PutError::Io(error) => error.to_string(),
     }
@@ -581,7 +591,10 @@ pub fn canvas_spec(
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if matches!(c, '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '#' | '~' | '=') {
+        if matches!(
+            c,
+            '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '#' | '~' | '='
+        ) {
             out.push('\\');
         }
         out.push(c);
@@ -666,7 +679,11 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
                         Piece::Image { alt, file } => {
                             shown_images[file] = true;
                             if let Some(image) = stored.get(file, &found, &mut left_out) {
-                                blocks.push(ParsedBlock::image(image, page_image_width(image), &alt));
+                                blocks.push(ParsedBlock::image(
+                                    image,
+                                    page_image_width(image),
+                                    &alt,
+                                ));
                             }
                         }
                     }
@@ -705,7 +722,9 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
                 };
                 let mut lost = vec![];
                 match canvas_spec(&value, &mut find, &mut lost) {
-                    Ok((spec, frames)) => notes.push((ix, Card::default(), VaultBody::Canvas { spec, frames })),
+                    Ok((spec, frames)) => {
+                        notes.push((ix, Card::default(), VaultBody::Canvas { spec, frames }))
+                    }
                     Err(why) => lost.push(format!("{} ({why})", file.rel)),
                 }
                 left_out.extend(lost);
@@ -767,9 +786,10 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
         })
         .collect();
     FolderPlan {
-        root: root
-            .file_name()
-            .map_or_else(|| "Imported".to_owned(), |n| n.to_string_lossy().into_owned()),
+        root: root.file_name().map_or_else(
+            || "Imported".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        ),
         files,
         left_out,
         changed,
@@ -780,10 +800,7 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
 /// out. A file node may name an image beside the file, or in a folder under
 /// it, which is stored; a Markdown or canvas file becomes a link by its
 /// name, as **Open** links `[[Title]]`.
-pub fn read_canvas_file(
-    path: &Path,
-    store: &ImageStore,
-) -> Result<CanvasRead, String> {
+pub fn read_canvas_file(path: &Path, store: &ImageStore) -> Result<CanvasRead, String> {
     let text = read_text(path)?;
     let value: Value = serde_json::from_str(&text).map_err(|e| format!("it isn't JSON: {e}"))?;
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -894,7 +911,10 @@ mod tests {
 
     #[test]
     fn embeds_name_their_target() {
-        assert_eq!(embed_line("![[shot.png|300]]"), Some((String::new(), "shot.png".into())));
+        assert_eq!(
+            embed_line("![[shot.png|300]]"),
+            Some((String::new(), "shot.png".into()))
+        );
         assert_eq!(
             embed_line("  ![A cat](<pics/my cat.png>)"),
             Some(("A cat".into(), "pics/my cat.png".into()))
@@ -943,7 +963,11 @@ mod tests {
                 title: String::new(),
             })
         );
-        assert_eq!(spec.edges.len(), 2, "an edge to nothing and a loop are left out");
+        assert_eq!(
+            spec.edges.len(),
+            2,
+            "an edge to nothing and a loop are left out"
+        );
         assert_eq!(left_out.len(), 1, "{left_out:?}");
         let heights: Vec<Option<f32>> = spec.nodes.iter().map(|n| n.height).collect();
         assert_eq!(
@@ -961,7 +985,11 @@ mod tests {
         std::fs::create_dir_all(vault.join("Work/pics")).unwrap();
         std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
         std::fs::write(vault.join(".obsidian/app.json"), "{}").unwrap();
-        std::fs::write(vault.join("Home.md"), "---\ntags: [hub]\n---\n# Home #start\n\n![[dot.png]]\n\n[[Plan]]").unwrap();
+        std::fs::write(
+            vault.join("Home.md"),
+            "---\ntags: [hub]\n---\n# Home #start\n\n![[dot.png]]\n\n[[Plan]]",
+        )
+        .unwrap();
         std::fs::write(vault.join("Work/Plan.md"), "Plan").unwrap();
         std::fs::write(vault.join("Work/report.pdf"), "%PDF").unwrap();
         // A 1x1 PNG.
@@ -983,7 +1011,10 @@ mod tests {
         let VaultBody::Page(blocks) = &plan.files[0].body else {
             panic!("a page")
         };
-        assert!(blocks.iter().any(|b| b.kind.is_image()), "the embed is an image");
+        assert!(
+            blocks.iter().any(|b| b.kind.is_image()),
+            "the embed is an image"
+        );
         assert_eq!(plan.left_out.len(), 1, "{:?}", plan.left_out);
         std::fs::remove_dir_all(&base).unwrap();
     }

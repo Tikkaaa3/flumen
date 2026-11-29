@@ -25,9 +25,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use flumen_model::{Added, ImageHash, PdfSeen, SpaceId};
 use flumen_store::{PdfStore, Writer, hash_bytes};
 use gpui::{
-    App, Entity, Global, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, Entity, Global, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 pub use engine::Engine;
@@ -424,7 +423,10 @@ pub fn keep_copy(space: SpaceId, library: Entity<AppLibrary>, cx: &mut App) {
                 drop(claim);
             }
             Err(error) => {
-                say(Notice::line(format!("Flumen couldn't keep a copy: {error}")), cx);
+                say(
+                    Notice::line(format!("Flumen couldn't keep a copy: {error}")),
+                    cx,
+                );
             }
         });
     })
@@ -516,7 +518,9 @@ pub fn notice_bar(
                     .take(DETAILS_SHOWN)
                     .map(|line| div().child(line.clone())),
             )
-            .when(more > 0, |list| list.child(div().child(format!("and {more} more"))))
+            .when(more > 0, |list| {
+                list.child(div().child(format!("and {more} more")))
+            })
             .child(probe("pdf-app-notice-details", 0))
     });
     let line = div()

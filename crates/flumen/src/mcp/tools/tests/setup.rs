@@ -307,7 +307,10 @@ fn changed_lines_rename_folders_and_set_the_formats_flumen_then_uses() {
         prefs[1],
         "Write dates like 27.11.2026. (2026-11-26, Flumen setup)"
     );
-    assert_eq!(prefs[2], "Write notes in German. (2026-11-26, Flumen setup)");
+    assert_eq!(
+        prefs[2],
+        "Write notes in German. (2026-11-26, Flumen setup)"
+    );
     assert_eq!(
         prefs[3],
         "Save a preference I state, and tell me where. (2026-11-26, Flumen setup)"

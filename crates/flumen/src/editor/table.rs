@@ -73,11 +73,7 @@ impl DocumentEditor {
         }
         self.begin_input();
         self.layer_menu = None;
-        self.apply(
-            |_, at| Some(Edit::Table { at: at.head, op }),
-            window,
-            cx,
-        )
+        self.apply(|_, at| Some(Edit::Table { at: at.head, op }), window, cx)
     }
 
     /// `Shift+F10` or the menu key in a table opens the right-click menu
@@ -140,21 +136,43 @@ impl DocumentEditor {
         };
         let wide = table.cols() < flumen_model::Table::MAX_COLS;
         let mut rows = vec![
-            row("menu-table-row-above", "Insert row above", TableOp::RowAbove)
-                .keys("Ctrl+Alt+Up")
-                .rule(),
-            row("menu-table-row-below", "Insert row below", TableOp::RowBelow).keys("Ctrl+Alt+Down"),
+            row(
+                "menu-table-row-above",
+                "Insert row above",
+                TableOp::RowAbove,
+            )
+            .keys("Ctrl+Alt+Up")
+            .rule(),
+            row(
+                "menu-table-row-below",
+                "Insert row below",
+                TableOp::RowBelow,
+            )
+            .keys("Ctrl+Alt+Down"),
         ];
         match wide {
             true => rows.extend([
-                row("menu-table-col-left", "Insert column left", TableOp::ColLeft).keys("Ctrl+Alt+Left"),
-                row("menu-table-col-right", "Insert column right", TableOp::ColRight)
-                    .keys("Ctrl+Alt+Right"),
+                row(
+                    "menu-table-col-left",
+                    "Insert column left",
+                    TableOp::ColLeft,
+                )
+                .keys("Ctrl+Alt+Left"),
+                row(
+                    "menu-table-col-right",
+                    "Insert column right",
+                    TableOp::ColRight,
+                )
+                .keys("Ctrl+Alt+Right"),
             ]),
             // A full table says why it takes no more columns.
             false => rows.push(
-                MenuRow::new("menu-table-col-full", "At most 12 columns", |_: &mut Self, _, _| {})
-                    .enabled(false),
+                MenuRow::new(
+                    "menu-table-col-full",
+                    "At most 12 columns",
+                    |_: &mut Self, _, _| {},
+                )
+                .enabled(false),
             ),
         }
         rows.extend([

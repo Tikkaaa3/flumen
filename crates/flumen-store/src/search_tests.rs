@@ -1447,7 +1447,12 @@ fn text_search_finds_blocks_not_titles_or_tasks_and_counts_the_rest() {
     let (writer, mut library) = open(&dir.path().join("flumen.db"));
     let plan = titled(&mut library, "Budget plan");
     let first = append(&mut library, plan, BlockKind::Paragraph, "budget for March");
-    append(&mut library, plan, BlockKind::Paragraph, "a second budget line");
+    append(
+        &mut library,
+        plan,
+        BlockKind::Paragraph,
+        "a second budget line",
+    );
     append(&mut library, plan, BlockKind::Paragraph, "nothing here");
     let ideas = titled(&mut library, "Ideas");
     let idea = append(&mut library, ideas, BlockKind::Bulleted, "budgeting app");

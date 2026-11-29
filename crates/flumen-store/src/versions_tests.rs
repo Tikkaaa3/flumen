@@ -202,7 +202,9 @@ fn a_version_keeps_other_names_and_details_and_a_restore_brings_them_back() {
     let mut library = Library::open(snapshot, writer.clone(), t(1000));
     let note = library.save_scratch("trip", t(1000)).unwrap();
     library.set_space_names(note, &["Holiday"]).unwrap();
-    library.set_space_details(note, &[("status", "draft")]).unwrap();
+    library
+        .set_space_details(note, &[("status", "draft")])
+        .unwrap();
     writer.keep_version(note);
     let first = versions(&writer, note);
     assert_eq!(first.len(), 1);
@@ -213,11 +215,13 @@ fn a_version_keeps_other_names_and_details_and_a_restore_brings_them_back() {
     writer.keep_version(note);
     assert_eq!(versions(&writer, note).len(), 2);
 
-    let (old, card) =
-        block_on(writer.read_version_card(note, first[0].id, Layout::Pages)).unwrap();
+    let (old, card) = block_on(writer.read_version_card(note, first[0].id, Layout::Pages)).unwrap();
     let card = card.expect("the version holds the card");
     assert_eq!(card.names, Some(vec!["Holiday".to_owned()]));
-    assert_eq!(card.details, Some(vec![("status".to_owned(), "draft".to_owned())]));
+    assert_eq!(
+        card.details,
+        Some(vec![("status".to_owned(), "draft".to_owned())])
+    );
     assert!(library.restore_version(note, &old, t(3000)));
     library.restore_card(note, &card, "ai", t(3000));
     let space = library.space(note).unwrap();

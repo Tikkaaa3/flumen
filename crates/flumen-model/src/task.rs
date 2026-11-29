@@ -378,7 +378,9 @@ impl Task {
             return None;
         }
         let at = self.reminder_time(local_to_ts)?;
-        self.reminded_at.is_none_or(|fired| fired < at).then_some(at)
+        self.reminded_at
+            .is_none_or(|fired| fired < at)
+            .then_some(at)
     }
 
     /// Why this task can't repeat, or `None` when it can.

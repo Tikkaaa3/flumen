@@ -43,7 +43,9 @@ fn fits_kind(kind: BlockKind) -> bool {
 /// The width a box needs for a widest line of `widest` units, insets
 /// included.
 fn fit_width(widest: f32) -> f32 {
-    (widest + CARET_ROOM).ceil().clamp(FIT_MIN, TextBox::MAX_WIDTH)
+    (widest + CARET_ROOM)
+        .ceil()
+        .clamp(FIT_MIN, TextBox::MAX_WIDTH)
 }
 
 impl DocumentEditor {
@@ -174,7 +176,11 @@ mod tests {
     fn a_fitting_box_is_its_widest_line_and_room_for_the_caret() {
         assert_eq!(fit_width(100.2), 103.);
         assert_eq!(fit_width(0.), FIT_MIN, "an empty box is narrow, not gone");
-        assert_eq!(fit_width(5000.), TextBox::MAX_WIDTH, "past the widest, it wraps");
+        assert_eq!(
+            fit_width(5000.),
+            TextBox::MAX_WIDTH,
+            "past the widest, it wraps"
+        );
     }
 
     #[test]

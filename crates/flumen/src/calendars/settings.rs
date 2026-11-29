@@ -12,8 +12,8 @@ use super::Calendars;
 use crate::keys;
 use crate::platform::{self, CAPTION_FONT, GLYPH_ADD, GLYPH_DELETE};
 use crate::replay::probe;
-use crate::settings::{button, button_frame, detail_text, group, nested, setting_row};
 use crate::report::{CalendarSnapshot, FocusReport};
+use crate::settings::{button, button_frame, detail_text, group, nested, setting_row};
 use crate::shell::AppLibrary;
 use crate::text_field::{Submitted, TextField};
 use crate::theme::Theme;
@@ -333,11 +333,9 @@ impl Render for CalendarSettings {
                             this.calendars.update(cx, |c, cx| c.sync_now(cx))
                         }))
                 })
-                .child(
-                    button("google-sign-out", "Sign out", &theme).on_click(cx.listener(
-                        |this, _, _, cx| this.calendars.update(cx, |c, cx| c.sign_out(cx)),
-                    )),
-                );
+                .child(button("google-sign-out", "Sign out", &theme).on_click(
+                    cx.listener(|this, _, _, cx| this.calendars.update(cx, |c, cx| c.sign_out(cx))),
+                ));
             rows.push(account(detail, actions.into_any_element()));
             let task_name = library.task_calendar().map(|c| c.name.clone());
             let shown: Vec<_> = library

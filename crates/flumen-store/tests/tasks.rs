@@ -659,7 +659,9 @@ fn folders_and_the_notes_in_them_survive_a_reload() {
     let path = dir.path().join("flumen.db");
     let (writer, mut library) = open(&path, 0);
     let projects = library.create_folder("Projects", None, t(1000)).unwrap();
-    let flumen = library.create_folder("Flumen", Some(projects), t(1000)).unwrap();
+    let flumen = library
+        .create_folder("Flumen", Some(projects), t(1000))
+        .unwrap();
     let gone = library.create_folder("Old", None, t(1000)).unwrap();
     let note = library.create_space(Layout::Pages, t(2000));
     library.set_space_folder(note, Some(flumen)).unwrap();
@@ -673,7 +675,14 @@ fn folders_and_the_notes_in_them_survive_a_reload() {
     let (_writer, library) = open(&path, 10_000);
     assert_eq!(library.space_folder(note), Some(flumen));
     assert_eq!(library.folder_path(flumen), "Projects/Flumen");
-    assert_eq!(library.space_folder(loose), None, "it moved up to the top level");
-    assert!(library.folder(gone).is_none(), "the deleted folder stays gone");
+    assert_eq!(
+        library.space_folder(loose),
+        None,
+        "it moved up to the top level"
+    );
+    assert!(
+        library.folder(gone).is_none(),
+        "the deleted folder stays gone"
+    );
     assert_eq!(library.folders().count(), 2);
 }

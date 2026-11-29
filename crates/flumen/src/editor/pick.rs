@@ -3,8 +3,7 @@ use std::io::Cursor;
 use ::image::ImageFormat as FileFormat;
 use flumen_model::{BlockId, BlockKind, Edit, Image, ImageWidth, Point as Caret};
 use gpui::{
-    App, Context, CursorStyle, ImageFormat, MouseButton, MouseMoveEvent, Pixels,
-    Point, Window, px,
+    App, Context, CursorStyle, ImageFormat, MouseButton, MouseMoveEvent, Pixels, Point, Window, px,
 };
 
 use super::DocumentEditor;

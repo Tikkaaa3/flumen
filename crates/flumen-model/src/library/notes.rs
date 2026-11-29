@@ -219,9 +219,9 @@ impl<P: Persist> Library<P> {
                             .chain(space.names())
                             .any(|name| name.as_str().to_lowercase().contains(&raw_query)))
                     || space.tags().iter().any(|tag_id| {
-                        self.tags
-                            .get(*tag_id)
-                            .is_some_and(|tag| tag.name().as_str().to_lowercase().contains(tag_query))
+                        self.tags.get(*tag_id).is_some_and(|tag| {
+                            tag.name().as_str().to_lowercase().contains(tag_query)
+                        })
                     });
                 space.is_active() != filter.trash
                     && !space.is_inbox()

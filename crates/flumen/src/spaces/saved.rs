@@ -311,7 +311,9 @@ impl SpacesPage {
                     .when(on, |row| row.font_weight(gpui::FontWeight::SEMIBOLD))
                     .text_color(theme.text)
                     .cursor_pointer()
-                    .when(!on, |row| row.hover(move |s| s.border_color(theme.border).bg(hover)))
+                    .when(!on, |row| {
+                        row.hover(move |s| s.border_color(theme.border).bg(hover))
+                    })
                     .focus_visible(move |s| s.border_color(accent))
                     .child(dots)
                     .child(div().flex_1().min_w_0().truncate().child(saved.name))
@@ -494,7 +496,12 @@ impl SpacesPage {
 
     /// Opens the name field for a new saved filter, `at: None`, or for the
     /// saved filter at `at`. Enter keeps the name, a blank one the default.
-    pub(super) fn start_saved_name(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_saved_name(
+        &mut self,
+        at: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = match at {
             Some(k) => match self.workspace.read(cx).saved_filters().get(k) {
                 Some(saved) => saved.name.clone(),

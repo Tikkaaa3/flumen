@@ -530,10 +530,14 @@ fn links_out(lib: &AppLibrary, doc: &Document, scope: &AiScope) -> Vec<Value> {
     let mut seen = HashSet::new();
     doc.iter()
         .flat_map(|(block, _)| {
-            let links = block.marks().links().iter().filter_map(|link| match link.target {
-                LinkTarget::Note(target) => Some(target),
-                LinkTarget::Web(_) => None,
-            });
+            let links = block
+                .marks()
+                .links()
+                .iter()
+                .filter_map(|link| match link.target {
+                    LinkTarget::Note(target) => Some(target),
+                    LinkTarget::Web(_) => None,
+                });
             block.kind().card_target().into_iter().chain(links)
         })
         .filter(|target| lib.ai_visible(*target, scope) && seen.insert(*target))

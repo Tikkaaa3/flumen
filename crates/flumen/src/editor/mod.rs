@@ -64,10 +64,10 @@ use flumen_model::{
     Stroke, StrokeId, StrokePlacement,
 };
 use gpui::{
-    AnyWindowHandle, App, Bounds, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths, FocusHandle,
-    Focusable, KeyBinding, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollEvent, SharedString, Subscription,
-    Window, actions, div, point, prelude::*, px,
+    AnyWindowHandle, App, Bounds, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths,
+    FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollEvent, SharedString,
+    Subscription, Window, actions, div, point, prelude::*, px,
 };
 
 use crate::clock::Clock;
@@ -80,22 +80,24 @@ pub use canvas_check::{
     ALONG, Crossing, NEAR, box_heights, check_canvas, line_label_size, measure_box,
 };
 pub use canvas_export::{CanvasBackground, CardsShown, canvas_png, canvas_png_fit, canvas_svg};
-pub use embed::card_shows;
 use capture::Captures;
 pub use capture::MoveCapture;
 use card_face::CardFaces;
 pub use draw_prefs::load as load_draw_prefs;
-pub use draw_prefs::{dots as dots_shown, set_dots, set_snap, set_vim, snap as snapping, vim as vim_on};
+pub use draw_prefs::{
+    dots as dots_shown, set_dots, set_snap, set_vim, snap as snapping, vim as vim_on,
+};
 pub use drawings::{ArtKind, ArtPaint, MarkArt, Record, drawings, pdf_art};
 use element::DocumentElement;
+pub use embed::card_shows;
 pub use image::ImageFiles;
 pub(crate) use image::decode as decode_image;
 pub(crate) use image::upright as upright_image;
-pub use intake::{canvas_image_width, page_image_width};
 use ink::{
     Done, Draw, DrawStyle, Drawing as InkDrawing, Gesture, InkCache, Live, OnScreen,
     SIMPLIFY_TOLERANCE, Tool,
 };
+pub use intake::{canvas_image_width, page_image_width};
 use layout::{Affinity, BlockLayout, Cache, Room};
 use motion::{Dir, Unit};
 use pointer::Pointer;
@@ -110,8 +112,8 @@ use surface::{
 
 pub use toolbar::dock as editor_dock;
 pub use toolbar::{
-    Corner, PaneDoes, PanePress, RibbonTarget, cluster, cluster_lifts,
-    cluster_width, dock_width, ribbon_modes, ribbon_tools, RIBBON_NARROW,
+    Corner, PaneDoes, PanePress, RIBBON_NARROW, RibbonTarget, cluster, cluster_lifts,
+    cluster_width, dock_width, ribbon_modes, ribbon_tools,
 };
 
 const CONTEXT: &str = "Editor";
@@ -1088,7 +1090,9 @@ impl DocumentEditor {
                     return;
                 }
                 // Vim's keys come before the app's on a note page.
-                if editor.update(cx, |editor, cx| editor.vim_keystroke(&event.keystroke, window, cx)) {
+                if editor.update(cx, |editor, cx| {
+                    editor.vim_keystroke(&event.keystroke, window, cx)
+                }) {
                     cx.stop_propagation();
                     return;
                 }
@@ -1281,16 +1285,16 @@ impl DocumentEditor {
         // A named note's heading, its head row of tags, and its details line
         // take room on the first sheet, so naming or tagging a note places
         // the first line below them.
-        let (named, has_tags) = self
-            .library
-            .read(cx)
-            .space(self.space)
-            .map_or((false, false), |space| {
-                (
-                    !space.auto_title() && space.title().is_some(),
-                    !space.tags().is_empty(),
-                )
-            });
+        let (named, has_tags) =
+            self.library
+                .read(cx)
+                .space(self.space)
+                .map_or((false, false), |space| {
+                    (
+                        !space.auto_title() && space.title().is_some(),
+                        !space.tags().is_empty(),
+                    )
+                });
         let tag_rows = if has_tags { self.head_rows } else { 0 };
         self.surface = Surface::a4_headed(named, tag_rows);
         // The head's title stands for a first heading that says it, which
@@ -1981,7 +1985,9 @@ impl DocumentEditor {
             callouts: self
                 .document(cx)
                 .iter()
-                .filter_map(|(block, _)| Some((frame.index_of(block.id())?, block.kind().callout()?)))
+                .filter_map(|(block, _)| {
+                    Some((frame.index_of(block.id())?, block.kind().callout()?))
+                })
                 .collect(),
             writing: self
                 .selection
@@ -2305,7 +2311,10 @@ impl DocumentEditor {
         let doc = self.document(cx);
         let closed = doc.block(head.block).is_some_and(|block| {
             let before = &block.text()[..head.offset as usize];
-            !before.ends_with(typed) && block.marks().covers(head.offset.saturating_sub(1)..head.offset, mark)
+            !before.ends_with(typed)
+                && block
+                    .marks()
+                    .covers(head.offset.saturating_sub(1)..head.offset, mark)
         });
         if closed {
             let marks = doc.inherited_marks(head).with(mark, false);
@@ -2548,10 +2557,12 @@ impl DocumentEditor {
 
     fn page_text(&self, words: bool) -> Option<String> {
         let page = self.page_now?;
-        Some(match self.words_now.as_ref().map(|(_, w)| w).filter(|_| words) {
-            Some(words) => format!("{page} \u{b7} {words}"),
-            None => page.to_string(),
-        })
+        Some(
+            match self.words_now.as_ref().map(|(_, w)| w).filter(|_| words) {
+                Some(words) => format!("{page} \u{b7} {words}"),
+                None => page.to_string(),
+            },
+        )
     }
 
     /// Whether the words fit in the corner: always with the Ribbon and in
@@ -2577,11 +2588,21 @@ impl DocumentEditor {
     /// changed.
     fn note_page(&mut self, page: Option<surface::PageNumber>, cx: &mut Context<Self>) {
         let words = page.is_some().then(|| self.count_words(cx));
-        let before = (self.page_now, self.words_now.as_ref().map(|(_, w)| *w), self.words_fit);
+        let before = (
+            self.page_now,
+            self.words_now.as_ref().map(|(_, w)| *w),
+            self.words_fit,
+        );
         self.page_now = page;
         self.words_now = words;
         self.words_fit = self.words_fit(cx);
-        if before != (self.page_now, self.words_now.as_ref().map(|(_, w)| *w), self.words_fit) {
+        if before
+            != (
+                self.page_now,
+                self.words_now.as_ref().map(|(_, w)| *w),
+                self.words_fit,
+            )
+        {
             cx.notify();
         }
     }
@@ -2666,7 +2687,9 @@ impl DocumentEditor {
         }
         let foot = match self.in_history || crate::theme::ribbon() {
             true => 12.,
-            false => f32::from(toolbar::cluster_room(self.cluster_lifts(&self.corner(), cx))),
+            false => f32::from(toolbar::cluster_room(
+                self.cluster_lifts(&self.corner(), cx),
+            )),
         };
         px((pane - outline::TOP - foot).clamp(80., TALLEST))
     }
@@ -2688,7 +2711,15 @@ impl DocumentEditor {
                 })
             }
         });
-        Some(toolbar::cluster(corner, self.pane_mark, None, lift, press, theme, cx))
+        Some(toolbar::cluster(
+            corner,
+            self.pane_mark,
+            None,
+            lift,
+            press,
+            theme,
+            cx,
+        ))
     }
 
     /// Whether this pane's corner rises above the Dock: only the pane with
@@ -2802,15 +2833,17 @@ impl DocumentEditor {
             return;
         }
         let doc = self.document(cx);
-        let lists = doc.range(selection.anchor, selection.head).is_some_and(|range| {
-            let (Some(first), Some(last)) = (
-                doc.index_of(range.start().block),
-                doc.index_of(range.end().block),
-            ) else {
-                return false;
-            };
-            (first..=last).any(|ix| doc.get(ix).is_some_and(|b| b.kind().is_list()))
-        });
+        let lists = doc
+            .range(selection.anchor, selection.head)
+            .is_some_and(|range| {
+                let (Some(first), Some(last)) = (
+                    doc.index_of(range.start().block),
+                    doc.index_of(range.end().block),
+                ) else {
+                    return false;
+                };
+                (first..=last).any(|ix| doc.get(ix).is_some_and(|b| b.kind().is_list()))
+            });
         if lists {
             self.begin_input();
             self.apply(
@@ -4353,12 +4386,18 @@ impl Render for DocumentEditor {
             }))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(|e, _: &Backspace, w, cx| {
-                if !e.delete_table_pick(w, cx) && !e.delete_selected(w, cx) && !e.delete_picked(w, cx) {
+                if !e.delete_table_pick(w, cx)
+                    && !e.delete_selected(w, cx)
+                    && !e.delete_picked(w, cx)
+                {
                     e.delete(Dir::Back, Unit::Grapheme, w, cx)
                 }
             }))
             .on_action(cx.listener(|e, _: &Delete, w, cx| {
-                if !e.delete_table_pick(w, cx) && !e.delete_selected(w, cx) && !e.delete_picked(w, cx) {
+                if !e.delete_table_pick(w, cx)
+                    && !e.delete_selected(w, cx)
+                    && !e.delete_picked(w, cx)
+                {
                     e.delete(Dir::Forward, Unit::Grapheme, w, cx)
                 }
             }))
@@ -4393,9 +4432,9 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &Bold, w, cx| e.toggle_mark(Mark::Bold, w, cx)))
             .on_action(cx.listener(|e, _: &Italic, w, cx| e.toggle_mark(Mark::Italic, w, cx)))
             .on_action(cx.listener(|e, _: &InlineCode, w, cx| e.toggle_mark(Mark::Code, w, cx)))
-            .on_action(cx.listener(|e, _: &HighlightText, w, cx| {
-                e.toggle_mark(Mark::Highlight, w, cx)
-            }))
+            .on_action(
+                cx.listener(|e, _: &HighlightText, w, cx| e.toggle_mark(Mark::Highlight, w, cx)),
+            )
             .on_action(cx.listener(|e, _: &StrikeText, w, cx| e.toggle_mark(Mark::Strike, w, cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
@@ -4496,10 +4535,18 @@ impl Render for DocumentEditor {
                     e.table_op(TableOp::ToggleHeader, w, cx);
                 }))
                 .on_action(cx.listener(|e, _: &DeleteTable, w, cx| e.delete_caret_table(w, cx)))
-                .on_action(cx.listener(|e, _: &MoveColumnLeft, w, cx| e.move_table_part(-1, true, w, cx)))
-                .on_action(cx.listener(|e, _: &MoveColumnRight, w, cx| e.move_table_part(1, true, w, cx)))
-                .on_action(cx.listener(|e, _: &MoveRowUp, w, cx| e.move_table_part(-1, false, w, cx)))
-                .on_action(cx.listener(|e, _: &MoveRowDown, w, cx| e.move_table_part(1, false, w, cx)))
+                .on_action(
+                    cx.listener(|e, _: &MoveColumnLeft, w, cx| e.move_table_part(-1, true, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|e, _: &MoveColumnRight, w, cx| e.move_table_part(1, true, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|e, _: &MoveRowUp, w, cx| e.move_table_part(-1, false, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|e, _: &MoveRowDown, w, cx| e.move_table_part(1, false, w, cx)),
+                )
             })
             .on_action(cx.listener(|e, Resize(by): &Resize, w, cx| e.resize_by(*by, w, cx)))
             .on_action(cx.listener(|e, MoveImage(down): &MoveImage, w, cx| {
@@ -4525,12 +4572,10 @@ impl Render for DocumentEditor {
             .when(self.canvas.is_some() && !self.pdf, |el| {
                 el.on_action(cx.listener(|e, _: &FitAll, _, cx| e.zoom_to_fit(cx)))
                     .on_action(cx.listener(|e, _: &AimNewBox, w, cx| e.aim_new_box(w, cx)))
-                    .on_action(cx.listener(|e, _: &NoteCardPick, w, cx| {
-                        e.open_note_card_pick(w, cx)
-                    }))
-                    .on_action(cx.listener(|e, _: &LinkCardForm, w, cx| {
-                        e.link_card_by_keys(w, cx)
-                    }))
+                    .on_action(
+                        cx.listener(|e, _: &NoteCardPick, w, cx| e.open_note_card_pick(w, cx)),
+                    )
+                    .on_action(cx.listener(|e, _: &LinkCardForm, w, cx| e.link_card_by_keys(w, cx)))
             })
             .when(opens, |el| {
                 el.on_action(cx.listener(|e, _: &OpenPick, w, cx| e.canvas_enter(w, cx)))
@@ -4607,7 +4652,8 @@ impl Render for DocumentEditor {
                             crate::open_file::open_cards(path, Some(editor.space), library, cx);
                         }
                         let (notes, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| {
-                            p.is_dir() || matches!(kind_of(p), Some(Kind::Pdf | Kind::Text | Kind::Canvas))
+                            p.is_dir()
+                                || matches!(kind_of(p), Some(Kind::Pdf | Kind::Text | Kind::Canvas))
                         });
                         if !notes.is_empty() {
                             crate::open_file::open_paths(notes, editor.library.clone(), cx);

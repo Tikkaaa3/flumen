@@ -854,7 +854,10 @@ impl<P: Persist> Library<P> {
                                 "cannot edit image block {block_id} as text"
                             )));
                         }
-                        if block.kind() == BlockKind::Divider && markdown.is_none() && kind.is_none() {
+                        if block.kind() == BlockKind::Divider
+                            && markdown.is_none()
+                            && kind.is_none()
+                        {
                             return Err(AiNoteError::InvalidOp(format!(
                                 "block {block_id} is a divider and holds no text; send markdown to replace it"
                             )));
@@ -1565,9 +1568,9 @@ impl<P: Persist> Library<P> {
                                     .document()
                                     .box_blocks(upd.id)
                                     .and_then(|run| tx.document().get(run.start));
-                                let url = url.clone().or_else(|| {
-                                    block.and_then(|b| crate::WebUrl::parse(b.url()?))
-                                });
+                                let url = url
+                                    .clone()
+                                    .or_else(|| block.and_then(|b| crate::WebUrl::parse(b.url()?)));
                                 let title = title.clone().unwrap_or_else(|| {
                                     block.map_or(String::new(), |b| b.text().to_owned())
                                 });
@@ -1587,11 +1590,13 @@ impl<P: Persist> Library<P> {
                             }
                             (card, _) => card.new_card().ok_or_else(unresolved_card)?,
                         };
-                        let fits = match (&card, lone) {
-                            (crate::NewCard::Note { .. }, Some(BlockKind::NoteCard { .. })) => true,
-                            (crate::NewCard::Link { .. }, Some(BlockKind::LinkCard)) => true,
-                            _ => false,
-                        };
+                        let fits = matches!(
+                            (&card, lone),
+                            (
+                                crate::NewCard::Note { .. },
+                                Some(BlockKind::NoteCard { .. })
+                            ) | (crate::NewCard::Link { .. }, Some(BlockKind::LinkCard))
+                        );
                         if !fits {
                             let what = match card {
                                 crate::NewCard::Note { .. } => "note is for note cards",
@@ -1644,9 +1649,13 @@ impl<P: Persist> Library<P> {
                     }
                     // Its least height last, against the text it has now.
                     if let Some(height) = upd.height
-                        && let Some(least) = least_height(tx.document(), upd.id, height, read, measure)
+                        && let Some(least) =
+                            least_height(tx.document(), upd.id, height, read, measure)
                     {
-                        let width = tx.document().textbox(upd.id).map_or(existing.width(), TextBox::width);
+                        let width = tx
+                            .document()
+                            .textbox(upd.id)
+                            .map_or(existing.width(), TextBox::width);
                         tx.resize_box(upd.id, width, Some(least));
                     }
                 }
@@ -2254,7 +2263,9 @@ fn validate_canvas_additions(
             ));
         }
         if node.height.is_some_and(|h| !(h.is_finite() && h > 0.0)) {
-            return Err(AiNoteError::InvalidOp("node height must be positive".into()));
+            return Err(AiNoteError::InvalidOp(
+                "node height must be positive".into(),
+            ));
         }
     }
     for shape in shapes {
@@ -2450,7 +2461,10 @@ fn apply_linked_additions(
         if let Some(h) = node.height {
             let read = shown_height(tx.document(), box_id, measure);
             if let Some(least) = least_height(tx.document(), box_id, Some(h), read, measure) {
-                let width = tx.document().textbox(box_id).map_or(node.width, TextBox::width);
+                let width = tx
+                    .document()
+                    .textbox(box_id)
+                    .map_or(node.width, TextBox::width);
                 tx.resize_box(box_id, width, Some(least));
             }
         }

@@ -7,8 +7,8 @@
 //! made by kind add their own Log line.
 
 use flumen_model::{
-    AiScope, Block, BlockId, BlockKind, Day, Document, FolderId, HeadingLevel, InsertAt, Layout, PageOp,
-    PREFERENCES_FOLDER, ParsedBlock, PathError, SpaceId, link_title,
+    AiScope, Block, BlockId, BlockKind, Day, Document, FolderId, HeadingLevel, InsertAt, Layout,
+    PREFERENCES_FOLDER, PageOp, ParsedBlock, PathError, SpaceId, link_title,
 };
 use serde_json::{Map, Value, json};
 
@@ -934,13 +934,19 @@ fn milestone_in(doc: &Document, name: &str) -> Milestone {
         .windows(2)
         .filter(|pair| matches!(pair[1].kind(), BlockKind::Check { .. }))
         .filter_map(|pair| level_of(pair[0]))
-        .last()
+        .next_back()
         .unwrap_or(HeadingLevel::Two);
     let wanted = step_key(name);
-    let mut out = Milestone { found: false, last: None, steps: vec![], level };
-    let Some(start) = blocks.iter().position(|block| {
-        level_of(block).is_some() && step_key(block.text()) == wanted
-    }) else {
+    let mut out = Milestone {
+        found: false,
+        last: None,
+        steps: vec![],
+        level,
+    };
+    let Some(start) = blocks
+        .iter()
+        .position(|block| level_of(block).is_some() && step_key(block.text()) == wanted)
+    else {
         return out;
     };
     let own = rank(level_of(blocks[start]).unwrap_or(level));
@@ -972,7 +978,9 @@ pub(super) async fn roadmap<H: Host>(host: &mut H, call: &Call, args: &Value) ->
         )
     };
     let others = ["folder", "markdown", "file", "if_exists", "tags"];
-    let parts = super::kinds::KIND_FIELDS.into_iter().filter(|f| *f != "steps");
+    let parts = super::kinds::KIND_FIELDS
+        .into_iter()
+        .filter(|f| *f != "steps");
     for field in others.into_iter().chain(parts) {
         if args.get(field).is_some() {
             return Err(format!(
@@ -1219,8 +1227,18 @@ fn text_lines(doc: &Document) -> Vec<String> {
 /// there isn't added again, and Always holds at most ten.
 pub(super) async fn preference<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_write(&call.settings)?;
-    let others = ["title", "folder", "markdown", "file", "if_exists", "tags", "project"];
-    let parts = super::kinds::KIND_FIELDS.into_iter().filter(|f| *f != "topic");
+    let others = [
+        "title",
+        "folder",
+        "markdown",
+        "file",
+        "if_exists",
+        "tags",
+        "project",
+    ];
+    let parts = super::kinds::KIND_FIELDS
+        .into_iter()
+        .filter(|f| *f != "topic");
     for field in others.into_iter().chain(parts) {
         if args.get(field).is_some() {
             return Err(format!(
@@ -1294,7 +1312,9 @@ pub(super) async fn preference<H: Host>(host: &mut H, call: &Call, args: &Value)
                 .and_then(|id| lib.ai_note_path(id, scope))
                 .unwrap_or_else(|| path.clone())
         });
-        return Ok(text(json!({ "path": path, "added": 0, "already": already })));
+        return Ok(text(
+            json!({ "path": path, "added": 0, "already": already }),
+        ));
     }
     let (blocks, _) = blocks_of(host, "rule", &lines.join("\n")).await?;
     let now = host.now();

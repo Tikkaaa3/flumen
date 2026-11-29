@@ -670,7 +670,12 @@ impl SpacesPage {
 
     /// Makes a folder in `parent`, or at the top level, and opens its name
     /// to type over.
-    pub(super) fn new_folder(&mut self, parent: Target, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_folder(
+        &mut self,
+        parent: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.popover = None;
         let mut made = None;
         self.edit(cx, |library, now| {
@@ -814,9 +819,11 @@ impl SpacesPage {
             .on_click(
                 cx.listener(move |page, _, window, cx| page.new_folder(Some(id), window, cx)),
             );
-        let rename_item = item(self, 3, "folder-rename", "Rename".into(), cx).cursor_pointer().on_click(
-            cx.listener(move |page, _, window, cx| page.start_folder_rename(id, window, cx)),
-        );
+        let rename_item = item(self, 3, "folder-rename", "Rename".into(), cx)
+            .cursor_pointer()
+            .on_click(
+                cx.listener(move |page, _, window, cx| page.start_folder_rename(id, window, cx)),
+            );
         // Share with AI, or Stop sharing for a folder shared itself; a
         // folder shared by one it sits in says so instead.
         let share_item = match ai_share::folder_mark(self.library.read(cx), id) {
@@ -1045,13 +1052,12 @@ impl SpacesPage {
                 page.popover = None;
                 cx.notify();
             }));
-        let row = div().flex_none().px(px(6.)).pt(px(4.)).child(line).child(
-            div()
-                .h(px(1.))
-                .mx(px(6.))
-                .mt(px(4.))
-                .bg(theme.edge),
-        );
+        let row = div()
+            .flex_none()
+            .px(px(6.))
+            .pt(px(4.))
+            .child(line)
+            .child(div().h(px(1.)).mx(px(6.)).mt(px(4.)).bg(theme.edge));
         if self.shows_tree() {
             self.drops_to_top(row.id("tree-starred"), cx)
                 .into_any_element()

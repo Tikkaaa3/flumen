@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::callout::Callout;
-use crate::table::Table;
 use crate::code_lang::CodeLang;
 use crate::connection::{Connection, End, EndAt};
 use crate::id::{BlockId, BoxId, ConnectionId, ShapeId, SpaceId, StrokeId};
@@ -12,6 +11,7 @@ use crate::marks::{Mark, MarkSet, Marks};
 use crate::order::OrderKey;
 use crate::shape::Shape;
 use crate::space::Layout;
+use crate::table::Table;
 use crate::tag::TagColor;
 use crate::textbox::{BoxHolds, TextBox};
 use crate::time::Timestamp;
@@ -557,7 +557,11 @@ impl Block {
         let fits = range.end as usize <= self.text.len()
             && self.text.is_char_boundary(range.start as usize)
             && self.text.is_char_boundary(range.end as usize);
-        debug_assert!(fits, "a link {range:?} outside a block of {} bytes", self.text.len());
+        debug_assert!(
+            fits,
+            "a link {range:?} outside a block of {} bytes",
+            self.text.len()
+        );
         if fits && !self.kind.is_code() {
             self.marks.set_link(range, target);
         }
@@ -731,7 +735,9 @@ pub enum Marker {
     /// A line's number in its list, and its depth, which says how it is
     /// written: `1.`, `a.`, `i.`, `1.` from the top level in.
     Number(u32, u8),
-    Check { done: bool },
+    Check {
+        done: bool,
+    },
 }
 
 impl Marker {
@@ -2012,17 +2018,27 @@ mod tests {
         let page = |kind, text: &str| {
             Document::pages(
                 space(),
-                vec![block(1, &[0x80], kind, text), block(2, &[0x88], BlockKind::Paragraph, "b")],
+                vec![
+                    block(1, &[0x80], kind, text),
+                    block(2, &[0x88], BlockKind::Paragraph, "b"),
+                ],
                 vec![],
             )
             .unwrap()
         };
         let doc = page(h1, "  Rust  Ownership ");
-        assert_eq!(doc.title_heading("rust ownership"), Some(id(1)), "trimmed, any case");
+        assert_eq!(
+            doc.title_heading("rust ownership"),
+            Some(id(1)),
+            "trimmed, any case"
+        );
         assert_eq!(doc.title_heading("Rust"), None, "another name");
         assert_eq!(doc.title_heading(""), None);
         let two = BlockKind::Heading(HeadingLevel::Two);
-        assert_eq!(page(two, "Rust Ownership").title_heading("Rust Ownership"), Some(id(1)));
+        assert_eq!(
+            page(two, "Rust Ownership").title_heading("Rust Ownership"),
+            Some(id(1))
+        );
         assert_eq!(
             page(BlockKind::Paragraph, "Rust Ownership").title_heading("Rust Ownership"),
             None,
@@ -2037,7 +2053,11 @@ mod tests {
             vec![],
         )
         .unwrap();
-        assert_eq!(later.title_heading("Rust Ownership"), None, "only the first block");
+        assert_eq!(
+            later.title_heading("Rust Ownership"),
+            None,
+            "only the first block"
+        );
     }
 
     #[test]

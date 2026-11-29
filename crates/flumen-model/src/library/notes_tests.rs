@@ -301,7 +301,11 @@ fn empty_scratch_created_during_a_session_or_with_a_kind_change_is_still_discard
     let kind_only = lib.create_scratch(t(3));
     let block = lib.document(kind_only).unwrap().get(0).unwrap().id();
     let caret = crate::Point { block, offset: 0 };
-    let range = lib.document(kind_only).unwrap().range(caret, caret).unwrap();
+    let range = lib
+        .document(kind_only)
+        .unwrap()
+        .range(caret, caret)
+        .unwrap();
     lib.edit(
         kind_only,
         Selected::Text(Selection::caret(caret)),

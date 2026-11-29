@@ -213,7 +213,8 @@ fn used_images_vec(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     }
     // Also preserve images referenced inline in flashcard text (`![caption](image:<hash>)`),
     // anywhere in a line, as a paste or a drop into a card puts them.
-    let mut card_stmt = conn.prepare("SELECT text FROM block WHERE kind = 'card' AND text LIKE '%](%'")?;
+    let mut card_stmt =
+        conn.prepare("SELECT text FROM block WHERE kind = 'card' AND text LIKE '%](%'")?;
     let card_rows = card_stmt.query_map([], |row| row.get::<_, String>(0))?;
     for row in card_rows {
         card_text_images(&row?, &mut used);
@@ -2305,7 +2306,9 @@ mod tests {
             .unwrap()
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.contains("Flumen backup 2026-11-14.zip.") && name.ends_with(".part"))
+            .filter(|name| {
+                name.contains("Flumen backup 2026-11-14.zip.") && name.ends_with(".part")
+            })
             .collect();
         assert!(
             leftover_parts.is_empty(),
@@ -2961,7 +2964,8 @@ mod tests {
         let mut zip = ZipWriter::new(File::create(&both).unwrap());
         zip.write_entry(MANIFEST_NAME, manifest.as_bytes(), ZipMethod::Stored)
             .unwrap();
-        zip.write_entry(DB_NAME, &db_bytes, ZipMethod::Deflated).unwrap();
+        zip.write_entry(DB_NAME, &db_bytes, ZipMethod::Deflated)
+            .unwrap();
         zip.write_entry(LEGACY_DB_NAME, &db_bytes, ZipMethod::Deflated)
             .unwrap();
         zip.finish().unwrap();

@@ -195,7 +195,11 @@ const ROW: f32 = 40.;
 /// bottom, then left to right, by their middles), each line as
 /// `a -> b: label` in the order they were drawn, and how many ink strokes
 /// it has, if any.
-pub(super) fn read_text(keys: &Keys, doc: &Document, cards: &super::keys::CardNotes) -> Map<String, Value> {
+pub(super) fn read_text(
+    keys: &Keys,
+    doc: &Document,
+    cards: &super::keys::CardNotes,
+) -> Map<String, Value> {
     let middle = |[x, y]: [f32; 2], [w, h]: [f32; 2]| [x + w / 2., y + h / 2.];
     let mut items: Vec<([f32; 2], Item)> = doc
         .boxes()

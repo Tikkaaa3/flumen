@@ -129,6 +129,7 @@ mod tests {
             let held = fs::OpenOptions::new()
                 .write(true)
                 .create(true)
+                .truncate(false)
                 .share_mode(0)
                 .open(d.join("focus.db"))
                 .unwrap();

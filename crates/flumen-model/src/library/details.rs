@@ -259,6 +259,10 @@ mod tests {
         lib.set_space_details(id, &details).unwrap();
         let held = lib.details_of_space(id);
         assert_eq!(held.len(), crate::space::DETAILS_MAX);
-        assert_eq!(held[0].1.len(), 500, "a value up to VALUE_CHARS_MAX stays whole");
+        assert_eq!(
+            held[0].1.len(),
+            500,
+            "a value up to VALUE_CHARS_MAX stays whole"
+        );
     }
 }

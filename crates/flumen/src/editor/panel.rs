@@ -13,9 +13,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flumen_model::{
-    BoxFill, BoxFillChange, BoxFrame, BoxId, BoxLookChange, BoxText, Dash, Edit, Fill, Gradient, GradientDir, Head,
-    InkColor, InkWidth, LineStyle, Look, LookChange, Rough, ShapeKind, TagColor, TextAlign, TextSize, Tint,
-    second_color,
+    BoxFill, BoxFillChange, BoxFrame, BoxId, BoxLookChange, BoxText, Dash, Edit, Fill, Gradient,
+    GradientDir, Head, InkColor, InkWidth, LineStyle, Look, LookChange, Rough, ShapeKind, TagColor,
+    TextAlign, TextSize, Tint, second_color,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, ElementId, Entity, Focusable, FontWeight, Hsla, Pixels,
@@ -145,7 +145,12 @@ enum Chip {
     Words(SharedString),
 }
 
-fn section(probe: &'static str, title: &'static str, chip: Chip, body: impl IntoElement) -> Section {
+fn section(
+    probe: &'static str,
+    title: &'static str,
+    chip: Chip,
+    body: impl IntoElement,
+) -> Section {
     Section {
         probe,
         title,
@@ -692,7 +697,14 @@ impl DocumentEditor {
             }))
         };
         let more_click = more_click("Next box".into(), more, cx);
-        rows.push(colour_row_with(next.border, &colour, more, more_click, theme, cx));
+        rows.push(colour_row_with(
+            next.border,
+            &colour,
+            more,
+            more_click,
+            theme,
+            cx,
+        ));
         if !more {
             return rows;
         }
@@ -721,8 +733,9 @@ impl DocumentEditor {
             ..section(
                 "chip-bg",
                 "Background",
-                next.fill
-                    .map_or(Chip::Mark(Mark::Nothing), |tint| Chip::Dot(theme.tint(tint))),
+                next.fill.map_or(Chip::Mark(Mark::Nothing), |tint| {
+                    Chip::Dot(theme.tint(tint))
+                }),
                 buttons().child(none).children(colours),
             )
         });
@@ -741,7 +754,14 @@ impl DocumentEditor {
         let (space, now) = (self.space, crate::clock::Clock::now(cx));
         let fill = next.fill.map(BoxFill::solid);
         self.library.update(cx, |library, _| {
-            library.style_new_box(space, textbox, (next.text, next.frame), fill, next.border, now)
+            library.style_new_box(
+                space,
+                textbox,
+                (next.text, next.frame),
+                fill,
+                next.border,
+                now,
+            )
         });
     }
 
@@ -753,11 +773,10 @@ impl DocumentEditor {
 
     /// Whether the custom colour's hex field has the keys.
     pub(super) fn typing_hex(&self, window: &Window, cx: &App) -> bool {
-        self
-                .panel
-                .custom
-                .as_ref()
-                .is_some_and(|custom| custom.hex.focus_handle(cx).is_focused(window))
+        self.panel
+            .custom
+            .as_ref()
+            .is_some_and(|custom| custom.hex.focus_handle(cx).is_focused(window))
     }
 
     fn custom_open(&self, slot: Slot) -> bool {
@@ -948,7 +967,12 @@ impl DocumentEditor {
             Fill::Cross => Mark::Cross,
             Fill::Solid => Mark::Solid,
         };
-        section("chip-fill", "Fill", Chip::Mark(shows), buttons().children(row))
+        section(
+            "chip-fill",
+            "Fill",
+            Chip::Mark(shows),
+            buttons().children(row),
+        )
     }
 
     /// The ways a gradient may run, and one colour, lit at `dir`. With
@@ -984,7 +1008,12 @@ impl DocumentEditor {
                 .into_any_element()
         });
         let shows = dir.map_or(Mark::Box, Mark::Gradient);
-        section(probe, "Gradient", Chip::Mark(shows), buttons().children(row))
+        section(
+            probe,
+            "Gradient",
+            Chip::Mark(shows),
+            buttons().children(row),
+        )
     }
 
     /// The background of the picked boxes, from the first of them: its
@@ -1095,7 +1124,10 @@ impl DocumentEditor {
             .copied()
             .filter(|id| doc.textbox(*id).is_some())
             .collect();
-        let Some(border) = boxes.first().and_then(|id| doc.textbox(*id)).map(|tb| tb.border())
+        let Some(border) = boxes
+            .first()
+            .and_then(|id| doc.textbox(*id))
+            .map(|tb| tb.border())
         else {
             return vec![];
         };
@@ -1106,7 +1138,9 @@ impl DocumentEditor {
             }))
         };
         let more_click = more_click(of.clone(), more, cx);
-        let mut rows = vec![colour_row_with(border, &colour, more, more_click, theme, cx)];
+        let mut rows = vec![colour_row_with(
+            border, &colour, more, more_click, theme, cx,
+        )];
         if more {
             rows.extend(self.background_rows(picked, theme, cx));
             rows.extend(self.border_row(picked, theme, cx));
@@ -1280,7 +1314,12 @@ impl DocumentEditor {
             InkWidth::Medium => 3.,
             InkWidth::Bold => 5.,
         };
-        section("chip-width", "Width", Chip::Mark(Mark::Width(thick)), buttons().children(row))
+        section(
+            "chip-width",
+            "Width",
+            Chip::Mark(Mark::Width(thick)),
+            buttons().children(row),
+        )
     }
 
     fn dash_row(&self, dash: Dash, theme: &Theme, cx: &mut Context<Self>) -> Section {
@@ -1296,7 +1335,12 @@ impl DocumentEditor {
                 }))
                 .into_any_element()
         });
-        section("chip-dash", "Style", Chip::Mark(Mark::Dash(dash)), buttons().children(row))
+        section(
+            "chip-dash",
+            "Style",
+            Chip::Mark(Mark::Dash(dash)),
+            buttons().children(row),
+        )
     }
 
     fn rough_row(&self, rough: Rough, theme: &Theme, cx: &mut Context<Self>) -> Section {
@@ -1312,7 +1356,12 @@ impl DocumentEditor {
                 }))
                 .into_any_element()
         });
-        section("chip-rough", "Hand-drawn", Chip::Mark(Mark::Rough(rough)), buttons().children(row))
+        section(
+            "chip-rough",
+            "Hand-drawn",
+            Chip::Mark(Mark::Rough(rough)),
+            buttons().children(row),
+        )
     }
 
     fn corner_row(&self, round: bool, theme: &Theme, cx: &mut Context<Self>) -> Section {
@@ -1327,7 +1376,12 @@ impl DocumentEditor {
                 }))
                 .into_any_element()
         });
-        section("chip-corner", "Corners", Chip::Mark(Mark::Corner(round)), buttons().children(row))
+        section(
+            "chip-corner",
+            "Corners",
+            Chip::Mark(Mark::Corner(round)),
+            buttons().children(row),
+        )
     }
 
     fn line_row(&self, line: LineStyle, theme: &Theme, cx: &mut Context<Self>) -> Section {
@@ -1343,7 +1397,12 @@ impl DocumentEditor {
                 }))
                 .into_any_element()
         });
-        section("chip-path", "Path", Chip::Mark(Mark::Path(line)), buttons().children(row))
+        section(
+            "chip-path",
+            "Path",
+            Chip::Mark(Mark::Path(line)),
+            buttons().children(row),
+        )
     }
 
     fn heads_row(&self, from: Head, to: Head, theme: &Theme, cx: &mut Context<Self>) -> Section {
@@ -1380,7 +1439,12 @@ impl DocumentEditor {
             start: from == Head::Arrow,
             end: to == Head::Arrow,
         };
-        section("chip-heads", "Arrowheads", Chip::Mark(shows), buttons().child(start).child(end))
+        section(
+            "chip-heads",
+            "Arrowheads",
+            Chip::Mark(shows),
+            buttons().child(start).child(end),
+        )
     }
 
     /// The opacity as a stepped slider: a track of five steps, lit up to
@@ -1464,7 +1528,10 @@ impl DocumentEditor {
             cx.new(|_| PanelTip("Vary the pen's width with its speed".into()))
                 .into()
         })
-        .child(mark(Mark::Speed, if speed { theme.text } else { theme.muted }))
+        .child(mark(
+            Mark::Speed,
+            if speed { theme.text } else { theme.muted },
+        ))
         .child(
             div()
                 .flex()
@@ -1482,7 +1549,12 @@ impl DocumentEditor {
         .on_click(cx.listener(move |editor, _, _, cx| editor.set_speed(!speed, cx)));
         Section {
             switch: true,
-            ..section("panel-speed", "Width follows speed", Chip::Mark(Mark::Speed), switch)
+            ..section(
+                "panel-speed",
+                "Width follows speed",
+                Chip::Mark(Mark::Speed),
+                switch,
+            )
         }
     }
     /// The commands that act on a pick: its layer, how it lines up when
@@ -1501,20 +1573,44 @@ impl DocumentEditor {
         // live keymap.
         use crate::key_sheet::{self, Way};
         let zoom_way = Way::Bound(key_sheet::boxed::<super::ZoomToPick>, key_sheet::SPACE);
-        let zoom = icon_button("panel-zoom-to", key_sheet::tip("Zoom to it", &[zoom_way], cx), false, Mark::ZoomTo, theme)
-            .on_click(cx.listener(|editor, _, window, cx| editor.zoom_to_pick(window, cx)));
+        let zoom = icon_button(
+            "panel-zoom-to",
+            key_sheet::tip("Zoom to it", &[zoom_way], cx),
+            false,
+            Mark::ZoomTo,
+            theme,
+        )
+        .on_click(cx.listener(|editor, _, window, cx| editor.zoom_to_pick(window, cx)));
         let write = self.writable_pick(cx).map(|_| {
-            icon_button("panel-write", key_sheet::tip("Write", &[key_sheet::ENTER], cx), false, Mark::Write, theme)
-                .on_click(cx.listener(|editor, _, window, cx| editor.canvas_enter(window, cx)))
+            icon_button(
+                "panel-write",
+                key_sheet::tip("Write", &[key_sheet::ENTER], cx),
+                false,
+                Mark::Write,
+                theme,
+            )
+            .on_click(cx.listener(|editor, _, window, cx| editor.canvas_enter(window, cx)))
         });
         let open = self.card_pick(cx).map(|_| {
-            icon_button("panel-open", key_sheet::tip("Open", &[key_sheet::ENTER], cx), false, Mark::Open, theme)
-                .on_click(cx.listener(|editor, _, window, cx| editor.canvas_enter(window, cx)))
+            icon_button(
+                "panel-open",
+                key_sheet::tip("Open", &[key_sheet::ENTER], cx),
+                false,
+                Mark::Open,
+                theme,
+            )
+            .on_click(cx.listener(|editor, _, window, cx| editor.canvas_enter(window, cx)))
         });
-        let delete = icon_button("panel-delete", key_sheet::tip("Delete", &[key_sheet::DELETE], cx), false, Mark::Delete, theme)
-            .on_click(cx.listener(|editor, _, window, cx| {
-                editor.delete_picked(window, cx);
-            }));
+        let delete = icon_button(
+            "panel-delete",
+            key_sheet::tip("Delete", &[key_sheet::DELETE], cx),
+            false,
+            Mark::Delete,
+            theme,
+        )
+        .on_click(cx.listener(|editor, _, window, cx| {
+            editor.delete_picked(window, cx);
+        }));
         let body = div()
             .flex()
             .flex_none()
@@ -1705,15 +1801,30 @@ fn border_row_with(
         .enumerate()
         .map(|(ix, (tint, _, label))| {
             let lit = border == Some(tint);
-            swatch_button("panel-border", ix, label, theme.tint(tint), lit, None, theme)
-                .on_click(set(BoxLookChange::Border(Some(tint)), cx))
-                .into_any_element()
+            swatch_button(
+                "panel-border",
+                ix,
+                label,
+                theme.tint(tint),
+                lit,
+                None,
+                theme,
+            )
+            .on_click(set(BoxLookChange::Border(Some(tint)), cx))
+            .into_any_element()
         })
         .collect();
-    let chip = border.map_or(Chip::Mark(Mark::Nothing), |tint| Chip::Frame(theme.tint(tint)));
+    let chip = border.map_or(Chip::Mark(Mark::Nothing), |tint| {
+        Chip::Frame(theme.tint(tint))
+    });
     Section {
         colours: true,
-        ..section("chip-border", "Border", chip, buttons().child(none).children(colours))
+        ..section(
+            "chip-border",
+            "Border",
+            chip,
+            buttons().child(none).children(colours),
+        )
     }
 }
 
@@ -1772,10 +1883,15 @@ fn colour_row_with(
         .collect();
     let (name, icon) = match more {
         true => ("Less", Mark::More { open: true }),
-        false => ("More: background, border, and frame", Mark::More { open: false }),
+        false => (
+            "More: background, border, and frame",
+            Mark::More { open: false },
+        ),
     };
     let more = icon_button("panel-color-more", name, more, icon, theme).on_click(more_click);
-    let chip = border.map_or(Chip::Mark(Mark::Nothing), |tint| Chip::Dot(theme.tint(tint)));
+    let chip = border.map_or(Chip::Mark(Mark::Nothing), |tint| {
+        Chip::Dot(theme.tint(tint))
+    });
     Section {
         colours: true,
         ..section(
@@ -1807,7 +1923,12 @@ fn frame_row_with(
                 .into_any_element()
         })
         .collect();
-    section("chip-frame", "Frame", Chip::Mark(Mark::Frame(frame)), buttons().children(row))
+    section(
+        "chip-frame",
+        "Frame",
+        Chip::Mark(Mark::Frame(frame)),
+        buttons().children(row),
+    )
 }
 
 /// A button that sets the next box's background.
@@ -2047,7 +2168,12 @@ impl DocumentEditor {
                 .text_color(theme.faint)
                 .child(each.title)
                 .when(inline, |title| title.child(probe(each.probe, 0)));
-            let mut group = div().flex().flex_none().items_center().gap(px(6.)).child(title);
+            let mut group = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .child(title);
             if each.switch {
                 group = group.child(each.body);
             } else if each.colours {
@@ -2461,7 +2587,9 @@ enum Mark {
     /// The pen's width following its speed.
     Speed,
     /// More of a setting, shown or not.
-    More { open: bool },
+    More {
+        open: bool,
+    },
     /// A box's frame.
     Frame(BoxFrame),
     /// What acts on a pick: zoom to it, write in it, open the card it is,
@@ -2475,7 +2603,11 @@ enum Mark {
 /// The drawn icon and pen for `icon`, from the toolbar's one set.
 fn glyph_of(icon: Mark) -> Option<(Glyph, Pen)> {
     let pen = Pen::sized(16.);
-    let line = |weight: f32, dash: Option<[f32; 2]>| Pen { weight, dash, ..pen };
+    let line = |weight: f32, dash: Option<[f32; 2]>| Pen {
+        weight,
+        dash,
+        ..pen
+    };
     Some(match icon {
         Mark::Nothing => (icons::NONE, pen),
         Mark::Hatch => (icons::HATCH, pen),

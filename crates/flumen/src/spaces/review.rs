@@ -543,10 +543,7 @@ impl SpacesPage {
     /// page control (never focusing an unmounted background editor).
     pub(super) fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was_multi = self.reviewing.as_ref().is_some_and(Reviewing::is_multi);
-        let return_focus = self
-            .reviewing
-            .as_mut()
-            .and_then(|r| r.return_focus.take());
+        let return_focus = self.reviewing.as_mut().and_then(|r| r.return_focus.take());
         self.clear_review(window);
         if was_multi {
             if let Some(target) = return_focus {
@@ -815,7 +812,9 @@ impl SpacesPage {
                 store
                     .read(hash)
                     .ok()
-                    .and_then(|bytes| crate::editor::decode_image(&bytes, REVIEW_IMAGE_MAX_EDGE).ok())
+                    .and_then(|bytes| {
+                        crate::editor::decode_image(&bytes, REVIEW_IMAGE_MAX_EDGE).ok()
+                    })
                     .map(|pixels| Arc::new(RenderImage::new(vec![ImageFrame::new(pixels)])))
             });
             cx.spawn(async move |page, cx| {
@@ -1562,12 +1561,7 @@ fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) ->
                     .items_center()
                     .gap(px(7.))
                     .when(primary, |btn| btn.border_color(theme.accent))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.faint)
-                            .child(ivl),
-                    )
+                    .child(div().text_size(px(11.5)).text_color(theme.faint).child(ivl))
                     .child(
                         div()
                             .text_size(px(11.5))

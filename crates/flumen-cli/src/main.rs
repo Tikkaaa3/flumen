@@ -185,7 +185,9 @@ trait Flumen {
 /// `flumen.db` (or an older Focus's `focus.db`), or Settings saved its
 /// `mcp.json` there.
 fn is_data_folder(dir: &Path) -> bool {
-    dir.join("flumen.db").is_file() || dir.join("focus.db").is_file() || dir.join("mcp.json").is_file()
+    dir.join("flumen.db").is_file()
+        || dir.join("focus.db").is_file()
+        || dir.join("mcp.json").is_file()
 }
 
 /// Flumen over its named pipe, started in the tray when it is closed.
@@ -859,7 +861,9 @@ mod tests {
         struct Refusing;
         impl Flumen for Refusing {
             fn send(&mut self, _: &Value) -> Result<Value, Reach> {
-                Ok(json!({ "ok": false, "error": "Local AI (MCP) is disabled in Flumen Settings." }))
+                Ok(
+                    json!({ "ok": false, "error": "Local AI (MCP) is disabled in Flumen Settings." }),
+                )
             }
         }
         let inv = cli::parse(vec![OsString::from("help")]).unwrap();
@@ -887,7 +891,11 @@ mod tests {
         let mut flumen = FakeFlumen::current(
             json!({ "ok": true, "result": { "content": [{ "type": "text", "text": "{}" }], "isError": false } }),
         );
-        let ran = run_with(&mut flumen, &["view", "Projects/Flumen/Diagrams/Flow"], &tmp);
+        let ran = run_with(
+            &mut flumen,
+            &["view", "Projects/Flumen/Diagrams/Flow"],
+            &tmp,
+        );
         assert_eq!(ran.code, EXIT_OK, "{}", ran.err);
         let image = run_with(
             &mut flumen,

@@ -26,8 +26,8 @@ use super::motion::Dir;
 use super::painter::{self, Ink, Place};
 use super::pointer::Pointer;
 use super::surface::{
-    CARD_LETTER_X, Frame, Metrics, PANEL_RADIUS, PagePoint, Text, ViewMap, label,
-    letter_ink, paint_label,
+    CARD_LETTER_X, Frame, Metrics, PANEL_RADIUS, PagePoint, Text, ViewMap, label, letter_ink,
+    paint_label,
 };
 use super::{DocumentEditor, connect};
 use crate::motion;
@@ -280,7 +280,10 @@ fn is_card(doc: &Document, id: BlockId) -> bool {
 /// The words a screen reader reads for a card's `side`.
 fn spoken(text: &str, side: Side) -> String {
     if flumen_model::has_clozes(text) {
-        let active = flumen_model::cloze_indices(text).into_iter().next().unwrap_or(1);
+        let active = flumen_model::cloze_indices(text)
+            .into_iter()
+            .next()
+            .unwrap_or(1);
         let marks = flumen_model::Marks::plain(text.len() as u32);
         let face = flumen_model::render_cloze_card(text, &marks, active, side == Side::Answer);
         return match (side, face.extra) {
@@ -431,7 +434,13 @@ pub fn paint_face(
 
 /// A page card's band, the one press that shows its answer below it or
 /// hides it again, and the answer's letter once it shows.
-fn paint_band(face: &FacePiece, style: &BlockStyle, view: &ViewMap, theme: &Theme, window: &mut Window) {
+fn paint_band(
+    face: &FacePiece,
+    style: &BlockStyle,
+    view: &ViewMap,
+    theme: &Theme,
+    window: &mut Window,
+) {
     let place = |x: Pixels, top: Pixels| Place {
         origin: view.point(point(x, top)),
         line_height: style.line_height,

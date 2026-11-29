@@ -945,25 +945,27 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                     .execute(params![block.id().to_bytes()])?,
             };
             match block.kind() {
-                BlockKind::Callout(callout) => conn.prepare_cached(BLOCK_CALLOUT_UPSERT)?.execute(
-                    params![
+                BlockKind::Callout(callout) => {
+                    conn.prepare_cached(BLOCK_CALLOUT_UPSERT)?.execute(params![
                         block.id().to_bytes(),
                         callout.look.key(),
                         callout.name.as_ref().map(|name| name.as_str()),
                         callout.folded
-                    ],
-                )?,
+                    ])?
+                }
                 _ => conn
                     .prepare_cached(BLOCK_CALLOUT_DELETE)?
                     .execute(params![block.id().to_bytes()])?,
             };
             match block.kind() {
-                BlockKind::Table(table) => conn.prepare_cached(BLOCK_TABLE_UPSERT)?.execute(params![
-                    block.id().to_bytes(),
-                    table.cols() as i64,
-                    table.header,
-                    table.align_key()
-                ])?,
+                BlockKind::Table(table) => {
+                    conn.prepare_cached(BLOCK_TABLE_UPSERT)?.execute(params![
+                        block.id().to_bytes(),
+                        table.cols() as i64,
+                        table.header,
+                        table.align_key()
+                    ])?
+                }
                 _ => conn
                     .prepare_cached(BLOCK_TABLE_DELETE)?
                     .execute(params![block.id().to_bytes()])?,
@@ -2086,11 +2088,15 @@ fn load_space_tags(
 #[expect(clippy::type_complexity, reason = "two maps, read together")]
 fn load_space_names(
     conn: &Connection,
-) -> Result<(BTreeMap<SpaceId, Vec<Title>>, BTreeMap<SpaceId, Vec<Detail>>), OpenError> {
+) -> Result<
+    (
+        BTreeMap<SpaceId, Vec<Title>>,
+        BTreeMap<SpaceId, Vec<Detail>>,
+    ),
+    OpenError,
+> {
     let space_of = |row: &Row, table: &str| -> Result<SpaceId, OpenError> {
-        let raw: Vec<u8> = row
-            .get(0)
-            .map_err(|e| corrupt(format!("{table}: {e}")))?;
+        let raw: Vec<u8> = row.get(0).map_err(|e| corrupt(format!("{table}: {e}")))?;
         id_from(&raw, || format!("{table}: space"))
     };
     let named = rows_of(
@@ -2151,7 +2157,10 @@ fn rows_of<T>(
 }
 
 /// A 16-byte id, or `Corrupt` naming where it was read.
-fn id_from<K>(raw: &[u8], place: impl FnOnce() -> String) -> Result<flumen_model::Id<K>, OpenError> {
+fn id_from<K>(
+    raw: &[u8],
+    place: impl FnOnce() -> String,
+) -> Result<flumen_model::Id<K>, OpenError> {
     flumen_model::Id::from_bytes(raw)
         .ok_or_else(|| corrupt(format!("{}: {raw:02x?} is not 16 bytes", place())))
 }
@@ -2263,9 +2272,9 @@ fn folder_from_row(row: &Row) -> Result<Folder, OpenError> {
     let name: String = row.get(1).map_err(column)?;
     let parent = match row.get::<_, Option<Vec<u8>>>(2).map_err(column)? {
         None => None,
-        Some(raw) => Some(
-            FolderId::from_bytes(&raw).ok_or_else(|| bad("parent is not 16 bytes".into()))?,
-        ),
+        Some(raw) => {
+            Some(FolderId::from_bytes(&raw).ok_or_else(|| bad("parent is not 16 bytes".into()))?)
+        }
     };
     let time = |ix: usize| row.get::<_, i64>(ix).map(Timestamp::from_millis);
     let deleted_at: Option<i64> = row.get(5).map_err(column)?;
@@ -2677,9 +2686,9 @@ fn space_from_row(
     let auto_title: bool = row.get(8).map_err(column)?;
     let folder = match row.get::<_, Option<Vec<u8>>>(10).map_err(column)? {
         None => None,
-        Some(raw) => Some(
-            FolderId::from_bytes(&raw).ok_or_else(|| bad("folder is not 16 bytes".into()))?,
-        ),
+        Some(raw) => {
+            Some(FolderId::from_bytes(&raw).ok_or_else(|| bad("folder is not 16 bytes".into()))?)
+        }
     };
     let tags = carried.remove(&id).unwrap_or_default();
     let inbox_fits = id != SpaceId::INBOX
@@ -3060,8 +3069,7 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
     let key = |ix: usize| -> Result<String, String> { row.get(ix).map_err(column) };
     let text = BoxText {
         color: tint(10)?.unwrap_or(Tint::Text),
-        size: TextSize::from_key(&key(11)?)
-            .ok_or_else(|| bad("unknown text size".into()))?,
+        size: TextSize::from_key(&key(11)?).ok_or_else(|| bad("unknown text size".into()))?,
         align: TextAlign::from_key(&key(12)?)
             .ok_or_else(|| bad("unknown text alignment".into()))?,
     };
@@ -3098,7 +3106,9 @@ fn callout_from_row(
     };
     let name = match name {
         None => None,
-        Some(name) => Some(CalloutName::new(&name).ok_or_else(|| format!("callout name {name:?}"))?),
+        Some(name) => {
+            Some(CalloutName::new(&name).ok_or_else(|| format!("callout name {name:?}"))?)
+        }
     };
     Ok(Some(Callout { look, folded, name }))
 }
@@ -3148,8 +3158,12 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
     );
     let quote: bool = row.get(16).map_err(column)?;
     let rule: bool = row.get(17).map_err(column)?;
-    let callout = callout_from_row(row.get(18).map_err(column)?, row.get(19).map_err(column)?, row.get(20).map_err(column)?)
-        .map_err(bad)?;
+    let callout = callout_from_row(
+        row.get(18).map_err(column)?,
+        row.get(19).map_err(column)?,
+        row.get(20).map_err(column)?,
+    )
+    .map_err(bad)?;
     // Columns 21 to 23 are a card's, read below.
     let table = table_from_row(
         row.get(24).map_err(column)?,
@@ -3176,8 +3190,12 @@ fn block_from_row(row: &Row, space: SpaceId) -> Result<Block, String> {
         (kind, false, false, None, None) => kind,
         (kind, true, _, _, _) => return Err(bad(format!("a quote row on a {kind:?}"))),
         (kind, false, true, _, _) => return Err(bad(format!("a divider row on a {kind:?}"))),
-        (kind, false, false, Some(_), _) => return Err(bad(format!("a callout row on a {kind:?}"))),
-        (kind, false, false, None, Some(_)) => return Err(bad(format!("a table row on a {kind:?}"))),
+        (kind, false, false, Some(_), _) => {
+            return Err(bad(format!("a callout row on a {kind:?}")));
+        }
+        (kind, false, false, None, Some(_)) => {
+            return Err(bad(format!("a table row on a {kind:?}")));
+        }
     };
     let embed: Option<Vec<u8>> = row.get(21).map_err(column)?;
     let embed_title: Option<String> = row.get(22).map_err(column)?;

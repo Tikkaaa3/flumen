@@ -144,7 +144,9 @@ fn give_card(space: &mut Space, names: &[String], details: &[(String, String)]) 
     let names = super::details::other_names(space.title(), names.iter().map(String::as_str));
     space.set_names(names);
     space.set_details(super::details::details_of(
-        details.iter().map(|(key, value)| (key.as_str(), value.as_str())),
+        details
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
     ));
 }
 

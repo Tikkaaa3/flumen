@@ -18,8 +18,8 @@ mod clipboard;
 mod cursors;
 mod desk;
 mod pick;
-mod save;
 mod pipe;
+mod save;
 mod shortcuts;
 mod speech;
 mod tray;
@@ -28,14 +28,11 @@ pub use backdrop::acrylic;
 pub use clipboard::copy_png;
 pub use cursors::{Cursor, adopt_cursors, want_cursor};
 pub use pick::{FileKind, pick_files, pick_folder};
-pub use save::{SaveAsk, SaveKind, save_file};
 pub use pipe::PipeServer;
+pub use save::{SaveAsk, SaveKind, save_file};
 
 pub use art::Badge;
-pub use desk::{set_window_icon, start_drag};
 pub use art::{short_wave_line, stem_line};
-pub use shortcuts::sync_app_icon_shortcuts;
-pub use speech::speak;
 pub use desk::{
     Applied, Effect, Effects, FirstInstance, Hwnd, Instance, Monitor, Outline, PhysRect, RoundRect,
     SeatKind, apply, claim_instance, dpi_of, is_hidden, monitor_of, monitors, request_close,
@@ -45,6 +42,9 @@ pub use desk::{
     Foreground, foreground, monitor_holding, pointer_in_client, pointer_monitor, pointer_over,
     primary_button_down,
 };
+pub use desk::{set_window_icon, start_drag};
+pub use shortcuts::sync_app_icon_shortcuts;
+pub use speech::speak;
 pub use tray::{Hotkeys, OsEvent, OsEvents, OsSender, Refusal, Tray, TrayItem};
 
 /// Opens a link's address in the default browser, or a `mailto:` one in
@@ -80,7 +80,8 @@ pub fn open_link(url: &flumen_model::WebUrl) -> Result<(), String> {
 /// person's real notes; the old `Focus` folder while only it exists (see
 /// `flumen_mcp::data_dir`). Moves nothing. `None` when `APPDATA` is not set.
 pub fn default_data_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|appdata| flumen_mcp::data_dir::default_dir(Path::new(&appdata)))
+    std::env::var_os("APPDATA")
+        .map(|appdata| flumen_mcp::data_dir::default_dir(Path::new(&appdata)))
 }
 
 /// The app's own start without `--data-dir`: [`default_data_dir`], after
@@ -291,7 +292,9 @@ pub fn local_to_timestamp(day: Day, hour: u16, minute: u16) -> Timestamp {
     let hour = hour.min(23);
     let minute = minute.min(59);
     let utc_fallback = Timestamp::from_millis(
-        i64::from(day.days()) * 86_400_000 + i64::from(hour) * 3_600_000 + i64::from(minute) * 60_000,
+        i64::from(day.days()) * 86_400_000
+            + i64::from(hour) * 3_600_000
+            + i64::from(minute) * 60_000,
     );
     let (year, month, date) = day.civil();
     let (Ok(year), Ok(month), Ok(date)) = (

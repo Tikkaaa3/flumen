@@ -1902,9 +1902,9 @@ fn parse_box_fill_update(
                 )
             }),
         }))),
-        (None, Some(_)) => Err(
-            "a node's gradient needs its background too: the colour it starts from".into(),
-        ),
+        (None, Some(_)) => {
+            Err("a node's gradient needs its background too: the colour it starts from".into())
+        }
     }
 }
 
@@ -2431,7 +2431,8 @@ mod tests {
             .unwrap();
         let space = created.space_id;
         let node = |ix: usize| created.node_ids[ix].1.to_string();
-        let remove = |lib: &mut flumen_model::Library<Vec<Vec<flumen_model::Change>>>, id: String| {
+        let remove = |lib: &mut flumen_model::Library<Vec<Vec<flumen_model::Change>>>,
+                      id: String| {
             let linked = Linked::of(lib.document(space).unwrap());
             let ops = parse_canvas_ops(&json!({ "remove_nodes": [id] })).unwrap();
             lib.apply_ai_canvas_ops(space, "ai", None, ops, &|_, _| [40., 20.], now)
@@ -2581,6 +2582,9 @@ mod tests {
 
         let err =
             parse_canvas_ops(&json!({ "update_nodes": [{ "id": "client", "x": 1 }] })).unwrap_err();
-        assert!(err.contains("a key only names what the same call adds"), "{err}");
+        assert!(
+            err.contains("a key only names what the same call adds"),
+            "{err}"
+        );
     }
 }

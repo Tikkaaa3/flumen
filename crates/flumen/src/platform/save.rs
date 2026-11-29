@@ -108,7 +108,11 @@ impl TypeWatch {
             .copied()
             .unwrap_or(false);
         let customize: IFileDialogCustomize = dialog.cast()?;
-        let state = if wants { CDCS_ENABLEDVISIBLE } else { CDCS_INACTIVE };
+        let state = if wants {
+            CDCS_ENABLEDVISIBLE
+        } else {
+            CDCS_INACTIVE
+        };
         // A group's state hides only its label, so the dropdown has its own.
         // SAFETY: the dialog is alive while it calls us.
         unsafe {
@@ -123,7 +127,11 @@ impl IFileDialogEvents_Impl for TypeWatch_Impl {
         Ok(())
     }
 
-    fn OnFolderChanging(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> windows::core::Result<()> {
+    fn OnFolderChanging(
+        &self,
+        _: Ref<IFileDialog>,
+        _: Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
         Ok(())
     }
 
@@ -194,7 +202,9 @@ unsafe fn show(owner: Option<HWND>, ask: &SaveAsk) -> Result<Option<Saved>, Stri
             let first = HSTRING::from(ask.kinds[0].extension);
             dialog.SetDefaultExtension(&first).map_err(error)?;
         }
-        dialog.SetFileName(&HSTRING::from(ask.name.as_str())).map_err(error)?;
+        dialog
+            .SetFileName(&HSTRING::from(ask.name.as_str()))
+            .map_err(error)?;
         if let Some(folder) = shell_item(&ask.folder) {
             let _ = dialog.SetFolder(&folder);
         }

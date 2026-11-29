@@ -94,7 +94,10 @@ pub fn shown_point(doc: &Document, at: Point) -> Point {
 }
 
 /// Both ends of `selection` kept out of a folded body, as `shown_point`.
-pub fn shown_selection(doc: &Document, selection: flumen_model::Selection) -> flumen_model::Selection {
+pub fn shown_selection(
+    doc: &Document,
+    selection: flumen_model::Selection,
+) -> flumen_model::Selection {
     flumen_model::Selection {
         anchor: shown_point(doc, selection.anchor),
         head: shown_point(doc, selection.head),
@@ -356,7 +359,8 @@ mod tests {
             doc.get(0).unwrap().order().clone(),
             BlockKind::Callout(callout),
             "Title
-Body".into(),
+Body"
+                .into(),
             flumen_model::Marks::plain(10),
             None,
         )
@@ -372,9 +376,18 @@ Body".into(),
             block: ids[2],
             offset: 0,
         };
-        assert_eq!(horizontal(&folded, title_end, Dir::Forward, Unit::Grapheme), after);
-        assert_eq!(horizontal(&folded, after, Dir::Back, Unit::Grapheme), title_end);
-        assert_eq!(horizontal(&folded, title_end, Dir::Forward, Unit::Word), after);
+        assert_eq!(
+            horizontal(&folded, title_end, Dir::Forward, Unit::Grapheme),
+            after
+        );
+        assert_eq!(
+            horizontal(&folded, after, Dir::Back, Unit::Grapheme),
+            title_end
+        );
+        assert_eq!(
+            horizontal(&folded, title_end, Dir::Forward, Unit::Word),
+            after
+        );
         let in_body = Point {
             block: ids[0],
             offset: 10,

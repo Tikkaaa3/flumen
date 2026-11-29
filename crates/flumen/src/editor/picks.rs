@@ -829,7 +829,8 @@ impl DocumentEditor {
             })
             .max_by_key(|column| column.seq)
             .map(|column| {
-                let side = super::connect::nearest_side(super::connect::edges(column.touch()), spot);
+                let side =
+                    super::connect::nearest_side(super::connect::edges(column.touch()), spot);
                 let end = EndAt::Box {
                     textbox: column.id,
                     side,

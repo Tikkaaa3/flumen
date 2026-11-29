@@ -137,7 +137,9 @@ fn purging_trashed_notes_with_tasks_links_and_blocks_commits_cleanly_in_sqlite()
     let (writer, snapshot) = open(&path);
     let mut library = Library::open(snapshot, writer.clone(), t(1000));
 
-    let doomed = library.save_scratch("Old checklist item\nSecond item", t(1000)).unwrap();
+    let doomed = library
+        .save_scratch("Old checklist item\nSecond item", t(1000))
+        .unwrap();
     library.rename_space(doomed, "Old checklist", t(1001));
     library
         .tag_space(doomed, &TagName::parse("TempTag").unwrap(), t(1002))

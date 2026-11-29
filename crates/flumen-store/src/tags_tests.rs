@@ -280,10 +280,20 @@ fn other_names_and_details_come_back_in_order_and_leave_the_edited_time() {
     library.rename_space(a, "Trip plan", t(1001));
     let edited = library.space(a).unwrap().updated_at();
     library
-        .set_space_names(a, &["Holiday", " holiday ", "trip PLAN", "", "Summer  trip"])
+        .set_space_names(
+            a,
+            &["Holiday", " holiday ", "trip PLAN", "", "Summer  trip"],
+        )
         .unwrap();
     library
-        .set_space_details(a, &[("status", "draft"), (" ", "dropped"), ("due", " 2026-12-01 ")])
+        .set_space_details(
+            a,
+            &[
+                ("status", "draft"),
+                (" ", "dropped"),
+                ("due", " 2026-12-01 "),
+            ],
+        )
         .unwrap();
     assert_eq!(
         library.space(a).unwrap().updated_at(),

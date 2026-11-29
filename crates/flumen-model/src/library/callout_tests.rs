@@ -63,12 +63,20 @@ fn type_by_hand(lib: &mut Lib, text: &str) {
 fn typing_two_bangs_and_a_space_at_a_line_start_makes_a_note_callout() {
     let mut lib = lib_with(&[(P, "")]);
     type_by_hand(&mut lib, "!! ");
-    assert_eq!(blocks(&lib), vec![(note(), String::new())], "the prefix goes");
+    assert_eq!(
+        blocks(&lib),
+        vec![(note(), String::new())],
+        "the prefix goes"
+    );
     type_text(&mut lib, at(1, 0), "Mind", InsertBy::Typing);
     assert_eq!(blocks(&lib), vec![(note(), "Mind".into())]);
     let mut lib = lib_with(&[(P, "")]);
     type_by_hand(&mut lib, "> [!note] ");
-    assert_eq!(blocks(&lib), vec![(note(), String::new())], "the Markdown prefix still works");
+    assert_eq!(
+        blocks(&lib),
+        vec![(note(), String::new())],
+        "the Markdown prefix still works"
+    );
 }
 
 #[test]
@@ -120,13 +128,21 @@ fn keys_never_write_into_a_folded_body() {
     let Some(Selected::Text(below)) = enter(&mut lib, at(1, 5)) else {
         panic!("a caret");
     };
-    assert_eq!(blocks(&lib)[1], (P, String::new()), "Enter goes on below it");
+    assert_eq!(
+        blocks(&lib)[1],
+        (P, String::new()),
+        "Enter goes on below it"
+    );
     assert_eq!(below.head.block, id_at(&lib, 1));
     assert_eq!(blocks(&lib)[0].1, "Title\nBody");
 
     let mut lib = lib_with(&[(folded(CalloutLook::Note), "Title\nBody"), (P, "after")]);
     delete(&mut lib, at(1, 5), at(2, 0), DeleteBy::Char);
-    assert_eq!(blocks(&lib)[0].1, "Title\nBody", "Delete at its end takes nothing");
+    assert_eq!(
+        blocks(&lib)[0].1,
+        "Title\nBody",
+        "Delete at its end takes nothing"
+    );
     assert!(!is_folded(&lib, 0), "and opens it");
 
     let mut lib = lib_with(&[(folded(CalloutLook::Note), "Title\nBody"), (P, "after")]);
@@ -171,7 +187,11 @@ fn the_callout_button_makes_selected_lines_one_callout() {
 
 #[test]
 fn a_copy_keeps_a_callout_whole_with_its_marks() {
-    let lib = lib_with(&[(P, "a"), (folded(CalloutLook::Danger), "Title\nBody"), (P, "b")]);
+    let lib = lib_with(&[
+        (P, "a"),
+        (folded(CalloutLook::Danger), "Title\nBody"),
+        (P, "b"),
+    ]);
     let copied = Fragment::of(doc(&lib), range(&lib, at(1, 0), at(3, 1))).unwrap();
     assert!(copied.is_rich());
     assert_eq!(copied.text(), "a\nTitle\nBody\nb");
@@ -225,11 +245,22 @@ fn folded_question_and_answer_callouts_become_cards_in_one_step() {
         ]
     );
     lib.undo(space_id(), NOW);
-    assert_eq!(blocks(&lib)[2], (answer, "Answer\nParis".into()), "undo brings them back");
+    assert_eq!(
+        blocks(&lib)[2],
+        (answer, "Answer\nParis".into()),
+        "undo brings them back"
+    );
     assert_eq!(blocks(&lib)[0].0, question);
     assert_eq!(
-        apply_at(&mut lib, caret(Point { block: id(5), offset: 0 }), Edit::CardsFromCallouts)
-            .map(|_| ()),
+        apply_at(
+            &mut lib,
+            caret(Point {
+                block: id(5),
+                offset: 0
+            }),
+            Edit::CardsFromCallouts
+        )
+        .map(|_| ()),
         Some(()),
     );
     assert_eq!(
@@ -254,7 +285,11 @@ fn a_question_over_code_becomes_a_card_under_the_code() {
         (code, "fn main() {}"),
         (answer, "Answer\nNo pair"),
     ]);
-    assert_eq!(crate::callout_cards_of(doc(&lib)).len(), 1, "code after a heading pairs with nothing");
+    assert_eq!(
+        crate::callout_cards_of(doc(&lib)).len(),
+        1,
+        "code after a heading pairs with nothing"
+    );
     apply_at(&mut lib, Selected::Nothing, Edit::CardsFromCallouts);
     assert_eq!(
         blocks(&lib),
@@ -272,6 +307,10 @@ fn a_question_over_code_becomes_a_card_under_the_code() {
     );
     assert_eq!(id_at(&lib, 2), id(1), "the card keeps the question's block");
     lib.undo(space_id(), NOW);
-    assert_eq!(blocks(&lib)[0], (P, "Does it compile?".into()), "one undo step");
+    assert_eq!(
+        blocks(&lib)[0],
+        (P, "Does it compile?".into()),
+        "one undo step"
+    );
     assert_eq!(blocks(&lib)[3], (answer, "Answer\nYes".into()));
 }

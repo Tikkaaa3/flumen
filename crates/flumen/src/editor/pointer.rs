@@ -10,9 +10,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use flumen_model::{
-    BlockKind, BoxId, BoxPlacement, BoxSide, ConnectionId, Document, Edit, InkAnchor, InsertBy, LayerItem,
-    MarkSet, ObjectIds, Point as Caret, Rev, Selected, Selection, ShapeId, Stroke, StrokeId,
-    StrokeOrigin, StrokePlacement, TextBox,
+    BlockKind, BoxId, BoxPlacement, BoxSide, ConnectionId, Document, Edit, InkAnchor, InsertBy,
+    LayerItem, MarkSet, ObjectIds, Point as Caret, Rev, Selected, Selection, ShapeId, Stroke,
+    StrokeId, StrokeOrigin, StrokePlacement, TextBox,
 };
 use gpui::{
     App, Context, CursorStyle, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
@@ -24,10 +24,10 @@ use super::layer_menu::MenuKind;
 use super::layout::BlockStyle;
 use super::motion::Dir;
 use super::picks::{Hit, Xform};
+use super::shape_link::{self, Node};
 use super::surface::{
     BoxPart, CanvasMarks, Drawable, Frame, Handle, InkOn, InkOrigin, PagePoint, PageRect, Shown,
 };
-use super::shape_link::{self, Node};
 use super::{DocumentEditor, ink};
 
 /// How far a press must move, in window pixels, before it drags.
@@ -795,7 +795,9 @@ impl DocumentEditor {
         match part {
             // A box that isn't held shows no handles: its edge is its text,
             // and an image's corner is its grip.
-            Some((id, _, BoxPart::Handle(Handle::Corner { .. }) | BoxPart::Grip)) => Under::Grip(id),
+            Some((id, _, BoxPart::Handle(Handle::Corner { .. }) | BoxPart::Grip)) => {
+                Under::Grip(id)
+            }
             Some((
                 id,
                 _,
@@ -1643,7 +1645,10 @@ impl DocumentEditor {
                     .filter(|_| self.picked_card(cx).is_none())
                     .filter(|id| {
                         self.frame.as_ref().is_some_and(|frame| {
-                            frame.boxes().iter().any(|column| column.id == *id && !column.image)
+                            frame
+                                .boxes()
+                                .iter()
+                                .any(|column| column.id == *id && !column.image)
                         })
                     })
                     .map(|textbox| Click { textbox, writes });
@@ -1680,7 +1685,10 @@ impl DocumentEditor {
                     down: event.position,
                     moved: false,
                     keep: None,
-                    click: Some(Click { textbox: id, writes }),
+                    click: Some(Click {
+                        textbox: id,
+                        writes,
+                    }),
                 });
             }
             (Under::Text(id), Some(caret)) => {
@@ -1851,7 +1859,9 @@ impl DocumentEditor {
                 let origin = self.document(cx).textbox(textbox).map(TextBox::origin);
                 let mut dx = at.coords()[0] - from;
                 // A press that hasn't moved 4 px leaves the width alone.
-                if was == start && dx.abs() < f32::from(self.view.page_length(gpui::px(DRAG_THRESHOLD))) {
+                if was == start
+                    && dx.abs() < f32::from(self.view.page_length(gpui::px(DRAG_THRESHOLD)))
+                {
                     dx = 0.;
                 }
                 let left = handle.left();
@@ -1886,7 +1896,11 @@ impl DocumentEditor {
                 let tall = match handle {
                     Handle::Size { top, .. } => {
                         let dy = at.coords()[1] - tall.from;
-                        let height = if top { tall.start - dy } else { tall.start + dy };
+                        let height = if top {
+                            tall.start - dy
+                        } else {
+                            tall.start + dy
+                        };
                         Tall {
                             height: height.clamp(tall.text, TextBox::MAX_HEIGHT.max(tall.text)),
                             ..tall
@@ -2416,7 +2430,12 @@ impl DocumentEditor {
     /// its least height grows or shrinks by `by`, committed as a drag of its
     /// bottom corner that far is. Shrunk to its text's own height, it keeps
     /// none. False when no such box is picked, so the key goes on.
-    pub(super) fn grow_pick(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn grow_pick(
+        &mut self,
+        by: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.pdf || self.draw.is_some() {
             return false;
         }
@@ -2434,7 +2453,10 @@ impl DocumentEditor {
         else {
             return false;
         };
-        let (start, text) = (f32::from(column.bounds.size.height), f32::from(column.text_height));
+        let (start, text) = (
+            f32::from(column.bounds.size.height),
+            f32::from(column.text_height),
+        );
         let Some(width) = self.document(cx).textbox(id).map(TextBox::width) else {
             return false;
         };
@@ -2978,13 +3000,24 @@ mod tests {
         // A card 200 wide at x 100, its frame 16 past its text each side.
         let card = touch_pads([84., 0., 316., 50.], 100., 0., 200.);
         assert_eq!(card, (16., 16.));
-        assert_eq!(resize_edge(false, 100., 300., 240., card), 356., "right: the frame's edge");
-        assert_eq!(resize_edge(true, 100., 300., 240., card), 44., "left: the frame's edge");
+        assert_eq!(
+            resize_edge(false, 100., 300., 240., card),
+            356.,
+            "right: the frame's edge"
+        );
+        assert_eq!(
+            resize_edge(true, 100., 300., 240., card),
+            44.,
+            "left: the frame's edge"
+        );
         let plain = touch_pads([100., 0., 300., 50.], 100., 0., 200.);
         assert_eq!(plain, (0., 0.), "a plain box by its text, as before");
         assert_eq!(resize_edge(false, 100., 300., 240., plain), 340.);
         // A left-handle drag already under way shows the box moved left.
-        assert_eq!(touch_pads([44., 0., 316., 50.], 100., -40., 240.), (16., 16.));
+        assert_eq!(
+            touch_pads([44., 0., 316., 50.], 100., -40., 240.),
+            (16., 16.)
+        );
     }
     use gpui::{point, px};
 
@@ -3164,8 +3197,16 @@ mod tests {
             ([30., -10.], 300., Some(90.)),
             "a text box's top-left corner keeps its bottom-right corner, and it shows its new height"
         );
-        assert_eq!(tall(90.).least(), Some(90.), "taller than its text, it keeps it");
-        assert_eq!(tall(40.).least(), None, "dragged to its text's height, it keeps none");
+        assert_eq!(
+            tall(90.).least(),
+            Some(90.),
+            "taller than its text, it keeps it"
+        );
+        assert_eq!(
+            tall(40.).least(),
+            None,
+            "dragged to its text's height, it keeps none"
+        );
         assert_eq!(Pointer::Idle.reshape(), Reshape::Still);
         assert_eq!(Reshape::Still.shown(&textbox), Shown::from(&textbox));
     }

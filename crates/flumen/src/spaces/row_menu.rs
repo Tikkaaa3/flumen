@@ -10,8 +10,8 @@ use gpui::{
     MouseButton, Role, SharedString, Window, div, prelude::*, px,
 };
 
-use super::tags::{Control, PickerFrom, Popover, ROW_MORE, RowMenu, menu_item, typed_probe};
 use super::SpacesPage;
+use super::tags::{Control, PickerFrom, Popover, ROW_MORE, RowMenu, menu_item, typed_probe};
 use crate::picker::popup_frame_keyed;
 use crate::platform::{CAPTION_FONT, GLYPH_MORE};
 use crate::replay::probe;
@@ -203,7 +203,6 @@ pub(super) fn menu_rule(theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-
 impl SpacesPage {
     /// The field standing in for row `id`'s title while it is renamed.
     pub(super) fn row_rename_field(&self, id: SpaceId) -> Option<Entity<TextField>> {
@@ -264,14 +263,18 @@ impl SpacesPage {
             _ => None,
         };
         let popup = body.map(|(kind_key, body)| {
-            div().absolute().top_full().right_0().child(popup_frame_keyed(
-                ("row-popup-enter", kind_key),
-                body,
-                Anchor::TopRight,
-                theme,
-                cx,
-                |page, window, cx| page.close_popover(false, window, cx),
-            ))
+            div()
+                .absolute()
+                .top_full()
+                .right_0()
+                .child(popup_frame_keyed(
+                    ("row-popup-enter", kind_key),
+                    body,
+                    Anchor::TopRight,
+                    theme,
+                    cx,
+                    |page, window, cx| page.close_popover(false, window, cx),
+                ))
         });
         let (hover, accent, muted) = (theme.hover, theme.accent, theme.muted);
         let more =
@@ -349,8 +352,9 @@ impl SpacesPage {
         // The note's own items, Export unless it is a PDF, and apart from
         // them the Trash.
         let item = |item: NoteItem| MenuLine::Item(item, item.probe());
-        let mut rows: Vec<MenuLine> =
-            [NoteItem::Rename, NoteItem::Star, NoteItem::Tags].map(item).into();
+        let mut rows: Vec<MenuLine> = [NoteItem::Rename, NoteItem::Star, NoteItem::Tags]
+            .map(item)
+            .into();
         if pdf.is_none() {
             rows.push(item(NoteItem::Export));
         }
@@ -535,9 +539,7 @@ impl SpacesPage {
                 self.canvas_head_open = true;
                 self.open_details(id, true, window, cx);
             }
-            NoteItem::Keys => {
-                window.dispatch_action(Box::new(crate::key_sheet::ToggleKeys), cx)
-            }
+            NoteItem::Keys => window.dispatch_action(Box::new(crate::key_sheet::ToggleKeys), cx),
             NoteItem::MakeCards => self.edit(cx, |library, now| {
                 library.edit(
                     id,

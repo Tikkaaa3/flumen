@@ -302,11 +302,29 @@ const DONE: Item = item("bar-done", Icon::Word("Done"), "Done", ESC, Does::Done)
 /// the draw row.
 const MAIN: &[&[Item]] = &[
     &[
-        item("bar-hand", drawn(icons::HAND), "Hand", &[key_sheet::HOLD_SPACE], Does::Hand),
-        item("bar-select", drawn(icons::SELECT), "Select", ESC, Does::Select),
+        item(
+            "bar-hand",
+            drawn(icons::HAND),
+            "Hand",
+            &[key_sheet::HOLD_SPACE],
+            Does::Hand,
+        ),
+        item(
+            "bar-select",
+            drawn(icons::SELECT),
+            "Select",
+            ESC,
+            Does::Select,
+        ),
     ],
     &[
-        item("bar-text-tool", drawn(icons::TEXT), "Text", &[], Does::TextRow),
+        item(
+            "bar-text-tool",
+            drawn(icons::TEXT),
+            "Text",
+            &[],
+            Does::TextRow,
+        ),
         item(
             "bar-new-card",
             drawn(icons::CARD),
@@ -410,7 +428,10 @@ const TEXT: &[&[Item]] = &[
             "bar-highlight",
             drawn(icons::HIGHLIGHT),
             "Highlight",
-            &[on_page(boxed::<super::HighlightText>), key_sheet::TYPE_HIGHLIGHT],
+            &[
+                on_page(boxed::<super::HighlightText>),
+                key_sheet::TYPE_HIGHLIGHT,
+            ],
             Does::Mark(Mark::Highlight),
         ),
         item(
@@ -501,7 +522,13 @@ const DRAW: &[&[Item]] = &[
             &[drawing(boxed::<super::SelectEllipse>)],
             Does::Tool(Tool::Ellipse),
         ),
-        item("bar-frame", drawn(icons::FRAME), "Frame", &[], Does::Tool(Tool::Frame)),
+        item(
+            "bar-frame",
+            drawn(icons::FRAME),
+            "Frame",
+            &[],
+            Does::Tool(Tool::Frame),
+        ),
         item(
             "bar-line",
             drawn(icons::LINE),
@@ -632,7 +659,10 @@ impl State {
     fn shows(self, item: &Item) -> bool {
         !matches!(
             (self, item.does),
-            (State::Main { canvas: false, .. }, Does::Hand | Does::NoteCard) | (
+            (
+                State::Main { canvas: false, .. },
+                Does::Hand | Does::NoteCard
+            ) | (
                 State::Draw { canvas: false, .. },
                 Does::Tool(Tool::Frame) | Does::KeepTool
             )
@@ -801,7 +831,13 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
             .items_center()
             .flex_none()
             .child(separator(px(22.), px(5.), theme))
-            .child(dock_button(&DONE, DONE.tip(cx), state, editor.clone(), theme))
+            .child(dock_button(
+                &DONE,
+                DONE.tip(cx),
+                state,
+                editor.clone(),
+                theme,
+            ))
     });
     // A press on the Dock is the Dock's: it never reaches the page under
     // it, which would place a caret or start a box before the button acts.
@@ -846,7 +882,8 @@ pub fn dock_width(state: State, pdf: bool) -> f32 {
     let (groups, done) = state.groups(pdf);
     let buttons: usize = groups.iter().map(Vec::len).sum();
     let gaps = buttons.saturating_sub(1) + groups.len().saturating_sub(1) * 2;
-    let mut width = 12. + 40. * buttons as f32 + 2. * gaps as f32 + 11. * groups.len().saturating_sub(1) as f32;
+    let mut width =
+        12. + 40. * buttons as f32 + 2. * gaps as f32 + 11. * groups.len().saturating_sub(1) as f32;
     if done {
         width += 11. + 52.;
     }
@@ -942,9 +979,20 @@ pub struct RibbonTarget {
 
 /// The Ribbon's first line: the modes, each an icon and a word with the lit
 /// one underlined, then the keyed pane's undo, redo, and zoom.
-pub fn ribbon_modes(target: &RibbonTarget, narrow: bool, theme: &Theme, cx: &mut App) -> AnyElement {
-    let state = target.editor.as_ref().map(|editor| editor.read(cx).bar_state(cx));
-    let pdf = target.editor.as_ref().is_some_and(|editor| editor.read(cx).is_pdf());
+pub fn ribbon_modes(
+    target: &RibbonTarget,
+    narrow: bool,
+    theme: &Theme,
+    cx: &mut App,
+) -> AnyElement {
+    let state = target
+        .editor
+        .as_ref()
+        .map(|editor| editor.read(cx).bar_state(cx));
+    let pdf = target
+        .editor
+        .as_ref()
+        .is_some_and(|editor| editor.read(cx).is_pdf());
     let canvas = target
         .editor
         .as_ref()
@@ -973,7 +1021,9 @@ pub fn ribbon_modes(target: &RibbonTarget, narrow: bool, theme: &Theme, cx: &mut
                 theme,
             )
             .when(lit, |b| b.aria_toggled(Toggled::True))
-            .when_some(inert, |b, note| keys::disabled(b.aria_description(note).opacity(0.4), true))
+            .when_some(inert, |b, note| {
+                keys::disabled(b.aria_description(note).opacity(0.4), true)
+            })
             .relative()
             .flex()
             .flex_shrink(1.)
@@ -1006,9 +1056,19 @@ pub fn ribbon_modes(target: &RibbonTarget, narrow: bool, theme: &Theme, cx: &mut
                 .into()
             })
             .child(icon(&item.icon, 16., color, theme))
-            .when(!narrow, |b| b.child(div().flex_none().child(word(item.does))))
+            .when(!narrow, |b| {
+                b.child(div().flex_none().child(word(item.does)))
+            })
             .when(lit, |b| {
-                b.child(div().absolute().left_0().right_0().bottom_0().h(px(2.)).bg(theme.accent))
+                b.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(2.))
+                        .bg(theme.accent),
+                )
             })
             .child(probe(item.id, 0))
             .into_any_element()
@@ -1069,9 +1129,7 @@ fn ribbon_press(
         }
         (State::Main { .. }, _)
         | (State::Draw { .. }, Does::TextRow)
-        | (_, Does::Image | Does::NoteCard) => {
-            editor.press(does, window, cx)
-        }
+        | (_, Does::Image | Does::NoteCard) => editor.press(does, window, cx),
         _ => {
             editor.press(Does::Done, window, cx);
             editor.press(does, window, cx);
@@ -1081,7 +1139,11 @@ fn ribbon_press(
 
 /// The Ribbon's second line, while a tool's row is up: that row's buttons
 /// in named groups, and Done at its end.
-pub fn ribbon_tools(editor: &Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> Option<AnyElement> {
+pub fn ribbon_tools(
+    editor: &Entity<DocumentEditor>,
+    theme: &Theme,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let state = editor.read(cx).bar_state(cx);
     let pdf = editor.read(cx).is_pdf();
     let labels: [&'static str; 2] = match state {
@@ -1105,7 +1167,11 @@ pub fn ribbon_tools(editor: &Entity<DocumentEditor>, theme: &Theme, cx: &mut App
                     .text_color(theme.faint)
                     .child(labels.get(ix).copied().unwrap_or_default()),
             )
-            .children(group.into_iter().map(|item| ribbon_tool(item, item.tip(cx), state, editor.clone(), theme)))
+            .children(
+                group
+                    .into_iter()
+                    .map(|item| ribbon_tool(item, item.tip(cx), state, editor.clone(), theme)),
+            )
     });
     let hover = theme.hover;
     let done_editor = editor.clone();
@@ -1161,7 +1227,14 @@ pub fn ribbon_tools(editor: &Entity<DocumentEditor>, theme: &Theme, cx: &mut App
             .border_color(theme.border)
             .font_family(UI_FONT)
             .cursor_default()
-            .child(div().flex().items_center().min_w_0().overflow_hidden().children(groups))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .children(groups),
+            )
             .child(div().flex_1())
             .child(done)
             .into_any_element(),
@@ -1220,7 +1293,15 @@ fn ribbon_tool(
     .child(icon(&item.icon, 18., color, theme))
     .children(anchor)
     .when(lit, |b| {
-        b.child(div().absolute().left(px(6.)).right(px(6.)).bottom_0().h(px(2.)).bg(theme.accent))
+        b.child(
+            div()
+                .absolute()
+                .left(px(6.))
+                .right(px(6.))
+                .bottom_0()
+                .h(px(2.))
+                .bg(theme.accent),
+        )
     })
     .child(probe(item.id, 0))
     .into_any_element()
@@ -1280,54 +1361,81 @@ fn pane_buttons(
         false => ("pane-zoom-in", "pane-zoom-out", "pane-fit"),
     };
     let (fit_name, fit_ways): (&'static str, Vec<Way>) = match (corner.pdf, corner.canvas) {
-        (true, _) => ("Fit to width", vec![Way::Bound(boxed::<PdfFitWidth>, key_sheet::PDF)]),
-        (false, true) => ("Fit", vec![Way::Bound(boxed::<super::FitAll>, key_sheet::SPACE)]),
+        (true, _) => (
+            "Fit to width",
+            vec![Way::Bound(boxed::<PdfFitWidth>, key_sheet::PDF)],
+        ),
+        (false, true) => (
+            "Fit",
+            vec![Way::Bound(boxed::<super::FitAll>, key_sheet::SPACE)],
+        ),
         (false, false) => ("Fit", vec![]),
     };
-    let button = |id: &'static str, glyph: Glyph, name: &'static str, ways: &[Way], does: PaneDoes| {
-        let press = press.clone();
-        let hover = theme.hover;
-        let tip = key_sheet::tip(name, ways, cx);
-        keys::tab_stop(
-            keys::keep_keys_on_click(div().id(id)),
-            Role::Button,
-            tip.clone(),
-            theme,
-        )
-        .when_some(inert, |b, note| keys::disabled(b.aria_description(note).opacity(0.4), true))
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .w(size[0])
-        .h(size[1])
-        .rounded(radius)
-        .text_color(theme.muted)
-        .when(inert.is_none(), |b| {
-            b.hover(move |s| s.bg(hover))
-                .on_click(move |_, window, cx| press(does, window, cx))
-        })
-        .tooltip(move |_, cx| {
-            cx.new(|_| Tip {
-                text: tip.clone(),
-                note: inert,
+    let button =
+        |id: &'static str, glyph: Glyph, name: &'static str, ways: &[Way], does: PaneDoes| {
+            let press = press.clone();
+            let hover = theme.hover;
+            let tip = key_sheet::tip(name, ways, cx);
+            keys::tab_stop(
+                keys::keep_keys_on_click(div().id(id)),
+                Role::Button,
+                tip.clone(),
+                theme,
+            )
+            .when_some(inert, |b, note| {
+                keys::disabled(b.aria_description(note).opacity(0.4), true)
             })
-            .into()
-        })
-        .child(icons::icon(glyph, 17., theme.muted))
-        .child(probe(id, 0))
-        .into_any_element()
-    };
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(size[0])
+            .h(size[1])
+            .rounded(radius)
+            .text_color(theme.muted)
+            .when(inert.is_none(), |b| {
+                b.hover(move |s| s.bg(hover))
+                    .on_click(move |_, window, cx| press(does, window, cx))
+            })
+            .tooltip(move |_, cx| {
+                cx.new(|_| Tip {
+                    text: tip.clone(),
+                    note: inert,
+                })
+                .into()
+            })
+            .child(icons::icon(glyph, 17., theme.muted))
+            .child(probe(id, 0))
+            .into_any_element()
+        };
     let mut row = vec![];
     if corner.undo {
         let (undo, redo) = (on_page(boxed::<super::Undo>), on_page(boxed::<super::Redo>));
-        row.push(button("pane-undo", icons::UNDO, "Undo", &[undo], PaneDoes::Undo));
-        row.push(button("pane-redo", icons::REDO, "Redo", &[redo], PaneDoes::Redo));
+        row.push(button(
+            "pane-undo",
+            icons::UNDO,
+            "Undo",
+            &[undo],
+            PaneDoes::Undo,
+        ));
+        row.push(button(
+            "pane-redo",
+            icons::REDO,
+            "Redo",
+            &[redo],
+            PaneDoes::Redo,
+        ));
         row.push(separator(px(18.), px(4.), theme).into_any_element());
     }
     let out = view(boxed::<super::ZoomOut>, boxed::<PdfZoomOut>);
-    row.push(button(zoom_out, icons::ZOOM_OUT, "Zoom out", &[out], PaneDoes::ZoomOut));
+    row.push(button(
+        zoom_out,
+        icons::ZOOM_OUT,
+        "Zoom out",
+        &[out],
+        PaneDoes::ZoomOut,
+    ));
     row.push(
         div()
             .flex_none()
@@ -1342,7 +1450,13 @@ fn pane_buttons(
             .into_any_element(),
     );
     let into = view(boxed::<super::ZoomIn>, boxed::<PdfZoomIn>);
-    row.push(button(zoom_in, icons::ZOOM_IN, "Zoom in", &[into], PaneDoes::ZoomIn));
+    row.push(button(
+        zoom_in,
+        icons::ZOOM_IN,
+        "Zoom in",
+        &[into],
+        PaneDoes::ZoomIn,
+    ));
     row.push(button(fit, icons::FIT, fit_name, &fit_ways, PaneDoes::Fit));
     row
 }
@@ -1382,7 +1496,11 @@ pub fn cluster(
             .flex_none()
             .items_center()
             .px(px(6.))
-            .child(crate::tabs::pane_icon(pane, color, crate::tabs::CORNER_ICON))
+            .child(crate::tabs::pane_icon(
+                pane,
+                color,
+                crate::tabs::CORNER_ICON,
+            ))
     });
     let pill = div()
         .id("pane-pill")
@@ -1403,7 +1521,15 @@ pub fn cluster(
         .font_family(UI_FONT)
         .children(page)
         .children(icon)
-        .children(pane_buttons(&corner, press, None, [px(32.), px(32.)], px(10.), theme, cx));
+        .children(pane_buttons(
+            &corner,
+            press,
+            None,
+            [px(32.), px(32.)],
+            px(10.),
+            theme,
+            cx,
+        ));
     div()
         .absolute()
         .right(CLUSTER_RIGHT)
@@ -1554,7 +1680,10 @@ mod tests {
             assert!(on(Some(Shape::Callout(look))).lit(Does::CalloutMenu));
         }
         assert!(!on(Some(Shape::Paragraph)).lit(Does::CalloutMenu));
-        assert_eq!(State::Text { at: None }.inert(Does::CalloutMenu), Some(NO_CARET));
+        assert_eq!(
+            State::Text { at: None }.inert(Does::CalloutMenu),
+            Some(NO_CARET)
+        );
     }
 
     /// Both styles show `Item::tip`: the Dock's buttons, the Ribbon's
@@ -1595,7 +1724,10 @@ mod tests {
         assert_eq!(tip(find("bar-pen")), "Pen \u{b7} P");
         assert_eq!(tip(find("bar-done")), "Done \u{b7} Esc");
         assert_eq!(tip(find("bar-draw")), "Draw \u{b7} Ctrl+D");
-        assert_eq!(tip(find("bar-note-card")), "Note card: show another note here \u{b7} N");
+        assert_eq!(
+            tip(find("bar-note-card")),
+            "Note card: show another note here \u{b7} N"
+        );
         assert_eq!(tip(find("bar-hand")), "Hand \u{b7} hold Space");
         assert_eq!(tip(find("bar-text-tool")), "Text", "no key: its plain name");
     }

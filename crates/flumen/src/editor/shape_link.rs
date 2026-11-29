@@ -52,10 +52,7 @@ pub fn handles(placed: &Placed, view: &ViewMap) -> [(BoxSide, Point<Pixels>); 4]
         let out = f32::from(OUT);
         (
             side,
-            gpui::point(
-                mid.x + px(dx / length * out),
-                mid.y + px(dy / length * out),
-            ),
+            gpui::point(mid.x + px(dx / length * out), mid.y + px(dy / length * out)),
         )
     })
 }
@@ -140,10 +137,12 @@ impl DocumentEditor {
         let placed = self.linkable(frame, id, cx)?;
         let [x, y] = at.coords();
         let at = self.view.point(gpui::point(px(x), px(y)));
-        handles(&placed, &self.view).into_iter().find_map(|(side, spot)| {
-            ((spot.x - at.x).abs() <= REACH && (spot.y - at.y).abs() <= REACH)
-                .then_some((id, side))
-        })
+        handles(&placed, &self.view)
+            .into_iter()
+            .find_map(|(side, spot)| {
+                ((spot.x - at.x).abs() <= REACH && (spot.y - at.y).abs() <= REACH)
+                    .then_some((id, side))
+            })
     }
 
     /// The shape that shows its handles once the pointer is at `at`: the

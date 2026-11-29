@@ -582,7 +582,9 @@ impl NewCard {
     /// The card as a block's copy, which began at `now`.
     pub(crate) fn copied(&self, now: Timestamp) -> crate::document::Copied {
         match self {
-            NewCard::Note { target, title } => crate::document::Copied::note_card(*target, title, now),
+            NewCard::Note { target, title } => {
+                crate::document::Copied::note_card(*target, title, now)
+            }
             NewCard::Link { title, url } => crate::document::Copied::link_card(title, url, now),
         }
     }
@@ -1074,7 +1076,8 @@ impl Edit {
             }
             Edit::Table { at, op } => {
                 let block = doc.block(at.block)?;
-                (block.kind().is_table() && at.offset <= block.len()).then_some(Edit::Table { at, op })?
+                (block.kind().is_table() && at.offset <= block.len())
+                    .then_some(Edit::Table { at, op })?
             }
             Edit::ToggleFold { block: b } => Edit::ToggleFold {
                 block: block(b).filter(|b| doc.block(*b).is_some_and(|b| b.kind().is_callout()))?,
@@ -1089,7 +1092,11 @@ impl Edit {
             }
             Edit::PutLines { at, below, lines } => {
                 let on_page = doc.block(at).is_some_and(|b| b.textbox().is_none());
-                (on_page && !lines.lines.is_empty()).then_some(Edit::PutLines { at, below, lines })?
+                (on_page && !lines.lines.is_empty()).then_some(Edit::PutLines {
+                    at,
+                    below,
+                    lines,
+                })?
             }
             Edit::AddStroke {
                 anchor,
@@ -1288,7 +1295,9 @@ impl Edit {
             }
             Edit::SetAlt { block: b, alt } => {
                 let image = doc.block(b).is_some_and(|b| b.kind().is_image());
-                let changes = doc.block(b).is_some_and(|b| b.alt() != crate::clean_alt(&alt));
+                let changes = doc
+                    .block(b)
+                    .is_some_and(|b| b.alt() != crate::clean_alt(&alt));
                 (image && changes).then_some(Edit::SetAlt { block: b, alt })?
             }
             Edit::AddEndLine { after } => {
@@ -1683,7 +1692,10 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 }
                 at => {
                     let ends = (
-                        End { at, head: Head::None },
+                        End {
+                            at,
+                            head: Head::None,
+                        },
                         End::on_box(id, *side, Head::Arrow),
                     );
                     let canvas = InkAnchor::Canvas { origin: [0., 0.] };
@@ -1707,7 +1719,10 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 }
                 Some((at, side)) => {
                     let ends = (
-                        End { at, head: Head::None },
+                        End {
+                            at,
+                            head: Head::None,
+                        },
                         End::on_box(id, side, Head::Arrow),
                     );
                     let canvas = InkAnchor::Canvas { origin: [0., 0.] };
@@ -2138,7 +2153,11 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             };
             standalone(caret(lands))
         }
-        Edit::PutLines { at: block, below, lines } => {
+        Edit::PutLines {
+            at: block,
+            below,
+            lines,
+        } => {
             at.text()?;
             let ix = tx.ix(*block);
             let new = match below {
@@ -2513,11 +2532,7 @@ fn delete(tx: &mut Tx, range: TextRange) -> Point {
         return start;
     }
     let (first, last) = (tx.ix(start.block), tx.ix(end.block));
-    let through = if covers_end(tx, end) {
-        last + 1
-    } else {
-        last
-    };
+    let through = if covers_end(tx, end) { last + 1 } else { last };
     let image = |ix: usize| tx.block(ix).kind().is_atom();
     let covered: Vec<BlockId> = (first..through)
         .filter(|ix| image(*ix))

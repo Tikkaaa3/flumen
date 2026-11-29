@@ -250,8 +250,8 @@ pub(crate) fn stored_card_key(
         .query_map(params![space.to_bytes()], |row| row.get::<_, String>(0))?
         .filter_map(Result::ok)
         .collect();
-    let mut stmt = conn
-        .prepare_cached("SELECT key, value FROM space_detail WHERE space = ?1 ORDER BY ord")?;
+    let mut stmt =
+        conn.prepare_cached("SELECT key, value FROM space_detail WHERE space = ?1 ORDER BY ord")?;
     let details = stmt
         .query_map(params![space.to_bytes()], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -914,11 +914,17 @@ mod tests {
         let details = (
             "note_detail".to_owned(),
             vec!["key".to_owned(), "value".to_owned()],
-            vec![vec![Value::Text("status".into()), Value::Text("draft".into())]],
+            vec![vec![
+                Value::Text("status".into()),
+                Value::Text("draft".into()),
+            ]],
         );
         let named = note(vec![Value::Null, Value::Integer(1), Value::Null]);
         let card = card_of(&[doc.clone(), named.clone(), names, details]).flatten();
-        assert_eq!(card.as_ref().and_then(|c| c.names.clone()), Some(vec!["Plan".into()]));
+        assert_eq!(
+            card.as_ref().and_then(|c| c.names.clone()),
+            Some(vec!["Plan".into()])
+        );
         assert_eq!(
             card.and_then(|c| c.details),
             Some(vec![("status".into(), "draft".into())])
@@ -1124,7 +1130,9 @@ mod tests {
         );
         for table in SINCE_40 {
             let rows: i64 = mem
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
                 .unwrap();
             assert_eq!(rows, 0, "an old version holds no {table} rows");
         }

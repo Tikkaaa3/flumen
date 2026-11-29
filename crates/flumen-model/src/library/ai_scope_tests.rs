@@ -215,7 +215,11 @@ fn the_trash_follows_the_same_rule() {
         w.lib.ai_resolve_trashed("Projects/Flumen/Roadmap", &s),
         Ok(w.roadmap)
     );
-    assert!(w.lib.ai_resolve_note("Projects/Flumen/Roadmap", &s).is_err());
+    assert!(
+        w.lib
+            .ai_resolve_note("Projects/Flumen/Roadmap", &s)
+            .is_err()
+    );
     let hidden = w.lib.ai_resolve_trashed(&w.hidden_day.to_string(), &s);
     assert_eq!(
         hidden,
@@ -770,7 +774,11 @@ fn an_index_note_is_found_by_title_and_gives_its_first_line() {
         false,
     );
     let _later = page(&mut w.lib, "Index", "Later", Some(w.flumen), false);
-    assert_eq!(w.lib.folder_index(Some(w.flumen)), Some(index), "the oldest");
+    assert_eq!(
+        w.lib.folder_index(Some(w.flumen)),
+        Some(index),
+        "the oldest"
+    );
     assert_eq!(w.lib.ai_folder_index(Some(w.flumen), &s), Some(index));
     let line = w.lib.index_line(index, &s).unwrap();
     assert_eq!(line.chars().count(), INDEX_LINE_MAX);
@@ -838,7 +846,13 @@ fn the_context_gives_ten_always_lines_the_topics_and_the_project_index() {
     assert!(!w.lib.ai_context(&s).setup_done);
     assert_eq!(w.lib.ai_context(&s).root_index, None);
     assert!(!w.lib.ai_context_notes(&s).contains(&private_root));
-    let root = page(&mut w.lib, "Index", "Flumen setup 1, 2026-11-26", None, true);
+    let root = page(
+        &mut w.lib,
+        "Index",
+        "Flumen setup 1, 2026-11-26",
+        None,
+        true,
+    );
     let mut wanted = w.lib.ai_context_notes(&s);
     wanted.sort();
     let mut all = vec![root, prefs_index, rust, three_d, index];

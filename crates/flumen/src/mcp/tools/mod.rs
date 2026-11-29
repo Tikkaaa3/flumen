@@ -584,7 +584,10 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// `skill://flumen/SKILL.md`, rather than a note.
 fn resource_hint(raw: &str, client: &Client) -> Option<String> {
     let scheme = raw.split_once("://")?.0;
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "skill" | "flumen" | "focus") {
+    if !matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "skill" | "flumen" | "focus"
+    ) {
         return None;
     }
     Some(match client.via {
@@ -717,7 +720,8 @@ pub(super) fn require_timer(settings: &McpSettings) -> Result<(), String> {
     match settings.allow_timer {
         true => Ok(()),
         false => Err(
-            "the timer is off for AI apps; the user turns it on in Flumen Settings, Local AI".into(),
+            "the timer is off for AI apps; the user turns it on in Flumen Settings, Local AI"
+                .into(),
         ),
     }
 }

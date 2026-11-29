@@ -425,7 +425,11 @@ impl DocumentEditor {
         let captures = self.captures.as_ref()?;
         let menu = captures.menu.as_ref()?;
         let (view_key, body, height) = match &menu.view {
-            MenuView::Items => (0usize, self.capture_items(menu.block, theme, cx), ITEMS_HEIGHT),
+            MenuView::Items => (
+                0usize,
+                self.capture_items(menu.block, theme, cx),
+                ITEMS_HEIGHT,
+            ),
             MenuView::Spaces(picker) => (1usize, picker.clone().into_any_element(), PICKER_HEIGHT),
         };
         let below = captures.origin.y + menu.anchor.bottom() + px(height);
@@ -498,9 +502,11 @@ impl DocumentEditor {
             )
             .child(div().h(px(1.)).my(px(4.)).bg(theme.border))
             .child(
-                item("capture-move", "Move to a Space\u{2026}").cursor_pointer().on_click(
-                    cx.listener(|editor, _, window, cx| editor.pick_move_target(window, cx)),
-                ),
+                item("capture-move", "Move to a Space\u{2026}")
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(|editor, _, window, cx| editor.pick_move_target(window, cx)),
+                    ),
             )
             .child(item("capture-task", "Make it a task").on_click(cx.listener(
                 |editor, _, window, cx| {
@@ -508,12 +514,14 @@ impl DocumentEditor {
                     editor.capture_into_task(cx)
                 },
             )))
-            .child(item("capture-delete", "Delete").cursor_pointer().on_click(cx.listener(
-                |editor, _, window, cx| {
-                    window.focus(&editor.focus, cx);
-                    editor.delete_capture(cx)
-                },
-            )))
+            .child(
+                item("capture-delete", "Delete")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|editor, _, window, cx| {
+                        window.focus(&editor.focus, cx);
+                        editor.delete_capture(cx)
+                    })),
+            )
             .into_any_element()
     }
 
@@ -553,16 +561,22 @@ impl DocumentEditor {
                 .child(label)
         };
         let link = did.link(self.library.read(cx)).map(|to| match to {
-            Link::Open(space) => link("Open").cursor_pointer().on_click(cx.listener(move |editor, _, _, cx| {
-                let now = Clock::now(cx);
-                editor.library.update(cx, |library, cx| {
-                    library.open_space(space, now);
-                    cx.notify();
-                });
-            })),
-            Link::Show(task) => link("Show").cursor_pointer().on_click(move |_, window, cx| {
-                window.dispatch_action(ShowTask(task).boxed_clone(), cx)
-            }),
+            Link::Open(space) => {
+                link("Open")
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        let now = Clock::now(cx);
+                        editor.library.update(cx, |library, cx| {
+                            library.open_space(space, now);
+                            cx.notify();
+                        });
+                    }))
+            }
+            Link::Show(task) => link("Show")
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(ShowTask(task).boxed_clone(), cx)
+                }),
         });
         Some(
             div()

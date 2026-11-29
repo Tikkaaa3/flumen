@@ -464,7 +464,10 @@ fn due_anchored_reminder_follows_due_date_edits_repeats_and_dst() {
     lib.set_reminder(id, Some(on_due_9am), t(10));
 
     let remind_1 = local_to_ts(first_day, 9, 0);
-    assert_eq!(lib.task(id).unwrap().reminder_time(local_to_ts), Some(remind_1));
+    assert_eq!(
+        lib.task(id).unwrap().reminder_time(local_to_ts),
+        Some(remind_1)
+    );
     assert!(lib.mark_reminded(id, remind_1, remind_1, remind_1));
     assert!(lib.task(id).unwrap().reminder_fired(local_to_ts));
 
@@ -481,11 +484,17 @@ fn due_anchored_reminder_follows_due_date_edits_repeats_and_dst() {
 
     // Undoing restores due and reminder back to the original day.
     lib.undo_completion(done, t(remind_1.as_millis() + 120_000));
-    assert_eq!(lib.task(id).unwrap().reminder_time(local_to_ts), Some(remind_1));
+    assert_eq!(
+        lib.task(id).unwrap().reminder_time(local_to_ts),
+        Some(remind_1)
+    );
 
     // Skipping advances both due date and reminder to the next day.
     lib.skip_repeat(id, first_day, t(remind_1.as_millis() + 180_000));
-    assert_eq!(lib.task(id).unwrap().reminder_time(local_to_ts), Some(remind_2));
+    assert_eq!(
+        lib.task(id).unwrap().reminder_time(local_to_ts),
+        Some(remind_2)
+    );
 
     // Manually moving due date also moves the due-anchored reminder and re-arms it.
     let friday = d(2026, 11, 13);

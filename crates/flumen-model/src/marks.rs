@@ -124,8 +124,11 @@ fn bare_host(text: &str) -> Option<usize> {
             && name.chars().all(|c| c.is_alphanumeric() || c == '-')
     });
     let last = names.last()?;
-    (names.len() >= 2 && named && last.chars().count() >= 2 && last.chars().all(char::is_alphabetic))
-        .then_some(end)
+    (names.len() >= 2
+        && named
+        && last.chars().count() >= 2
+        && last.chars().all(char::is_alphabetic))
+    .then_some(end)
 }
 
 /// A character that shows nothing or turns the text around it, so an
@@ -160,9 +163,9 @@ impl WebUrl {
         let text = text.trim();
         if text.is_empty()
             || text.len() > WebUrl::MAX
-            || text
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control() || hidden(c) || matches!(c, '<' | '>' | '"'))
+            || text.chars().any(|c| {
+                c.is_whitespace() || c.is_control() || hidden(c) || matches!(c, '<' | '>' | '"')
+            })
         {
             return None;
         }
@@ -547,11 +550,12 @@ impl Marks {
     pub(crate) fn append(&mut self, other: Marks) {
         let shift = self.len();
         self.runs.extend(other.runs);
-        self.links.extend(other.links.into_iter().map(|link| LinkSpan {
-            start: link.start + shift,
-            end: link.end + shift,
-            target: link.target,
-        }));
+        self.links
+            .extend(other.links.into_iter().map(|link| LinkSpan {
+                start: link.start + shift,
+                end: link.end + shift,
+                target: link.target,
+            }));
         self.normalize();
     }
 
@@ -869,7 +873,10 @@ mod tests {
     #[test]
     fn web_addresses_parse_and_typed_ones_leave_trailing_punctuation_out() {
         assert!(WebUrl::parse("https://example.com/a?b=c").is_some());
-        assert!(WebUrl::parse("  HTTP://x.test  ").is_some(), "trimmed, any case");
+        assert!(
+            WebUrl::parse("  HTTP://x.test  ").is_some(),
+            "trimmed, any case"
+        );
         assert!(WebUrl::parse("mailto:me@x.test").is_some());
         for bad in [
             "https://",
@@ -894,24 +901,44 @@ mod tests {
         );
         assert_eq!(typed("mailto:me@x.test"), None, "only typed web addresses");
         assert_eq!(typed("https://x.test then"), None, "the last word only");
-        assert_eq!(typed("go to www.x.test."), Some((6, "https://www.x.test".into())));
+        assert_eq!(
+            typed("go to www.x.test."),
+            Some((6, "https://www.x.test".into()))
+        );
         assert_eq!(
             WebUrl::typed_at_end("go to www.x.test.").map(|(at, _)| at),
             Some(6..16),
             "the word's own bytes, not the longer address"
         );
-        assert_eq!(typed("see github.com/a/b"), Some((4, "https://github.com/a/b".into())));
+        assert_eq!(
+            typed("see github.com/a/b"),
+            Some((4, "https://github.com/a/b".into()))
+        );
         assert_eq!(typed("open notes.txt"), None, "a file name stays text");
-        assert_eq!(typed("see example.com"), None, "a bare domain needs www. or a path");
+        assert_eq!(
+            typed("see example.com"),
+            None,
+            "a bare domain needs www. or a path"
+        );
     }
 
     #[test]
     fn an_address_given_for_a_link_may_leave_out_its_scheme() {
         let given = |text: &str| WebUrl::from_typed(text).map(|url| url.0);
         assert_eq!(given("example.com"), Some("https://example.com".into()));
-        assert_eq!(given(" www.x.test/a?b=c#d "), Some("https://www.x.test/a?b=c#d".into()));
-        assert_eq!(given("localhost.test:8080/x"), Some("https://localhost.test:8080/x".into()));
-        assert_eq!(given("http://x.test"), Some("http://x.test".into()), "a scheme stays");
+        assert_eq!(
+            given(" www.x.test/a?b=c#d "),
+            Some("https://www.x.test/a?b=c#d".into())
+        );
+        assert_eq!(
+            given("localhost.test:8080/x"),
+            Some("https://localhost.test:8080/x".into())
+        );
+        assert_eq!(
+            given("http://x.test"),
+            Some("http://x.test".into()),
+            "a scheme stays"
+        );
         assert_eq!(given("me@x.test"), Some("mailto:me@x.test".into()));
         assert_eq!(given("münchen.de"), Some("https://münchen.de".into()));
         for bad in [

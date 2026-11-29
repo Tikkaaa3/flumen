@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::callout::{Callout, callout_parts};
-use crate::table::{ColAlign, Table};
 use crate::code_lang::CodeLang;
 use crate::connection::{Connection, End, EndAt, LineStyle, Tint};
 use crate::document::{Block, BlockKind, CardParts, Document, HeadingLevel, MAX_DEPTH};
@@ -12,6 +11,7 @@ use crate::ink::{InkAnchor, InkColor};
 use crate::marks::{Mark, MarkSet, Marks};
 use crate::shape::Shape;
 use crate::space::{Layout, Space};
+use crate::table::{ColAlign, Table};
 use crate::tag::TagColor;
 use crate::textbox::TextBox;
 
@@ -578,26 +578,29 @@ where
 fn card_node(card: &Block, style: Style<'_>) -> String {
     match card.kind() {
         BlockKind::NoteCard { target } => {
-            let file = style.files.and_then(|files| files(target)).unwrap_or_else(|| {
-                let title = match style.titles {
-                    LinkNames::Titles(titles) => titles(target),
-                    _ => None,
-                };
-                let title = title.or_else(|| card.card_title().map(str::to_owned));
-                // No file of it is written, so the node names it as its
-                // title reads, brackets and bars kept, for an import to find
-                // it by; only a path's separators go.
-                let title: String = title
-                    .as_deref()
-                    .unwrap_or("Untitled")
-                    .chars()
-                    .filter(|c| !matches!(c, '/' | '\\') && !c.is_control())
-                    .collect();
-                match title.trim() {
-                    "" => "Untitled.md".to_owned(),
-                    title => format!("{title}.md"),
-                }
-            });
+            let file = style
+                .files
+                .and_then(|files| files(target))
+                .unwrap_or_else(|| {
+                    let title = match style.titles {
+                        LinkNames::Titles(titles) => titles(target),
+                        _ => None,
+                    };
+                    let title = title.or_else(|| card.card_title().map(str::to_owned));
+                    // No file of it is written, so the node names it as its
+                    // title reads, brackets and bars kept, for an import to find
+                    // it by; only a path's separators go.
+                    let title: String = title
+                        .as_deref()
+                        .unwrap_or("Untitled")
+                        .chars()
+                        .filter(|c| !matches!(c, '/' | '\\') && !c.is_control())
+                        .collect();
+                    match title.trim() {
+                        "" => "Untitled.md".to_owned(),
+                        title => format!("{title}.md"),
+                    }
+                });
             format!("\"type\":\"file\",\"file\":{}", json_string(&file))
         }
         _ => format!(
@@ -1023,7 +1026,10 @@ where
             Some((rendered, None))
         }
         BlockKind::Card => Some((format_card(text, marks, style), None)),
-        BlockKind::Quote => Some((prefixed(">", &format_inline(text, marks, full, titles)), None)),
+        BlockKind::Quote => Some((
+            prefixed(">", &format_inline(text, marks, full, titles)),
+            None,
+        )),
         // Blocks are parted by a blank line, so `---` never sits right
         // under a paragraph, where it would read back as a heading.
         BlockKind::Divider => Some(("---".to_owned(), None)),
@@ -1065,7 +1071,10 @@ fn format_note_card(block: &Block, target: SpaceId, titles: LinkNames<'_>) -> St
     // A title that holds a bracket or a bar keeps it behind a backslash,
     // which an import reads back.
     match name.filter(|name| !name.trim().is_empty() && !name.contains('\n')) {
-        Some(name) => format!("[[{}]]", crate::markdown_import::escape_note_title(name.trim())),
+        Some(name) => format!(
+            "[[{}]]",
+            crate::markdown_import::escape_note_title(name.trim())
+        ),
         None => "note card".to_owned(),
     }
 }
@@ -1154,7 +1163,9 @@ fn format_table(table: Table, text: &str, marks: &Marks, titles: LinkNames<'_>) 
         // A cell isn't at a line start: `| 1. One |` stays.
         format_inline_at(text, marks, range, false, titles).replace('|', "\\|")
     };
-    let cols = table.cols().max(rows.iter().map(Vec::len).max().unwrap_or(1));
+    let cols = table
+        .cols()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(1));
     let padded = |row: &Vec<Range<u32>>| {
         let mut cells: Vec<String> = row.iter().cloned().map(cell).collect();
         cells.resize(cols, String::new());
@@ -1212,9 +1223,9 @@ fn format_card(text: &str, marks: &Marks, style: Style<'_>) -> String {
     }
     let mut out = prefixed("**Q:**", &question);
     let mut lines = line_ranges(text, answer_range);
-    let first_answer = lines
-        .next()
-        .map_or_else(String::new, |range| format_inline(text, marks, range, titles));
+    let first_answer = lines.next().map_or_else(String::new, |range| {
+        format_inline(text, marks, range, titles)
+    });
     out.push('\n');
     out.push_str(&prefixed("**A:**", &first_answer));
     for range in lines {
@@ -1252,12 +1263,7 @@ fn line_ranges(text: &str, range: Range<u32>) -> impl Iterator<Item = Range<u32>
     })
 }
 
-fn format_inline(
-    text: &str,
-    marks: &Marks,
-    slice: Range<u32>,
-    titles: LinkNames<'_>,
-) -> String {
+fn format_inline(text: &str, marks: &Marks, slice: Range<u32>, titles: LinkNames<'_>) -> String {
     format_inline_at(text, marks, slice, true, titles)
 }
 
@@ -1320,8 +1326,8 @@ fn format_inline_at(
                         .map(|(_, path)| path),
                     _ => None,
                 };
-                if let Some(title) = title
-                    .filter(|title| title != words && !title.contains(['[', ']', '|', '\n']))
+                if let Some(title) =
+                    title.filter(|title| title != words && !title.contains(['[', ']', '|', '\n']))
                 {
                     out.push_str(&title);
                     out.push('|');

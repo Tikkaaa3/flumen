@@ -438,7 +438,11 @@ fn markups_and_deleted_annotations_put_the_file_behind_until_a_save() {
         marks.dropped().is_empty(),
         "the deleted annotation is gone from the file"
     );
-    assert_eq!(marks.markups().len(), 1, "the markups stay Flumen's to edit");
+    assert_eq!(
+        marks.markups().len(),
+        1,
+        "the markups stay Flumen's to edit"
+    );
     assert_eq!(
         lib.pdf(id).unwrap().hash(),
         saved.hash,

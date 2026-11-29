@@ -8,8 +8,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use flumen_model::{
-    FolderId, Layout, Renamed, Space, SpaceId, TAG_NAME_MAX, Tag, TagColor, TagId, TagName, TagNameError,
-    TagMatch,
+    FolderId, Layout, Renamed, Space, SpaceId, TAG_NAME_MAX, Tag, TagColor, TagId, TagMatch,
+    TagName, TagNameError,
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
@@ -426,7 +426,9 @@ impl Popover {
             Popover::Link { space, .. } => format!("link:{}", space_name(library, *space)),
             Popover::NoteMenu(space) => format!("note-menu:{}", space_name(library, *space)),
             Popover::Menu(tag) => format!("menu:{}", name(*tag)),
-            Popover::FolderMenu(folder) => format!("folder-menu:{:?}", library.folder_path(*folder)),
+            Popover::FolderMenu(folder) => {
+                format!("folder-menu:{:?}", library.folder_path(*folder))
+            }
             Popover::FolderRename { folder, .. } => {
                 format!("folder-rename:{:?}", library.folder_path(*folder))
             }
@@ -955,7 +957,11 @@ impl SpacesPage {
                     .id(SharedString::from(format!("fp-kind-{label}")))
                     .role(Role::CheckBox)
                     .aria_label(label)
-                    .aria_toggled(if active { Toggled::True } else { Toggled::False })
+                    .aria_toggled(if active {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
                     .relative()
                     .flex()
                     .flex_1()
@@ -1022,7 +1028,11 @@ impl SpacesPage {
                     .track_focus(&handle)
                     .role(Role::CheckBox)
                     .aria_label(TOGGLES[k].0)
-                    .aria_toggled(if picked { Toggled::True } else { Toggled::False })
+                    .aria_toggled(if picked {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
                     .relative()
                     .flex()
                     // Changed by AI keeps its whole name; the short ones share
@@ -1041,7 +1051,9 @@ impl SpacesPage {
                     .text_size(px(11.))
                     .text_color(if picked { accent } else { theme.muted })
                     .cursor_pointer()
-                    .when(!picked, |b| b.hover(move |s| s.bg(hover).text_color(theme.text)))
+                    .when(!picked, |b| {
+                        b.hover(move |s| s.bg(hover).text_color(theme.text))
+                    })
                     .focus_visible(move |s| s.border_color(accent))
                     .child(probe("filter-toggle", k))
                     .child(div().min_w_0().truncate().child(label))
@@ -1058,7 +1070,11 @@ impl SpacesPage {
                     .into_any_element()
             })
             .collect();
-        let flags_row = div().flex().items_center().gap(px(5.)).children(flag_buttons);
+        let flags_row = div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .children(flag_buttons);
 
         // 4. The tags, each a chip with how many listed notes carry it.
         let chips: Vec<AnyElement> = tags
@@ -1279,16 +1295,14 @@ impl SpacesPage {
             .child(type_seg)
             .child(flags_row)
             .when(has_tags, |panel| {
-                panel
-                    .child(divider())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(7.))
-                            .child(tags_head)
-                            .child(tag_list),
-                    )
+                panel.child(divider()).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(7.))
+                        .child(tags_head)
+                        .child(tag_list),
+                )
             })
             .when(study_filtered.is_some() || save.is_some(), |panel| {
                 panel.child(
@@ -1417,7 +1431,13 @@ impl SpacesPage {
                     .cursor_pointer()
                     .child(div().flex_none().size(px(6.)).rounded(px(3.)).bg(dot))
                     .child(probe("filter-tag", k))
-                    .child(div().min_w_0().max_w(px(132.)).truncate().child(format!("#{name}")))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(132.))
+                            .truncate()
+                            .child(format!("#{name}")),
+                    )
                     .child(
                         div()
                             .flex_none()

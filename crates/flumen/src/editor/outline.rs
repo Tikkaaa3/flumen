@@ -7,15 +7,13 @@
 use std::collections::HashSet;
 
 use flumen_model::{BlockKind, HeadingLevel, SpaceId};
-use gpui::{
-    AnyElement, App, Context, Global, Role, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, App, Context, Global, Role, SharedString, Window, div, prelude::*, px};
 
 use super::DocumentEditor;
 use super::surface::Spot;
-use crate::rows::Affinity;
 use crate::platform::CAPTION_FONT;
 use crate::replay::probe;
+use crate::rows::Affinity;
 use crate::theme::Theme;
 
 /// The notes whose outline is open.

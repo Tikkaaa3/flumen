@@ -296,8 +296,11 @@ impl SpacesPage {
                 false => {
                     let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
                     let names: Vec<&str> = space.names().iter().map(|n| n.as_str()).collect();
-                    let details: Vec<(&str, &str)> =
-                        space.details().iter().map(|d| (d.key(), d.value())).collect();
+                    let details: Vec<(&str, &str)> = space
+                        .details()
+                        .iter()
+                        .map(|d| (d.key(), d.value()))
+                        .collect();
                     flumen_model::front_matter(&tags, &names, &details)
                 }
             };
@@ -312,7 +315,10 @@ impl SpacesPage {
                 .any(|(b, _)| b.kind() == BlockKind::Card && b.has_text())
         {
             return self.finish(
-                format!("No flashcards in \u{201c}{}\u{201d} to export.", display_title(&space)),
+                format!(
+                    "No flashcards in \u{201c}{}\u{201d} to export.",
+                    display_title(&space)
+                ),
                 cx,
             );
         }
@@ -322,7 +328,16 @@ impl SpacesPage {
         let text_system = cx.text_system().clone();
         let title = display_title(&space).to_string();
         let started = Instant::now();
-        let writing = write(document, card, cards, format, path.clone(), images, text_system, cx);
+        let writing = write(
+            document,
+            card,
+            cards,
+            format,
+            path.clone(),
+            images,
+            text_system,
+            cx,
+        );
         cx.spawn(async move |page, cx| {
             let result = writing.await;
             let _ = page.update(cx, |page, cx| {

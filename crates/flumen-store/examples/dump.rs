@@ -129,20 +129,14 @@ fn line(block: &Block) -> String {
             };
             format!("{mark}{}-{}", span.start, span.end)
         })
-        .chain(
-            block
-                .marks()
-                .links()
-                .iter()
-                .map(|link| match &link.target {
-                    flumen_model::LinkTarget::Web(url) => {
-                        format!("l{}-{}={}", link.start, link.end, url.as_str())
-                    }
-                    flumen_model::LinkTarget::Note(space) => {
-                        format!("n{}-{}={space}", link.start, link.end)
-                    }
-                }),
-        )
+        .chain(block.marks().links().iter().map(|link| match &link.target {
+            flumen_model::LinkTarget::Web(url) => {
+                format!("l{}-{}={}", link.start, link.end, url.as_str())
+            }
+            flumen_model::LinkTarget::Note(space) => {
+                format!("n{}-{}={space}", link.start, link.end)
+            }
+        }))
         .collect();
     let depth = match block.depth() {
         0 => String::new(),

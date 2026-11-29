@@ -853,7 +853,11 @@ impl TasksPage {
             cx.spawn(async move |page, cx| {
                 cx.background_executor().timer(UNDO_FOR).await;
                 let _ = page.update(cx, |page, cx| {
-                    if page.completed.as_ref().is_some_and(|c| c.token == undo_token) {
+                    if page
+                        .completed
+                        .as_ref()
+                        .is_some_and(|c| c.token == undo_token)
+                    {
                         page.completed = None;
                         cx.notify();
                     }
@@ -1044,7 +1048,9 @@ impl TasksPage {
         let mut entries: Vec<(&Task, Option<Day>, bool)> = listed(view, today, open, lingering)
             .into_iter()
             .map(|task| {
-                let done = self.shown_done(task.id(), cx).unwrap_or_else(|| task.is_done())
+                let done = self
+                    .shown_done(task.id(), cx)
+                    .unwrap_or_else(|| task.is_done())
                     || self.lingering.contains_key(&task.id());
                 (task, task.due(), done)
             })
@@ -1301,17 +1307,23 @@ impl TasksPage {
             let t = started.elapsed().as_secs_f32() / motion::CHECK_POP.as_secs_f32();
             (t < 1.).then_some(t)
         });
-        let check = check_box_pop(format!("check-{id}"), row.title.clone(), row.done, pop, theme)
-            .when(read_only, |check| check.opacity(0.5))
-            .when(!read_only, |check| {
-                check.on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    if page.takes_check_click(id, event.click_count(), cx) {
-                        page.toggle_done(id, cx);
-                    }
-                }))
-            })
-            .child(probe("task-check", ix));
+        let check = check_box_pop(
+            format!("check-{id}"),
+            row.title.clone(),
+            row.done,
+            pop,
+            theme,
+        )
+        .when(read_only, |check| check.opacity(0.5))
+        .when(!read_only, |check| {
+            check.on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                if page.takes_check_click(id, event.click_count(), cx) {
+                    page.toggle_done(id, cx);
+                }
+            }))
+        })
+        .child(probe("task-check", ix));
 
         let title: AnyElement = match renaming {
             Some(rename) => div()
@@ -1418,12 +1430,12 @@ impl TasksPage {
         let estimate = row.estimate.as_ref().map(|text| {
             meta_frame(format!("estimate-{id}"), format!("Estimate, {text}"), theme)
                 .child(probe("task-estimate", ix))
-            .child(text.clone())
-            .cursor_pointer()
-            .on_click(cx.listener(move |page, _, window, cx| {
-                cx.stop_propagation();
-                page.inspect_task(id, Some(plan::InspectorProp::Estimate), window, cx);
-            }))
+                .child(text.clone())
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    cx.stop_propagation();
+                    page.inspect_task(id, Some(plan::InspectorProp::Estimate), window, cx);
+                }))
         });
 
         let reminder = row.reminder.filter(|_| !row.done).map(|rem| {
@@ -1510,11 +1522,11 @@ impl TasksPage {
                     actions.child(
                         play_button(format!("focus-{id}"), "Focus on this task", theme)
                             .when(hovered, |button| button.child(probe("task-focus", ix)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            cx.stop_propagation();
-                            page.focus_on(id, cx);
-                        })),
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                cx.stop_propagation();
+                                page.focus_on(id, cx);
+                            })),
                     )
                 })
         });
@@ -1775,12 +1787,12 @@ impl TasksPage {
                 })
                 .when(!undoable, |line| {
                     line.child(
-                        text_button("tasks-problem".to_owned(), "Dismiss", theme).cursor_pointer().on_click(
-                            cx.listener(|page, _, _, cx| {
+                        text_button("tasks-problem".to_owned(), "Dismiss", theme)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|page, _, _, cx| {
                                 page.problem = None;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     )
                 })
                 .into_any_element(),
@@ -1993,8 +2005,9 @@ impl Render for TasksPage {
                 self.check_pops.clear();
             } else {
                 let now = Instant::now();
-                self.check_pops
-                    .retain(|_, started| now.saturating_duration_since(*started) < motion::CHECK_POP);
+                self.check_pops.retain(|_, started| {
+                    now.saturating_duration_since(*started) < motion::CHECK_POP
+                });
                 if !self.check_pops.is_empty() {
                     window.request_animation_frame();
                 }
@@ -2155,7 +2168,11 @@ impl Render for TasksPage {
                              day_strip: &mut DayStrip| {
             while let Some(day) = lone.next_if(|day| before.is_none_or(|before| *day < before)) {
                 if !shown.contains(&day) {
-                    list.push(day_heading(&dates::heading(day, today), Some(day), list.is_empty()));
+                    list.push(day_heading(
+                        &dates::heading(day, today),
+                        Some(day),
+                        list.is_empty(),
+                    ));
                     day_strip(day, list, shown);
                 }
             }
@@ -2278,10 +2295,7 @@ impl Render for TasksPage {
         let status = self.status(false, &theme, cx);
         let inspector = self.inspector_panel(today, &theme, cx);
         let pad_x = if inspector.is_some() { 24. } else { 32. };
-        let subtitle = format!(
-            "{} \u{b7} {open_count} open",
-            dates::heading(today, today)
-        );
+        let subtitle = format!("{} \u{b7} {open_count} open", dates::heading(today, today));
 
         self.page_root(cx)
             .child(

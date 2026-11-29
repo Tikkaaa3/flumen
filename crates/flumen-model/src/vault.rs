@@ -7,10 +7,10 @@ use std::borrow::Cow;
 
 use crate::document::BlockKind;
 use crate::markdown_import::{ImportNote, ParsedBlock};
+use crate::marks::Mark;
 use crate::space::{
     DETAILS_MAX, KEY_CHARS_MAX, NAME_CHARS_MAX, NAMES_MAX, VALUE_CHARS_MAX, cut_chars,
 };
-use crate::marks::Mark;
 
 /// The keys front matter gives meanings of their own: tags, other names,
 /// and a title. A detail can't take one, or it would read back as that.
@@ -159,9 +159,15 @@ impl FrontMatter {
     /// Keeps another name from line `line`, cut to the most a note keeps.
     fn take_name(&mut self, name: String, line: usize) {
         if self.aliases.len() == NAMES_MAX {
-            if !self.cut.iter().any(|(_, what)| what.starts_with("the first")) {
-                self.cut
-                    .push((line, format!("the first {NAMES_MAX} other names; the rest left out")));
+            if !self
+                .cut
+                .iter()
+                .any(|(_, what)| what.starts_with("the first"))
+            {
+                self.cut.push((
+                    line,
+                    format!("the first {NAMES_MAX} other names; the rest left out"),
+                ));
             }
             return;
         }
@@ -176,20 +182,33 @@ impl FrontMatter {
     /// Keeps a detail from line `line`, cut to the most a note keeps.
     fn take_detail(&mut self, key: String, value: String, line: usize) {
         if self.details.len() == DETAILS_MAX {
-            if !self.cut.iter().any(|(_, what)| what.ends_with("details; the rest left out")) {
-                self.cut
-                    .push((line, format!("the first {DETAILS_MAX} details; the rest left out")));
+            if !self
+                .cut
+                .iter()
+                .any(|(_, what)| what.ends_with("details; the rest left out"))
+            {
+                self.cut.push((
+                    line,
+                    format!("the first {DETAILS_MAX} details; the rest left out"),
+                ));
             }
             return;
         }
-        let (k, v) = (cut_chars(&key, KEY_CHARS_MAX), cut_chars(&value, VALUE_CHARS_MAX));
+        let (k, v) = (
+            cut_chars(&key, KEY_CHARS_MAX),
+            cut_chars(&value, VALUE_CHARS_MAX),
+        );
         if k.len() < key.len() {
-            self.cut
-                .push((line, format!("a key cut to {KEY_CHARS_MAX} characters ({k})")));
+            self.cut.push((
+                line,
+                format!("a key cut to {KEY_CHARS_MAX} characters ({k})"),
+            ));
         }
         if v.len() < value.len() {
-            self.cut
-                .push((line, format!("a value cut to {VALUE_CHARS_MAX} characters ({k})")));
+            self.cut.push((
+                line,
+                format!("a value cut to {VALUE_CHARS_MAX} characters ({k})"),
+            ));
         }
         self.details.push((k, v));
     }
@@ -228,13 +247,17 @@ fn front_matter_of(lines: &[&str]) -> FrontMatter {
                         push_tag(&mut front.tags, item);
                     }
                 }
-                Yaml::List(items) => items.iter().for_each(|item| push_tag(&mut front.tags, item)),
+                Yaml::List(items) => items
+                    .iter()
+                    .for_each(|item| push_tag(&mut front.tags, item)),
                 Yaml::Nested => front.left_out.push((at + 2, key)),
             },
             "aliases" | "alias" => match value {
                 Yaml::Text(text) if !text.is_empty() => front.take_name(text, line),
                 Yaml::Text(_) => {}
-                Yaml::List(items) => items.into_iter().for_each(|item| front.take_name(item, line)),
+                Yaml::List(items) => items
+                    .into_iter()
+                    .for_each(|item| front.take_name(item, line)),
                 Yaml::Nested => front.left_out.push((at + 2, key)),
             },
             "title" => match value {
@@ -307,9 +330,9 @@ fn yaml_value(value: &str, under: &[&str]) -> Yaml {
             return Yaml::Nested;
         };
         let item = item.trim();
-        let pair = item
-            .split_once(':')
-            .is_some_and(|(key, rest)| !key.is_empty() && (rest.is_empty() || rest.starts_with(' ')));
+        let pair = item.split_once(':').is_some_and(|(key, rest)| {
+            !key.is_empty() && (rest.is_empty() || rest.starts_with(' '))
+        });
         if pair || item.starts_with(['[', '{', '-']) {
             return Yaml::Nested;
         }
@@ -449,10 +472,12 @@ pub fn front_matter(tags: &[&str], names: &[&str], details: &[(&str, &str)]) -> 
     if !tags.is_empty() {
         let tags: Vec<String> = tags
             .iter()
-            .map(|tag| match tag.chars().all(tag_char) && !tag.starts_with('-') {
-                true => (*tag).to_owned(),
-                false => quoted(tag),
-            })
+            .map(
+                |tag| match tag.chars().all(tag_char) && !tag.starts_with('-') {
+                    true => (*tag).to_owned(),
+                    false => quoted(tag),
+                },
+            )
             .collect();
         out.push_str(&format!("tags: [{}]\n", tags.join(", ")));
     }
@@ -514,11 +539,16 @@ mod tests {
 
     #[test]
     fn front_matter_gives_its_tags_and_is_taken_off() {
-        let (body, tags) = split_front_matter("---\ntitle: X\ntags: [plan, \"Deep Work\", #q3]\n---\n# Hi\n");
+        let (body, tags) =
+            split_front_matter("---\ntitle: X\ntags: [plan, \"Deep Work\", #q3]\n---\n# Hi\n");
         assert_eq!(body, "# Hi\n");
         assert_eq!(tags, ["plan", "Deep Work", "q3"]);
-        let (body, tags) = split_front_matter("---\ntags:\n  - a\n  - b/c\naliases: [x]\n---\ntext");
-        assert_eq!((body, tags), ("text", vec!["a".to_owned(), "b/c".to_owned()]));
+        let (body, tags) =
+            split_front_matter("---\ntags:\n  - a\n  - b/c\naliases: [x]\n---\ntext");
+        assert_eq!(
+            (body, tags),
+            ("text", vec!["a".to_owned(), "b/c".to_owned()])
+        );
         let (_, tags) = split_front_matter("---\ntags: one, two\n---\n");
         assert_eq!(tags, ["one", "two"]);
         // No closing line is no front matter, and a rule later on isn't one.
@@ -561,7 +591,9 @@ mod tests {
 
     #[test]
     fn hash_tags_are_found_outside_code_and_not_in_words() {
-        let blocks = parse_markdown("Plan #work and #q3/goals, not a#b or #123.\n\n`#code` here\n\n```\n#not\n```\n- item #Work");
+        let blocks = parse_markdown(
+            "Plan #work and #q3/goals, not a#b or #123.\n\n`#code` here\n\n```\n#not\n```\n- item #Work",
+        );
         assert_eq!(hash_tags(&blocks), ["work", "q3/goals"]);
     }
 
@@ -625,7 +657,12 @@ Body";
         let written = front_matter(
             &["plan"],
             &["Holiday", "Summer, trip", "#1"],
-            &[("status", "draft"), ("due date", "2026-12-01"), ("why", "a: b"), ("empty", "")],
+            &[
+                ("status", "draft"),
+                ("due date", "2026-12-01"),
+                ("why", "a: b"),
+                ("empty", ""),
+            ],
         );
         assert_eq!(
             written,
@@ -650,7 +687,15 @@ empty:
 
     #[test]
     fn names_and_values_with_flow_indicators_go_out_quoted_and_read_back() {
-        let names = ["Plan [v2]", "{draft}", "a, b", "x]", "Plain", "#top", "it's"];
+        let names = [
+            "Plan [v2]",
+            "{draft}",
+            "a, b",
+            "x]",
+            "Plain",
+            "#top",
+            "it's",
+        ];
         let details = [
             ("version", "Plan [v2]"),
             ("map", "{a: 1}"),
@@ -660,14 +705,19 @@ empty:
         ];
         let written = front_matter(&["plan"], &names, &details);
         assert!(
-            written.contains(r##"aliases: ["Plan [v2]", "{draft}", "a, b", "x]", Plain, "#top", it's]"##),
+            written.contains(
+                r##"aliases: ["Plan [v2]", "{draft}", "a, b", "x]", Plain, "#top", it's]"##
+            ),
             "{written}"
         );
         let (_, front) = read_front_matter(&written);
         assert!(front.left_out.is_empty(), "{:?}", front.left_out);
         assert_eq!(front.aliases, names);
-        let read: Vec<(&str, &str)> =
-            front.details.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let read: Vec<(&str, &str)> = front
+            .details
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         assert_eq!(read, details);
         // A real nested item is still nested, a bracket in quotes is not.
         let (_, front) = read_front_matter("---\naliases: [a, [b]]\n---\n");
@@ -693,10 +743,17 @@ empty:
                 "the first 100 details; the rest left out"
             ]
         );
-        assert_eq!(front.notes()[1].line, 103, "the first detail left out, key100");
+        assert_eq!(
+            front.notes()[1].line,
+            103,
+            "the first detail left out, key100"
+        );
         let (_, front) = read_front_matter(&format!("---\nlong: {}\n---\n", "x".repeat(1500)));
         assert_eq!(front.details[0].1.len(), VALUE_CHARS_MAX);
-        assert_eq!(front.cut, [(2, "a value cut to 1000 characters (long)".to_owned())]);
+        assert_eq!(
+            front.cut,
+            [(2, "a value cut to 1000 characters (long)".to_owned())]
+        );
     }
 
     #[test]

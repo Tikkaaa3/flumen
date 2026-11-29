@@ -360,7 +360,10 @@ mod tests {
         assert!(now.starts_with(mine), "the user's lines stay: {now:?}");
         assert!(!now.contains("focus:start") && !now.contains("`focus` command"));
         assert!(file_holds(&path, BODY));
-        assert!(!remove_legacy_file(&path).unwrap(), "nothing left to take out");
+        assert!(
+            !remove_legacy_file(&path).unwrap(),
+            "nothing left to take out"
+        );
 
         // A file that held only Focus's block goes.
         let only = dir.join("AGENTS.md");

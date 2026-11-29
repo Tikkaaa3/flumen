@@ -183,7 +183,14 @@ impl DocumentEditor {
         let edit = self.link_edit.take().expect("the field is open");
         window.focus(&self.focus, cx);
         if keep {
-            self.link_text(edit.from, edit.to, url.map(LinkTarget::Web), &typed, window, cx);
+            self.link_text(
+                edit.from,
+                edit.to,
+                url.map(LinkTarget::Web),
+                &typed,
+                window,
+                cx,
+            );
         }
         cx.notify();
     }
@@ -242,7 +249,12 @@ impl DocumentEditor {
     /// A paste of one web address: over a selection it links the selection,
     /// and at a caret it goes in as linked text. False leaves the paste to
     /// the rest.
-    pub(super) fn paste_link(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn paste_link(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         // A card showing its face takes no paste, as typing into it doesn't.
         if self.caret_on_face(cx) {
             return false;
@@ -270,10 +282,19 @@ impl DocumentEditor {
         let code = doc
             .block(range.start().block)
             .is_none_or(|b| b.kind().is_code() || b.kind().is_image());
-        if code || range.start().block != range.end().block && !range.is_empty() && !one_box(doc, range) {
+        if code
+            || range.start().block != range.end().block && !range.is_empty() && !one_box(doc, range)
+        {
             return false;
         }
-        self.link_text(range.start(), range.end(), Some(LinkTarget::Web(url)), text, window, cx)
+        self.link_text(
+            range.start(),
+            range.end(),
+            Some(LinkTarget::Web(url)),
+            text,
+            window,
+            cx,
+        )
     }
 
     /// The field under the text it links, while it is open.
@@ -401,7 +422,12 @@ impl DocumentEditor {
 
     /// Offers to restore `note`, in the Trash, at `at` in the editor, as
     /// a press on a link to it does.
-    pub(super) fn offer_restore(&mut self, note: SpaceId, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn offer_restore(
+        &mut self,
+        note: SpaceId,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         self.restore_offer = Some(RestoreOffer { note, at });
         cx.notify();
     }

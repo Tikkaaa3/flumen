@@ -284,15 +284,20 @@ pub(crate) fn plan(table: Table, text: &str, offset: u32, op: TableOp) -> Option
     let (row, col) = cell_at(text, offset);
     let cols = table.cols();
     let blank_row = "\t".repeat(cols.saturating_sub(1));
-    let change = |splices, table, caret| Some(Plan::Change {
-        splices,
-        table,
-        caret,
-    });
+    let change = |splices, table, caret| {
+        Some(Plan::Change {
+            splices,
+            table,
+            caret,
+        })
+    };
     let last_row = cells.len() - 1;
     match op {
         TableOp::Next => {
-            if let Some(cell) = cells[row].get(col + 1).or(cells.get(row + 1).map(|r| &r[0])) {
+            if let Some(cell) = cells[row]
+                .get(col + 1)
+                .or(cells.get(row + 1).map(|r| &r[0]))
+            {
                 return change(vec![], table, cell.end);
             }
             let end = text.len() as u32;
@@ -349,7 +354,14 @@ pub(crate) fn plan(table: Table, text: &str, offset: u32, op: TableOp) -> Option
                 true => cells[row - 1][0].start,
                 false => start,
             };
-            change(vec![Splice { range, text: String::new() }], table, caret)
+            change(
+                vec![Splice {
+                    range,
+                    text: String::new(),
+                }],
+                table,
+                caret,
+            )
         }
         TableOp::ColLeft | TableOp::ColRight => {
             let at = if op == TableOp::ColLeft { col } else { col + 1 };
@@ -436,7 +448,12 @@ pub(crate) fn plan(table: Table, text: &str, offset: u32, op: TableOp) -> Option
                 })
                 .collect();
             let aligns: Vec<ColAlign> = order.iter().map(|c| table.align(*c)).collect();
-            Some(reordered(text, &rows, table.with_aligns(&aligns), (row, to)))
+            Some(reordered(
+                text,
+                &rows,
+                table.with_aligns(&aligns),
+                (row, to),
+            ))
         }
         TableOp::MoveRow(to) => {
             let to = to.min(last_row);
@@ -459,7 +476,12 @@ pub(crate) fn plan(table: Table, text: &str, offset: u32, op: TableOp) -> Option
 /// The plan that writes `rows` of cells, each a range of `text` or a new
 /// empty one, as the table's text, with the caret at the end of cell
 /// `caret` (row, column).
-fn reordered(text: &str, rows: &[Vec<Option<Range<u32>>>], table: Table, caret: (usize, usize)) -> Plan {
+fn reordered(
+    text: &str,
+    rows: &[Vec<Option<Range<u32>>>],
+    table: Table,
+    caret: (usize, usize),
+) -> Plan {
     let mut out = String::with_capacity(text.len());
     let mut moved = vec![];
     let mut at = 0;
@@ -532,13 +554,19 @@ pub fn tab_separated(text: &str) -> Option<Vec<Vec<String>>> {
     let text = text.strip_suffix('\n').unwrap_or(text);
     let lines: Vec<&str> = text.split('\n').collect();
     let cells = lines.first()?.matches('\t').count() + 1;
-    let written = |line: &str| line.split('\t').filter(|cell| !cell.trim().is_empty()).count();
+    let written = |line: &str| {
+        line.split('\t')
+            .filter(|cell| !cell.trim().is_empty())
+            .count()
+    };
     let fits = lines.len() >= 2
-        && cells >= 2
-        && cells <= Table::MAX_COLS
+        && (2..=Table::MAX_COLS).contains(&cells)
         && lines.iter().all(|line| {
             line.matches('\t').count() + 1 == cells
-                && line.split('\t').next().is_some_and(|first| !first.trim().is_empty())
+                && line
+                    .split('\t')
+                    .next()
+                    .is_some_and(|first| !first.trim().is_empty())
                 && written(line) >= 2
         });
     fits.then(|| {
@@ -554,9 +582,12 @@ pub fn tab_separated(text: &str) -> Option<Vec<Vec<String>>> {
 /// more, one of them written.
 pub fn typed_row(text: &str) -> Option<Vec<String>> {
     let inner = text.trim().strip_prefix('|')?.strip_suffix('|')?;
-    let cells: Vec<String> = inner.split('|').map(|cell| cell.trim().to_owned()).collect();
-    let fits = (2..=Table::MAX_COLS).contains(&cells.len())
-        && cells.iter().any(|cell| !cell.is_empty());
+    let cells: Vec<String> = inner
+        .split('|')
+        .map(|cell| cell.trim().to_owned())
+        .collect();
+    let fits =
+        (2..=Table::MAX_COLS).contains(&cells.len()) && cells.iter().any(|cell| !cell.is_empty());
     fits.then_some(cells)
 }
 
@@ -574,8 +605,15 @@ mod tests {
     #[test]
     fn cells_split_at_tabs_and_line_breaks() {
         assert_eq!(table_cells(""), vec![vec![0..0]]);
-        assert_eq!(table_cells("a\tbc\nd\t"), vec![vec![0..1, 2..4], vec![5..6, 7..7]]);
-        assert_eq!(cell_at("a\tbc\nd\t", 1), (0, 0), "a tab's caret is its cell's end");
+        assert_eq!(
+            table_cells("a\tbc\nd\t"),
+            vec![vec![0..1, 2..4], vec![5..6, 7..7]]
+        );
+        assert_eq!(
+            cell_at("a\tbc\nd\t", 1),
+            (0, 0),
+            "a tab's caret is its cell's end"
+        );
         assert_eq!(cell_at("a\tbc\nd\t", 2), (0, 1));
         assert_eq!(cell_at("a\tbc\nd\t", 7), (1, 1));
         assert_eq!(widest_row("a\tb\nc"), 2);
@@ -584,7 +622,10 @@ mod tests {
     #[test]
     fn stored_columns_must_agree() {
         let table = Table::from_stored(3, true, "lc-").unwrap();
-        assert_eq!((table.cols(), table.align(1), table.align_key()), (3, ColAlign::Center, "lc-".into()));
+        assert_eq!(
+            (table.cols(), table.align(1), table.align_key()),
+            (3, ColAlign::Center, "lc-".into())
+        );
         assert_eq!(Table::from_stored(2, false, "l"), None);
         assert_eq!(Table::from_stored(13, false, &"-".repeat(13)), None);
         assert_eq!(Table::from_stored(1, false, "x"), None);
@@ -602,7 +643,10 @@ mod tests {
         };
         let mut text = text.to_owned();
         for splice in splices {
-            text.replace_range(splice.range.start as usize..splice.range.end as usize, &splice.text);
+            text.replace_range(
+                splice.range.start as usize..splice.range.end as usize,
+                &splice.text,
+            );
         }
         (text, table, caret)
     }
@@ -612,14 +656,21 @@ mod tests {
         let table = Table::new(2, true);
         let text = "a\tb\nc\td";
         let (t, _, caret) = applied(text, plan(table, text, 7, TableOp::Next).unwrap());
-        assert_eq!((t.as_str(), caret), ("a\tb\nc\td\n\t", 8), "Tab in the last cell adds a row");
+        assert_eq!(
+            (t.as_str(), caret),
+            ("a\tb\nc\td\n\t", 8),
+            "Tab in the last cell adds a row"
+        );
         let (_, _, caret) = applied(text, plan(table, text, 0, TableOp::Next).unwrap());
         assert_eq!(caret, 3);
         let (_, _, caret) = applied(text, plan(table, text, 5, TableOp::Prev).unwrap());
         assert_eq!(caret, 3, "the row above's last cell");
         let (_, _, caret) = applied(text, plan(table, text, 2, TableOp::Down).unwrap());
         assert_eq!(caret, 7);
-        assert!(matches!(plan(table, text, 7, TableOp::Down), Some(Plan::Leave)));
+        assert!(matches!(
+            plan(table, text, 7, TableOp::Down),
+            Some(Plan::Leave)
+        ));
         let (t, _, caret) = applied(text, plan(table, text, 5, TableOp::RowAbove).unwrap());
         assert_eq!((t.as_str(), caret), ("a\tb\n\t\nc\td", 4));
         let (t, _, caret) = applied(text, plan(table, text, 0, TableOp::RowBelow).unwrap());
@@ -638,15 +689,24 @@ mod tests {
         assert_eq!((t.as_str(), caret), ("a\tb", 0));
         let (t, _, caret) = applied(text, plan(table, text, 0, TableOp::RemoveRow).unwrap());
         assert_eq!((t.as_str(), caret), ("c\td", 0));
-        assert!(matches!(plan(table, "a", 0, TableOp::RemoveRow), Some(Plan::Remove)));
+        assert!(matches!(
+            plan(table, "a", 0, TableOp::RemoveRow),
+            Some(Plan::Remove)
+        ));
         let (_, aligned, _) = applied(text, plan(table, text, 2, TableOp::StepAlign).unwrap());
         assert_eq!(aligned.align_key(), "-c");
         let full = Table::new(Table::MAX_COLS, false);
         let row = "\t".repeat(11);
-        assert!(plan(full, &row, 0, TableOp::ColRight).is_none(), "no thirteenth column");
+        assert!(
+            plan(full, &row, 0, TableOp::ColRight).is_none(),
+            "no thirteenth column"
+        );
     }
 
-    fn reordered_text(text: &str, plan: Option<Plan>) -> (String, Table, u32, Vec<(u32, Range<u32>)>) {
+    fn reordered_text(
+        text: &str,
+        plan: Option<Plan>,
+    ) -> (String, Table, u32, Vec<(u32, Range<u32>)>) {
         let Some(Plan::Reorder {
             text: out,
             moved,
@@ -664,40 +724,82 @@ mod tests {
         let table = Table::from_stored(3, true, "lcr").unwrap();
         let text = "a\tbb\tc\nd\te\tff";
         // The caret in "bb", column 1, moves it to the end.
-        let (out, moved, caret, pieces) = reordered_text(text, plan(table, text, 3, TableOp::MoveCol(2)));
+        let (out, moved, caret, pieces) =
+            reordered_text(text, plan(table, text, 3, TableOp::MoveCol(2)));
         assert_eq!(out, "a\tc\tbb\nd\tff\te");
-        assert_eq!(moved.align_key(), "lrc", "the alignment goes with the column");
+        assert_eq!(
+            moved.align_key(),
+            "lrc",
+            "the alignment goes with the column"
+        );
         assert_eq!(caret, 6, "the caret stays in its cell, at its end");
-        assert!(pieces.contains(&(4, 2..4)), "bb's marks follow it: {pieces:?}");
+        assert!(
+            pieces.contains(&(4, 2..4)),
+            "bb's marks follow it: {pieces:?}"
+        );
         let (out, moved, _, _) = reordered_text(text, plan(table, text, 9, TableOp::MoveCol(0)));
-        assert_eq!((out.as_str(), moved.align_key().as_str()), ("bb\ta\tc\ne\td\tff", "clr"));
-        assert!(plan(table, text, 3, TableOp::MoveCol(1)).is_none(), "already there");
-        let (out, moved, caret, _) = reordered_text(text, plan(table, text, 0, TableOp::MoveRow(1)));
+        assert_eq!(
+            (out.as_str(), moved.align_key().as_str()),
+            ("bb\ta\tc\ne\td\tff", "clr")
+        );
+        assert!(
+            plan(table, text, 3, TableOp::MoveCol(1)).is_none(),
+            "already there"
+        );
+        let (out, moved, caret, _) =
+            reordered_text(text, plan(table, text, 0, TableOp::MoveRow(1)));
         assert_eq!((out.as_str(), caret), ("d\te\tff\na\tbb\tc", 8));
         assert_eq!(moved, table, "a row's move keeps the columns");
         assert!(plan(table, text, 0, TableOp::MoveRow(0)).is_none());
-        assert!(matches!(plan(table, text, 0, TableOp::RemoveTable), Some(Plan::Remove)));
-        let (_, aligned, _) = applied(text, plan(table, text, 0, TableOp::Align(ColAlign::Right)).unwrap());
+        assert!(matches!(
+            plan(table, text, 0, TableOp::RemoveTable),
+            Some(Plan::Remove)
+        ));
+        let (_, aligned, _) = applied(
+            text,
+            plan(table, text, 0, TableOp::Align(ColAlign::Right)).unwrap(),
+        );
         assert_eq!(aligned.align_key(), "rcr");
-        assert!(plan(table, text, 0, TableOp::Align(ColAlign::Left)).is_none(), "no change, no step");
+        assert!(
+            plan(table, text, 0, TableOp::Align(ColAlign::Left)).is_none(),
+            "no change, no step"
+        );
     }
 
     #[test]
     fn pasted_and_typed_rows() {
         assert_eq!(
             tab_separated("a\tb\nc\td\n"),
-            Some(vec![vec!["a".into(), "b".into()], vec!["c".into(), "d".into()]])
+            Some(vec![
+                vec!["a".into(), "b".into()],
+                vec!["c".into(), "d".into()]
+            ])
         );
         assert_eq!(tab_separated("a\tb"), None, "one line is text");
         assert_eq!(tab_separated("a\tb\nc"), None, "ragged lines are text");
-        assert_eq!(tab_separated("\tfoo\n\tbar"), None, "indented lines are text");
-        assert_eq!(tab_separated("all:\tbuild\n\tcargo build"), None, "a Makefile is text");
-        assert_eq!(tab_separated("a\t\nb\t"), None, "one written cell a line is text");
+        assert_eq!(
+            tab_separated("\tfoo\n\tbar"),
+            None,
+            "indented lines are text"
+        );
+        assert_eq!(
+            tab_separated("all:\tbuild\n\tcargo build"),
+            None,
+            "a Makefile is text"
+        );
+        assert_eq!(
+            tab_separated("a\t\nb\t"),
+            None,
+            "one written cell a line is text"
+        );
         assert_eq!(typed_row("|a| b |"), Some(vec!["a".into(), "b".into()]));
         assert_eq!(typed_row("|x|"), None, "one cell is no table");
         assert_eq!(typed_row("| |"), None);
         assert_eq!(typed_row("a|b"), None);
-        let rows = vec![vec!["a".to_owned()], vec!["b".to_owned(), "c\td".to_owned()]];
+        let rows = vec![
+            vec!["a".to_owned()],
+            vec!["b".to_owned(), "c\td".to_owned()],
+        ];
         assert_eq!(table_text(&rows), ("a\t\nb\tc d".to_owned(), 2));
     }
 }

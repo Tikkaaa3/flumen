@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::{
-    CanvasNodeSpec, CanvasShapeSpec, CanvasSpec, Look, ShapeKind, VaultBody, VaultFile,
-    hash_tags, parse_markdown, vault_markdown,
+    CanvasNodeSpec, CanvasShapeSpec, CanvasSpec, Look, ShapeKind, VaultBody, VaultFile, hash_tags,
+    parse_markdown, vault_markdown,
 };
 
 fn now() -> Timestamp {
@@ -33,7 +33,11 @@ fn page(path: &str, markdown: &str) -> VaultFile {
 }
 
 fn title_of(lib: &Library<Vec<Vec<Change>>>, id: SpaceId) -> String {
-    lib.space(id).and_then(Space::title).unwrap().as_str().to_owned()
+    lib.space(id)
+        .and_then(Space::title)
+        .unwrap()
+        .as_str()
+        .to_owned()
 }
 
 fn links_in(lib: &Library<Vec<Vec<Change>>>, id: SpaceId) -> Vec<(String, SpaceId)> {
@@ -45,7 +49,10 @@ fn links_in(lib: &Library<Vec<Vec<Change>>>, id: SpaceId) -> Vec<(String, SpaceI
                 .links()
                 .iter()
                 .filter_map(|l| {
-                    Some((b.text()[l.start as usize..l.end as usize].to_owned(), l.target.note()?))
+                    Some((
+                        b.text()[l.start as usize..l.end as usize].to_owned(),
+                        l.target.note()?,
+                    ))
                 })
                 .collect::<Vec<_>>()
         })
@@ -114,7 +121,10 @@ fn a_folder_comes_in_with_its_folders_tags_and_links() {
     assert_eq!(lib.space_folder(home), Some(top));
     let work = lib.space_folder(plan).unwrap();
     assert_eq!(lib.folder_path(work), "Vault/Work");
-    assert_eq!(lib.folder_path(lib.space_folder(deep).unwrap()), "Vault/Work/Deep");
+    assert_eq!(
+        lib.folder_path(lib.space_folder(deep).unwrap()),
+        "Vault/Work/Deep"
+    );
     assert_eq!(title_of(&lib, plan), "Plan");
 
     let tags: Vec<&str> = lib
@@ -164,8 +174,17 @@ fn an_alias_goes_out_with_its_title_and_reads_back() {
         &[],
         now(),
     );
-    let titles = |id: SpaceId| lib.space(id).and_then(Space::title).map(|t| t.as_str().to_owned());
-    let (md, _) = vault_markdown(lib.document(made.notes[0]).unwrap(), "files", &titles, |_| "png");
+    let titles = |id: SpaceId| {
+        lib.space(id)
+            .and_then(Space::title)
+            .map(|t| t.as_str().to_owned())
+    };
+    let (md, _) = vault_markdown(
+        lib.document(made.notes[0]).unwrap(),
+        "files",
+        &titles,
+        |_| "png",
+    );
     assert_eq!(md, "[[Plan|the plan]] and [[Plan]]\n");
 }
 
@@ -307,7 +326,11 @@ Body",
     ];
     let made = lib.import_vault("Vault", files, &rough, &[], now());
     let (trip, home) = (made.notes[0], made.notes[1]);
-    assert_eq!(title_of(&lib, trip), "Trip", "the file's name stays the title");
+    assert_eq!(
+        title_of(&lib, trip),
+        "Trip",
+        "the file's name stays the title"
+    );
     let space = lib.space(trip).unwrap();
     let names: Vec<&str> = space.names().iter().map(|n| n.as_str()).collect();
     assert_eq!(
@@ -315,12 +338,19 @@ Body",
         ["Summer trip", "Holiday"],
         "the title: first, and an alias that is the title left out"
     );
-    let details: Vec<(&str, &str)> = space.details().iter().map(|d| (d.key(), d.value())).collect();
+    let details: Vec<(&str, &str)> = space
+        .details()
+        .iter()
+        .map(|d| (d.key(), d.value()))
+        .collect();
     assert_eq!(details, [("status", "draft")]);
     assert_eq!(space.tags().len(), 1);
     assert_eq!(
         links_in(&lib, home),
-        [("Holiday".to_owned(), trip), ("Summer trip".to_owned(), trip)],
+        [
+            ("Holiday".to_owned(), trip),
+            ("Summer trip".to_owned(), trip)
+        ],
         "a link by another name finds the note"
     );
 }

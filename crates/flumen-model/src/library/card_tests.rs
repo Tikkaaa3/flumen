@@ -124,8 +124,16 @@ fn enter_at_the_question_end_goes_to_the_empty_answer_line_the_prefix_made() {
 
     let selection = enter(&mut lib, at(1, 1));
 
-    assert_eq!(selection, Some(caret(at(1, 2))), "the caret starts the answer");
-    assert_eq!(blocks(&lib), owned(&[(CARD, "Q\n")]), "no second line break");
+    assert_eq!(
+        selection,
+        Some(caret(at(1, 2))),
+        "the caret starts the answer"
+    );
+    assert_eq!(
+        blocks(&lib),
+        owned(&[(CARD, "Q\n")]),
+        "no second line break"
+    );
     let selection = enter(&mut lib, at(1, 2));
     assert_eq!(
         blocks(&lib),

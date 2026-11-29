@@ -504,7 +504,10 @@ impl<'d> Tx<'d> {
             return;
         }
         let bid = block.id();
-        let start = Point { block: bid, offset: 0 };
+        let start = Point {
+            block: bid,
+            offset: 0,
+        };
         for (held, at) in self.doc.anchored_in(bid) {
             if at > 0 {
                 self.reanchor(held, start);

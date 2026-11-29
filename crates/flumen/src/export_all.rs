@@ -160,7 +160,11 @@ pub fn plan(library: &AppLibrary, data_dir: &Path) -> Plan {
             dir,
             stem,
             tags,
-            names: space.names().iter().map(|n| n.as_str().to_owned()).collect(),
+            names: space
+                .names()
+                .iter()
+                .map(|n| n.as_str().to_owned())
+                .collect(),
             details: space
                 .details()
                 .iter()
@@ -198,7 +202,11 @@ pub fn plan(library: &AppLibrary, data_dir: &Path) -> Plan {
             let path = match (&note.pdf, note.layout) {
                 (Some(_), _) => vec![FILES.to_owned(), format!("{}.pdf", note.stem)],
                 (None, layout) => {
-                    let ext = if layout == Layout::Canvas { "canvas" } else { "md" };
+                    let ext = if layout == Layout::Canvas {
+                        "canvas"
+                    } else {
+                        "md"
+                    };
                     let mut path = note.dir.clone();
                     path.push(format!("{}.{ext}", note.stem));
                     path
@@ -310,15 +318,15 @@ pub async fn run(
         let (text, assets, ext) = match note.layout {
             Layout::Canvas => {
                 // A canvas's file nodes name files from the folder's top.
-                let (json, assets) = vault_canvas(&doc, FILES, &titles, &files_of, |h| {
-                    images.sniff_ext(h)
-                });
+                let (json, assets) =
+                    vault_canvas(&doc, FILES, &titles, &files_of, |h| images.sniff_ext(h));
                 (json, assets, "canvas")
             }
             _ => {
                 let up = "../".repeat(note.dir.len());
-                let (md, assets) =
-                    vault_markdown(&doc, &format!("{up}{FILES}"), &titles, |h| images.sniff_ext(h));
+                let (md, assets) = vault_markdown(&doc, &format!("{up}{FILES}"), &titles, |h| {
+                    images.sniff_ext(h)
+                });
                 let tags: Vec<&str> = note.tags.iter().map(String::as_str).collect();
                 let names: Vec<&str> = note.names.iter().map(String::as_str).collect();
                 let details: Vec<(&str, &str)> = note

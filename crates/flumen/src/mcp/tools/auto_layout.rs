@@ -19,10 +19,9 @@ use std::collections::{HashMap, HashSet};
 
 use flumen_model::{
     Beside, BoxId, BoxSide, CHECKED_LINES, CanvasEdgeEndSpec, CanvasEdgeUpdate, CanvasNodeUpdate,
-    CanvasOps,
-    CanvasShapeUpdate, CanvasSpec, Change, ConnectionId, Direction, Document, EndAt, InkAnchor,
-    LayoutEdge, LayoutNode, LayoutRequest, LayoutResult, Library, Relative, ShapeId, Snapshot,
-    SpaceId, Timestamp, lay_out, parse_allowlist_tag,
+    CanvasOps, CanvasShapeUpdate, CanvasSpec, Change, ConnectionId, Direction, Document, EndAt,
+    InkAnchor, LayoutEdge, LayoutNode, LayoutRequest, LayoutResult, Library, Relative, ShapeId,
+    Snapshot, SpaceId, Timestamp, lay_out, parse_allowlist_tag,
 };
 use gpui::WindowTextSystem;
 use serde_json::{Value, json};
@@ -37,7 +36,6 @@ use crate::shell::AppLibrary;
 /// boxes and 10,000 lines take seconds), so the call is refused instead.
 pub(super) const MAX_ITEMS: usize = 600;
 pub(super) const MAX_LINES: usize = 3000;
-
 
 /// The layout fields of a call.
 #[derive(Debug)]
@@ -74,16 +72,18 @@ impl LayoutArgs {
             },
         };
         let ids = |key: &str| -> Option<Vec<String>> {
-            args.get(key).and_then(Value::as_array).map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|id| id.trim().to_owned())
-                    .collect::<Vec<_>>()
-            })
-            // An empty list names nothing, so it asks for nothing: an
-            // empty `pinned` must never lay out the whole note.
-            .filter(|ids| !ids.is_empty())
+            args.get(key)
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|id| id.trim().to_owned())
+                        .collect::<Vec<_>>()
+                })
+                // An empty list names nothing, so it asks for nothing: an
+                // empty `pinned` must never lay out the whole note.
+                .filter(|ids| !ids.is_empty())
         };
         let (pinned, relayout) = (ids("pinned"), ids("relayout"));
         if pinned.is_some() && relayout.is_some() {
@@ -92,7 +92,11 @@ impl LayoutArgs {
             );
         }
         if layout == Some(false) && (pinned.is_some() || relayout.is_some()) {
-            let key = if pinned.is_some() { "pinned" } else { "relayout" };
+            let key = if pinned.is_some() {
+                "pinned"
+            } else {
+                "relayout"
+            };
             return Err(format!(
                 "{key}: it lays boxes out, and layout is \"manual\"; leave layout out"
             ));
@@ -182,8 +186,8 @@ fn asks_of(item: &Value, at: &str) -> Result<Asks, String> {
             _ => return Err(format!("{at}.gap: give a number from 0 to 10000")),
         }
     }
-    let placed = item.get("x").is_some_and(Value::is_number)
-        && item.get("y").is_some_and(Value::is_number);
+    let placed =
+        item.get("x").is_some_and(Value::is_number) && item.get("y").is_some_and(Value::is_number);
     Ok(Asks { placed, rel })
 }
 
@@ -206,13 +210,25 @@ impl Wanted {
     pub(super) fn for_create(args: &Value, canvas: &Value) -> Result<Wanted, String> {
         // The schema has no pinned or relayout here: all of it is new.
         let args_ = LayoutArgs::of(args)?;
-        Wanted::of(args_, canvas, ["nodes", "shapes", "edges"], "canvas.", false)
+        Wanted::of(
+            args_,
+            canvas,
+            ["nodes", "shapes", "edges"],
+            "canvas.",
+            false,
+        )
     }
 
     /// `edit_canvas`: what it adds, and the boxes and shapes it updates.
     pub(super) fn for_edit(args: &Value) -> Result<Wanted, String> {
         let args_ = LayoutArgs::of(args)?;
-        let mut wanted = Wanted::of(args_, args, ["add_nodes", "add_shapes", "add_edges"], "", true)?;
+        let mut wanted = Wanted::of(
+            args_,
+            args,
+            ["add_nodes", "add_shapes", "add_edges"],
+            "",
+            true,
+        )?;
         for key in ["update_nodes", "update_shapes"] {
             for (ix, item) in list(args, key).iter().enumerate() {
                 let asks = asks_of(item, &format!("{key}[{ix}]"))?;
@@ -245,8 +261,7 @@ impl Wanted {
                 .map(|(ix, item)| asks_of(item, &format!("{prefix}{key}[{ix}]")))
                 .collect()
         };
-        let given =
-            gives_place(list(lists, nodes)) || gives_place(list(lists, shapes));
+        let given = gives_place(list(lists, nodes)) || gives_place(list(lists, shapes));
         // A call that places nothing by hand is laid out; in edit_canvas,
         // asking for relayout or pinned is too.
         let auto = args.layout.unwrap_or(!given) || (edit && args.asks_relayout());
@@ -511,7 +526,9 @@ pub(super) fn prepare(
     }
     for (ix, id) in dry.shapes.iter().enumerate() {
         let asks = wanted.shapes.get(ix).cloned().unwrap_or_default();
-        let Some(rect) = shape_rect(*id) else { continue };
+        let Some(rect) = shape_rect(*id) else {
+            continue;
+        };
         of_shape.insert(*id, entries.len());
         entries.push(Entry {
             target: Target::NewShape(ix),
@@ -588,8 +605,7 @@ pub(super) fn prepare(
         }
         let Some(rect) = shape_rect(id) else { continue };
         let asks = update_asks(id.to_string());
-        let mut moves =
-            asks.rel.is_some() || (!asks.placed && moved_by_list(Target::Shape(id)));
+        let mut moves = asks.rel.is_some() || (!asks.placed && moved_by_list(Target::Shape(id)));
         // A frame is the area behind what it holds, so it is neither laid
         // out (it would leave what it holds behind) nor in the way.
         if shape.kind().is_frame() {
@@ -674,8 +690,12 @@ pub(super) fn prepare(
     // The lines between what is laid out: every one with an end that moves
     // gets its sides from the layout. The others stay as they are, and the
     // layout keeps the new lines off them and their labels.
-    let new_lines: HashMap<ConnectionId, usize> =
-        dry.edges.iter().enumerate().map(|(ix, id)| (*id, ix)).collect();
+    let new_lines: HashMap<ConnectionId, usize> = dry
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(ix, id)| (*id, ix))
+        .collect();
     let end_of = |at: EndAt| -> Option<usize> {
         match at {
             EndAt::Box { textbox, .. } => of_box.get(&textbox).copied(),

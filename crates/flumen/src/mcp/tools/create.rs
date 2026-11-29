@@ -16,8 +16,8 @@ use super::kinds::{KIND_FIELDS, Kind, kind_markdown, root_lines};
 use super::places::{places, project_places};
 use super::read::PAGE_BLOCKS;
 use super::{
-    Call, Host, Reply, auto_layout, call_text, diagram, full, keep_after, keys, load_visible, note_ref,
-    require_write, str_arg, tag_names, tags_normalized, text,
+    Call, Host, Reply, auto_layout, call_text, diagram, full, keep_after, keys, load_visible,
+    note_ref, require_write, str_arg, tag_names, tags_normalized, text,
 };
 use crate::editor::{check_canvas, measure_box};
 use crate::mcp::canvas_json::{
@@ -204,7 +204,10 @@ pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value
     if args.get("milestone").is_some() {
         return Err("milestone: it is a roadmap's; give kind=\"roadmap\" with it".into());
     }
-    if let Some(field) = ["rule", "rules"].into_iter().find(|f| args.get(*f).is_some()) {
+    if let Some(field) = ["rule", "rules"]
+        .into_iter()
+        .find(|f| args.get(*f).is_some())
+    {
         return Err(format!(
             "{field}: it is a preference's; give kind=\"preference\" with it"
         ));
@@ -456,7 +459,11 @@ fn give_front(lib: &mut AppLibrary, note: SpaceId, front: &flumen_model::FrontMa
         return;
     };
     let title = flumen_model::link_title(space);
-    let mut names: Vec<String> = space.names().iter().map(|n| n.as_str().to_owned()).collect();
+    let mut names: Vec<String> = space
+        .names()
+        .iter()
+        .map(|n| n.as_str().to_owned())
+        .collect();
     names.extend(front.names_for(&title));
     let mut details: Vec<(String, String)> = space
         .details()
@@ -464,13 +471,19 @@ fn give_front(lib: &mut AppLibrary, note: SpaceId, front: &flumen_model::FrontMa
         .map(|d| (d.key().to_owned(), d.value().to_owned()))
         .collect();
     for (key, value) in &front.details {
-        match details.iter_mut().find(|(own, _)| own.eq_ignore_ascii_case(key)) {
+        match details
+            .iter_mut()
+            .find(|(own, _)| own.eq_ignore_ascii_case(key))
+        {
             Some(held) => held.1 = value.clone(),
             None => details.push((key.clone(), value.clone())),
         }
     }
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let details: Vec<(&str, &str)> = details.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let details: Vec<(&str, &str)> = details
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let _ = lib.set_space_names(note, &names);
     let _ = lib.set_space_details(note, &details);
 }

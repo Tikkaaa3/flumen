@@ -410,9 +410,15 @@ fn read_takes_several_notes_and_a_missing_one_gets_the_nearest() {
     );
     // The edit tools still refuse a note that isn't there.
     for (tool, args) in [
-        ("edit_page", json!({ "note": "Preferences/Python", "append": "- x" })),
+        (
+            "edit_page",
+            json!({ "note": "Preferences/Python", "append": "- x" }),
+        ),
         ("tick", json!({ "note": "Preferences/Python", "step": "x" })),
-        ("edit_canvas", json!({ "note": "Preferences/Python", "remove": ["x"] })),
+        (
+            "edit_canvas",
+            json!({ "note": "Preferences/Python", "remove": ["x"] }),
+        ),
     ] {
         let err = bench.err(tool, args);
         assert!(err.starts_with("note: no visible note"), "{tool}: {err}");
@@ -642,7 +648,10 @@ fn edit_page_appends_markdown_and_cards_without_an_ops_list() {
     assert!(text.len() <= 300, "{text}");
     let added: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(added["path"], note);
-    assert!(added.get("id").is_none() && added.get("added_first").is_none(), "{text}");
+    assert!(
+        added.get("id").is_none() && added.get("added_first").is_none(),
+        "{text}"
+    );
     let after = markdown(&mut bench, note);
     let traits = after.find("- Traits").unwrap();
     let card = after.find("What is a lifetime?").expect("the card");
@@ -655,14 +664,23 @@ fn edit_page_appends_markdown_and_cards_without_an_ops_list() {
         json!({ "note": note, "under": "Basics", "append": "- Borrowing" }),
     );
     let after = markdown(&mut bench, note);
-    let (borrowing, more) = (after.find("- Borrowing").unwrap(), after.find("## More").unwrap());
-    assert!(after.find("- Ownership").unwrap() < borrowing && borrowing < more, "{after}");
+    let (borrowing, more) = (
+        after.find("- Borrowing").unwrap(),
+        after.find("## More").unwrap(),
+    );
+    assert!(
+        after.find("- Ownership").unwrap() < borrowing && borrowing < more,
+        "{after}"
+    );
     // With ops too, append comes last; detail full gives the ids.
     let full = bench.ok(
         "edit_page",
         json!({ "note": note, "ops": [{ "op": "replace", "find": "Traits", "with": "Traits and generics" }], "append": "- Macros", "detail": "full" }),
     );
-    assert!(full["id"].is_string() && full["added_first"]["id"].is_string(), "{full}");
+    assert!(
+        full["id"].is_string() && full["added_first"]["id"].is_string(),
+        "{full}"
+    );
     let end = markdown(&mut bench, note);
     assert!(end.trim_end().ends_with("- Macros"), "{end}");
     // A slip names the field and what to give.
@@ -705,7 +723,10 @@ fn a_preference_is_one_call_dated_signed_and_never_twice() {
         "create_page",
         json!({ "kind": "preference", "topic": "rust", "rule": "use anyhow for errors in binaries." }),
     );
-    assert_eq!((again["added"].clone(), again["already"].clone()), (json!(0), json!(1)));
+    assert_eq!(
+        (again["added"].clone(), again["already"].clone()),
+        (json!(0), json!(1))
+    );
     assert_eq!(markdown(&mut bench, "Preferences/Rust"), rust);
     // A topic not there yet is made, and found by read after.
     let made = bench.ok(
@@ -713,7 +734,11 @@ fn a_preference_is_one_call_dated_signed_and_never_twice() {
         json!({ "kind": "preference", "topic": "Preferences/Python", "rules": ["Use uv, not pip.", "- Type every function"] }),
     );
     assert_eq!(
-        (made["path"].clone(), made["made"].clone(), made["added"].clone()),
+        (
+            made["path"].clone(),
+            made["made"].clone(),
+            made["added"].clone()
+        ),
         (json!("Preferences/Python"), json!(true), json!(2))
     );
     assert!(
@@ -753,7 +778,10 @@ fn a_preference_is_one_call_dated_signed_and_never_twice() {
     assert!(err.starts_with("title: a preference takes rule"), "{err}");
     let err = bench.err("create_page", json!({ "title": "x", "rule": "y" }));
     assert!(err.starts_with("rule: it is a preference's"), "{err}");
-    let err = bench.err("create_page", json!({ "kind": "preference", "topic": "Rust" }));
+    let err = bench.err(
+        "create_page",
+        json!({ "kind": "preference", "topic": "Rust" }),
+    );
     assert!(err.starts_with("rule: give the preference"), "{err}");
     let err = bench.err(
         "create_page",

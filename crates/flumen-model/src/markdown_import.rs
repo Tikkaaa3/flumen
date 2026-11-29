@@ -12,12 +12,12 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::callout::{Callout, CalloutName};
-use crate::table::{ColAlign, Table};
 use crate::code_lang::CodeLang;
-use crate::document::{BlockKind, HeadingLevel};
 use crate::document::MAX_DEPTH;
+use crate::document::{BlockKind, HeadingLevel};
 use crate::id::SpaceId;
 use crate::marks::{LinkSpan, LinkTarget, Mark, MarkSpan, Marks, WebUrl};
+use crate::table::{ColAlign, Table};
 use crate::tag::TagColor;
 
 /// One parsed Flumen block ready to insert into a `Document` via `Tx`.
@@ -137,7 +137,9 @@ fn note_title_parts(whole: &str) -> Option<(String, String)> {
         }
     }
     let title = parts[0].trim().to_owned();
-    let shown = parts.get(1).map_or(title.clone(), |shown| shown.trim().to_owned());
+    let shown = parts
+        .get(1)
+        .map_or(title.clone(), |shown| shown.trim().to_owned());
     (!title.is_empty() && !shown.is_empty()).then_some((title, shown))
 }
 
@@ -728,7 +730,11 @@ fn parse_callout(inner: &[&str], start: usize, notes: &mut Notes) -> Option<Vec<
     let mut block =
         ParsedBlock::with_marks(BlockKind::Callout(callout), text, marks).with_note_titles(titles);
     // Blank lines at its end part it from nothing.
-    let end = inner.iter().rposition(|line| !line.trim().is_empty()).unwrap_or(0) + 1;
+    let end = inner
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .unwrap_or(0)
+        + 1;
     let mut out = vec![];
     let mut k = 1;
     while k < end {
@@ -747,7 +753,11 @@ fn parse_callout(inner: &[&str], start: usize, notes: &mut Notes) -> Option<Vec<
             }
             let lang = parse_code_lang(info);
             out.push(ParsedBlock::plain(BlockKind::Code(lang), code.join("\n")));
-            notes.add(line_no, "code in a callout", "a code block after the callout");
+            notes.add(
+                line_no,
+                "code in a callout",
+                "a code block after the callout",
+            );
             continue;
         }
         let (text, mut marks, titles) = match parse_heading(raw.trim_start()) {
@@ -811,7 +821,8 @@ fn parse_table(lines: &[&str], start: usize, notes: &mut Notes) -> ParsedBlock {
     for (k, line) in lines.iter().enumerate().skip(2) {
         rows.push((start + k, table_row(line)));
     }
-    let mut block = ParsedBlock::with_marks(BlockKind::Table(table), String::new(), Marks::default());
+    let mut block =
+        ParsedBlock::with_marks(BlockKind::Table(table), String::new(), Marks::default());
     for (n, (line, mut cells)) in rows.into_iter().enumerate() {
         cells.resize(cols, String::new());
         if cells.len() > Table::MAX_COLS {
@@ -825,7 +836,13 @@ fn parse_table(lines: &[&str], start: usize, notes: &mut Notes) -> ParsedBlock {
                 (_, 0) => Some('\n'),
                 _ => Some('\t'),
             };
-            join_part(&mut block, sep, text.replace(['\t', '\n'], " "), marks, titles);
+            join_part(
+                &mut block,
+                sep,
+                text.replace(['\t', '\n'], " "),
+                marks,
+                titles,
+            );
         }
     }
     block
@@ -854,7 +871,10 @@ fn table_row(line: &str) -> Vec<String> {
         }
     }
     cells.push(cell);
-    cells.into_iter().map(|cell| cell.trim().to_owned()).collect()
+    cells
+        .into_iter()
+        .map(|cell| cell.trim().to_owned())
+        .collect()
 }
 
 /// Adds a part to `block` after `sep`, or at its start for none.
@@ -1914,7 +1934,8 @@ Second answer line.
 
     #[test]
     fn a_table_comes_in_as_a_table_with_its_alignments() {
-        let md = "Intro\n| Name | Age |\n|:-----|----:|\n| Ann  | 30  |\n| `a\\|b` | [[Bo]] |\n\nAfter";
+        let md =
+            "Intro\n| Name | Age |\n|:-----|----:|\n| Ann  | 30  |\n| `a\\|b` | [[Bo]] |\n\nAfter";
         let (blocks, notes) = parse_markdown_report(md);
         assert_eq!(blocks.len(), 3, "{blocks:?}");
         assert_eq!(blocks[0].text, "Intro");
@@ -1928,7 +1949,10 @@ Second answer line.
         assert!(notes.is_empty(), "{notes:?}");
         let wide = format!("|{}|\n|{}|", "a|".repeat(13), "-|".repeat(13));
         let (blocks, notes) = parse_markdown_report(&wide);
-        assert_eq!(blocks[0].kind.table().map(|t| t.cols()), Some(Table::MAX_COLS));
+        assert_eq!(
+            blocks[0].kind.table().map(|t| t.cols()),
+            Some(Table::MAX_COLS)
+        );
         assert_eq!(constructs(&notes), vec![(1, "table")]);
     }
 
@@ -2103,7 +2127,8 @@ Second answer line.
     #[test]
     fn link_edges_brackets_and_code_spans_keep_text_and_addresses() {
         // White space at a link's edges stays, outside the link.
-        let (text, marks) = parse_inline_markdown("see [foo ](https://x.test)bar and[  baz](https://y.test)");
+        let (text, marks) =
+            parse_inline_markdown("see [foo ](https://x.test)bar and[  baz](https://y.test)");
         assert_eq!(text, "see foo bar and  baz");
         let links: Vec<_> = marks
             .links()
@@ -2140,7 +2165,8 @@ Second answer line.
     }
 
     #[test]
-    fn a_link_with_spaces_at_its_edges_and_a_deep_line_with_no_parent_export_as_markdown_reads_them() {
+    fn a_link_with_spaces_at_its_edges_and_a_deep_line_with_no_parent_export_as_markdown_reads_them()
+     {
         let space = SpaceId::from_bytes(&[9; 16]).unwrap();
         let block = |n: u8, kind: BlockKind, text: &str, marks: Marks, depth: u8| {
             crate::Block::from_stored(
@@ -2157,9 +2183,15 @@ Second answer line.
             .with_depth(depth)
         };
         let mut marks = Marks::plain(11);
-        marks.set_link(4..8, Some(LinkTarget::Web(WebUrl::parse("https://x.test").unwrap())));
+        marks.set_link(
+            4..8,
+            Some(LinkTarget::Web(WebUrl::parse("https://x.test").unwrap())),
+        );
         let mut blank = Marks::plain(1);
-        blank.set_link(0..1, Some(LinkTarget::Web(WebUrl::parse("https://y.test").unwrap())));
+        blank.set_link(
+            0..1,
+            Some(LinkTarget::Web(WebUrl::parse("https://y.test").unwrap())),
+        );
         let doc = Document::pages(
             space,
             vec![
@@ -2173,9 +2205,18 @@ Second answer line.
         )
         .unwrap();
         let (exported, _) = markdown(&doc, "Test", vec![], |_| "png");
-        assert!(exported.starts_with("see [foo](https://x.test) bar\n"), "{exported}");
-        assert!(!exported.contains("https://y.test"), "a link of only a space is text");
-        assert!(exported.ends_with("- deep\n- a\n  - three in\n"), "{exported}");
+        assert!(
+            exported.starts_with("see [foo](https://x.test) bar\n"),
+            "{exported}"
+        );
+        assert!(
+            !exported.contains("https://y.test"),
+            "a link of only a space is text"
+        );
+        assert!(
+            exported.ends_with("- deep\n- a\n  - three in\n"),
+            "{exported}"
+        );
     }
 
     #[test]
@@ -2212,11 +2253,20 @@ Second answer line.
             "Shipped today\nFirst line\n- a list line\nSub\n\nLast"
         );
         assert!(blocks[0].marks.covers(8..13, Mark::Bold));
-        assert!(blocks[0].marks.covers(39..42, Mark::Bold), "a heading is a bold line");
+        assert!(
+            blocks[0].marks.covers(39..42, Mark::Bold),
+            "a heading is a bold line"
+        );
         let plain = blocks[1].kind.callout().unwrap();
-        assert_eq!((plain.type_name(), plain.folded, blocks[1].text.as_str()), ("NOTE", false, "\nPlain"));
+        assert_eq!(
+            (plain.type_name(), plain.folded, blocks[1].text.as_str()),
+            ("NOTE", false, "\nPlain")
+        );
         let open = blocks[2].kind.callout().unwrap();
-        assert_eq!((open.look, open.folded, blocks[2].text.as_str()), (CalloutLook::Question, false, "Why?"));
+        assert_eq!(
+            (open.look, open.folded, blocks[2].text.as_str()),
+            (CalloutLook::Question, false, "Why?")
+        );
         assert_eq!(blocks[3].kind, BlockKind::Quote);
 
         let space = SpaceId::from_bytes(&[9; 16]).unwrap();
@@ -2308,7 +2358,11 @@ Second answer line.
         assert_eq!(blocks[1].text, "x = 1");
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].line, 3);
-        assert_eq!(crate::parsed_callout_cards(&blocks), 2, "nothing changes yet");
+        assert_eq!(
+            crate::parsed_callout_cards(&blocks),
+            2,
+            "nothing changes yet"
+        );
         assert!(blocks[3].kind.is_callout());
     }
 
@@ -2323,15 +2377,21 @@ Second answer line.
                 .collect::<Vec<_>>(),
         );
         let heading = doc.title_heading("Rust Ownership");
-        assert_eq!(heading, doc.get(0).map(|block| block.id()), "the page hides it");
+        assert_eq!(
+            heading,
+            doc.get(0).map(|block| block.id()),
+            "the page hides it"
+        );
         let (exported, _) = markdown(&doc, "Rust Ownership", vec![], |_| "png");
         assert_eq!(exported, md, "the file keeps it");
         let back: Vec<(BlockKind, String)> = parse_markdown(&exported)
             .into_iter()
             .map(|block| (block.kind, block.text))
             .collect();
-        let first: Vec<(BlockKind, String)> =
-            blocks.into_iter().map(|block| (block.kind, block.text)).collect();
+        let first: Vec<(BlockKind, String)> = blocks
+            .into_iter()
+            .map(|block| (block.kind, block.text))
+            .collect();
         assert_eq!(back, first);
     }
 
@@ -2386,7 +2446,11 @@ Second answer line.
         let back: Vec<BlockKind> = parse_markdown(&exported).iter().map(|b| b.kind).collect();
         assert_eq!(
             back,
-            vec![BlockKind::Paragraph, BlockKind::Divider, BlockKind::Paragraph]
+            vec![
+                BlockKind::Paragraph,
+                BlockKind::Divider,
+                BlockKind::Paragraph
+            ]
         );
     }
 
@@ -2398,7 +2462,10 @@ Second answer line.
         assert_eq!(blocks[0].text, "title: x");
         assert_eq!(blocks[1].text, "A<br>b gone [^1]");
         assert!(blocks[1].marks.covers(7..11, Mark::Strike));
-        assert_eq!((blocks[2].kind, blocks[2].text.as_str()), (BlockKind::Divider, ""));
+        assert_eq!(
+            (blocks[2].kind, blocks[2].text.as_str()),
+            (BlockKind::Divider, "")
+        );
         assert_eq!(blocks[3].kind, BlockKind::Heading(HeadingLevel::Three));
         assert_eq!(blocks[5].text, "web (https://x.test/a.png)");
         assert_eq!(

@@ -58,7 +58,10 @@ const REPO_FILES: [&str; 6] = [
 /// wrote before the rename, which `found` skips.
 const OURS: [(&str, &str); 2] = [
     (crate::mcp::block::START, crate::mcp::block::END),
-    (crate::mcp::block::LEGACY_START, crate::mcp::block::LEGACY_END),
+    (
+        crate::mcp::block::LEGACY_START,
+        crate::mcp::block::LEGACY_END,
+    ),
 ];
 
 pub(super) const NEEDS_EDIT: &str = "Setup makes folders and notes, so this app needs Read & Edit in Flumen, Settings, Local AI; tell the user that";

@@ -1,9 +1,9 @@
 //! SQLite storage for Flumen. One thread opens the file, loads it, and then
 //! owns every write. No `rusqlite` type crosses this crate's boundary.
 
-mod backup;
 #[cfg(test)]
 mod ai_versions_tests;
+mod backup;
 #[cfg(test)]
 mod connections_tests;
 pub mod export;
@@ -48,22 +48,22 @@ pub use backup::{
     BackupError, BackupSummary, RestoreError, RestoreInfo, cancel_restore, default_backup_name,
     finish_pending_restore, has_pending_restore, prepare_restore, read_backup_info, restart_self,
 };
-pub use legacy::{DB_FILE, LEGACY_DB_FILE, Renamed, database_path};
 pub use export::{
     canvas_files_dir, export_canvas, export_markdown, files_dir, write_atomic, write_markdown,
 };
+pub use flumen_model::AiAuthor;
 pub use flumen_model::export::sniff_ext;
 pub use images::{
     ImageStore, MAX_DECODED_BYTES, MAX_PIXELS, MAX_SIDE, PutError, png_from_bmp, read_image_file,
     too_large,
 };
+pub use legacy::{DB_FILE, LEGACY_DB_FILE, Renamed, database_path};
 pub use pdfs::{PdfStore, folder_size, hash_bytes};
 pub use search::{
     Hit, HitAt, More, Run, SearchError, Snippet, TextHit, TypingTag, query_words, tag_term,
     typing_tag,
 };
 use search::{Parsed, Query};
-pub use flumen_model::AiAuthor;
 pub use versions::{AI_COALESCE_MS, AI_NAME_MAX, HISTORY_CAP, VersionId, VersionInfo};
 use writer::Msg;
 

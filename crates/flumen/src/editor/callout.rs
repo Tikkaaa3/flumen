@@ -99,7 +99,10 @@ fn shared_callout(doc: &Document, range: TextRange) -> Option<Callout> {
         });
     let callout = kinds.next()?.callout()?;
     kinds
-        .all(|kind| kind.callout().is_some_and(|other| other.look == callout.look))
+        .all(|kind| {
+            kind.callout()
+                .is_some_and(|other| other.look == callout.look)
+        })
         .then_some(callout)
 }
 
@@ -139,7 +142,6 @@ fn tag(look: CalloutLook) -> TagColor {
 pub fn colors(look: CalloutLook, theme: &Theme) -> (Hsla, Hsla) {
     theme.tag(tag(look))
 }
-
 
 pub fn glyph(look: CalloutLook) -> Glyph {
     match look {
@@ -189,7 +191,8 @@ impl DocumentEditor {
     /// one while the pointer is on it or the caret in it. None in draw
     /// mode or too far out to read.
     pub(super) fn fold_controls(&self, frame: &Frame, cx: &App) -> Vec<LineControl> {
-        if self.draw.is_some() || (self.canvas.is_some() && Text::on_canvas(&self.view) == Text::Bars)
+        if self.draw.is_some()
+            || (self.canvas.is_some() && Text::on_canvas(&self.view) == Text::Bars)
         {
             return vec![];
         }
@@ -231,7 +234,12 @@ impl DocumentEditor {
 
     /// The chevron, or Hide body and Show body in the menu of looks: folds
     /// the callout or opens it, as one undo step.
-    pub(super) fn toggle_fold(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_fold(
+        &mut self,
+        block: BlockId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.begin_input();
         let edit = Edit::ToggleFold { block };
         match self.selection {
@@ -247,8 +255,16 @@ impl DocumentEditor {
 
     /// Opens a folded callout when `at` is in the body it hides, so a find
     /// hit there shows. Whether it opened one.
-    pub(super) fn open_fold_at(&mut self, at: Caret, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let hidden = self.document(cx).block(at.block).is_some_and(|block| hides(block, at.offset));
+    pub(super) fn open_fold_at(
+        &mut self,
+        at: Caret,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let hidden = self
+            .document(cx)
+            .block(at.block)
+            .is_some_and(|block| hides(block, at.offset));
         if hidden {
             self.toggle_fold(at.block, window, cx);
         }
@@ -271,7 +287,8 @@ impl DocumentEditor {
     /// The icon before each callout title in view, which opens the menu of
     /// looks for that callout. None in draw mode or too far out to read.
     pub(super) fn look_controls(&self, frame: &Frame, cx: &App) -> Vec<LineControl> {
-        if self.draw.is_some() || (self.canvas.is_some() && Text::on_canvas(&self.view) == Text::Bars)
+        if self.draw.is_some()
+            || (self.canvas.is_some() && Text::on_canvas(&self.view) == Text::Bars)
         {
             return vec![];
         }
@@ -465,7 +482,12 @@ impl DocumentEditor {
                 Selection::caret(start)
             }
         };
-        self.commit(Selected::Text(at), Edit::SetKind { range, kind }, window, cx);
+        self.commit(
+            Selected::Text(at),
+            Edit::SetKind { range, kind },
+            window,
+            cx,
+        );
     }
 
     /// The open menu of looks: the five, the one in use checked, and on a
@@ -522,9 +544,11 @@ impl DocumentEditor {
         }
         if target.now.is_some() {
             let first = rows.len() == CalloutLook::ALL.len();
-            let row = MenuRow::new("callout-to-text", "Back to text", move |e: &mut Self, w, cx| {
-                e.pick_look(block, None, w, cx)
-            })
+            let row = MenuRow::new(
+                "callout-to-text",
+                "Back to text",
+                move |e: &mut Self, w, cx| e.pick_look(block, None, w, cx),
+            )
             .lead(icons::icon(icons::PARAGRAPH, 16., theme.muted))
             .focus(self.looks.keys[6].clone());
             rows.push(if first { row.rule() } else { row });
@@ -582,12 +606,19 @@ mod tests {
     fn an_answer_word_shows_a_check_in_its_looks_colour() {
         for word in ["success", "check", "done", "Success", "DONE"] {
             let callout = Callout::of_type(word, true);
-            assert_eq!(callout.look, CalloutLook::Tip, "{word} keeps the green look");
+            assert_eq!(
+                callout.look,
+                CalloutLook::Tip,
+                "{word} keeps the green look"
+            );
             assert_eq!(icon(callout), icons::CALLOUT_CHECK, "{word}");
         }
         assert_eq!(icon(Callout::new(CalloutLook::Tip)), icons::CALLOUT_TIP);
         assert_eq!(icon(Callout::of_type("hint", false)), icons::CALLOUT_TIP);
-        assert_eq!(icon(Callout::of_type("faq", false)), icons::CALLOUT_QUESTION);
+        assert_eq!(
+            icon(Callout::of_type("faq", false)),
+            icons::CALLOUT_QUESTION
+        );
     }
 
     #[test]

@@ -305,7 +305,11 @@ fn parse_inline_image(line: &str) -> Option<(String, ImageHash)> {
 }
 
 fn parse_code_lang(tag: &str) -> CodeLang {
-    let key = tag.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let key = tag
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if let Some(lang) = CodeLang::parse(&key) {
         return lang;
     }

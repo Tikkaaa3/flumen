@@ -115,12 +115,19 @@ pub fn delete(target: &str) -> Result<(), String> {
     }
 }
 
+/// Held by every test that uses Credential Manager. Calls to it from several
+/// threads at once sometimes read a sign-in another thread just changed, so
+/// these tests take turns. The app calls it from its calendar thread only.
+#[cfg(test)]
+pub(crate) static IN_CREDENTIAL_MANAGER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_sign_in_is_kept_per_data_folder_and_removed() {
+        let _turn = IN_CREDENTIAL_MANAGER.lock();
         let dir =
             std::env::temp_dir().join(format!("flumen-credential-test-{}", std::process::id()));
         let other = dir.join("other");
@@ -140,10 +147,9 @@ mod tests {
 
     #[test]
     fn a_sign_in_focus_kept_moves_to_the_flumen_name_once() {
-        let root = std::env::temp_dir().join(format!(
-            "flumen-credential-legacy-{}",
-            std::process::id()
-        ));
+        let _turn = IN_CREDENTIAL_MANAGER.lock();
+        let root =
+            std::env::temp_dir().join(format!("flumen-credential-legacy-{}", std::process::id()));
         let dir = root.join("Flumen");
         let new = target(&dir);
         let old = format!("Focus Google sign-in: {}", folder_text(&root.join("Focus")));

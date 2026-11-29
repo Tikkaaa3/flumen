@@ -29,8 +29,7 @@ Usage:
   flumen <tool> [value] [name=value ...]
   flumen help <tool>";
 
-const OFF_TOOLS: &str =
-    "A tool that is off in Flumen isn't listed. To turn it on, open Flumen, then Settings, Local AI.";
+const OFF_TOOLS: &str = "A tool that is off in Flumen isn't listed. To turn it on, open Flumen, then Settings, Local AI.";
 
 /// The tool list with one line per tool.
 pub fn overview(tools: &[Value]) -> String {
@@ -469,11 +468,22 @@ mod tests {
         assert!(line(&text, "  canvas ").contains("JSON object, required"));
         // A list of objects names its objects' fields on its own line.
         let nodes = line(&text, "      nodes ");
-        assert!(nodes.contains("JSON list of objects (") && nodes.contains("). Boxes"), "{nodes}");
-        assert_eq!(fields(&nodes, "id"), ["background", "gradient", "height", "id", "text", "width"], "{nodes}");
+        assert!(
+            nodes.contains("JSON list of objects (") && nodes.contains("). Boxes"),
+            "{nodes}"
+        );
+        assert_eq!(
+            fields(&nodes, "id"),
+            ["background", "gradient", "height", "id", "text", "width"],
+            "{nodes}"
+        );
         let edges = line(&text, "      edges ");
         assert!(edges.contains("). Lines"), "{edges}");
-        assert_eq!(fields(&edges, "dash"), ["dash", "fromNode", "toNode"], "{edges}");
+        assert_eq!(
+            fields(&edges, "dash"),
+            ["dash", "fromNode", "toNode"],
+            "{edges}"
+        );
         assert!(!text.contains("          "), "no third level: {text}");
         assert!(line(&text, "  title ").contains("text"));
 

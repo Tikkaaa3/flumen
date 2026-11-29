@@ -382,8 +382,8 @@ fn target_of(doc: &Document, op: &Op<'_>) -> Result<Target, String> {
                 }
                 (Some(raw), None) => block_by_id(doc, raw).map_err(|why| op.err("block", why))?,
                 (None, Some(find)) => {
-                    let block =
-                        find_block(doc, find, op.kind == "alt").map_err(|why| op.err("find", why))?;
+                    let block = find_block(doc, find, op.kind == "alt")
+                        .map_err(|why| op.err("find", why))?;
                     if op.kind == "change"
                         && let Some(markdown) = op.str("markdown")
                     {
@@ -478,7 +478,12 @@ fn words_of(text: &str) -> Vec<String> {
 /// lose them:
 /// an agent fixing a word with it loses the rest of the line. Naming the
 /// block by its id, or by its whole text, rewrites it as given.
-fn keeps_other_words(doc: &Document, block: BlockId, find: &str, markdown: &str) -> Result<(), String> {
+fn keeps_other_words(
+    doc: &Document,
+    block: BlockId,
+    find: &str,
+    markdown: &str,
+) -> Result<(), String> {
     let Some(old) = doc.block(block) else {
         return Ok(());
     };

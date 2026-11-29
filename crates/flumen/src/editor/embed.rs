@@ -15,12 +15,12 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use flumen_model::{
-    BlockKind, BoxId, BoxSide, BoxText, Edit, EndAt, Layout, LINK_CARD_WIDTH, NOTE_CARD_SIZE,
+    BlockKind, BoxId, BoxSide, BoxText, Edit, EndAt, LINK_CARD_WIDTH, Layout, NOTE_CARD_SIZE,
     NewCard, NoteLinkState, Rev, Selected, Space, SpaceId, TextSize, WebUrl, link_title,
 };
 use gpui::{
-    AnyElement, Context, Entity, Focusable, Pixels, Point, Role, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Entity, Focusable, Pixels, Point, Role, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 
 use super::DocumentEditor;
@@ -104,7 +104,10 @@ pub struct LinkForm {
 /// A row of the card picker.
 #[derive(Clone, PartialEq, Debug)]
 enum Row {
-    Note { id: SpaceId, title: SharedString },
+    Note {
+        id: SpaceId,
+        title: SharedString,
+    },
     /// Make a note page with this name and show it.
     Create(String),
 }
@@ -453,7 +456,10 @@ impl DocumentEditor {
     /// Loads `target`'s document for a card's preview, then paints again.
     /// A load that fails leaves the card showing its title alone.
     fn load_card_note(&mut self, target: SpaceId, cx: &mut Context<Self>) {
-        let Some(writer) = cx.try_global::<crate::pdf::PdfWriter>().map(|w| w.0.clone()) else {
+        let Some(writer) = cx
+            .try_global::<crate::pdf::PdfWriter>()
+            .map(|w| w.0.clone())
+        else {
             return;
         };
         let loading = crate::loads::load(&writer, &self.library, target, cx);
@@ -525,10 +531,7 @@ impl DocumentEditor {
         let frame = self.frame.as_ref()?;
         let column = frame.boxes().iter().find(|column| column.id == id)?;
         let outline = column.outline();
-        let corner = PagePoint::new(
-            f32::from(outline.left()),
-            f32::from(outline.bottom()) - 18.,
-        );
+        let corner = PagePoint::new(f32::from(outline.left()), f32::from(outline.bottom()) - 18.);
         Some(self.view.to_window(corner) - self.view.viewport().origin)
     }
 
@@ -934,7 +937,8 @@ impl DocumentEditor {
         if let Some(form) = self.link_form.as_mut() {
             form.editing = Some(id);
             form.url.update(cx, |field, cx| field.set_text(&url, cx));
-            form.title.update(cx, |field, cx| field.set_text(&title, cx));
+            form.title
+                .update(cx, |field, cx| field.set_text(&title, cx));
         }
     }
 
@@ -1003,7 +1007,11 @@ impl DocumentEditor {
                         .px(px(4.))
                         .font_family(UI_FONT)
                         .text_size(px(11.))
-                        .text_color(if form.refused { theme.text } else { theme.muted })
+                        .text_color(if form.refused {
+                            theme.text
+                        } else {
+                            theme.muted
+                        })
                         .child(hint),
                 )
                 .child(probe("link-card-form", 0))
@@ -1064,7 +1072,10 @@ mod tests {
         let frame = preview_frame(&huge, "", id, 280., BoxText::default(), &wts).unwrap();
         let shaped = frame.layout(0).unwrap();
         let bytes = shaped.rows().last().unwrap().bytes.end as usize;
-        assert!(bytes <= PREVIEW_CHARS, "cut within the block: {bytes} bytes shaped");
+        assert!(
+            bytes <= PREVIEW_CHARS,
+            "cut within the block: {bytes} bytes shaped"
+        );
         // Many short blocks: only the first few are placed.
         let many: Vec<String> = (0..100).map(|n| format!("Line {n}")).collect();
         let frame = preview_frame(&page(&many), "", id, 280., BoxText::default(), &wts).unwrap();
@@ -1092,7 +1103,10 @@ mod tests {
         let h1 = BlockKind::Heading(flumen_model::HeadingLevel::One);
         let doc = Document::pages(
             space,
-            vec![block(1, h1, "Tour note"), block(2, BlockKind::Paragraph, "First line")],
+            vec![
+                block(1, h1, "Tour note"),
+                block(2, BlockKind::Paragraph, "First line"),
+            ],
             vec![],
         )
         .unwrap();
@@ -1100,7 +1114,10 @@ mod tests {
             let frame = preview_frame(&doc, title, id, 280., BoxText::default(), &wts).unwrap();
             (0..frame.len()).map(|ix| frame.id(ix)).collect::<Vec<_>>()
         };
-        let (heading, line) = (BlockId::from_bytes(&[1; 16]).unwrap(), BlockId::from_bytes(&[2; 16]).unwrap());
+        let (heading, line) = (
+            BlockId::from_bytes(&[1; 16]).unwrap(),
+            BlockId::from_bytes(&[2; 16]).unwrap(),
+        );
         assert_eq!(shown("tour note"), vec![line], "the title says it once");
         assert_eq!(shown("Another name"), vec![heading, line]);
     }

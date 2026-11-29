@@ -143,7 +143,9 @@ impl Callout {
         Callout {
             look,
             folded,
-            name: (name != look.key()).then(|| CalloutName::new(name)).flatten(),
+            name: (name != look.key())
+                .then(|| CalloutName::new(name))
+                .flatten(),
         }
     }
 
@@ -211,7 +213,10 @@ pub fn callout_cards<'a, B: PartialEq>(
         let callout = kind.callout().filter(|callout| callout.folded)?;
         let (title, body) = callout_parts(text);
         (!text[body?.start as usize..].trim().is_empty()).then_some(())?;
-        Some((callout, text[title.start as usize..title.end as usize].trim()))
+        Some((
+            callout,
+            text[title.start as usize..title.end as usize].trim(),
+        ))
     };
     let mut found = vec![];
     for (ix, (kind, text, _)) in blocks.iter().enumerate() {
@@ -249,13 +254,21 @@ pub fn callout_cards<'a, B: PartialEq>(
 
 /// The flashcards `doc`'s callouts read as, by block index.
 pub fn callout_cards_of(doc: &Document) -> Vec<CalloutCard> {
-    callout_cards(doc.iter().map(|(block, _)| (block.kind(), block.text(), block.textbox())))
+    callout_cards(
+        doc.iter()
+            .map(|(block, _)| (block.kind(), block.text(), block.textbox())),
+    )
 }
 
 /// How many flashcards Markdown's callouts read as, which opening a file
 /// offers to make. The parse changes nothing.
 pub fn parsed_callout_cards(blocks: &[crate::ParsedBlock]) -> usize {
-    callout_cards(blocks.iter().map(|block| (block.kind, block.text.as_str(), ()))).len()
+    callout_cards(
+        blocks
+            .iter()
+            .map(|block| (block.kind, block.text.as_str(), ())),
+    )
+    .len()
 }
 
 #[cfg(test)]
@@ -273,8 +286,14 @@ mod tests {
         assert_eq!(Callout::of_type("NOTE", false).type_name(), "NOTE");
         assert_eq!(Callout::of_type("FAQ", false).look, CalloutLook::Question);
         assert_eq!(Callout::of_type("bug", false).look, CalloutLook::Danger);
-        assert_eq!(Callout::of_type("custom-thing", false).look, CalloutLook::Note);
-        assert_eq!(Callout::of_type("custom-thing", false).default_title(), "Custom thing");
+        assert_eq!(
+            Callout::of_type("custom-thing", false).look,
+            CalloutLook::Note
+        );
+        assert_eq!(
+            Callout::of_type("custom-thing", false).default_title(),
+            "Custom thing"
+        );
         let long = "a".repeat(CalloutName::MAX + 1);
         assert_eq!(Callout::of_type(&long, false).type_name(), "note");
         assert_eq!(CalloutLook::Question.next(), CalloutLook::Note);

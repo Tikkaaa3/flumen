@@ -1,8 +1,8 @@
 use super::fixture::*;
 use super::*;
 use crate::{
-    BlockKind, BoxSide, DeleteBy, InkAnchor, InkColor, InkWidth, InsertBy, Mark, MarkSet, Marker, Point,
-    Selection, StrokeCut, StrokeOrigin, StrokePlacement, Viewport,
+    BlockKind, BoxSide, DeleteBy, InkAnchor, InkColor, InkWidth, InsertBy, Mark, MarkSet, Marker,
+    Point, Selection, StrokeCut, StrokeOrigin, StrokePlacement, Viewport,
 };
 
 #[test]
@@ -56,7 +56,11 @@ fn each_box_numbers_its_list_from_one() {
 
     assert_eq!(
         lib.document(space_id()).unwrap().markers(),
-        vec![Marker::Number(1, 0), Marker::Number(2, 0), Marker::Number(1, 0)],
+        vec![
+            Marker::Number(1, 0),
+            Marker::Number(2, 0),
+            Marker::Number(1, 0)
+        ],
         "a list in the next box starts again at 1"
     );
 }
@@ -476,8 +480,13 @@ fn add_box_honors_preselected_kind_and_marks() {
         by: InsertBy::Typing,
     };
     assert!(
-        lib.edit(space_id(), Selected::Nothing, edit, Timestamp::from_millis(2))
-            .is_some()
+        lib.edit(
+            space_id(),
+            Selected::Nothing,
+            edit,
+            Timestamp::from_millis(2)
+        )
+        .is_some()
     );
     let doc = lib.document(space_id()).unwrap();
     let block = doc.get(0).unwrap();
@@ -614,8 +623,17 @@ fn a_box_needs_a_canvas_a_place_and_some_text() {
 #[test]
 fn a_resize_clamps_the_width_and_undo_restores_it() {
     let mut lib = canvas_with(&[&[(P, "a")]]);
-    let resize =
-        |lib: &mut Lib, id, width| apply_at(lib, Selected::Nothing, Edit::ResizeBox { id, width, height: None });
+    let resize = |lib: &mut Lib, id, width| {
+        apply_at(
+            lib,
+            Selected::Nothing,
+            Edit::ResizeBox {
+                id,
+                width,
+                height: None,
+            },
+        )
+    };
 
     resize(&mut lib, bx(1), 1000.5);
     resize(&mut lib, bx(1), 20.0);
@@ -667,7 +685,11 @@ fn a_resize_keeps_a_least_height_that_a_copy_keeps_and_undo_restores() {
     resize(&mut lib, Some(None));
     assert_eq!(least(&lib), None, "none lets the text set it again");
     lib.undo(space_id(), Timestamp::from_millis(5000));
-    assert_eq!(least(&lib), Some(TextBox::MAX_HEIGHT), "undo brings it back");
+    assert_eq!(
+        least(&lib),
+        Some(TextBox::MAX_HEIGHT),
+        "undo brings it back"
+    );
 
     let copy = crate::Paste {
         boxes: vec![crate::PastedBox {
@@ -751,7 +773,11 @@ fn a_line_let_go_on_empty_canvas_makes_a_joined_box_as_one_step() {
         kind: P,
         side: BoxSide::Left,
     };
-    assert_eq!(apply_at(&mut lib, Selected::Nothing, refused), None, "it joins something");
+    assert_eq!(
+        apply_at(&mut lib, Selected::Nothing, refused),
+        None,
+        "it joins something"
+    );
     assert_eq!(
         apply_at(&mut lib, Selected::Nothing, join(CODE)),
         None,
@@ -1312,7 +1338,11 @@ fn a_note_card_and_a_link_card_sit_alone_take_the_title_and_are_one_step_each() 
     );
     assert_eq!(
         (cards[1].kind(), cards[1].text(), cards[1].url()),
-        (BlockKind::LinkCard, "Docs", Some("https://example.com/docs"))
+        (
+            BlockKind::LinkCard,
+            "Docs",
+            Some("https://example.com/docs")
+        )
     );
     let least: Vec<Option<f32>> = {
         let mut boxes: Vec<&TextBox> = doc(&lib).boxes().filter(|b| b.id() != bx(1)).collect();
@@ -1435,11 +1465,17 @@ fn cards_go_out_as_links_and_file_and_link_nodes() {
 
     let (json, _) = crate::export::json_canvas(doc(&lib), "Board", |_| "png");
     assert!(json.contains(r#""type":"file","file":"Plan.md""#), "{json}");
-    assert!(json.contains(r#""type":"link","url":"https://example.com/docs""#), "{json}");
+    assert!(
+        json.contains(r#""type":"link","url":"https://example.com/docs""#),
+        "{json}"
+    );
 
     let files = |id: SpaceId| (id == plan).then(|| "Work/Plan.md".to_owned());
     let (json, _) = crate::export::vault_canvas(doc(&lib), "files", &titles, &files, |_| "png");
-    assert!(json.contains(r#""file":"Work/Plan.md""#), "Export all names the file: {json}");
+    assert!(
+        json.contains(r#""file":"Work/Plan.md""#),
+        "Export all names the file: {json}"
+    );
 }
 
 #[test]
@@ -1481,7 +1517,10 @@ fn a_note_card_whose_title_holds_brackets_or_a_bar_goes_out_and_comes_back_linke
                         .iter()
                         .any(|link| link.target == crate::LinkTarget::Note(*target))
             });
-            assert!(linked, "{title:?} comes back as a link to its note from:\n{md}");
+            assert!(
+                linked,
+                "{title:?} comes back as a link to its note from:\n{md}"
+            );
         }
     }
 }
@@ -1540,7 +1579,13 @@ fn a_canvas_file_names_a_note_cards_note_as_its_title_reads_and_an_import_finds_
     };
     let measure = |_: &crate::Document, _| [0., 0.];
     let made = lib
-        .import_canvas_file(Some("Back"), spec, &[], &measure, Timestamp::from_millis(50))
+        .import_canvas_file(
+            Some("Back"),
+            spec,
+            &[],
+            &measure,
+            Timestamp::from_millis(50),
+        )
         .unwrap();
     let back = lib.document(made).unwrap();
     let shown: Vec<Option<SpaceId>> = back
@@ -1555,7 +1600,11 @@ fn a_callout_never_shares_a_card_box_and_a_card_never_turns_into_one() {
     let target = SpaceId::from_bytes(&[9; 16]).unwrap();
     let callout = BlockKind::Callout(crate::Callout::new(crate::CalloutLook::Note));
     for card in [BlockKind::NoteCard { target }, BlockKind::LinkCard] {
-        let card_text = if card == BlockKind::LinkCard { "Docs" } else { "" };
+        let card_text = if card == BlockKind::LinkCard {
+            "Docs"
+        } else {
+            ""
+        };
         let blocks = vec![
             boxed(id(1), &[0x10], card, card_text, bx(1)),
             boxed(id(2), &[0x20], callout, "Note\nbody", bx(1)),
@@ -1569,7 +1618,12 @@ fn a_callout_never_shares_a_card_box_and_a_card_never_turns_into_one() {
     }
     // A callout picked with a card around it leaves the card as it is.
     let (mut lib, plan) = with_cards();
-    let kinds = |lib: &Lib| card_blocks(lib).iter().map(|b| b.kind()).collect::<Vec<_>>();
+    let kinds = |lib: &Lib| {
+        card_blocks(lib)
+            .iter()
+            .map(|b| b.kind())
+            .collect::<Vec<_>>()
+    };
     let before = kinds(&lib);
     assert_eq!(before[0], BlockKind::NoteCard { target: plan });
     let first = doc(&lib).box_blocks(bx(1)).unwrap().start;

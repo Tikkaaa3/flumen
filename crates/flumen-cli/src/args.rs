@@ -467,7 +467,10 @@ pub mod tests {
         assert_eq!(
             build_words(
                 &search,
-                &["q", "tags=Which DB, if any?,How to sync,Keep notes, or not?"]
+                &[
+                    "q",
+                    "tags=Which DB, if any?,How to sync,Keep notes, or not?"
+                ]
             )
             .unwrap()["tags"],
             json!(["Which DB, if any?", "How to sync", "Keep notes, or not?"])

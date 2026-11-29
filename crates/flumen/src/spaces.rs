@@ -17,9 +17,8 @@ use flumen_model::{
 use flumen_store::Writer;
 use gpui::{
     Action, Anchor, AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle,
-    Focusable, Role,
-    ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
-    uniform_list,
+    Focusable, Role, ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
 };
 
 use crate::clock::Clock;
@@ -66,9 +65,9 @@ pub use review::ReviewMode;
 pub use bar_pick::{TogglePick, TrashPicked};
 pub use details::ShowDetails;
 pub use review::{CloseReview, UndoGrade};
-pub use tags::{DeleteTag, RenameTag};
 pub use row_menu::{NoteItem, NoteMenu};
 use tags::{Carried, Control, Controls, Dismiss, PickerFrom, Popover};
+pub use tags::{DeleteTag, RenameTag};
 
 gpui::actions!(spaces, [RenameNote]);
 
@@ -2093,7 +2092,10 @@ impl SpacesPage {
                 deleted: row.trashed_at.map(platform::local_day),
                 left,
             };
-            let icon_button = |key: &'static str, glyph: &'static str, label: &'static str, tint: gpui::Hsla| {
+            let icon_button = |key: &'static str,
+                               glyph: &'static str,
+                               label: &'static str,
+                               tint: gpui::Hsla| {
                 keys::keep_keys_on_click(keys::tab_stop(div().id(key), Role::Button, label, theme))
                     .relative()
                     .flex()
@@ -2305,9 +2307,11 @@ impl SpacesPage {
                 .flex()
                 .flex_col()
                 .gap(px(1.5))
-                .children(colors.into_iter().map(|dot| {
-                    div().flex_1().w_full().rounded(px(2.)).bg(dot)
-                }))
+                .children(
+                    colors
+                        .into_iter()
+                        .map(|dot| div().flex_1().w_full().rounded(px(2.)).bg(dot)),
+                )
         });
         // Second line: colored tag pills below the title so titles never crush.
         let second_line = if row.tags.is_empty() {
@@ -3013,7 +3017,9 @@ impl SpacesPage {
                 .line_height(px(32. * zoom))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(if named { theme.text } else { theme.faint })
-                .when(!named, |heading| heading.hover(move |s| s.text_color(muted)))
+                .when(!named, |heading| {
+                    heading.hover(move |s| s.text_color(muted))
+                })
                 .cursor_text()
                 .child(title)
                 .child(probe("note-heading", self.nth()))
@@ -3338,33 +3344,25 @@ impl SpacesPage {
             })
             .collect();
         let details = details.then(|| self.details_line(space, scale, theme, cx));
-        let add = self.heading_add_tag_button(
-            space_id,
-            zoom,
-            tags.is_empty(),
-            Some(awake),
-            theme,
-            cx,
-        );
+        let add =
+            self.heading_add_tag_button(space_id, zoom, tags.is_empty(), Some(awake), theme, cx);
         // The row whose pointer wakes the `×`s and the `+`: the tags' row,
         // or with no tags the row the `+` sits in.
         let wakes = |row: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>| {
-            row.group(HEAD_ROW_GROUP)
-                .occlude()
-                .when(!passive, |row| {
-                    row.on_hover(cx.listener(move |page, hovered: &bool, _, cx| {
-                        let now = hovered.then_some(space_id);
-                        if page.head_hovered != now {
-                            page.head_hovered = now;
-                            cx.notify();
-                        }
-                    }))
-                    // A press anywhere on the row forgets one on a `×`
-                    // that never let go there.
-                    .capture_any_mouse_down(cx.listener(|page, _, _, _| {
-                        page.untag_press = None;
-                    }))
-                })
+            row.group(HEAD_ROW_GROUP).occlude().when(!passive, |row| {
+                row.on_hover(cx.listener(move |page, hovered: &bool, _, cx| {
+                    let now = hovered.then_some(space_id);
+                    if page.head_hovered != now {
+                        page.head_hovered = now;
+                        cx.notify();
+                    }
+                }))
+                // A press anywhere on the row forgets one on a `×`
+                // that never let go there.
+                .capture_any_mouse_down(cx.listener(|page, _, _, _| {
+                    page.untag_press = None;
+                }))
+            })
         };
         if on_page {
             // On a page the tags and the `+` wrap in their row, and the
@@ -3513,7 +3511,9 @@ impl SpacesPage {
             .gap(px(3. * scale))
             .h(px(tall))
             .when(round, |btn| btn.w(px(tall)))
-            .when(!round, |btn| btn.px(px(if show_label { 8. } else { 6. } * scale)))
+            .when(!round, |btn| {
+                btn.px(px(if show_label { 8. } else { 6. } * scale))
+            })
             .rounded(px(tall * 0.5))
             .when(quiet == Some(false), |btn| {
                 btn.opacity(0.)
@@ -3777,7 +3777,10 @@ impl SpacesPage {
                 });
                 if let Some(all) = all {
                     rows.push(row_menu::MenuLine::Rule);
-                    rows.push(row_menu::MenuLine::Text(count_line(&all), "note-menu-count"));
+                    rows.push(row_menu::MenuLine::Text(
+                        count_line(&all),
+                        "note-menu-count",
+                    ));
                     if let Some(selected) = selected {
                         let line = format!("Selected: {}", count_line(&selected));
                         rows.push(row_menu::MenuLine::Text(line, "note-menu-count-selected"));
@@ -3789,7 +3792,9 @@ impl SpacesPage {
                 .into_iter()
                 .map(|row| match row {
                     row_menu::MenuLine::Rule => row_menu::menu_rule(theme),
-                    row_menu::MenuLine::Text(text, probe_name) => row_menu::menu_text(text, probe_name, theme),
+                    row_menu::MenuLine::Text(text, probe_name) => {
+                        row_menu::menu_text(text, probe_name, theme)
+                    }
                     row_menu::MenuLine::Item(item, probe_name) => {
                         let handle = self.controls.handle(Control::NoteMenuItem(k), cx);
                         k += 1;
@@ -3974,63 +3979,66 @@ impl SpacesPage {
                         )),
                 )
         });
-        let rows = tasks.into_iter().enumerate().map(|(k, task)| {
-            let id = task.id;
-            let pop = self
-                .tasks
-                .update(cx, |tasks, _| tasks.sample_check_pop(id, window));
-            let check = keys::keep_keys_on_click(check_box_pop(
-                format!("linked-check-{id}"),
-                task.title.clone(),
-                task.done,
-                pop,
-                theme,
-            ))
-            .child(probe("linked-check", k))
-            .when(task.read_only, |check| check.opacity(0.5))
-            .when(!task.read_only, |check| {
-                check.on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
-                    page.tasks.update(cx, |tasks, cx| {
-                        if tasks.takes_check_click(id, event.click_count(), cx) {
-                            tasks.toggle_task(id, cx);
-                        }
-                    });
-                }))
-            });
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .min_h(px(34.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .child(check)
-                .child(
-                    keys::keep_keys_on_click(keys::tab_stop(
-                        div().id(SharedString::from(format!("linked-task-{id}"))),
-                        Role::Link,
-                        task.title.clone(),
-                        theme,
-                    ))
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .py(px(2.))
-                    .text_size(px(13.))
-                    .truncate()
-                    .hover(move |s| s.underline())
-                    .when(task.done, |title| {
-                        title.line_through().text_color(theme.muted)
-                    })
-                    .child(probe("linked-task", k))
-                    .child(task.title)
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(ShowTask(id).boxed_clone(), cx)
-                    }),
-                )
-        })
-        .collect::<Vec<_>>();
+        let rows = tasks
+            .into_iter()
+            .enumerate()
+            .map(|(k, task)| {
+                let id = task.id;
+                let pop = self
+                    .tasks
+                    .update(cx, |tasks, _| tasks.sample_check_pop(id, window));
+                let check = keys::keep_keys_on_click(check_box_pop(
+                    format!("linked-check-{id}"),
+                    task.title.clone(),
+                    task.done,
+                    pop,
+                    theme,
+                ))
+                .child(probe("linked-check", k))
+                .when(task.read_only, |check| check.opacity(0.5))
+                .when(!task.read_only, |check| {
+                    check.on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
+                        page.tasks.update(cx, |tasks, cx| {
+                            if tasks.takes_check_click(id, event.click_count(), cx) {
+                                tasks.toggle_task(id, cx);
+                            }
+                        });
+                    }))
+                });
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .min_h(px(34.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .child(check)
+                    .child(
+                        keys::keep_keys_on_click(keys::tab_stop(
+                            div().id(SharedString::from(format!("linked-task-{id}"))),
+                            Role::Link,
+                            task.title.clone(),
+                            theme,
+                        ))
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .py(px(2.))
+                        .text_size(px(13.))
+                        .truncate()
+                        .hover(move |s| s.underline())
+                        .when(task.done, |title| {
+                            title.line_through().text_color(theme.muted)
+                        })
+                        .child(probe("linked-task", k))
+                        .child(task.title)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(ShowTask(id).boxed_clone(), cx)
+                        }),
+                    )
+            })
+            .collect::<Vec<_>>();
         crate::motion::popover_enter(
             div()
                 .occlude()
@@ -4060,41 +4068,43 @@ impl SpacesPage {
                                 "Close Linked",
                                 theme,
                             ))
-                        .relative()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.))
+                            .rounded(px(6.))
+                            .font_family(CAPTION_FONT)
+                            .text_size(px(10.))
+                            .text_color(theme.muted)
+                            .hover(move |s| s.bg(hover))
+                            .child(GLYPH_CLOSE)
+                            .child(probe("linked-close", 0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |page, _, _, cx| {
+                                    page.linked_open.remove(&space);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("linked-rows")
                         .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(24.))
-                        .rounded(px(6.))
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(10.))
-                        .text_color(theme.muted)
-                        .hover(move |s| s.bg(hover))
-                        .child(GLYPH_CLOSE)
-                        .child(probe("linked-close", 0))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            page.linked_open.remove(&space);
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .id("linked-rows")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(px(2.))
-                    .overflow_y_scroll()
-                    .when(has_tasks, |list| list.child(heading("Tasks")))
-                    .children(rows)
-                    .when(has_sessions, |list| {
-                        list.child(heading("Sessions").when(has_tasks, |h| h.pt(px(10.))))
-                    })
-                    .children(session_rows),
-            ),
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(px(2.))
+                        .overflow_y_scroll()
+                        .when(has_tasks, |list| list.child(heading("Tasks")))
+                        .children(rows)
+                        .when(has_sessions, |list| {
+                            list.child(heading("Sessions").when(has_tasks, |h| h.pt(px(10.))))
+                        })
+                        .children(session_rows),
+                ),
             "linked-panel-enter",
             -4.,
         )
@@ -4345,7 +4355,11 @@ impl Render for TrashTip {
         let when = self.deleted.zip(self.left).map(|(day, left)| {
             let gone = day.plus(TRASH_RETENTION_DAYS as i32);
             div()
-                .text_color(if left <= 3 { theme.warning_text } else { theme.muted })
+                .text_color(if left <= 3 {
+                    theme.warning_text
+                } else {
+                    theme.muted
+                })
                 .child(format!(
                     "Deleted {} \u{b7} goes for good {}",
                     dates::short(day),
@@ -4413,12 +4427,7 @@ impl Render for RowTip {
                     .text_color(theme.text)
                     .child(self.title.clone()),
             )
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(theme.faint)
-                    .child(sub),
-            )
+            .child(div().text_size(px(10.)).text_color(theme.faint).child(sub))
             .when(!self.tags.is_empty(), |tip| {
                 tip.child(
                     // Rows of three tags of a fixed height, not a wrapping
@@ -4719,7 +4728,11 @@ impl SpacesPage {
                 )
             }),
             focus,
-            names: space.names().iter().map(|n| n.as_str().to_owned()).collect(),
+            names: space
+                .names()
+                .iter()
+                .map(|n| n.as_str().to_owned())
+                .collect(),
             details: space
                 .details()
                 .iter()
@@ -4997,7 +5010,10 @@ mod count_tests {
         assert_eq!(thousands(7), "7");
         assert_eq!(thousands(1234), "1,234");
         assert_eq!(thousands(1234567), "1,234,567");
-        assert_eq!(count_line("One line\ntwo, three."), "4 words \u{b7} 19 characters");
+        assert_eq!(
+            count_line("One line\ntwo, three."),
+            "4 words \u{b7} 19 characters"
+        );
         assert_eq!(count_line("Hi"), "1 word \u{b7} 2 characters");
     }
 

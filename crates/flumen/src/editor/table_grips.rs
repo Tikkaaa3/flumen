@@ -12,7 +12,8 @@
 
 use flumen_model::{BlockId, ColAlign, Point as Caret, Selection, Table, TableOp, table_cells};
 use gpui::{
-    AnyElement, App, Bounds, Context, MouseButton, MouseMoveEvent, Pixels, Point, Role, Window, div, fill, point, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, MouseButton, MouseMoveEvent, Pixels, Point, Role, Window,
+    div, fill, point, prelude::*, px, size,
 };
 
 use super::DocumentEditor;
@@ -41,6 +42,9 @@ const ZONE: Pixels = px(16.);
 const MIN_STRIP: Pixels = px(3.);
 /// The round add-row button's width.
 const BUTTON: Pixels = px(11.);
+
+/// The table block, column, row, and grip part under the pointer.
+type TableHover = (usize, Option<usize>, Option<usize>, Option<Part>);
 
 /// What a grip picks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -83,12 +87,14 @@ impl Grip {
         let column = Way::Bound(boxed::<super::InsertColumnRight>, key_sheet::PAGE);
         let row = Way::Bound(boxed::<super::InsertRowBelow>, key_sheet::PAGE);
         match self {
-            Grip::Pick(Part::Col(col)) => {
-                (format!("Pick column {}, or drag to move it", col + 1), vec![menu])
-            }
-            Grip::Pick(Part::Row(at)) => {
-                (format!("Pick row {}, or drag to move it", at + 1), vec![menu])
-            }
+            Grip::Pick(Part::Col(col)) => (
+                format!("Pick column {}, or drag to move it", col + 1),
+                vec![menu],
+            ),
+            Grip::Pick(Part::Row(at)) => (
+                format!("Pick row {}, or drag to move it", at + 1),
+                vec![menu],
+            ),
             Grip::Pick(Part::Whole) => ("Pick the whole table".to_owned(), vec![menu]),
             Grip::AddCol => ("Add a column".to_owned(), vec![column]),
             Grip::AddRow => ("Add a row".to_owned(), vec![row]),
@@ -172,7 +178,8 @@ impl Placed {
             .cols
             .iter()
             .map(|(left, right)| {
-                let span = Bounds::from_corners(point(*left, first.top()), point(*right, first.bottom()));
+                let span =
+                    Bounds::from_corners(point(*left, first.top()), point(*right, first.bottom()));
                 let span = screen(span);
                 (span.left(), span.right())
             })
@@ -185,9 +192,10 @@ impl Placed {
                 (*row, rect.top(), rect.bottom())
             })
             .collect();
-        let below = shape
-            .below
-            .map(|y| view.to_window(PagePoint::new(f32::from(first.left()), f32::from(y))).y);
+        let below = shape.below.map(|y| {
+            view.to_window(PagePoint::new(f32::from(first.left()), f32::from(y)))
+                .y
+        });
         Some(Placed {
             cols,
             rows,
@@ -225,7 +233,9 @@ impl Placed {
     }
 
     fn col_at(&self, x: Pixels) -> Option<usize> {
-        self.cols.iter().position(|(left, right)| *left <= x && x < *right)
+        self.cols
+            .iter()
+            .position(|(left, right)| *left <= x && x < *right)
     }
 
     fn row_at(&self, y: Pixels) -> Option<usize> {
@@ -337,7 +347,10 @@ impl Placed {
         if last + 1 != self.row_count {
             return None;
         }
-        if self.gutter.is_some_and(|room| room < GRIP_GAP + BUTTON + px(1.)) {
+        if self
+            .gutter
+            .is_some_and(|room| room < GRIP_GAP + BUTTON + px(1.))
+        {
             return None;
         }
         let piece = self.pieces.last()?;
@@ -348,7 +361,10 @@ impl Placed {
             return None;
         }
         let button = Bounds::new(
-            point(piece.left() - GRIP_GAP - BUTTON, piece.bottom() - BUTTON / 2.),
+            point(
+                piece.left() - GRIP_GAP - BUTTON,
+                piece.bottom() - BUTTON / 2.,
+            ),
             size(BUTTON, BUTTON),
         );
         let clear = [Part::Row(last), Part::Whole]
@@ -366,7 +382,9 @@ impl Placed {
                 Some((l, r)) => self
                     .pieces
                     .iter()
-                    .map(|piece| Bounds::from_corners(point(*l, piece.top()), point(*r, piece.bottom())))
+                    .map(|piece| {
+                        Bounds::from_corners(point(*l, piece.top()), point(*r, piece.bottom()))
+                    })
                     .collect(),
                 None => vec![],
             },
@@ -416,7 +434,12 @@ impl Placed {
                 };
                 self.pieces
                     .iter()
-                    .map(|piece| Bounds::new(point(x - LINE / 2., piece.top()), size(LINE, piece.size.height)))
+                    .map(|piece| {
+                        Bounds::new(
+                            point(x - LINE / 2., piece.top()),
+                            size(LINE, piece.size.height),
+                        )
+                    })
                     .collect()
             }
             Part::Row(_) => {
@@ -453,7 +476,9 @@ impl DocumentEditor {
     /// The pick, while the selection it was made with holds and its column
     /// or row is still there.
     pub(super) fn live_table_pick(&self, cx: &App) -> Option<TablePick> {
-        let pick = self.table_pick.filter(|pick| pick.selection.is_some() && pick.selection == self.selection)?;
+        let pick = self
+            .table_pick
+            .filter(|pick| pick.selection.is_some() && pick.selection == self.selection)?;
         let block = self.document(cx).block(pick.block)?;
         let table = block.kind().table()?;
         let rows = table_cells(block.text()).len();
@@ -476,7 +501,7 @@ impl DocumentEditor {
 
     /// The table, column, and row under the pointer in the last frame, so
     /// a move onto or off one draws again.
-    pub(super) fn table_hover(&self) -> Option<(usize, Option<usize>, Option<usize>, Option<Part>)> {
+    pub(super) fn table_hover(&self) -> Option<TableHover> {
         let frame = self.frame.as_ref()?;
         let at = self.pointer?;
         frame
@@ -529,7 +554,12 @@ impl DocumentEditor {
             let picked = pick.filter(|pick| pick.block == id).map(|pick| pick.part);
             let menu = menu.filter(|(block, _)| *block == id).map(|(_, part)| part);
             let drag = drag.filter(|drag| drag.block == id);
-            if pointed.is_none() && caret.is_none() && picked.is_none() && menu.is_none() && drag.is_none() {
+            if pointed.is_none()
+                && caret.is_none()
+                && picked.is_none()
+                && menu.is_none()
+                && drag.is_none()
+            {
                 continue;
             }
             let col = pointed
@@ -539,9 +569,15 @@ impl DocumentEditor {
                 .and_then(|at| placed.row_at(at.y))
                 .or(caret.map(|(_, row, _)| row));
             let mut parts = vec![Part::Whole];
-            for part in [col.map(Part::Col), row.map(Part::Row), picked, menu, drag.map(|drag| drag.part)]
-                .into_iter()
-                .flatten()
+            for part in [
+                col.map(Part::Col),
+                row.map(Part::Row),
+                picked,
+                menu,
+                drag.map(|drag| drag.part),
+            ]
+            .into_iter()
+            .flatten()
             {
                 if !parts.contains(&part) {
                     parts.push(part);
@@ -617,7 +653,14 @@ impl DocumentEditor {
             return false;
         };
         let handle = &shown.handles[ix];
-        self.use_table_grip(handle.id, handle.grip, handle.bounds, Some(position), window, cx);
+        self.use_table_grip(
+            handle.id,
+            handle.grip,
+            handle.bounds,
+            Some(position),
+            window,
+            cx,
+        );
         true
     }
 
@@ -691,7 +734,11 @@ impl DocumentEditor {
 
     /// Follows a drag from a column's or a row's grip. False when no grip
     /// was pressed.
-    pub(super) fn drag_table_grip(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+    pub(super) fn drag_table_grip(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(mut drag) = self.grip_drag else {
             return false;
         };
@@ -723,7 +770,11 @@ impl DocumentEditor {
     /// Lets go of a grip: a drag moves its column or row to where it was
     /// let go, as one step, and the pick goes with it. A press that never
     /// moved leaves the pick and its menu.
-    pub(super) fn release_table_grip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn release_table_grip(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(drag) = self.grip_drag.take() else {
             return false;
         };
@@ -770,7 +821,13 @@ impl DocumentEditor {
 
     /// Picks a column, a row, or the whole table: the caret goes to one of
     /// its cells, so the keys act there, and the pick holds while it does.
-    fn pick_table_part(&mut self, block: BlockId, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_table_part(
+        &mut self,
+        block: BlockId,
+        part: Part,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let cell = self.part_cell(block, part, cx);
         if let Some(offset) = self.cell_end(block, cell, cx) {
             self.place_caret(Caret { block, offset }, window, cx);
@@ -825,12 +882,20 @@ impl DocumentEditor {
         self.begin_input();
         self.layer_menu = None;
         self.table_pick = None;
-        self.apply(|_, _| Some(flumen_model::Edit::Table { at, op }), window, cx)
+        self.apply(
+            |_, _| Some(flumen_model::Edit::Table { at, op }),
+            window,
+            cx,
+        )
     }
 
     /// `Delete` or `Backspace` on a pick takes its column, row, or table
     /// away. False with nothing picked.
-    pub(super) fn delete_table_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn delete_table_pick(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(pick) = self.live_table_pick(cx) else {
             return false;
         };
@@ -856,7 +921,11 @@ impl DocumentEditor {
 
     /// `Shift+F10` on a pick opens its menu at its grip. False with nothing
     /// picked.
-    pub(super) fn open_table_pick_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn open_table_pick_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(pick) = self.live_table_pick(cx) else {
             return false;
         };
@@ -882,7 +951,13 @@ impl DocumentEditor {
 
     /// The palette's moves: the caret's column one place left or right, or
     /// its row one place up or down.
-    pub(super) fn move_table_part(&mut self, by: isize, col: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn move_table_part(
+        &mut self,
+        by: isize,
+        col: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((block, row, at)) = self.caret_table_cell(cx) else {
             return;
         };
@@ -907,7 +982,12 @@ impl DocumentEditor {
     /// The rows of a pick's menu: a column's inserts, Delete, and
     /// alignment; a row's inserts, Delete, and for the first the header; the
     /// whole table's Delete table and header.
-    pub(super) fn table_part_rows(&self, block: BlockId, part: Part, cx: &App) -> Vec<MenuRow<Self>> {
+    pub(super) fn table_part_rows(
+        &self,
+        block: BlockId,
+        part: Part,
+        cx: &App,
+    ) -> Vec<MenuRow<Self>> {
         let Some(shape) = self.table_of(block, cx) else {
             return vec![];
         };
@@ -928,20 +1008,39 @@ impl DocumentEditor {
                 let cell = self.part_cell(block, part, cx);
                 let mut rows = match shape.cols < Table::MAX_COLS {
                     true => vec![
-                        row("menu-table-col-left", "Insert column left", cell, TableOp::ColLeft)
-                            .keys("Ctrl+Alt+Left"),
-                        row("menu-table-col-right", "Insert column right", cell, TableOp::ColRight)
-                            .keys("Ctrl+Alt+Right"),
+                        row(
+                            "menu-table-col-left",
+                            "Insert column left",
+                            cell,
+                            TableOp::ColLeft,
+                        )
+                        .keys("Ctrl+Alt+Left"),
+                        row(
+                            "menu-table-col-right",
+                            "Insert column right",
+                            cell,
+                            TableOp::ColRight,
+                        )
+                        .keys("Ctrl+Alt+Right"),
                     ],
                     false => vec![
-                        MenuRow::new("menu-table-col-full", "At most 12 columns", |_: &mut Self, _, _| {})
-                            .enabled(false),
+                        MenuRow::new(
+                            "menu-table-col-full",
+                            "At most 12 columns",
+                            |_: &mut Self, _, _| {},
+                        )
+                        .enabled(false),
                     ],
                 };
                 rows.push(
-                    row("menu-table-remove-col", "Delete column", cell, TableOp::RemoveCol)
-                        .keys("Del")
-                        .rule(),
+                    row(
+                        "menu-table-remove-col",
+                        "Delete column",
+                        cell,
+                        TableOp::RemoveCol,
+                    )
+                    .keys("Del")
+                    .rule(),
                 );
                 let now = match shape.table.align(col) {
                     ColAlign::None => ColAlign::Left,
@@ -966,13 +1065,28 @@ impl DocumentEditor {
             Part::Row(at) => {
                 let cell = self.part_cell(block, part, cx);
                 let mut rows = vec![
-                    row("menu-table-row-above", "Insert row above", cell, TableOp::RowAbove)
-                        .keys("Ctrl+Alt+Up"),
-                    row("menu-table-row-below", "Insert row below", cell, TableOp::RowBelow)
-                        .keys("Ctrl+Alt+Down"),
-                    row("menu-table-remove-row", "Delete row", cell, TableOp::RemoveRow)
-                        .keys("Del")
-                        .rule(),
+                    row(
+                        "menu-table-row-above",
+                        "Insert row above",
+                        cell,
+                        TableOp::RowAbove,
+                    )
+                    .keys("Ctrl+Alt+Up"),
+                    row(
+                        "menu-table-row-below",
+                        "Insert row below",
+                        cell,
+                        TableOp::RowBelow,
+                    )
+                    .keys("Ctrl+Alt+Down"),
+                    row(
+                        "menu-table-remove-row",
+                        "Delete row",
+                        cell,
+                        TableOp::RemoveRow,
+                    )
+                    .keys("Del")
+                    .rule(),
                 ];
                 if at == 0 {
                     rows.push(header(cell));
@@ -980,8 +1094,13 @@ impl DocumentEditor {
                 rows
             }
             Part::Whole => vec![
-                row("menu-table-delete", "Delete table", self.part_cell(block, part, cx), TableOp::RemoveTable)
-                    .keys("Del"),
+                row(
+                    "menu-table-delete",
+                    "Delete table",
+                    self.part_cell(block, part, cx),
+                    TableOp::RemoveTable,
+                )
+                .keys("Del"),
                 header(self.part_cell(block, part, cx)),
             ],
         }
@@ -1000,7 +1119,9 @@ impl DocumentEditor {
                 shape.cols, shape.rows
             ),
         };
-        Some(format!("{what}. Delete removes it; Shift+F10 opens its menu."))
+        Some(format!(
+            "{what}. Delete removes it; Shift+F10 opens its menu."
+        ))
     }
 
     /// The handles shown, as buttons a screen reader finds where they
@@ -1150,14 +1271,21 @@ mod tests {
     fn placed() -> Placed {
         // Three columns 60 wide, three rows 30 tall, from (100, 200).
         Placed {
-            cols: vec![(px(100.), px(160.)), (px(160.), px(220.)), (px(220.), px(280.))],
+            cols: vec![
+                (px(100.), px(160.)),
+                (px(160.), px(220.)),
+                (px(220.), px(280.)),
+            ],
             rows: vec![
                 (0, px(200.), px(230.)),
                 (1, px(230.), px(260.)),
                 (2, px(260.), px(290.)),
             ],
             row_count: 3,
-            pieces: vec![Bounds::from_corners(point(px(100.), px(200.)), point(px(280.), px(290.)))],
+            pieces: vec![Bounds::from_corners(
+                point(px(100.), px(200.)),
+                point(px(280.), px(290.)),
+            )],
             below: None,
             gutter: None,
         }
@@ -1166,24 +1294,46 @@ mod tests {
     #[test]
     fn the_round_add_row_button_sits_in_the_gutter_clear_of_the_grips() {
         let mut placed = placed();
-        assert!(placed.add_row_end().is_none(), "the full strip shows: one plus is enough");
+        assert!(
+            placed.add_row_end().is_none(),
+            "the full strip shows: one plus is enough"
+        );
         assert!(placed.add_row().is_some());
         // A line 8 below the table leaves the strip thin: the button shows.
         placed.below = Some(px(298.));
         let button = placed.add_row_end().unwrap();
-        assert!(placed.add_row().is_none(), "the button shows, so the thin strip doesn't");
-        assert!(button.right() < px(100.), "left of the table, off the text: {button:?}");
+        assert!(
+            placed.add_row().is_none(),
+            "the button shows, so the thin strip doesn't"
+        );
+        assert!(
+            button.right() < px(100.),
+            "left of the table, off the text: {button:?}"
+        );
         assert_eq!(button.center().y, px(290.), "level with the bottom border");
         let (row_grip, _) = placed.grip(Part::Row(2)).unwrap();
-        assert!(!row_grip.intersects(&button), "clear of the last row's grip");
+        assert!(
+            !row_grip.intersects(&button),
+            "clear of the last row's grip"
+        );
         let mut short = placed;
-        short.rows = vec![(0, px(200.), px(230.)), (1, px(230.), px(260.)), (2, px(260.), px(272.))];
+        short.rows = vec![
+            (0, px(200.), px(230.)),
+            (1, px(230.), px(260.)),
+            (2, px(260.), px(272.)),
+        ];
         short.pieces[0].size.height = px(72.);
-        assert!(short.add_row_end().is_none(), "a short last row's grip would overlap it");
+        assert!(
+            short.add_row_end().is_none(),
+            "a short last row's grip would overlap it"
+        );
         let mut boxed = super::tests::placed();
         boxed.below = Some(px(298.));
         boxed.gutter = Some(px(6.));
-        assert!(boxed.add_row_end().is_none(), "no room in a tight box: the strip does it");
+        assert!(
+            boxed.add_row_end().is_none(),
+            "no room in a tight box: the strip does it"
+        );
         boxed.gutter = Some(px(15.));
         assert!(boxed.add_row_end().is_some());
     }
@@ -1196,11 +1346,20 @@ mod tests {
         let (row, row_hit) = placed.grip(Part::Row(0)).unwrap();
         let table = placed.pieces[0];
         for paint in [corner, col, row] {
-            assert!(!paint.intersects(&table), "a grip paints off the cells: {paint:?}");
+            assert!(
+                !paint.intersects(&table),
+                "a grip paints off the cells: {paint:?}"
+            );
         }
         assert!(!corner_hit.intersects(&col_hit) && !corner_hit.intersects(&row_hit));
-        assert!(col.center().x == px(130.) && col.bottom() <= px(200.), "above its column's middle");
-        assert!(row.center().y == px(215.) && row.right() <= px(100.), "before its row's middle");
+        assert!(
+            col.center().x == px(130.) && col.bottom() <= px(200.),
+            "above its column's middle"
+        );
+        assert!(
+            row.center().y == px(215.) && row.right() <= px(100.),
+            "before its row's middle"
+        );
         assert!(placed.grip(Part::Col(3)).is_none() && placed.grip(Part::Row(3)).is_none());
     }
 
@@ -1213,7 +1372,10 @@ mod tests {
         assert!(row_strip.top() > px(290.) && row_strip.size.width == px(180.));
         let mut first_sheet = placed;
         first_sheet.rows.pop();
-        assert!(first_sheet.add_row().is_none(), "the last row is on the next sheet");
+        assert!(
+            first_sheet.add_row().is_none(),
+            "the last row is on the next sheet"
+        );
     }
 
     #[test]
@@ -1227,7 +1389,10 @@ mod tests {
         placed.gutter = Some(px(6.));
         let (paint, hit) = placed.add_row().unwrap();
         assert_eq!(paint, hit);
-        assert!(paint.top() > px(290.) && paint.bottom() < px(298.), "the strip keeps above the line: {paint:?}");
+        assert!(
+            paint.top() > px(290.) && paint.bottom() < px(298.),
+            "the strip keeps above the line: {paint:?}"
+        );
         placed.below = Some(px(292.));
         assert!(placed.add_row().is_none(), "no room, no strip");
     }
@@ -1245,9 +1410,20 @@ mod tests {
         };
         let first = Bounds::from_corners(point(px(100.), px(200.)), point(px(280.), px(290.)));
         let second = Bounds::from_corners(point(px(100.), px(302.)), point(px(280.), px(400.)));
-        let handles = [handle(first, Grip::AddRow), handle(second, Grip::Pick(Part::Col(0)))];
-        assert_eq!(handle_at(&handles, point(px(150.), px(293.))), Some(0), "nearer the first table");
-        assert_eq!(handle_at(&handles, point(px(150.), px(300.))), Some(1), "nearer the second");
+        let handles = [
+            handle(first, Grip::AddRow),
+            handle(second, Grip::Pick(Part::Col(0))),
+        ];
+        assert_eq!(
+            handle_at(&handles, point(px(150.), px(293.))),
+            Some(0),
+            "nearer the first table"
+        );
+        assert_eq!(
+            handle_at(&handles, point(px(150.), px(300.))),
+            Some(1),
+            "nearer the second"
+        );
         assert_eq!(handle_at(&handles, point(px(150.), px(320.))), None);
     }
 

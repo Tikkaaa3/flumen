@@ -601,9 +601,9 @@ pub fn block_body(
         false => format!("`{shown} help` lists the tools"),
     };
     out.push_str(&match can_read {
-        true => format!(
-            "\n\nRun `{shown} context` only if work needs the project or layout; {rest}."
-        ),
+        true => {
+            format!("\n\nRun `{shown} context` only if work needs the project or layout; {rest}.")
+        }
         false => format!("\n\n{}{}.", rest[..1].to_uppercase(), &rest[1..]),
     });
     if can_read && settings.notes_access.can_write() && !strict && !snapshot.setup_done {
@@ -616,9 +616,7 @@ pub fn block_body(
         ));
     }
     if can_read && !snapshot.always.is_empty() {
-        out.push_str(
-            "\n\nPreferences for every AI app (Preferences/Index):\n",
-        );
+        out.push_str("\n\nPreferences for every AI app (Preferences/Index):\n");
         for line in &snapshot.always {
             out.push_str("\n- ");
             out.push_str(&cut(&line.replace(['\r', '\n'], " "), LINE_MAX));
@@ -1206,7 +1204,9 @@ mod tests {
             "flumen",
         ))[0]
             .1;
-        let front = skill.strip_prefix("---\nname: flumen\ndescription: ").unwrap();
+        let front = skill
+            .strip_prefix("---\nname: flumen\ndescription: ")
+            .unwrap();
         front[..front.find('\n').unwrap()].to_owned()
     }
 
@@ -1226,7 +1226,9 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("the `flumen` skill has the rest"));
-        assert!(body.contains("(notes, plans, decisions, diagrams, cards) goes into Flumen, not only the chat."));
+        assert!(body.contains(
+            "(notes, plans, decisions, diagrams, cards) goes into Flumen, not only the chat."
+        ));
         assert!(!block_body("flumen", &snapshot, &all_on(), true, true).contains("3D"));
         let notes_off = McpSettings {
             notes_access: NotesAccess::Off,
@@ -1235,13 +1237,17 @@ mod tests {
         let off = block_body("flumen", &snapshot, &notes_off, false, false);
         assert!(!off.contains("PowerShell") && off.contains("`flumen help` lists the tools"));
         assert!(off.contains("goes into Flumen, not only the chat."));
-        assert!(!off.contains("context") && !off.contains("flumen note"), "{off}");
+        assert!(
+            !off.contains("context") && !off.contains("flumen note"),
+            "{off}"
+        );
         // An Always line can't end the block early.
         let sneaky = Snapshot {
             always: vec![block::END.into()],
             ..Snapshot::default()
         };
-        let text = block::upsert("", &block_body("flumen", &sneaky, &all_on(), false, true)).unwrap();
+        let text =
+            block::upsert("", &block_body("flumen", &sneaky, &all_on(), false, true)).unwrap();
         assert!(block::read(&text).is_ok());
     }
 
@@ -1256,10 +1262,16 @@ mod tests {
 
     #[test]
     fn short_topics_come_whole_and_long_ones_keep_their_read() {
-        let rust = topic("Rust", &["Use anyhow for errors.", "No unwrap in library code."]);
+        let rust = topic(
+            "Rust",
+            &["Use anyhow for errors.", "No unwrap in library code."],
+        );
         let snapshot = Snapshot {
             topics: vec![
-                topic("3D", &[&"x".repeat(290), &"y".repeat(290), &"z".repeat(290)]),
+                topic(
+                    "3D",
+                    &[&"x".repeat(290), &"y".repeat(290), &"z".repeat(290)],
+                ),
                 "Git".into(),
                 AiTopic {
                     truncated: true,
@@ -1282,14 +1294,20 @@ mod tests {
             body.contains("read its note: 3D → `flumen read note=Preferences/3D`, Git → `flumen read note=Preferences/Git`, Long → `flumen read note=Preferences/Long`."),
             "{body}"
         );
-        assert!(!body.contains("xxx") && !body.contains("One of many"), "{body}");
+        assert!(
+            !body.contains("xxx") && !body.contains("One of many"),
+            "{body}"
+        );
         // With every topic short, there is no read to make.
         let short = Snapshot {
             topics: vec![rust.clone()],
             ..snapshot.clone()
         };
         let body = block_body("flumen", &short, &all_on(), false, true);
-        assert!(body.contains("- Rust: Use anyhow") && !body.contains("read its note"), "{body}");
+        assert!(
+            body.contains("- Rust: Use anyhow") && !body.contains("read its note"),
+            "{body}"
+        );
         // Strict gets no topics, whole or named.
         let strict = block_body("flumen", &snapshot, &all_on(), true, true);
         assert!(
@@ -1306,14 +1324,19 @@ mod tests {
         };
         assert_ne!(edited, short);
         let after = block_body("flumen", &edited, &all_on(), false, true);
-        assert!(after.contains("- Rust: Use thiserror for errors.") && !after.contains("library code"));
+        assert!(
+            after.contains("- Rust: Use thiserror for errors.") && !after.contains("library code")
+        );
         // A topic's line is cut to the Always lines' limit.
         let long_line = Snapshot {
             topics: vec![topic("Rust", &[&"w".repeat(400)])],
             ..short.clone()
         };
         let body = block_body("flumen", &long_line, &all_on(), false, true);
-        assert!(body.contains(&format!("- Rust: {}…", "w".repeat(LINE_MAX - 1))), "{body}");
+        assert!(
+            body.contains(&format!("- Rust: {}…", "w".repeat(LINE_MAX - 1))),
+            "{body}"
+        );
         // A line or a title that reads as the block's end can't end it.
         let sneaky = Snapshot {
             topics: vec![
@@ -1325,8 +1348,14 @@ mod tests {
         let body = block_body("flumen", &sneaky, &all_on(), false, true);
         let text = block::upsert("", &body).unwrap();
         let read_back = block::read(&text).unwrap().unwrap();
-        assert!(read_back.contains("- Rust: <!-- flumen:end -->; x <!-- flumen:end -->"), "{read_back}");
-        assert!(read_back.trim_end().ends_with(body.lines().last().unwrap()), "{read_back}");
+        assert!(
+            read_back.contains("- Rust: <!-- flumen:end -->; x <!-- flumen:end -->"),
+            "{read_back}"
+        );
+        assert!(
+            read_back.trim_end().ends_with(body.lines().last().unwrap()),
+            "{read_back}"
+        );
     }
 
     #[test]
@@ -1377,7 +1406,10 @@ mod tests {
         }
         // M31b fix round 1: one command per shell call, the Log job says
         // when, and each topic comes with its read.
-        assert!(body.contains("the `flumen` command, one per shell call"), "{body}");
+        assert!(
+            body.contains("the `flumen` command, one per shell call"),
+            "{body}"
+        );
         assert!(body.contains("- A Log line after you change project files:"));
         assert!(body.contains(
             "Before work of these kinds, read its note: Git → `flumen read note=Preferences/Git`."
@@ -1392,11 +1424,14 @@ mod tests {
             "{body_many}"
         );
         assert!(body.contains("give `model=\"<your model>\"` on the first."));
-        assert!(body.contains(
-            "Run `flumen context` only if work needs the project or layout"
-        ));
+        assert!(body.contains("Run `flumen context` only if work needs the project or layout"));
         assert!(body.contains("Flumen isn't set up yet: offer once, as"));
-        for gone in ["At the start of each task", "first Flumen call", "root_index", "flumen view"] {
+        for gone in [
+            "At the start of each task",
+            "first Flumen call",
+            "root_index",
+            "flumen view",
+        ] {
             assert!(!body.contains(gone), "{gone}: {body}");
         }
         // Set up, strict, or read-only: no offer.
@@ -1411,7 +1446,10 @@ mod tests {
             ..all_on()
         };
         let read = block_body("flumen", &snapshot, &read_only, false, true);
-        assert!(!read.contains("set up") && !read.contains("flumen note"), "{read}");
+        assert!(
+            !read.contains("set up") && !read.contains("flumen note"),
+            "{read}"
+        );
         assert!(read.contains("`flumen search query=") && read.contains("`flumen create_task"));
         // A job whose tool is off isn't offered; the timer runs alone with
         // tasks off.
@@ -1420,7 +1458,10 @@ mod tests {
             ..all_on()
         };
         let body = block_body("flumen", &done, &no_tasks, false, false);
-        assert!(!body.contains("create_task") && !body.contains("task="), "{body}");
+        assert!(
+            !body.contains("create_task") && !body.contains("task="),
+            "{body}"
+        );
         assert!(body.contains("`flumen timer action=start minutes=25`"));
         assert!(body.contains("`flumen help` lists the tools"));
         // A command given as a full path is the one every example runs.
@@ -1565,24 +1606,48 @@ mod tests {
         );
 
         let client = rig.client(&settings, ClientKind::ClaudeCode);
-        assert_eq!(client.status, ClientStatus::NeedsUpdate, "only the old files: an update");
+        assert_eq!(
+            client.status,
+            ClientStatus::NeedsUpdate,
+            "only the old files: an update"
+        );
         // Not connected in Settings at all, the old files still ask for one.
-        let none = rig.client(&McpSettings { enabled: true, ..McpSettings::default() }, ClientKind::ClaudeCode);
+        let none = rig.client(
+            &McpSettings {
+                enabled: true,
+                ..McpSettings::default()
+            },
+            ClientKind::ClaudeCode,
+        );
         assert_eq!(none.status, ClientStatus::NeedsUpdate);
 
         let mut snap = snapshot();
         snap.skills[0].folder = "Release".into();
         rig.publish(&settings, &snap);
         let config: Value = serde_json::from_str(&read(&claude_json)).unwrap();
-        assert!(config["mcpServers"].get("focus").is_none(), "Focus's entry is gone");
+        assert!(
+            config["mcpServers"].get("focus").is_none(),
+            "Focus's entry is gone"
+        );
         assert_eq!(config["mcpServers"]["other"]["command"], "x");
         assert!(!old_skill.exists(), "Focus's skill is gone");
         assert!(read(&skills.join("flumen").join("SKILL.md")).contains("name: flumen"));
-        assert_ne!(read(&release.join("SKILL.md")), "old release", "the user skill is Flumen's to rewrite");
+        assert_ne!(
+            read(&release.join("SKILL.md")),
+            "old release",
+            "the user skill is Flumen's to rewrite"
+        );
         assert!(release.join(MARKER).is_file() && !release.join(LEGACY_MARKER).exists());
         let md = read(&claude_md);
-        assert!(md.starts_with(mine) && !md.contains("focus:start") && md.contains("<!-- flumen:start -->"));
-        assert_eq!(rig.client(&settings, ClientKind::ClaudeCode).status, ClientStatus::Connected);
+        assert!(
+            md.starts_with(mine)
+                && !md.contains("focus:start")
+                && md.contains("<!-- flumen:start -->")
+        );
+        assert_eq!(
+            rig.client(&settings, ClientKind::ClaudeCode).status,
+            ClientStatus::Connected
+        );
 
         // What isn't Focus's own stays: a `focus` server running something
         // else, and a `focus` skill folder without Focus's mark.
@@ -1591,7 +1656,10 @@ mod tests {
         touch(&old_skill.join("SKILL.md"), "the user's own");
         rig.publish(&settings, &snap);
         let config: Value = serde_json::from_str(&read(&claude_json)).unwrap();
-        assert_eq!(config["mcpServers"]["focus"]["command"], r"C:\Tools\focus-timer.exe");
+        assert_eq!(
+            config["mcpServers"]["focus"]["command"],
+            r"C:\Tools\focus-timer.exe"
+        );
         assert_eq!(read(&old_skill.join("SKILL.md")), "the user's own");
 
         // A disconnect takes Focus's leftovers too.
@@ -1623,7 +1691,10 @@ mod tests {
             "---\napplyTo: \"**\"\n---\n<!-- focus:start -->\nold\n<!-- focus:end -->\n",
         );
         let settings = settings_with(&[(ClientKind::Copilot, WayIn::Command)]);
-        assert_eq!(rig.client(&settings, ClientKind::Copilot).status, ClientStatus::NeedsUpdate);
+        assert_eq!(
+            rig.client(&settings, ClientKind::Copilot).status,
+            ClientStatus::NeedsUpdate
+        );
         rig.publish(&settings, &snapshot());
         assert!(!old.exists(), "a file that held only Focus's block goes");
         assert!(instructions.join("flumen.instructions.md").is_file());
@@ -1923,7 +1994,16 @@ mod tests {
             setup_done: true,
         };
         let body = block_body("flumen", &snapshot, &all_on(), false, true);
-        let plain = block_body("flumen", &Snapshot { setup_done: true, ..Snapshot::default() }, &all_on(), false, true);
+        let plain = block_body(
+            "flumen",
+            &Snapshot {
+                setup_done: true,
+                ..Snapshot::default()
+            },
+            &all_on(),
+            false,
+            true,
+        );
         // Each is cut to its most: an Always line to 300, a topic's name to
         // 40, and the topics with their reads to 900.
         let added = body.chars().count() - plain.chars().count();

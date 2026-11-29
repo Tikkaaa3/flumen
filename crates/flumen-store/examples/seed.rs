@@ -132,9 +132,8 @@ use flumen_model::{
     BlockId, BlockKind, BoxId, BoxSide, CaptureFrom, Captured, CodeLang, Dash, Day, Edit, End,
     EndAt, Fill, Head, HeadingLevel, Image, ImageAt, InkAnchor, InkColor, InkWidth, InsertBy,
     Layout, Library, LineStyle, Look, MarkSet, NewCard, NewImage, NewLine, NewShape, ObjectIds,
-    Persist,
-    Rough, Selected, Selection, ShapeId, ShapeKind, SpaceId, TagColor, TagName, TaskId, TextRange,
-    Timestamp, Tint,
+    Persist, Rough, Selected, Selection, ShapeId, ShapeKind, SpaceId, TagColor, TagName, TaskId,
+    TextRange, Timestamp, Tint,
 };
 use flumen_model::{Estimate, Repeat, RepeatFrom, Rule, Unit, Weekday, Weekdays};
 use flumen_store::ImageStore;
@@ -201,7 +200,9 @@ fn main() {
     // one with content opens fitted; without it each opens where a new
     // one does, as the checks expect.
     let never_viewed = std::env::args().any(|arg| arg == "--never-viewed");
-    let mut args = std::env::args().skip(1).filter(|arg| arg != "--never-viewed");
+    let mut args = std::env::args()
+        .skip(1)
+        .filter(|arg| arg != "--never-viewed");
     let (Some(dir), Some(what)) = (args.next(), args.next()) else {
         usage();
     };
@@ -583,7 +584,11 @@ fn main() {
         ];
         for name in names.iter().take(tags.unwrap_or(1)) {
             library
-                .tag_space(page, &flumen_model::TagName::parse(name).expect("a tag"), now)
+                .tag_space(
+                    page,
+                    &flumen_model::TagName::parse(name).expect("a tag"),
+                    now,
+                )
                 .expect("tag the page");
         }
         library
@@ -595,11 +600,17 @@ fn main() {
         let board = library.create_space(Layout::Canvas, now);
         library.rename_space(board, "Trip board", now);
         write_canvas(&mut library, board, 6);
-        library.set_space_names(board, &["Route map"]).expect("name the board");
+        library
+            .set_space_names(board, &["Route map"])
+            .expect("name the board");
         // With `tags`, the board carries them too.
         for name in names.iter().take(tags.unwrap_or(0)) {
             library
-                .tag_space(board, &flumen_model::TagName::parse(name).expect("a tag"), now)
+                .tag_space(
+                    board,
+                    &flumen_model::TagName::parse(name).expect("a tag"),
+                    now,
+                )
                 .expect("tag the board");
         }
         library
@@ -694,7 +705,11 @@ fn viewed<P: Persist>(library: &mut Library<P>, never_viewed: bool) {
         .active()
         .filter(|space| space.layout() == Layout::Canvas)
         .map(|space| space.id())
-        .filter(|id| library.document(*id).is_some_and(|doc| doc.view().is_none()))
+        .filter(|id| {
+            library
+                .document(*id)
+                .is_some_and(|doc| doc.view().is_none())
+        })
         .collect();
     let view = flumen_model::Viewport::new([-40., -40.], 1.).expect("a view");
     for id in spaces {
@@ -876,7 +891,9 @@ fn seed_note_cards<P: Persist>(library: &mut Library<P>) -> usize {
         );
     }
     let boxes: Vec<BoxId> = {
-        let doc = library.document(cards).expect("a note space has a document");
+        let doc = library
+            .document(cards)
+            .expect("a note space has a document");
         let mut boxes: Vec<_> = doc.boxes().collect();
         boxes.sort_by_key(|textbox| textbox.seq());
         boxes.iter().map(|textbox| textbox.id()).collect()
@@ -1231,25 +1248,150 @@ fn seed_pdfs<P: Persist>(library: &mut Library<P>, dir: &Path) -> usize {
 
 /// The folder each cluster's notes are filed in, in `TREE_CLUSTERS` order.
 const TREE_FOLDERS: [&str; 12] = [
-    "Projects/Flumen", "Projects/Flumen/MCP", "School/Thesis", "Research/AI", "Projects/2D game",
-    "School/Biology", "Home", "Home/Travel", "Reading", "Work", "Home/Fitness", "Home/Recipes",
+    "Projects/Flumen",
+    "Projects/Flumen/MCP",
+    "School/Thesis",
+    "Research/AI",
+    "Projects/2D game",
+    "School/Biology",
+    "Home",
+    "Home/Travel",
+    "Reading",
+    "Work",
+    "Home/Fitness",
+    "Home/Recipes",
 ];
 
 /// Topic clusters as an assistant tags notes: the tags every note of the
 /// cluster carries, the ones some carry, and titles.
 const TREE_CLUSTERS: [(&[&str], &[&str], &[&str]); 12] = [
-    (&["focus"], &["perf", "ui", "mcp", "bugs", "release"], &["Notes bar redesign", "Startup time", "Tab strip polish", "Board scrollbar", "Search ranking", "Installer size"]),
-    (&["focus", "mcp"], &["ai", "tools"], &["MCP board tools", "MCP image limits", "MCP undo", "Tag suggestions", "Rate limits"]),
-    (&["thesis"], &["ml", "writing", "experiments", "related-work"], &["Run 12 results", "Chapter 3 outline", "Baseline sweep", "Advisor meeting", "Ablation plan"]),
-    (&["ai"], &["llm", "agents", "evals", "papers"], &["Paper: tool use", "Agent memory designs", "Eval contamination", "Long context notes", "RLHF overview"]),
-    (&["2dgame"], &["leveldesign", "art", "audio", "physics"], &["World 1-1 layout", "Jump feel", "Tileset palette", "Boss arena", "Checkpoint spacing"]),
-    (&["bio"], &["flashcards", "exam", "genetics", "cells"], &["Deck: cell signalling", "Deck: immune system", "Krebs cycle", "Mendel recap", "Lab methods"]),
-    (&["home"], &["garden", "repairs", "budget"], &["Tomato beds", "Fix the sink", "Monthly budget", "Paint the hall", "Compost"]),
-    (&["travel"], &["lisbon", "japan", "packing"], &["Lisbon plan", "Kyoto days", "Packing list", "Rail passes", "Food to try"]),
-    (&["reading-list"], &["fiction", "history", "essays"], &["Book: Dune", "Book: SPQR", "Essays to read", "Quotes", "Library holds"]),
-    (&["work"], &["meetings", "hiring", "roadmap", "oncall"], &["Weekly sync", "Interview loop", "Q3 roadmap", "Oncall handoff", "1:1 notes"]),
-    (&["fitness"], &["running", "strength"], &["5k plan", "Leg day", "Mobility", "Race log", "Shoes"]),
-    (&["recipes"], &["baking", "quick"], &["Sourdough", "Weeknight pasta", "Banana bread", "Curry base", "Soup stock"]),
+    (
+        &["focus"],
+        &["perf", "ui", "mcp", "bugs", "release"],
+        &[
+            "Notes bar redesign",
+            "Startup time",
+            "Tab strip polish",
+            "Board scrollbar",
+            "Search ranking",
+            "Installer size",
+        ],
+    ),
+    (
+        &["focus", "mcp"],
+        &["ai", "tools"],
+        &[
+            "MCP board tools",
+            "MCP image limits",
+            "MCP undo",
+            "Tag suggestions",
+            "Rate limits",
+        ],
+    ),
+    (
+        &["thesis"],
+        &["ml", "writing", "experiments", "related-work"],
+        &[
+            "Run 12 results",
+            "Chapter 3 outline",
+            "Baseline sweep",
+            "Advisor meeting",
+            "Ablation plan",
+        ],
+    ),
+    (
+        &["ai"],
+        &["llm", "agents", "evals", "papers"],
+        &[
+            "Paper: tool use",
+            "Agent memory designs",
+            "Eval contamination",
+            "Long context notes",
+            "RLHF overview",
+        ],
+    ),
+    (
+        &["2dgame"],
+        &["leveldesign", "art", "audio", "physics"],
+        &[
+            "World 1-1 layout",
+            "Jump feel",
+            "Tileset palette",
+            "Boss arena",
+            "Checkpoint spacing",
+        ],
+    ),
+    (
+        &["bio"],
+        &["flashcards", "exam", "genetics", "cells"],
+        &[
+            "Deck: cell signalling",
+            "Deck: immune system",
+            "Krebs cycle",
+            "Mendel recap",
+            "Lab methods",
+        ],
+    ),
+    (
+        &["home"],
+        &["garden", "repairs", "budget"],
+        &[
+            "Tomato beds",
+            "Fix the sink",
+            "Monthly budget",
+            "Paint the hall",
+            "Compost",
+        ],
+    ),
+    (
+        &["travel"],
+        &["lisbon", "japan", "packing"],
+        &[
+            "Lisbon plan",
+            "Kyoto days",
+            "Packing list",
+            "Rail passes",
+            "Food to try",
+        ],
+    ),
+    (
+        &["reading-list"],
+        &["fiction", "history", "essays"],
+        &[
+            "Book: Dune",
+            "Book: SPQR",
+            "Essays to read",
+            "Quotes",
+            "Library holds",
+        ],
+    ),
+    (
+        &["work"],
+        &["meetings", "hiring", "roadmap", "oncall"],
+        &[
+            "Weekly sync",
+            "Interview loop",
+            "Q3 roadmap",
+            "Oncall handoff",
+            "1:1 notes",
+        ],
+    ),
+    (
+        &["fitness"],
+        &["running", "strength"],
+        &["5k plan", "Leg day", "Mobility", "Race log", "Shoes"],
+    ),
+    (
+        &["recipes"],
+        &["baking", "quick"],
+        &[
+            "Sourdough",
+            "Weeknight pasta",
+            "Banana bread",
+            "Curry base",
+            "Soup stock",
+        ],
+    ),
 ];
 const TREE_STATUS: [&str; 6] = ["todo", "done", "idea", "plan", "draft", "reading"];
 
@@ -1264,7 +1406,12 @@ fn seed_tree<P: Persist>(library: &mut Library<P>, n: usize) {
         let (always, some, titles) = TREE_CLUSTERS[c];
         let title = format!("{} {}", titles[rng.usize(0..titles.len())], k + 1);
         let space = library.create_space(Layout::Pages, now);
-        type_into(library, space, &format!("{title}\nWritten while working on it."), now);
+        type_into(
+            library,
+            space,
+            &format!("{title}\nWritten while working on it."),
+            now,
+        );
         library.rename_space(space, &title, now);
         let mut tags: Vec<&str> = always.to_vec();
         for _ in 0..rng.usize(0..=2) {
@@ -1638,7 +1785,16 @@ fn write_canvas<P: Persist>(library: &mut Library<P>, space: SpaceId, boxes: usi
             .and_then(|doc| doc.block(caret.block)?.textbox())
             .expect("the caret is in the new box");
         at = library
-            .edit(space, at, Edit::ResizeBox { id, width, height: None }, Timestamp::now())
+            .edit(
+                space,
+                at,
+                Edit::ResizeBox {
+                    id,
+                    width,
+                    height: None,
+                },
+                Timestamp::now(),
+            )
             .expect("a resize of the new box");
         let mut previous: Option<BlockKind> = None;
         for b in 0..1 + k % 4 {
@@ -2669,7 +2825,10 @@ fn seed_tables<P: Persist>(library: &mut Library<P>) -> SpaceId {
         });
     };
     let enter = |library: &mut Library<P>| edit(library, &|range| Edit::Break { range });
-    paste(library, "A table with a header, aligned columns, and a cell that wraps.");
+    paste(
+        library,
+        "A table with a header, aligned columns, and a cell that wraps.",
+    );
     enter(library);
     paste(
         library,
@@ -2679,7 +2838,10 @@ fn seed_tables<P: Persist>(library: &mut Library<P>) -> SpaceId {
     );
     enter(library);
     for n in 1..=19 {
-        paste(library, &format!("Line {n} of the text between the two tables."));
+        paste(
+            library,
+            &format!("Line {n} of the text between the two tables."),
+        );
         enter(library);
     }
     let mut rows = String::from("| Day | Plan |\n|---|---|\n");

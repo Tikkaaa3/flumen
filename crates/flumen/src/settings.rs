@@ -593,7 +593,8 @@ impl SettingsPage {
             let library = library.clone();
             cx.new(|cx| CalendarSettings::new(calendars, library, window, cx))
         });
-        let local_ai = crate::mcp::get(cx).map(|mcp| cx.new(|cx| LocalAiSettings::new(mcp, window, cx)));
+        let local_ai =
+            crate::mcp::get(cx).map(|mcp| cx.new(|cx| LocalAiSettings::new(mcp, window, cx)));
         SettingsPage {
             library,
             float,
@@ -967,19 +968,20 @@ impl SettingsPage {
         let toolbar = segments("settings-toolbar", "Toolbar", theme).children(styles);
         // The dot grid on note spaces, and snapping to it, each its own
         // switch.
-        let grid_switch = |id: &'static str, name: &'static str, on: bool, flip: fn(bool, &mut App)| {
-            keys::tab_stop(div().id(id), Role::Switch, name, theme)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .relative()
-                .flex_none()
-                .child(probe(id, 0))
-                .child(crate::focus_page::switch(on, theme))
-                .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    flip(!on, cx);
-                    window.refresh();
-                })
-        };
+        let grid_switch =
+            |id: &'static str, name: &'static str, on: bool, flip: fn(bool, &mut App)| {
+                keys::tab_stop(div().id(id), Role::Switch, name, theme)
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .relative()
+                    .flex_none()
+                    .child(probe(id, 0))
+                    .child(crate::focus_page::switch(on, theme))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        flip(!on, cx);
+                        window.refresh();
+                    })
+            };
         let dots = grid_switch(
             "settings-dots",
             "Dot grid",
@@ -1131,7 +1133,13 @@ impl SettingsPage {
             .into_any_element(),
             setting_row(
                 "Snap to grid",
-                Some(detail_text("What you move on a note space lines up with the dots.", theme).into_any_element()),
+                Some(
+                    detail_text(
+                        "What you move on a note space lines up with the dots.",
+                        theme,
+                    )
+                    .into_any_element(),
+                ),
                 snap,
             )
             .into_any_element(),
@@ -1198,22 +1206,31 @@ impl SettingsPage {
             vim,
         )
         .into_any_element();
-        let keys_row = [vim_row, setting_row(
-            "Keyboard shortcuts",
-            Some(detail_text("Every shortcut in one sheet, grouped by where it works.", theme).into_any_element()),
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(10.))
-                .children(sheet_keys.map(|keys| key_caps(&keys, false, false, theme)))
-                .child(
-                    button("settings-keys-sheet", "Show", theme).on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::key_sheet::ToggleKeys), cx)
-                    }),
+        let keys_row = [
+            vim_row,
+            setting_row(
+                "Keyboard shortcuts",
+                Some(
+                    detail_text(
+                        "Every shortcut in one sheet, grouped by where it works.",
+                        theme,
+                    )
+                    .into_any_element(),
                 ),
-        )
-        .into_any_element()];
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(10.))
+                    .children(sheet_keys.map(|keys| key_caps(&keys, false, false, theme)))
+                    .child(button("settings-keys-sheet", "Show", theme).on_click(
+                        |_, window, cx| {
+                            window.dispatch_action(Box::new(crate::key_sheet::ToggleKeys), cx)
+                        },
+                    )),
+            )
+            .into_any_element(),
+        ];
         let mut rows = group("Look", look, false, theme);
         rows.extend(group("Companion", companion_rows, false, theme));
         rows.extend(group("Reminders", reminders, false, theme));
@@ -1252,7 +1269,12 @@ impl SettingsPage {
         };
         setting_row(
             "Movement reminder sound",
-            Some(detail_tip("settings-move-sound-detail", detail, full, theme)),
+            Some(detail_tip(
+                "settings-move-sound-detail",
+                detail,
+                full,
+                theme,
+            )),
             switch,
         )
     }
@@ -1520,9 +1542,9 @@ impl SettingsPage {
         .hover(move |s| s.bg(soft))
         .child(probe("settings-restore-yes", 0))
         .child("Restore and restart")
-        .on_click(cx.listener(|page, _, _, cx| {
-            page.jobs.update(cx, |jobs, cx| jobs.confirm_restore(cx))
-        }));
+        .on_click(
+            cx.listener(|page, _, _, cx| page.jobs.update(cx, |jobs, cx| jobs.confirm_restore(cx))),
+        );
         div()
             .id("settings-confirm")
             .role(Role::AlertDialog)
@@ -1704,12 +1726,7 @@ pub(crate) fn group(
 /// A row that hangs off the one above it, indented on a thin tree line,
 /// and dimmed while the row it hangs off leaves it disabled. `more` carries
 /// the line on down to the next such row.
-pub(crate) fn nested(
-    row: impl IntoElement,
-    dim: bool,
-    more: bool,
-    theme: &Theme,
-) -> AnyElement {
+pub(crate) fn nested(row: impl IntoElement, dim: bool, more: bool, theme: &Theme) -> AnyElement {
     let line = theme.border;
     div()
         .relative()
@@ -1737,11 +1754,7 @@ pub(crate) fn nested(
                     .bg(line),
             )
         })
-        .child(
-            div()
-                .when(dim, |row| row.opacity(0.45))
-                .child(row),
-        )
+        .child(div().when(dim, |row| row.opacity(0.45)).child(row))
         .into_any_element()
 }
 
@@ -2166,8 +2179,7 @@ impl Render for SettingsPage {
                 ];
                 // The gear's own rows, without frames, like the rest of
                 // the page.
-                let mut timer =
-                    crate::focus_page::timer_settings(&self.library, false, &theme, cx);
+                let mut timer = crate::focus_page::timer_settings(&self.library, false, &theme, cx);
                 // The lengths, then the sound and the notification at an
                 // interval's end, which come last. The gear's line between
                 // them ends the first group.

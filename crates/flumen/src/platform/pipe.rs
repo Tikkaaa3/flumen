@@ -189,8 +189,8 @@ fn current_user_pipe_sddl() -> Result<String, String> {
     unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid_pwstr) }
         .map_err(|e| format!("ConvertSidToStringSidW failed: {e}"))?;
     // SAFETY: `sid_pwstr` is a NUL-terminated UTF-16 string allocated by Windows.
-    let sid_str = unsafe { sid_pwstr.to_string() }
-        .map_err(|e| format!("invalid UTF-16 SID: {e}"))?;
+    let sid_str =
+        unsafe { sid_pwstr.to_string() }.map_err(|e| format!("invalid UTF-16 SID: {e}"))?;
     // SAFETY: Windows requires freeing ConvertSidToStringSidW output via LocalFree.
     unsafe {
         let _ = LocalFree(Some(HLOCAL(sid_pwstr.0.cast())));
@@ -341,7 +341,8 @@ fn wait_for_client(
             if waited == WAIT_OBJECT_0 {
                 let mut transferred = 0u32;
                 // SAFETY: `ov` completed because `io_event` fired.
-                if unsafe { GetOverlappedResult(pipe.raw(), &ov, &mut transferred, false) }.is_ok() {
+                if unsafe { GetOverlappedResult(pipe.raw(), &ov, &mut transferred, false) }.is_ok()
+                {
                     ConnectResult::Connected
                 } else {
                     ConnectResult::TransientError
@@ -521,10 +522,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "flumen-pipe-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("flumen-pipe-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -545,9 +544,7 @@ mod tests {
             .expect("current user can connect to private pipe");
 
         for msg in [b"hello".as_slice(), b"second-request".as_slice()] {
-            client
-                .write_all(&(msg.len() as u32).to_le_bytes())
-                .unwrap();
+            client.write_all(&(msg.len() as u32).to_le_bytes()).unwrap();
             client.write_all(msg).unwrap();
             client.flush().unwrap();
 

@@ -243,7 +243,10 @@ fn search_gives_matching_lines_and_narrows_by_folder_tags_kind_and_filter() {
         json!({ "query": "conflicts upload", "in_trash": true }),
     );
     assert_eq!(trashed["total"], 1);
-    assert_eq!(trashed["hits"][0]["path"], "Projects/Flumen/Plans/Sync plan");
+    assert_eq!(
+        trashed["hits"][0]["path"],
+        "Projects/Flumen/Plans/Sync plan"
+    );
     assert_eq!(trashed["hits"][0]["days_left"], 30);
     assert_eq!(trashed["hits"][0]["lines"].as_array().unwrap().len(), 3);
     bench.assert_nothing_private();
@@ -257,7 +260,10 @@ fn a_divider_reads_as_three_dashes_and_markdown_makes_and_replaces_one() {
         json!({ "title": "Parts", "markdown": "Above\n\n---\n\nBelow" }),
     );
     let note = id_of(&made);
-    assert_eq!(markdown(&mut bench, &note.to_string()).trim(), "Above\n\n---\n\nBelow");
+    assert_eq!(
+        markdown(&mut bench, &note.to_string()).trim(),
+        "Above\n\n---\n\nBelow"
+    );
     let read = bench.ok("read", json!({ "note": note.to_string(), "blocks": true }));
     let blocks = read["blocks"].as_array().unwrap();
     let divider = blocks.iter().find(|b| b["kind"] == "divider").unwrap()["id"].clone();
@@ -296,7 +302,10 @@ fn a_callout_reads_as_its_markdown_and_markdown_makes_and_changes_one() {
     let read = bench.ok("read", json!({ "note": note.to_string(), "blocks": true }));
     let blocks = read["blocks"].as_array().unwrap();
     let callout = blocks.iter().find(|b| b["kind"] == "callout").unwrap();
-    assert_eq!((&callout["callout"], &callout["folded"]), (&json!("success"), &json!(true)));
+    assert_eq!(
+        (&callout["callout"], &callout["folded"]),
+        (&json!("success"), &json!(true))
+    );
     bench.ok(
         "edit_page",
         json!({ "note": note.to_string(), "ops": [
@@ -315,7 +324,10 @@ fn a_table_reads_as_gfm_and_markdown_makes_and_changes_one() {
     let mut bench = Bench::new();
     let md = "| Item | Qty |\n| :--- | ---: |\n| Tea \\| milk | **2** |\n| | 3 |";
     let made = bench.ok("create_page", json!({ "title": "Stock", "markdown": md }));
-    assert!(made["converted"].as_array().is_none_or(Vec::is_empty), "{made}");
+    assert!(
+        made["converted"].as_array().is_none_or(Vec::is_empty),
+        "{made}"
+    );
     let note = id_of(&made);
     assert_eq!(markdown(&mut bench, &note.to_string()).trim(), md);
     let read = bench.ok("read", json!({ "note": note.to_string(), "blocks": true }));
@@ -707,7 +719,10 @@ fn reading_a_skill_resource_says_it_is_one_and_how_to_read_it() {
         "{err}"
     );
     bench.client = json!({ "app": "claude", "via": "command" });
-    let err = bench.err("read", json!({ "note": "skill://flumen/rulebooks/tidy.md" }));
+    let err = bench.err(
+        "read",
+        json!({ "note": "skill://flumen/rulebooks/tidy.md" }),
+    );
     assert!(
         err.contains("is an MCP resource, not a note") && err.contains("flumen help"),
         "{err}"
@@ -1419,7 +1434,10 @@ fn change_by_part_of_a_block_keeps_its_other_words_and_shows_what_it_replaced() 
         json!({ "note": note, "detail": "full", "ops": [{ "op": "change", "find": "(Claude Haiku 5.5)", "markdown": "- 2026-11-27: Recorded decision D-0001. (Claude Code)" }] }),
     );
     assert_eq!(fixed["was"][0]["markdown"], entry);
-    assert!(markdown(&mut bench, &note).contains("- 2026-11-27: Recorded decision D-0001. (Claude Code)"));
+    assert!(
+        markdown(&mut bench, &note)
+            .contains("- 2026-11-27: Recorded decision D-0001. (Claude Code)")
+    );
     // A deliberate rewrite: by the block's whole text, or by its id.
     let whole = bench.ok(
         "edit_page",
@@ -1431,7 +1449,10 @@ fn change_by_part_of_a_block_keeps_its_other_words_and_shows_what_it_replaced() 
         "edit_page",
         json!({ "note": note, "detail": "full", "ops": [{ "op": "change", "block": block, "markdown": "- Brand new" }] }),
     );
-    assert_eq!(by_id["was"], json!([{ "block": block, "markdown": "- Replaced" }]));
+    assert_eq!(
+        by_id["was"],
+        json!([{ "block": block, "markdown": "- Replaced" }])
+    );
     // A change of kind alone keeps the words, and shows them too.
     let kind = bench.ok(
         "edit_page",
@@ -1440,12 +1461,21 @@ fn change_by_part_of_a_block_keeps_its_other_words_and_shows_what_it_replaced() 
     assert_eq!(kind["was"][0]["markdown"], "- Brand new");
     assert!(markdown(&mut bench, &note).contains("(Claude Code)\n\nBrand new"));
     // Several blocks holding find are listed with their ids.
-    bench.page("Twins", "- Write tests\n- Write tests", Some(bench.world.flumen), true, &[]);
+    bench.page(
+        "Twins",
+        "- Write tests\n- Write tests",
+        Some(bench.world.flumen),
+        true,
+        &[],
+    );
     let twins = bench.err(
         "edit_page",
         json!({ "note": "Projects/Flumen/Twins", "ops": [{ "op": "remove", "find": "Write tests" }] }),
     );
-    assert!(twins.matches("(block ").count() == 2 && twins.ends_with("or give its block id instead"), "{twins}");
+    assert!(
+        twins.matches("(block ").count() == 2 && twins.ends_with("or give its block id instead"),
+        "{twins}"
+    );
     bench.assert_nothing_private();
 }
 
@@ -1467,7 +1497,8 @@ fn read_shows_a_link_with_its_own_words_by_the_path_the_tools_take() {
     );
     let links = bench.ok("read", json!({ "note": copy["id"] }))["links"].to_string();
     assert!(
-        links.contains("Projects/Flumen/Roadmap") && links.contains("Projects/Flumen/Plans/Sync plan"),
+        links.contains("Projects/Flumen/Roadmap")
+            && links.contains("Projects/Flumen/Plans/Sync plan"),
         "{links}"
     );
     bench.assert_nothing_private();
@@ -1489,11 +1520,24 @@ fn front_matter_gives_a_new_page_its_names_tags_and_details_and_a_read_shows_the
         "the nested value is noted by its line: {made}"
     );
     let note = id_of(&made);
-    let read = bench.ok("read", json!({ "note": "Plans/Trip plan", "detail": "full" }));
-    assert_eq!(read["markdown"], "Pack light.\n", "no code block of front matter: {read}");
+    let read = bench.ok(
+        "read",
+        json!({ "note": "Plans/Trip plan", "detail": "full" }),
+    );
+    assert_eq!(
+        read["markdown"], "Pack light.\n",
+        "no code block of front matter: {read}"
+    );
     assert_eq!(read["also_called"], json!(["Summer trip", "Holiday"]));
     assert_eq!(read["details"], json!({ "status": "draft" }));
-    assert!(read["tags"].as_array().unwrap().iter().any(|t| t == "travel"), "{read}");
+    assert!(
+        read["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "travel"),
+        "{read}"
+    );
     // A link by another name finds the note.
     let linking = bench.ok(
         "create_page",
@@ -1502,7 +1546,13 @@ fn front_matter_gives_a_new_page_its_names_tags_and_details_and_a_read_shows_the
     let found = bench.host.lib(|lib| {
         let doc = lib.document(id_of(&linking)).unwrap();
         doc.iter()
-            .flat_map(|(b, _)| b.marks().links().iter().filter_map(|l| l.target.note()).collect::<Vec<_>>())
+            .flat_map(|(b, _)| {
+                b.marks()
+                    .links()
+                    .iter()
+                    .filter_map(|l| l.target.note())
+                    .collect::<Vec<_>>()
+            })
             .collect::<Vec<_>>()
     });
     assert_eq!(found, [note]);

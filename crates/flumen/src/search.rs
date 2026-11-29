@@ -90,7 +90,10 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
 /// What a row opens.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
-    Space { space: SpaceId, at: HitAt },
+    Space {
+        space: SpaceId,
+        at: HitAt,
+    },
     Task(TaskId),
     /// **Browse files...**, near the list's end: the open dialog.
     Browse,
@@ -573,8 +576,7 @@ impl SearchOverlay {
                     })
                     .collect();
                 let mut rows = called;
-                rows.extend(hits.iter()
-                .filter_map(|hit| match hit {
+                rows.extend(hits.iter().filter_map(|hit| match hit {
                     Hit::Space { space, at, snippet } => {
                         // The Inbox's text stays in the file until M19 moves it
                         // into scratch notes, and no search shows it.
@@ -732,9 +734,7 @@ fn mode_status(commands: bool) -> impl IntoElement {
             true => "Commands",
             false => "Notes and tasks",
         })
-        .a11y_synthetic_children(|tree| {
-            tree.parent_node().set_live(gpui::accesskit::Live::Polite)
-        })
+        .a11y_synthetic_children(|tree| tree.parent_node().set_live(gpui::accesskit::Live::Polite))
         .absolute()
         .size_0()
 }
@@ -1161,7 +1161,13 @@ impl Render for SearchOverlay {
                     .when(k == self.selected, |row| row.bg(theme.selected))
                     .when(k != self.selected, |row| row.hover(move |s| s.bg(hover)))
                     .child(probe("palette-row", k))
-                    .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(entry.name.clone()),
+                    )
                     .children(entry.keys.clone().map(|keys| {
                         div()
                             .flex_none()
