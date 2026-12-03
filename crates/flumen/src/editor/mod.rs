@@ -759,6 +759,7 @@ pub struct DocumentEditor {
     /// not typed.
     vim_swallow: Option<String>,
     _vim_blur: Subscription,
+    _vim_off: Subscription,
     /// Sees the window go inactive, which keeps the editor's focus but
     /// sends the key-up that ends a `Space` pan to another window.
     _activation: Subscription,
@@ -842,8 +843,11 @@ impl DocumentEditor {
             }
         });
         let captures = (space == SpaceId::INBOX).then(|| Captures::new(moves, cx));
-        cx.on_release(|editor: &mut DocumentEditor, cx| editor.images.orphan(cx))
-            .detach();
+        cx.on_release(|editor: &mut DocumentEditor, cx| {
+            editor.images.orphan(cx);
+            editor.vim_let_go(cx);
+        })
+        .detach();
         let images = image::Images::new(
             cx.try_global::<image::ImageFiles>()
                 .map(|files| files.0.clone()),
@@ -939,6 +943,11 @@ impl DocumentEditor {
                 // composition here is over and its text stays as it is.
                 editor.marked = None;
                 editor.vim_blur(cx)
+            }),
+            _vim_off: cx.observe_global::<draw_prefs::DrawPrefs>(|editor, cx| {
+                if !vim_on(cx) {
+                    editor.vim_let_go(cx);
+                }
             }),
             _activation,
             pdf,
@@ -2009,7 +2018,17 @@ impl DocumentEditor {
             .filter(|selection| !selection.is_caret())
             .and_then(|selection| self.document(cx).range(selection.anchor, selection.head))
             .and_then(|range| Some((spot(range.start())?, spot(range.end())?)));
-        let (found, found_current) = self.found_spots(frame);
+        let (mut found, found_current) = self.found_spots(frame);
+        // A Vim block's other lines paint as the selection does.
+        let block_rows = self.vim_block_rows(cx);
+        if !block_rows.is_empty() {
+            found.extend(
+                block_rows
+                    .into_iter()
+                    .filter_map(|(start, end)| Some((spot(start)?, spot(end)?))),
+            );
+            found.sort_by_key(|(start, _)| (start.block, start.offset));
+        }
         let composition = self.marked.and_then(|(start, end)| {
             Some((frame.index_of(start.block)?, start.offset..end.offset))
         });
@@ -2229,13 +2248,16 @@ impl DocumentEditor {
         };
         let now = Clock::now(cx);
         let fitting = self.fitting_box(cx);
+        let table = self.table_in_box(cx);
         let selected = self.library.update(cx, |library, _| {
             let edit = edit(library.shown(space)?, at)?;
             library.edit(space, at.into(), edit, now)
         });
         let landed = self.land(selected, window, cx);
-        if landed && let Some(textbox) = fitting {
-            self.fit_box(textbox, window, cx);
+        match (fitting, table) {
+            (Some(textbox), _) if landed => self.fit_box(textbox, window, cx),
+            (None, Some(table)) if landed => self.widen_for_table(table, window, cx),
+            _ => {}
         }
         landed
     }
@@ -2348,19 +2370,28 @@ impl DocumentEditor {
     /// Undo and redo land on what the step had selected: on Pages a caret
     /// that falls back to the start, on a canvas also a pick or nothing.
     fn history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.history_step(redo, window, cx);
+        self.history_step(redo, false, window, cx);
     }
 
     /// `history`, and whether there was a step to take.
-    fn history_step(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Undo or redo. `held` steps inside the open hold and keeps it, as
+    /// `u` inside a Vim macro does.
+    fn history_step(
+        &mut self,
+        redo: bool,
+        held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.begin_input();
         let (space, canvas) = (self.space, self.canvas.is_some());
         let now = Clock::now(cx);
         let restored = self.library.update(cx, |library, _| {
-            let selected = if redo {
-                library.redo(space, now)
-            } else {
-                library.undo(space, now)
+            let selected = match (redo, held) {
+                (true, false) => library.redo(space, now),
+                (false, false) => library.undo(space, now),
+                (true, true) => library.redo_held(space, now),
+                (false, true) => library.undo_held(space, now),
             }?;
             let Selected::Text(selection) = selected else {
                 return Some(selected);
@@ -2939,6 +2970,19 @@ impl DocumentEditor {
     /// one before, and `Tab` in the last cell adds a row. Elsewhere `Tab`
     /// types a tab, as it always has.
     fn indent(&mut self, out: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.indent_or_leave(out, true, window, cx);
+    }
+
+    /// `Tab` and `Shift+Tab`. Off a list and a table, `Shift+Tab` moves the
+    /// keys back only when `may_leave`: a Vim macro playing keys must not
+    /// take the focus from the note it is still editing.
+    pub(super) fn indent_or_leave(
+        &mut self,
+        out: bool,
+        may_leave: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(selection) = self.selection else {
             return;
         };
@@ -2980,7 +3024,7 @@ impl DocumentEditor {
             self.begin_input();
             let target = (selection.anchor, selection.head);
             self.insert(target, "\t", InsertBy::Typing, window, cx);
-        } else {
+        } else if may_leave {
             // Off a list, `Shift+Tab` moves the keys back, as it did before
             // lists took it.
             window.focus_prev(cx);
@@ -3230,54 +3274,103 @@ impl DocumentEditor {
     }
 
     fn vertical(&mut self, dir: Dir, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.vertical_by(dir, select, true, window, cx);
+    }
+
+    /// Up or Down. On the first or last row `edge` goes to the row's
+    /// start or end, as the app's keys do; without it the caret stays, as
+    /// Vim's `j` and `k` do. True when the caret went to another row.
+    pub(super) fn vertical_by(
+        &mut self,
+        dir: Dir,
+        select: bool,
+        edge: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.draw.is_some() && self.nudge_pick([0., dir.sign()], select, window, cx) {
-            return;
+            return true;
         }
         let Some(head) = self.selection.map(|selection| selection.head) else {
             self.canvas_arrow([0., dir.sign()], select, window, cx);
-            return;
+            return false;
         };
         if let Some(step) = self.cards.step(self.document(cx), head, dir) {
             if !select && dir == Dir::Forward && step == head && self.past_end(head, window, cx) {
-                return;
+                return true;
             }
             self.move_head(step, select, Affinity::Downstream, cx);
-            return;
+            return step != head;
+        }
+        // Down from the last row of a last card, image, code block, or
+        // table goes on to a new line after it.
+        if !select && dir == Dir::Forward && self.spare_line_below(window, cx) {
+            return true;
         }
         let frame = self.fresh_frame(window, cx);
         let Some(block) = frame.index_of(head.block) else {
-            return;
+            return false;
         };
         let at = Spot {
             block,
             offset: head.offset,
         };
-        let Some(blocks) = self.scope(cx) else {
-            return;
+        let Some(mut blocks) = self.scope(cx) else {
+            return false;
         };
-        // Down from the last row of a last card, image, code block, or
-        // table goes on to a new line after it.
-        if !select && dir == Dir::Forward && block + 1 == frame.len() {
-            let goal = self.goal(&frame, at, window, cx);
-            let layout = self.layout_of(&frame, block, window, cx);
-            let row = layout.row_of(head.offset, self.affinity);
-            let last_row = layout
-                .row_step(row, true, goal - layout.style.inset)
-                .is_none();
-            if last_row && self.past_end(head, window, cx) {
-                return;
-            }
+        // The hidden title heading isn't a row anyone sees, so no move
+        // goes into it: Up from the first line shown is at the edge.
+        if let Some(hidden) = self.title_block(cx).and_then(|id| frame.index_of(id))
+            && blocks.start == hidden
+            && hidden + 1 < blocks.end
+        {
+            blocks.start = hidden + 1;
         }
         let goal = self.goal(&frame, at, window, cx);
         let affinity = self.affinity;
         let mut layout = |ix: usize| self.layout_of(&frame, ix, window, cx);
-        let (spot, affinity) = motion::vertical(at, affinity, goal, dir, blocks, &mut layout);
+        let ((spot, affinity), moved) =
+            motion::vertical_moved(at, affinity, goal, dir, blocks, &mut layout);
+        if !moved && !edge {
+            return false;
+        }
         let head = Caret {
             block: frame.id(spot.block),
             offset: spot.offset,
         };
         self.move_head(head, select, affinity, cx);
         self.goal_x = Some(goal);
+        moved
+    }
+
+    /// Down from the last row of a last card, image, code block, or table
+    /// adds a new line after it and goes there. False, changing nothing,
+    /// anywhere else.
+    pub(super) fn spare_line_below(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(head) = self.selection.map(|selection| selection.head) else {
+            return false;
+        };
+        if let Some(step) = self.cards.step(self.document(cx), head, Dir::Forward) {
+            return step == head && self.past_end(head, window, cx);
+        }
+        let frame = self.fresh_frame(window, cx);
+        let Some(block) = frame.index_of(head.block) else {
+            return false;
+        };
+        if block + 1 != frame.len() {
+            return false;
+        }
+        let at = Spot {
+            block,
+            offset: head.offset,
+        };
+        let goal = self.goal(&frame, at, window, cx);
+        let layout = self.layout_of(&frame, block, window, cx);
+        let row = layout.row_of(head.offset, self.affinity);
+        let last_row = layout
+            .row_step(row, true, goal - layout.style.inset)
+            .is_none();
+        last_row && self.past_end(head, window, cx)
     }
 
     /// The x Up, Down, PageUp, and PageDown aim for, from the block's left
@@ -3297,6 +3390,19 @@ impl DocumentEditor {
     /// stay. On a canvas the caret stays in its box, and with no caret the
     /// view moves a viewport.
     fn page(&mut self, dir: Dir, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.page_by(dir, 1., select, window, cx);
+    }
+
+    /// `page` by `part` of a viewport: Vim's `Ctrl+D` and `Ctrl+U` move
+    /// half of one.
+    fn page_by(
+        &mut self,
+        dir: Dir,
+        part: f32,
+        select: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(head) = self.selection.map(|selection| selection.head) else {
             self.on_canvas(cx, |canvas, viewport| {
                 let height = match dir {
@@ -3321,8 +3427,8 @@ impl DocumentEditor {
         };
         let goal = self.goal(&frame, at, window, cx);
         let distance = match dir {
-            Dir::Back => -self.view.height(),
-            Dir::Forward => self.view.height(),
+            Dir::Back => -self.view.height() * part,
+            Dir::Forward => self.view.height() * part,
         };
         let affinity = self.affinity;
         let (head, landed) = loop {
@@ -3361,6 +3467,25 @@ impl DocumentEditor {
         }
         self.move_head(head, select, landed, cx);
         self.goal_x = Some(goal);
+    }
+
+    /// The caret places on the screen's top and bottom rows that show
+    /// whole, for Vim's `H`, `M`, and `L`.
+    fn screen_rows(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Caret, Caret)> {
+        let frame = self.fresh_frame(window, cx);
+        let view = self.view.at(frame.resolve(self.scroll)?);
+        let hit = |part: f32| {
+            let (spot, _) = frame.hit(view.down_the_view(part))?;
+            Some(Caret {
+                block: frame.id(spot.block),
+                offset: spot.offset,
+            })
+        };
+        Some((hit(0.)?, hit(1.)?))
     }
 
     fn row_edge(&mut self, dir: Dir, select: bool, window: &mut Window, cx: &mut Context<Self>) {

@@ -390,6 +390,17 @@ impl<'d> Tx<'d> {
         self.doc.set_anchor(id, to);
     }
 
+    /// What is anchored in `block`, and where.
+    pub(crate) fn anchors_in(&self, block: BlockId) -> Vec<(Held, u32)> {
+        self.doc.anchored_in(block)
+    }
+
+    /// Anchors `id` at `to`, as a table moving its cells carries the ink
+    /// on them.
+    pub(crate) fn place_anchor(&mut self, id: Held, to: Point) {
+        self.reanchor(id, to);
+    }
+
     /// Moves each anchor in `block` that `to` maps to a new offset.
     fn shift_anchors(&mut self, block: BlockId, to: impl Fn(u32) -> Option<u32>) {
         for (id, at) in self.doc.anchored_in(block) {

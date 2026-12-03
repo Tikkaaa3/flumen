@@ -101,10 +101,11 @@ const HEAD_ROW_GROUP: &str = "note-head-row";
 const UNTAG_SIZE: f32 = 7.;
 
 /// The scale a note's head row draws its tags and details line at, for
-/// a page at `zoom`: the page's own, so at every zoom the row fits the room
-/// the first sheet keeps for it, and no larger than 150%.
+/// a page at `zoom`: the page's own, as the note's name takes it, so at
+/// every zoom the row fills the room the first sheet keeps for it, which
+/// grows with the page.
 fn head_scale(zoom: f32) -> f32 {
-    zoom.min(1.5)
+    zoom
 }
 
 /// The notes bar's width until its edge is dragged.
@@ -315,6 +316,10 @@ pub struct SpacesPage {
     pressed_open: bool,
     /// What the line under the bar's top row says.
     notice: Option<Notice>,
+    /// The note a tag just came off from its head row, and its page's
+    /// revision then: `Ctrl+Z` puts the tag back while the notice shows
+    /// and the page hasn't changed since.
+    untagged: Option<(SpaceId, Option<flumen_model::Rev>)>,
     /// A move that waits on "Share ... with AI apps?", which it would make
     /// a private note visible to.
     share_ask: Option<ai_share::ShareAsk>,
@@ -540,6 +545,7 @@ impl SpacesPage {
             auto: None,
             pressed_open: false,
             notice: None,
+            untagged: None,
             share_ask: None,
             changed_by_ai: None,
             ai_reading: false,
@@ -2816,6 +2822,12 @@ impl SpacesPage {
             .flex_1()
             .min_w_0()
             .overflow_hidden()
+            // Before the page's own undo: a tag just taken off comes back.
+            .capture_action(cx.listener(|page, _: &crate::editor::Undo, window, cx| {
+                if page.undo_untag_by_keys(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 // A tab group, so the Tab walk reaches what floats over the
                 // note (its head row, Study, Linked, and the `...`) before
@@ -3144,7 +3156,7 @@ impl SpacesPage {
     }
 
     fn folded_canvas_head(
-        &self,
+        &mut self,
         space: &Space,
         named: bool,
         top: f32,
@@ -3164,10 +3176,18 @@ impl SpacesPage {
             1 => format!("{title}, 1 tag. Show the title and tags"),
             n => format!("{title}, {n} tags. Show the title and tags"),
         };
+        // The details line shows folded too, under the chip, as a note
+        // page's shows under its name.
+        let details = (!self.passive).then(|| self.details_line(space, 1.0, theme, cx));
         div()
             .absolute()
             .top(px(top))
             .left(px(12.))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(4.))
+            .max_w(px(room))
             .child(
                 keys::keep_keys_on_click(div().id("canvas-head-open"))
                     .occlude()
@@ -3212,6 +3232,7 @@ impl SpacesPage {
                         cx.notify();
                     })),
             )
+            .children(details)
             .into_any_element()
     }
 
@@ -3500,7 +3521,39 @@ impl SpacesPage {
         if removed {
             let text = format!("Removed #{}.", name.as_str());
             self.offer_undo(text, bar_tree::TreeUndo::Untag { space, name, color }, cx);
+            let rev = self.library.read(cx).shown(space).map(|doc| doc.rev());
+            self.untagged = Some((space, rev));
         }
+    }
+
+    /// `Ctrl+Z` just after a tag came off the open note from its head row:
+    /// the tag goes back, as the notice's Undo puts it, while that notice
+    /// shows and the page hasn't changed since. After a change to the page,
+    /// `Ctrl+Z` is the page's undo again. True when it put the tag back.
+    fn undo_untag_by_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((space, rev)) = self.untagged else {
+            return false;
+        };
+        let showing = match &self.notice {
+            Some(Notice::Undo {
+                undo: bar_tree::TreeUndo::Untag { space: at, .. },
+                ..
+            }) => Some(*at),
+            _ => None,
+        };
+        let library = self.library.read(cx);
+        let open = library.ui().open_space();
+        let now = library.shown(space).map(|doc| doc.rev());
+        if !untag_undo_applies((space, rev), open, showing, now) {
+            self.untagged = None;
+            return false;
+        }
+        self.untagged = None;
+        if let Some(Notice::Undo { undo, .. }) = self.notice.take() {
+            self.undo_tree(undo, window, cx);
+        }
+        cx.notify();
+        true
     }
 
     /// The compact `+` / `+ Tag` button in a note's heading that opens the tag
@@ -5041,6 +5094,19 @@ impl gpui::Element for SheetHead {
     }
 }
 
+/// Whether `Ctrl+Z` puts back the tag that came off `space` when its page
+/// was at `rev`: that note is still the open one, its notice still shows,
+/// and its page hasn't changed since. On any other note `Ctrl+Z` is that
+/// page's own undo.
+fn untag_undo_applies(
+    (space, rev): (SpaceId, Option<flumen_model::Rev>),
+    open: Option<SpaceId>,
+    showing: Option<SpaceId>,
+    now: Option<flumen_model::Rev>,
+) -> bool {
+    open == Some(space) && showing == Some(space) && now == rev
+}
+
 /// A note as it was when renaming began.
 struct RenameWas {
     id: SpaceId,
@@ -5054,6 +5120,45 @@ struct RenameWas {
 #[cfg(test)]
 mod count_tests {
     use super::*;
+
+    #[test]
+    fn ctrl_z_puts_a_tag_back_only_on_the_note_it_came_off() {
+        use flumen_model::{Change, Library, Snapshot, UiState};
+        let mut library: Library<Vec<Vec<Change>>> = Library::open(
+            Snapshot {
+                ui: UiState::new(Page::Spaces, None),
+                ..Snapshot::default()
+            },
+            vec![],
+            Timestamp::from_millis(0),
+        );
+        let at = Timestamp::from_millis;
+        let a = library.new_note(Layout::Pages, at(1)).unwrap();
+        let b = library.new_note(Layout::Pages, at(2)).unwrap();
+        let rev = library.shown(a).map(|doc| doc.rev());
+        let untagged = (a, rev);
+        assert!(untag_undo_applies(untagged, Some(a), Some(a), rev));
+        assert!(
+            !untag_undo_applies(untagged, Some(b), Some(a), rev),
+            "on another note, Ctrl+Z undoes that note's typing"
+        );
+        assert!(!untag_undo_applies(untagged, Some(a), None, rev));
+        let doc = library.shown(a).unwrap();
+        let start = doc.start().unwrap();
+        let edit = flumen_model::Edit::Insert {
+            range: doc.range(start, start).unwrap(),
+            text: "x".into(),
+            marks: flumen_model::MarkSet::EMPTY,
+            by: flumen_model::InsertBy::Typing,
+        };
+        library.edit(a, flumen_model::Selection::caret(start).into(), edit, at(3));
+        let changed = library.shown(a).map(|doc| doc.rev());
+        assert_ne!(changed, rev);
+        assert!(
+            !untag_undo_applies(untagged, Some(a), Some(a), changed),
+            "a page changed since is its own undo"
+        );
+    }
 
     #[test]
     fn a_note_counts_its_words_and_characters() {

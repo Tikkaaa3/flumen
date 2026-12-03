@@ -20,11 +20,18 @@ pub(crate) struct History {
     open: Option<Open>,
     /// When the latest step was last a relabel, while nothing came after.
     relabeled: Option<Timestamp>,
-    /// While held, every edit joins the step the first of them made: the
-    /// undo stack's length when the hold began. Vim's change and the text
-    /// typed after it are one step.
-    held: Option<usize>,
+    /// The holds open, outermost first, each the undo stack's length when
+    /// it began. While held, edits make steps of their own; a release
+    /// merges the steps its hold made into one. So Vim's change and the
+    /// text typed after it are one step, a hold inside a hold (each command
+    /// a Vim macro plays inside its `@`) is one step inside the outer one,
+    /// and `u` inside a macro takes back only the macro's last change.
+    held: Vec<usize>,
 }
+
+/// The most steps a hold keeps apart before it merges its oldest two, so
+/// a long macro can't push the steps before it out of undo.
+const HELD_MOST: usize = 100;
 
 pub(crate) struct Step {
     pub(crate) records: Records,
@@ -60,11 +67,7 @@ impl History {
         let open = self.open.take();
         let relabeled = self.relabeled.take();
         let caret = after.text().map(|after| after.head);
-        let held = self
-            .held
-            .is_some_and(|from| latest && self.undo.len() > from);
         let joins = |top: &Step| match class {
-            _ if held => true,
             Class::EmptyBoxRemoval(id) => latest && top.emptied(id),
             Class::EndLineRemoval(id) => latest && top.made(id),
             Class::Relabel => {
@@ -90,15 +93,30 @@ impl History {
                     restore: at,
                     other: after,
                 });
-                if self.undo.len() > MAX_STEPS {
+                if let Some(&from) = self.held.first()
+                    && self.undo.len().saturating_sub(from) > HELD_MOST
+                {
+                    self.merge(from, from + 2);
+                }
+                // An open outer hold becomes one step when it ends, so it
+                // counts as one here: a long Insert or macro doesn't push
+                // older steps out.
+                let counted = self
+                    .held
+                    .first()
+                    .map_or(self.undo.len(), |&from| self.undo.len().min(from + 1));
+                if counted > MAX_STEPS {
                     self.undo.remove(0);
-                    self.held = self.held.map(|from| from.saturating_sub(1));
+                    for from in &mut self.held {
+                        *from = from.saturating_sub(1);
+                    }
                 }
             }
         }
         let top = self.undo.last().expect("a step was just pushed or joined");
         if top.records.iter().all(|record| doc.holds(record)) {
             self.undo.pop();
+            self.clamp_held();
             return;
         }
         if class == Class::Relabel {
@@ -155,28 +173,113 @@ impl History {
     /// Starts a hold: the edits until `release` are one undo step.
     pub(crate) fn hold(&mut self) {
         self.open = None;
-        self.held = Some(self.undo.len());
+        self.held.push(self.undo.len());
     }
 
-    /// Ends a hold. The next edit starts a step of its own.
-    pub(crate) fn release(&mut self) {
-        if self.held.take().is_some() {
-            self.open = None;
+    /// Ends the innermost hold: the steps it made become one, and the next
+    /// edit starts a step of its own. A step that changed nothing in the
+    /// end, as a macro that put back what it took, goes.
+    pub(crate) fn release(&mut self, doc: &Document) {
+        let Some(from) = self.held.pop() else {
+            return;
+        };
+        self.open = None;
+        self.merge(from, self.undo.len());
+        if self.undo.len() > from
+            && self.undo[from]
+                .records
+                .iter()
+                .all(|record| doc.holds(record))
+        {
+            self.undo.remove(from);
         }
     }
 
+    /// Whether a hold is open.
+    pub(crate) fn is_held(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Ends every hold, merging what they made into one step.
+    fn end_holds(&mut self) {
+        if let Some(&from) = self.held.first() {
+            self.merge(from, self.undo.len());
+        }
+        self.held.clear();
+    }
+
     pub(crate) fn take_undo(&mut self) -> Option<Step> {
-        self.held = None;
+        self.end_holds();
         self.open = None;
         self.relabeled = None;
         self.undo.pop()
     }
 
     pub(crate) fn take_redo(&mut self) -> Option<Step> {
-        self.held = None;
+        self.end_holds();
         self.open = None;
         self.relabeled = None;
         self.redo.pop()
+    }
+
+    /// The last step a hold made, which stays open: `u` inside a Vim
+    /// macro. `None` when the holds made no step yet.
+    pub(crate) fn take_held_undo(&mut self) -> Option<Step> {
+        let from = *self.held.first()?;
+        if self.undo.len() <= from {
+            return None;
+        }
+        self.open = None;
+        self.relabeled = None;
+        let step = self.undo.pop();
+        self.clamp_held();
+        step
+    }
+
+    /// The last undone step, put back inside the holds that stay open:
+    /// `Ctrl+R` inside a Vim macro.
+    pub(crate) fn take_held_redo(&mut self) -> Option<Step> {
+        self.held.first()?;
+        self.open = None;
+        self.relabeled = None;
+        self.redo.pop()
+    }
+
+    /// Merges the steps `at..to` into one at `at`: the first's records of
+    /// each block, the first's selection to restore and the last's after.
+    /// A hold that began inside the merged ones begins after it.
+    fn merge(&mut self, at: usize, to: usize) {
+        let to = to.min(self.undo.len());
+        if to <= at + 1 {
+            return;
+        }
+        let mut steps = self.undo.drain(at..to);
+        let Some(mut first) = steps.next() else {
+            return;
+        };
+        for step in steps {
+            for record in step.records {
+                if !first.records.iter().any(|seen| seen.id() == record.id()) {
+                    first.records.push(record);
+                }
+            }
+            first.other = step.other;
+        }
+        self.undo.insert(at, first);
+        let gone = to - at - 1;
+        for from in &mut self.held {
+            if *from > at {
+                *from = (*from - gone.min(*from)).max(at + 1);
+            }
+        }
+    }
+
+    /// After a step left the undo stack: no hold begins past its end.
+    fn clamp_held(&mut self) {
+        let len = self.undo.len();
+        for from in &mut self.held {
+            *from = (*from).min(len);
+        }
     }
 
     pub(crate) fn push_undo(&mut self, step: Step) {

@@ -1665,6 +1665,39 @@ fn wrap_width(style: &BlockStyle, width: Pixels) -> Pixels {
     (width - style.inset - style.right).max(px(40.))
 }
 
+/// A one-column table of `rows` rows of one line each, every row `band`
+/// tall, for tests of how a table pages.
+#[cfg(test)]
+pub(crate) fn test_table(rows: usize, header: bool, band: Pixels) -> BlockLayout {
+    let lines = (0..rows)
+        .map(|ix| {
+            let at = ix as u32 * 2;
+            rows::Row {
+                line: ix,
+                bytes: at..at + 1,
+                stops: vec![(at, px(0.)), (at + 1, px(10.))],
+            }
+        })
+        .collect();
+    let style = BlockStyle::of(BlockKind::Table(Table::new(1, header)));
+    let mut layout = BlockLayout::from_rows(lines, style);
+    layout.table = Some(Box::new(TableRows {
+        cols: vec![(px(0.), px(100.))],
+        bands: (0..rows)
+            .map(|ix| Band {
+                rows: ix..ix + 1,
+                top: band * ix as f32,
+                height: band,
+            })
+            .collect(),
+        header,
+        tops: (0..rows).map(|ix| band * ix as f32).collect(),
+        cells: (0..rows).map(|ix| (ix, 0)).collect(),
+        pad: px(0.),
+    }));
+    layout
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

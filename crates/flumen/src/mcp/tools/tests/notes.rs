@@ -202,6 +202,49 @@ fn search_gives_matching_lines_and_narrows_by_folder_tags_kind_and_filter() {
     // A note found by its title alone has no lines.
     let by_title = bench.ok("search", json!({ "query": "roadmap" }));
     assert_eq!(by_title["hits"][0]["lines"], json!([]));
+    // Nor one found by another of its names, which comes first.
+    let roadmap = bench.host.lib(|lib| {
+        let scope = flumen_model::AiScope::new("ai");
+        lib.ai_resolve_note("Projects/Flumen/Roadmap", &scope)
+            .unwrap()
+    });
+    bench
+        .host
+        .lib_mut(|lib| lib.add_space_name(roadmap, "Milestone chart"))
+        .unwrap();
+    assert_eq!(
+        only(&mut bench, json!({ "query": "milestone chart" })),
+        ["Projects/Flumen/Roadmap"]
+    );
+    assert!(
+        only(
+            &mut bench,
+            json!({ "query": "milestone", "kind": "canvas" })
+        )
+        .is_empty()
+    );
+    // A note found by another name comes before those the index finds.
+    bench
+        .host
+        .lib_mut(|lib| lib.add_space_name(roadmap, "Upload checklist"))
+        .unwrap();
+    let both = bench.ok("search", json!({ "query": "upload" }));
+    assert_eq!(both["total"], 3, "{both}");
+    assert_eq!(both["hits"][0]["path"], "Projects/Flumen/Roadmap");
+    // A note the app may not see is never found by another of its names.
+    let quiet = bench.page("Quiet note", "Nothing here.", None, false, &[]);
+    bench
+        .host
+        .lib_mut(|lib| lib.add_space_name(quiet, "Zephyr orbit"))
+        .unwrap();
+    assert!(
+        bench.host.lib(|lib| {
+            let scope = flumen_model::AiScope::new("ai");
+            !lib.ai_visible(quiet, &scope)
+        }),
+        "the note is private"
+    );
+    assert!(only(&mut bench, json!({ "query": "zephyr orbit" })).is_empty());
     // A saved filter narrows as its kind and tags do.
     let plan = bench
         .host

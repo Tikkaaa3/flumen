@@ -3,11 +3,12 @@
 //! panel it opens, which floats under it as the Linked panels do and pushes
 //! nothing. The panel lists when the note was made and edited, its other
 //! names (**Also called**), the notes that link to it, and its own details,
-//! each a key and a value, with **Add a detail**.
+//! each a key and a value, with **Add a detail**. A press on a key or a
+//! value changes it.
 //!
 //! On a note page the line has a row of its own under the tags at the head
 //! of the first sheet; on a note space it sits in the title chip's row,
-//! after the tags. Like tags, a change here is no undo step and doesn't
+//! after the tags, or under the chip while it is folded. Like tags, a change here is no undo step and doesn't
 //! move the note's edited time.
 
 use flumen_model::{Day, Space, SpaceId, Timestamp};
@@ -36,6 +37,12 @@ const DETAILS: &str = "NoteDetails";
 const PANEL_WIDTH: f32 = 300.;
 /// The width of the panel's labels, so the values line up.
 const LABEL_WIDTH: f32 = 92.;
+/// The tallest the panel gets, and the least it shrinks to in a short
+/// window, where it scrolls.
+const PANEL_MOST: f32 = 420.;
+const PANEL_LEAST: f32 = 96.;
+/// Room the panel leaves at the window's foot, for the note's foot strip.
+const FOOT_ROOM: f32 = 40.;
 
 pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
@@ -57,9 +64,16 @@ pub(super) struct Details {
     edit: Entity<TextField>,
     /// The detail `edit` changes, by place.
     editing: Option<usize>,
+    /// A detail's key while it is renamed.
+    key: Entity<TextField>,
+    /// The detail `key` renames, by place.
+    renaming: Option<usize>,
     /// How many notes link to the note the pane draws, as it counted them
     /// this frame, for the line.
     pub(super) linked: usize,
+    /// The room under the line down to the window's foot, as the last
+    /// frame measured it, which the panel keeps within.
+    room: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
 impl Details {
@@ -77,6 +91,26 @@ impl Details {
                 .placeholder_size(12.5)
         });
         let edit = cx.new(|cx| TextField::new("Value", cx).named("Value").compact());
+        let key = cx.new(|cx| TextField::new("Key", cx).named("Key").compact());
+        // `Enter` renames the key; a blank or a reserved one keeps it.
+        cx.subscribe_in(&key, window, |page, field, _: &Submitted, window, cx| {
+            let text = field.read(cx).text().trim().to_owned();
+            if let (Some(id), Some(place)) = (page.details.open, page.details.renaming.take()) {
+                page.edit(cx, |library, _| {
+                    let _ = library.rename_space_detail(id, place, &text);
+                });
+                page.controls.focus(Control::DetailKey(place), window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&key, window, |page, _, _: &Cancelled, window, cx| {
+            if let Some(place) = page.details.renaming.take() {
+                page.controls.focus(Control::DetailKey(place), window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
         // `Enter` adds what is typed, and the field keeps the keys for the
         // next one.
         cx.subscribe_in(&name, window, |page, field, _: &Submitted, window, cx| {
@@ -145,9 +179,18 @@ impl Details {
             add,
             edit,
             editing: None,
+            key,
+            renaming: None,
             linked: 0,
+            room: std::rc::Rc::new(std::cell::Cell::new(PANEL_MOST)),
         }
     }
+}
+
+/// How tall the panel may be with `room` under its line: no more than
+/// `PANEL_MOST`, and no less than `PANEL_LEAST`, where it scrolls.
+fn panel_height(room: f32) -> f32 {
+    (room - 4.).clamp(PANEL_LEAST, PANEL_MOST)
 }
 
 /// A day as the line writes it, `2026-11-27`.
@@ -346,6 +389,26 @@ impl SpacesPage {
                 }
             }));
         let panel = open.then(|| self.details_panel(space, linked, theme, cx));
+        // How far the window goes on under the line, so the panel stops
+        // short of the pane's foot in a short window and scrolls.
+        let room = self.details.room.clone();
+        let measure = open.then(|| {
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let below =
+                        f32::from(window.viewport_size().height - bounds.bottom()) - FOOT_ROOM;
+                    if (room.get() - below).abs() > 0.5 {
+                        room.set(below);
+                        window.refresh();
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        });
         div()
             .key_context(DETAILS)
             .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
@@ -360,6 +423,7 @@ impl SpacesPage {
             .flex_shrink(1.)
             .max_w_full()
             .min_w_0()
+            .children(measure)
             .child(line)
             .children(
                 panel.map(|panel| div().absolute().top_full().left_0().pt(px(4.)).child(panel)),
@@ -393,6 +457,7 @@ impl SpacesPage {
             (&self.details.name, "details-name"),
             (&self.details.add, "details-add"),
             (&self.details.edit, "details-value"),
+            (&self.details.key, "details-key-field"),
         ]
         .into_iter()
         .find(|(field, _)| field.focus_handle(cx).is_focused(window))
@@ -410,6 +475,7 @@ impl SpacesPage {
             return;
         }
         self.details.editing = None;
+        self.details.renaming = None;
         if refocus {
             self.controls.focus(Control::DetailsLine, window, cx);
         }
@@ -594,6 +660,7 @@ impl SpacesPage {
         // The note's own details: each key and value, the value changed by
         // its press, and a field that adds one.
         let editing = self.details.editing;
+        let renaming = self.details.renaming;
         for (k, detail) in space.details().iter().enumerate() {
             let group: SharedString = format!("details-row-{k}").into();
             let key = detail.key().to_owned();
@@ -628,6 +695,7 @@ impl SpacesPage {
                     .child(probe("note-details-edit", k))
                     .on_click(cx.listener(move |page, _, window, cx| {
                         let value = value.clone();
+                        page.details.renaming = None;
                         page.details.editing = Some(k);
                         page.details.edit.update(cx, |field, cx| {
                             field.set_text(&value, cx);
@@ -651,23 +719,56 @@ impl SpacesPage {
             .child(probe("note-details-remove", k))
             .on_click(cx.listener(move |page, _, window, cx| {
                 page.details.editing = None;
+                page.details.renaming = None;
                 page.edit(cx, |library, _| {
                     let _ = library.remove_space_detail(id, k);
                 });
                 page.controls.focus(Control::DetailsClose, window, cx);
             }));
+            let named: AnyElement = match renaming == Some(k) {
+                true => div()
+                    .flex_none()
+                    .w(px(LABEL_WIDTH))
+                    .child(self.details.key.clone())
+                    .into_any_element(),
+                false => {
+                    let key_text = key.clone();
+                    self.details_control(
+                        Control::DetailKey(k),
+                        SharedString::from(format!("note-details-key-{k}")),
+                        Role::Button,
+                        format!("{key}. Rename it"),
+                        theme,
+                        cx,
+                    )
+                    .relative()
+                    .flex_none()
+                    .w(px(LABEL_WIDTH))
+                    .px(px(2.))
+                    .rounded(px(4.))
+                    .text_color(theme.muted)
+                    .hover(move |s| s.bg(hover))
+                    .child(div().truncate().child(key.clone()))
+                    .child(probe("note-details-key", k))
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        page.details.editing = None;
+                        page.details.renaming = Some(k);
+                        page.details.key.update(cx, |field, cx| {
+                            field.set_text(&key_text, cx);
+                            field.select_whole(cx);
+                        });
+                        let field = page.details.key.focus_handle(cx);
+                        window.focus(&field, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+                }
+            };
             rows.push(
                 row()
                     .id(SharedString::from(format!("note-details-row-{k}")))
                     .group(group)
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(LABEL_WIDTH))
-                            .text_color(theme.muted)
-                            .truncate()
-                            .child(detail.key().to_owned()),
-                    )
+                    .child(named)
                     .child(shown)
                     .child(remove)
                     .into_any_element(),
@@ -693,7 +794,7 @@ impl SpacesPage {
                 .flex()
                 .flex_col()
                 .w(px(PANEL_WIDTH))
-                .max_h(px(420.))
+                .max_h(px(panel_height(self.details.room.get())))
                 .overflow_y_scroll()
                 .gap(px(1.))
                 .p(px(6.))
@@ -734,6 +835,13 @@ fn rule(theme: &Theme) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_keeps_within_a_short_window() {
+        assert_eq!(panel_height(1000.), PANEL_MOST);
+        assert_eq!(panel_height(304.), 300.);
+        assert_eq!(panel_height(20.), PANEL_LEAST);
+    }
 
     #[test]
     fn the_line_says_only_what_applies() {

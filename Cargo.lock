@@ -1558,6 +1558,7 @@ dependencies = [
  "palette",
  "pdfium-render",
  "raw-window-handle",
+ "regex",
  "resvg",
  "roughr",
  "serde_json",

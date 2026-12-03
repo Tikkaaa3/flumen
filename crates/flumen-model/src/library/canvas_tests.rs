@@ -659,6 +659,32 @@ fn a_resize_clamps_the_width_and_undo_restores_it() {
 }
 
 #[test]
+fn a_tables_widening_is_one_undo_step_with_the_typing() {
+    // The editor widens a table's box after typing in a cell, through
+    // `fit_box`, which joins the typing's step.
+    let table = BlockKind::Table(crate::Table::new(2, true));
+    let mut lib = canvas_with(&[&[(table, "a	b")]]);
+    let before = doc(&lib).textbox(bx(1)).unwrap().width();
+    type_on(&mut lib, at(1, 1), "xyz", 1000);
+    assert!(lib.fit_box(
+        space_id(),
+        bx(1),
+        before + 200.,
+        Timestamp::from_millis(1400)
+    ));
+    assert_eq!(doc(&lib).textbox(bx(1)).unwrap().width(), before + 200.);
+    lib.undo(space_id(), Timestamp::from_millis(5000));
+    assert_eq!(blocks(&lib), vec![(table, "a	b".into())]);
+    assert_eq!(
+        doc(&lib).textbox(bx(1)).unwrap().width(),
+        before,
+        "one undo takes back the text and the widening"
+    );
+    lib.redo(space_id(), Timestamp::from_millis(6000));
+    assert_eq!(doc(&lib).textbox(bx(1)).unwrap().width(), before + 200.);
+}
+
+#[test]
 fn a_resize_keeps_a_least_height_that_a_copy_keeps_and_undo_restores() {
     let mut lib = canvas_with(&[&[(P, "a")]]);
     let resize = |lib: &mut Lib, height| {

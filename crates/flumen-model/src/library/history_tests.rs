@@ -1185,3 +1185,69 @@ fn hundred_random_canvas_edits_undo_redo_replay_and_reload_exactly() {
     }
     assert_eq!(lib.redo(space_id(), t(now)), None, "every step redone");
 }
+
+#[test]
+fn a_long_hold_on_a_full_history_pushes_out_no_older_step() {
+    // 500 separate steps fill the history; a hold of 150 more then counts
+    // as one step, so only the oldest of the 500 makes room for it.
+    let text = "x".repeat(700);
+    let mut lib = lib_with(&[(P, text.as_str())]);
+    let space = space_id();
+    for _ in 0..500 {
+        delete(&mut lib, at(1, 0), at(1, 1), DeleteBy::Command);
+    }
+    lib.hold_step(space);
+    for _ in 0..150 {
+        delete(&mut lib, at(1, 0), at(1, 1), DeleteBy::Command);
+    }
+    lib.release_step(space);
+    assert_eq!(blocks(&lib), vec![(P, "x".repeat(50))]);
+    lib.undo(space, NOW);
+    assert_eq!(blocks(&lib), vec![(P, "x".repeat(200))], "the hold as one");
+    for _ in 0..499 {
+        lib.undo(space, NOW);
+    }
+    assert_eq!(
+        blocks(&lib),
+        vec![(P, "x".repeat(699))],
+        "every step before the hold but the oldest"
+    );
+    assert!(lib.undo(space, NOW).is_none(), "and nothing older");
+}
+
+#[test]
+fn a_hold_keeps_its_steps_apart_until_it_ends() {
+    // Inside a hold, `undo_held` takes back only the last edit, and the
+    // hold stays; its release makes the rest one step.
+    let mut lib = lib_with(&[(P, "abcd")]);
+    let space = space_id();
+    lib.hold_step(space);
+    delete(&mut lib, at(1, 0), at(1, 1), DeleteBy::Command);
+    // A hold inside it is one step inside the outer one.
+    lib.hold_step(space);
+    delete(&mut lib, at(1, 0), at(1, 1), DeleteBy::Command);
+    delete(&mut lib, at(1, 0), at(1, 1), DeleteBy::Command);
+    lib.release_step(space);
+    assert!(lib.holds_step(space));
+    delete(&mut lib, at(1, 0), at(1, 1), DeleteBy::Command);
+    assert_eq!(blocks(&lib), vec![(P, String::new())]);
+    lib.undo_held(space, NOW);
+    assert_eq!(blocks(&lib), vec![(P, "d".into())], "the last edit alone");
+    lib.undo_held(space, NOW);
+    assert_eq!(
+        blocks(&lib),
+        vec![(P, "bcd".into())],
+        "the inner hold whole"
+    );
+    assert!(lib.holds_step(space));
+    lib.release_step(space);
+    assert!(!lib.holds_step(space));
+    lib.undo(space, NOW);
+    assert_eq!(blocks(&lib), vec![(P, "abcd".into())], "the rest as one");
+    // With nothing made inside it, a hold undoes nothing before it.
+    delete(&mut lib, at(1, 0), at(1, 1), DeleteBy::Command);
+    lib.hold_step(space);
+    assert!(lib.undo_held(space, NOW).is_none());
+    assert_eq!(blocks(&lib), vec![(P, "bcd".into())]);
+    lib.release_step(space);
+}

@@ -51,10 +51,11 @@ pub enum Group {
     Cards,
     Tasks,
     Typing,
+    Vim,
 }
 
 impl Group {
-    pub const ALL: [Group; 9] = [
+    pub const ALL: [Group; 10] = [
         Group::General,
         Group::Notes,
         Group::Page,
@@ -64,6 +65,7 @@ impl Group {
         Group::Cards,
         Group::Tasks,
         Group::Typing,
+        Group::Vim,
     ];
 
     pub fn title(self) -> &'static str {
@@ -77,6 +79,7 @@ impl Group {
             Group::Cards => "Cards and study",
             Group::Tasks => "Tasks",
             Group::Typing => "Typing",
+            Group::Vim => "Vim mode",
         }
     }
 }
@@ -320,6 +323,25 @@ pub const TYPE_WEB_LINK: Way = Way::Typed(&["example.com"], Then::Space);
 pub const TYPE_COMMANDS: Way = Way::Typed(&[">"], Then::Nothing);
 /// `Backspace` on the bare `>` lists the notes again.
 pub const BACK_TO_NOTES: Way = Way::Keys(&["backspace"]);
+
+// Vim mode's keys past its motions and operators, which Vim's own help
+// lists; the editor's Vim reads them itself, with the setting on.
+pub const VIM_HALF_DOWN: Way = Way::Keys(&["ctrl-d"]);
+pub const VIM_HALF_UP: Way = Way::Keys(&["ctrl-u"]);
+pub const VIM_SCREEN_DOWN: Way = Way::Keys(&["ctrl-f"]);
+pub const VIM_SCREEN_UP: Way = Way::Keys(&["ctrl-b"]);
+pub const VIM_BLOCK: Way = Way::Keys(&["ctrl-v"]);
+pub const VIM_WORD_BACK: Way = Way::Keys(&["ctrl-w"]);
+pub const VIM_SCREEN_LINES: Way = Way::Typed(&["H", "M", "L"], Then::Nothing);
+pub const VIM_REGISTER: Way = Way::Typed(&["\"a", "\"0", "\"+"], Then::Nothing);
+pub const VIM_RECORD: Way = Way::Typed(&["qa", "q"], Then::Nothing);
+pub const VIM_PLAY: Way = Way::Typed(&["@a", "@@"], Then::Nothing);
+pub const VIM_MARK: Way = Way::Typed(&["ma"], Then::Nothing);
+pub const VIM_TO_MARK: Way = Way::Typed(&["`a", "'a"], Then::Nothing);
+pub const VIM_SEARCH: Way = Way::Typed(&["/", "?"], Then::Nothing);
+pub const VIM_GO_TO_LINE: Way = Way::Typed(&[":12"], Then::Enter);
+pub const VIM_SUBSTITUTE: Way = Way::Typed(&[":s/a/b/g", ":%s/a/b/g"], Then::Enter);
+pub const VIM_CLOSE: Way = Way::Typed(&[":q"], Then::Enter);
 
 use crate::editor as e;
 use Group::*;
@@ -763,6 +785,34 @@ pub const ROWS: &[Row] = &[
     row(Typing, "Strikethrough", TYPE_STRIKE),
     row(Typing, "Link to a note", TYPE_NOTE_LINK),
     row(Typing, "Web link", TYPE_WEB_LINK),
+    row(Vim, "Half a screen down", VIM_HALF_DOWN),
+    row(Vim, "Half a screen up", VIM_HALF_UP),
+    row(Vim, "A screen down", VIM_SCREEN_DOWN),
+    row(Vim, "A screen up", VIM_SCREEN_UP),
+    row(
+        Vim,
+        "Top, middle, or bottom of the screen",
+        VIM_SCREEN_LINES,
+    ),
+    row(Vim, "Visual block", VIM_BLOCK),
+    row(
+        Vim,
+        "Delete the word before the caret in Insert",
+        VIM_WORD_BACK,
+    ),
+    row(
+        Vim,
+        "Name a register for the next yank or put",
+        VIM_REGISTER,
+    ),
+    row(Vim, "Record a macro, and stop", VIM_RECORD),
+    row(Vim, "Play a macro, or the last one again", VIM_PLAY),
+    row(Vim, "Set a mark", VIM_MARK),
+    row(Vim, "Go to a mark or its line", VIM_TO_MARK),
+    row(Vim, "Search with a pattern, forward or back", VIM_SEARCH),
+    row(Vim, "Go to a line", VIM_GO_TO_LINE),
+    row(Vim, "Replace on the line, or on every line", VIM_SUBSTITUTE),
+    row(Vim, "Close the tab", VIM_CLOSE),
 ];
 
 // ---- Keys as text and caps ----------------------------------------------

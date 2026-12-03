@@ -25,7 +25,7 @@ use gpui::{
 use super::DocumentEditor;
 use super::icons::{self, Glyph};
 use super::line_control::{Control, LineControl};
-use super::surface::{Frame, PageRect, Text};
+use super::surface::{Frame, PageRect, Text, ViewMap};
 use crate::context_menu::{MenuRow, menu_at};
 use crate::theme::Theme;
 
@@ -69,6 +69,26 @@ struct LookMenu {
     /// The callout whose icon or `Shift+F10` opened it. `None` from the
     /// toolbar, which acts on the caret or the selection.
     block: Option<BlockId>,
+}
+
+/// A callout's icon before its title `row`, on screen, with the room its
+/// press takes.
+fn icon_bounds(
+    frame: &Frame,
+    block: usize,
+    row: Bounds<Pixels>,
+    view: &ViewMap,
+) -> Option<Bounds<Pixels>> {
+    let scale = frame.layout(block)?.style.scale;
+    let side = ICON * scale;
+    let icon = Bounds::new(
+        point(
+            row.origin.x + ICON_X * scale,
+            row.origin.y + (row.size.height - side) / 2.,
+        ),
+        size(side, side),
+    );
+    Some(view.to_screen(PageRect(icon)).dilate(ICON_PAD))
 }
 
 /// Each row's probe: the five looks in `CalloutLook::ALL` order.
@@ -300,16 +320,7 @@ impl DocumentEditor {
             .filter_map(|(block, _, PageRect(row))| {
                 let id = frame.id(block);
                 let callout = doc.block(id)?.kind().callout()?;
-                let scale = frame.layout(block)?.style.scale;
-                let side = ICON * scale;
-                let icon = Bounds::new(
-                    point(
-                        row.origin.x + ICON_X * scale,
-                        row.origin.y + (row.size.height - side) / 2.,
-                    ),
-                    size(side, side),
-                );
-                let bounds = self.view.to_screen(PageRect(icon)).dilate(ICON_PAD);
+                let bounds = icon_bounds(frame, block, row, &self.view)?;
                 Some(LineControl {
                     block,
                     id,
@@ -320,6 +331,26 @@ impl DocumentEditor {
                 })
             })
             .collect()
+    }
+
+    /// Where the menu of callout `id`'s looks goes: under its icon as the
+    /// view is now, its scroll read now as the note's name reads it, or
+    /// `None` once the icon is out of view.
+    fn look_menu_at(&self, id: BlockId) -> Option<Point<Pixels>> {
+        let frame = self.frame.as_ref()?;
+        let view = match self.canvas {
+            Some(_) => self.view,
+            None => self.view.at(frame.resolve(self.scroll)?),
+        };
+        let block = frame.index_of(id)?;
+        let (_, _, PageRect(row)) = frame
+            .callout_titles(&view)
+            .into_iter()
+            .find(|(at, _, _)| *at == block)?;
+        let bounds = icon_bounds(frame, block, row, &view)?;
+        let shown = view.viewport();
+        (bounds.bottom() > shown.top() && bounds.top() < shown.bottom())
+            .then(|| point(bounds.left(), bounds.bottom() + MENU_GAP))
     }
 
     /// A press on a callout's icon, or `Shift+F10` in the callout, opens
@@ -504,6 +535,15 @@ impl DocumentEditor {
             .looks
             .menu
             .and_then(|menu| Some((menu, self.looks_target(menu.block, cx)?)));
+        // A menu from a callout's icon stays under the icon as the page
+        // scrolls, and closes once the icon is out of view.
+        let target = target.and_then(|(mut menu, target)| {
+            if let Some(id) = menu.block {
+                menu.at = self.look_menu_at(id)?;
+                self.looks.menu = Some(menu);
+            }
+            Some((menu, target))
+        });
         let Some((menu, target)) = target else {
             self.looks.menu = None;
             if self.looks.keys.iter().any(|keys| keys.is_focused(window)) {

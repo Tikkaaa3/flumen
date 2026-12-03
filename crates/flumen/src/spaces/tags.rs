@@ -43,6 +43,9 @@ pub(super) const ROW_MORE: &str = "SpaceRowMore";
 pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
         KeyBinding::new("escape", Dismiss, Some(CONTROLS)),
+        // On the head row, as after its `×` took a tag off, `Ctrl+Z` puts
+        // the tag back, as it does from the page.
+        KeyBinding::new("ctrl-z", crate::editor::Undo, Some(CONTROLS)),
         KeyBinding::new("f2", RenameTag, Some(CHIP)),
         KeyBinding::new("delete", DeleteTag, Some(CHIP)),
         KeyBinding::new("shift-f10", TagMenu, Some(CHIP)),
@@ -125,6 +128,7 @@ pub(super) enum Control {
     DetailsClose,
     DetailsLinkedFrom,
     DetailNameRemove(usize),
+    DetailKey(usize),
     DetailEdit(usize),
     DetailRemove(usize),
 }
@@ -221,6 +225,7 @@ impl Control {
             Control::DetailsClose => "details-close".into(),
             Control::DetailsLinkedFrom => "details-linked-from".into(),
             Control::DetailNameRemove(k) => format!("details-name-remove:{k}"),
+            Control::DetailKey(k) => format!("details-key:{k}"),
             Control::DetailEdit(k) => format!("details-edit:{k}"),
             Control::DetailRemove(k) => format!("details-remove:{k}"),
         }

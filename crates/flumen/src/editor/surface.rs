@@ -407,6 +407,7 @@ impl Surface {
             }
             let style = placed.style();
             let units = placed.units();
+            let header = placed.repeated_header();
             let tall = style.pad * 2. + units.iter().map(|(_, h)| *h).sum::<Pixels>();
             if style.whole && !at_top && y + style.before + tall > paper.content_bottom(page) {
                 page += 1;
@@ -435,7 +436,13 @@ impl Surface {
                     page += 1;
                     y = paper.content_top(page);
                     start = row;
-                    above = if row == 0 { style.pad } else { px(0.) };
+                    // A table's header paints again at the sheet's top,
+                    // over the rows that go on there.
+                    above = match (row, header) {
+                        (0, _) => style.pad,
+                        (_, Some(header)) => header,
+                        _ => px(0.),
+                    };
                 }
                 y += above;
                 top.get_or_insert(point(paper.margin, y));
@@ -697,6 +704,14 @@ impl Placed {
             Metrics::Measured(layout) => layout.span(rows),
             _ => self.style().line_height * rows.len() as f32,
         }
+    }
+
+    /// How tall a table's header row is, when a sheet it runs onto shows
+    /// the header again over its rows there. `None` for any other block,
+    /// and for a table with no header or no row past it.
+    fn repeated_header(&self) -> Option<Pixels> {
+        let table = self.layout()?.table()?;
+        (table.header && table.bands.len() > 1).then(|| table.bands[0].height)
     }
 
     /// What a page break never cuts, each with its height.
@@ -3153,7 +3168,7 @@ impl Frame {
             window.paint_quad(fill(sheet, theme.surface));
             let from = self.pieces.partition_point(|piece| piece.page < page);
             let to = self.pieces.partition_point(|piece| piece.page <= page);
-            let pieces: Vec<&Piece> = self.pieces[from..to]
+            let mut pieces: Vec<&Piece> = self.pieces[from..to]
                 .iter()
                 .filter(|piece| {
                     let pad = self.blocks[piece.block].style().pad;
@@ -3163,6 +3178,11 @@ impl Frame {
                         && piece.origin.y - pad <= bottom
                 })
                 .collect();
+            let headers: Vec<Piece> = pieces
+                .iter()
+                .filter_map(|piece| self.header_again(piece))
+                .collect();
+            pieces.extend(headers.iter());
             window.with_content_mask(Some(ContentMask { bounds: sheet }), |window| {
                 {
                     let _took = TookInto(&text_took, Instant::now());
@@ -3979,6 +3999,25 @@ impl Frame {
                 Some((piece.block, PageRect(band), PageRect(row)))
             })
             .collect()
+    }
+
+    /// A table's header row over a piece of the table that a page break
+    /// starts on a later sheet, in the room `place` left for it there. It
+    /// is paint only: the note holds the header once, and a click there
+    /// lands in the rows below.
+    fn header_again(&self, piece: &Piece) -> Option<Piece> {
+        let placed = &self.blocks[piece.block];
+        let height = placed.repeated_header()?;
+        let table = placed.layout()?.table()?;
+        if table.cell(piece.rows.start).0 == 0 {
+            return None;
+        }
+        Some(Piece {
+            block: piece.block,
+            page: piece.page,
+            rows: table.bands[0].rows.clone(),
+            origin: point(piece.origin.x, piece.origin.y - height),
+        })
     }
 
     /// A table's grid on one piece: its rows' bands there, its columns'
@@ -4880,6 +4919,19 @@ impl ViewMap {
         self.viewport.size.height / self.zoom
     }
 
+    /// The point `part` of the way down what the viewport shows, from 0 at
+    /// its top to 1 at its bottom, kept `REVEAL_MARGIN` inside both so a
+    /// caret put there doesn't scroll the view, at the middle across.
+    pub fn down_the_view(&self, part: f32) -> PagePoint {
+        let bounds = self.page_bounds();
+        let margin = self.page_length(REVEAL_MARGIN + px(4.));
+        let room = (bounds.size.height - margin * 2.).max(px(0.));
+        PagePoint(point(
+            bounds.center().x,
+            bounds.top() + margin + room * part.clamp(0., 1.),
+        ))
+    }
+
     /// A screen distance, such as a wheel step, in page units.
     pub fn page_length(&self, screen: Pixels) -> Pixels {
         screen / self.zoom
@@ -5542,6 +5594,33 @@ mod tests {
             answer: answer.map(|(first, blank)| AnswerRows { first, blank }),
         });
         (Metrics::Measured(Rc::new(shaped)), Marker::None)
+    }
+
+    #[test]
+    fn a_table_cut_by_a_page_break_shows_its_header_again_on_the_next_sheet() {
+        let table = |header| {
+            let layout = crate::editor::layout::test_table(8, header, px(26.));
+            (Metrics::Measured(Rc::new(layout)), Marker::None)
+        };
+        let frame = place(vec![table(true)]);
+        assert_eq!(frame.pieces.len(), 2);
+        let next = &frame.pieces[1];
+        assert_eq!(next.page, 1);
+        assert_eq!(
+            f32::from(next.origin.y),
+            236. + 26.,
+            "the rows there start under the header's room"
+        );
+        let header = frame.header_again(next).expect("the header again");
+        assert_eq!(header.rows, 0..1);
+        assert_eq!(f32::from(header.origin.y), 236.);
+        assert!(
+            frame.header_again(&frame.pieces[0]).is_none(),
+            "the first sheet shows the header itself"
+        );
+        let plain = place(vec![table(false)]);
+        assert_eq!(f32::from(plain.pieces[1].origin.y), 236.);
+        assert!(plain.header_again(&plain.pieces[1]).is_none());
     }
 
     #[test]

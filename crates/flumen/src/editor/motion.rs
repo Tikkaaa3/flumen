@@ -170,10 +170,8 @@ pub fn word_at(text: &str, offset: u32) -> (u32, u32) {
         })
 }
 
-/// One visual row up or down, aiming for `goal_x` on the target row, among
-/// `blocks`: every block on Pages, the caret's box on a canvas.
-/// `layout` gives a block's layout by index and may shape it on demand, so
-/// a move into a block that was only estimated still lands on a real row.
+/// `vertical_moved` without saying whether it changed row.
+#[cfg(test)]
 pub fn vertical(
     at: Spot,
     affinity: Affinity,
@@ -182,6 +180,49 @@ pub fn vertical(
     blocks: Range<usize>,
     layout: &mut dyn FnMut(usize) -> Rc<BlockLayout>,
 ) -> (Spot, Affinity) {
+    vertical_moved(at, affinity, goal_x, dir, blocks, layout).0
+}
+
+/// One visual row up or down, aiming for `goal_x` on the target row, among
+/// `blocks`: every block on Pages, the caret's box on a canvas.
+/// `layout` gives a block's layout by index and may shape it on demand, so
+/// a move into a block that was only estimated still lands on a real row.
+/// On the first or last row it goes to the row's start or end instead, and
+/// says false: it moved to no other row.
+pub fn vertical_moved(
+    at: Spot,
+    affinity: Affinity,
+    goal_x: Pixels,
+    dir: Dir,
+    blocks: Range<usize>,
+    layout: &mut dyn FnMut(usize) -> Rc<BlockLayout>,
+) -> ((Spot, Affinity), bool) {
+    match vertical_step(at, affinity, goal_x, dir, blocks, layout) {
+        Ok(moved) => (moved, true),
+        Err(current) => {
+            let edge = match dir {
+                Dir::Back => 0,
+                Dir::Forward => current.rows().last().map_or(0, |row| row.bytes.end),
+            };
+            let spot = Spot {
+                block: at.block,
+                offset: edge,
+            };
+            ((spot, Affinity::Downstream), false)
+        }
+    }
+}
+
+/// The move to another row, or the caret's block layout when there is no
+/// row to go to.
+fn vertical_step(
+    at: Spot,
+    affinity: Affinity,
+    goal_x: Pixels,
+    dir: Dir,
+    blocks: Range<usize>,
+    layout: &mut dyn FnMut(usize) -> Rc<BlockLayout>,
+) -> Result<(Spot, Affinity), Rc<BlockLayout>> {
     let current = layout(at.block);
     let row = current.row_of(at.offset, affinity);
     // In a table the row above or below is the line above or below in the
@@ -205,21 +246,9 @@ pub fn vertical(
     match target {
         Some((block, layout, row)) => {
             let (offset, affinity) = layout.offset_at(row, goal_x - layout.style.inset);
-            (Spot { block, offset }, affinity)
+            Ok((Spot { block, offset }, affinity))
         }
-        None => {
-            let edge = match dir {
-                Dir::Back => 0,
-                Dir::Forward => current.rows().last().map_or(0, |row| row.bytes.end),
-            };
-            (
-                Spot {
-                    block: at.block,
-                    offset: edge,
-                },
-                Affinity::Downstream,
-            )
-        }
+        None => Err(current),
     }
 }
 

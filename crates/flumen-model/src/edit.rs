@@ -666,7 +666,10 @@ struct FragmentLine {
 
 impl Fragment {
     /// The lines of `range`, or `None` when it is empty or touches a code
-    /// block, a card, or an image. A callout's lines come one by one.
+    /// block, a card, or an image. A callout's lines come one by one. A
+    /// table the range runs into or out of comes as one line of the rows it
+    /// touches, whole; a range inside one table is no fragment, as its
+    /// cells copy as plain text.
     pub fn of(doc: &Document, range: TextRange) -> Option<Fragment> {
         let (start, end) = (range.start(), range.end());
         if start == end {
@@ -674,9 +677,39 @@ impl Fragment {
         }
         let (first, last) = (doc.index_of(start.block)?, doc.index_of(end.block)?);
         let mut lines = vec![];
+        let mut starts_line = start.offset == 0;
         for ix in first..=last {
             let block = doc.get(ix)?;
             let callout = block.kind().is_callout();
+            let table = block.kind().is_table() && first != last;
+            if table {
+                let text = block.text();
+                // Ending at a table's start or starting at its end takes
+                // none of it.
+                if (ix == last && end.offset == 0) || (ix == first && start.offset >= block.len()) {
+                    starts_line |= ix == first;
+                    continue;
+                }
+                let cells = crate::table_cells(text);
+                let row = |offset: u32| crate::cell_at(text, offset).0;
+                let top = if ix == first { row(start.offset) } else { 0 };
+                let bottom = if ix == last {
+                    row(end.offset)
+                } else {
+                    cells.len() - 1
+                };
+                let from = cells[top][0].start;
+                let to = cells[bottom][cells[bottom].len() - 1].end;
+                starts_line |= ix == first;
+                lines.push(FragmentLine {
+                    kind: block.kind(),
+                    depth: 0,
+                    text: text[from as usize..to as usize].to_owned(),
+                    marks: block.marks().slice(from..to),
+                    joins: false,
+                });
+                continue;
+            }
             if (block.kind().is_multiline() && !callout) || block.kind().is_lone() {
                 return None;
             }
@@ -702,10 +735,10 @@ impl Fragment {
                 });
             }
         }
-        Some(Fragment {
-            lines,
-            starts_line: start.offset == 0,
-        })
+        if lines.is_empty() {
+            return None;
+        }
+        Some(Fragment { lines, starts_line })
     }
 
     /// Plain paragraphs, one per line of `text`, with no marks, as text
@@ -741,8 +774,22 @@ impl Fragment {
         }
     }
 
-    /// Its text, lines joined by `'\n'`, as a plain copy holds it.
+    /// Its text, lines joined by `'\n'`, as a plain copy holds it, with a
+    /// table written as a Markdown table, so another app keeps it one.
     pub fn text(&self) -> String {
+        let lines: Vec<String> = self
+            .lines
+            .iter()
+            .map(|line| match line.kind.table() {
+                Some(table) => crate::export::table_markdown(table, &line.text, &line.marks),
+                None => line.text.clone(),
+            })
+            .collect();
+        lines.join("\n")
+    }
+
+    /// Its lines' own text joined by `'\n'`, a table's with its tabs.
+    fn raw_text(&self) -> String {
         let lines: Vec<&str> = self.lines.iter().map(|line| line.text.as_str()).collect();
         lines.join("\n")
     }
@@ -769,13 +816,23 @@ pub enum InsertBy {
     /// long the person took to pick a candidate.
     CompositionUpdate,
     Paste,
+    /// Text a command writes in place of other text, as Vim's case
+    /// changes, Replace, and repeats do: one undo step, as a paste is, but
+    /// it is never read as a table or spread over a table's cells. In a
+    /// cell its tabs and line breaks become spaces, so every cell stays.
+    Rewrite,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DeleteBy {
     Char,
     Word,
+    /// Delete or cut of what is selected. A select-all's empties the page.
     Selection,
+    /// A command's delete of a range, as Vim's operators, change, put, and
+    /// substitute make: as `Selection`, but never the whole page's rule, so
+    /// a lone table it covers keeps its cells.
+    Command,
 }
 
 impl Edit {
@@ -1627,6 +1684,15 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             {
                 return Some(standalone(caret(place_table(tx, start, &table))));
             }
+            if *by == InsertBy::Paste
+                && target.is_table()
+                && let Some(end) = spread_in_table(tx, start, &text, *marks)
+            {
+                return Some(Applied {
+                    selected: caret(end),
+                    class: inserted(*by, &text),
+                });
+            }
             let text = match target.is_table() {
                 true => text.replace(['\t', '\n'], " "),
                 false => text,
@@ -1871,7 +1937,8 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             }
             // A key's Delete never reaches into a folded body it can't
             // show: at the end of a folded title it opens the callout.
-            if *by != DeleteBy::Selection
+            let key = !matches!(by, DeleteBy::Selection | DeleteBy::Command);
+            if key
                 && let Some(callout) = tx.block(ix).kind().callout()
                 && callout.folded
                 && tx.block(ix).text().contains('\n')
@@ -1883,17 +1950,20 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
             }
             // Delete at the end of a line before a divider takes the
             // divider, as it would join the next line.
-            if *by != DeleteBy::Selection
-                && let Some(divider) = divider_after(tx, *range)
-            {
+            if key && let Some(divider) = divider_after(tx, *range) {
                 tx.remove_blocks(divider..divider + 1);
                 return Some(standalone(caret(range.start())));
             }
             let covers_end = covers_end(tx, range.end());
-            if stops_at_image(tx, *range) && (*by != DeleteBy::Selection || !covers_end) {
+            if stops_at_image(tx, *range) && (key || !covers_end) {
                 return Some(standalone(caret(range.end())));
             }
-            let selected = caret(delete(tx, *range));
+            // Only Delete or cut of a selection empties the whole page: a
+            // character's delete or a command's keeps a lone table.
+            let selected = caret(match by {
+                DeleteBy::Selection => delete_or_clear_page(tx, *range),
+                _ => delete(tx, *range),
+            });
             let one_block = range.start().block == range.end().block;
             Applied {
                 selected,
@@ -2483,7 +2553,7 @@ fn inserted(by: InsertBy, text: &str) -> Class {
         },
         InsertBy::Composition => Class::Composition,
         InsertBy::CompositionUpdate => Class::CompositionUpdate,
-        InsertBy::Paste => Class::Standalone,
+        InsertBy::Paste | InsertBy::Rewrite => Class::Standalone,
     }
 }
 
@@ -2524,6 +2594,49 @@ const FINITE: &str = "a validated width is finite";
 /// The text of a new empty table: three columns, three rows, the first
 /// its header.
 const TABLE_GRID: &str = "\t\t\n\t\t\n\t\t";
+
+/// `delete`, but a range of the whole page, as a select-all takes it, empties
+/// the page to one line. Only Delete and cut of a selection take this; a
+/// character's delete, a command's, and text typed or pasted over a
+/// selection go through `delete`, so a table they cover keeps its cells.
+fn delete_or_clear_page(tx: &mut Tx, range: TextRange) -> Point {
+    let (start, end) = (range.start(), range.end());
+    if start == end {
+        return start;
+    }
+    let (first, last) = (tx.ix(start.block), tx.ix(end.block));
+    // The whole page, as a select-all takes it: from the first line, or the
+    // line under a heading that may be the hidden title, to the end. Every
+    // block after the first goes whole, a table, a last divider, and an
+    // image too, and one empty line is left: the first emptied, or an empty
+    // paragraph for a first that is a table or an image. A hidden title
+    // above it stays, as the note's head shows it.
+    let page_top =
+        first == 0 || (first == 1 && matches!(tx.block(0).kind(), BlockKind::Heading(_)));
+    let whole_page = page_top
+        && start.offset == 0
+        && tx.document().end() == Some(end)
+        && tx.block(first).textbox().is_none();
+    let lone = {
+        let kind = tx.block(first).kind();
+        kind.is_table() || kind.is_atom()
+    };
+    if whole_page && (last > first || lone) {
+        let line = match lone {
+            true => tx.insert_before(first, BlockKind::Paragraph),
+            false => first,
+        };
+        let len = tx.document().iter().len();
+        tx.remove_blocks(line + 1..len);
+        let len = tx.block(line).len();
+        clear_text(tx, line, 0..len);
+        return Point {
+            block: tx.block(line).id(),
+            offset: 0,
+        };
+    }
+    delete(tx, range)
+}
 
 /// Removes `range` and returns where the caret goes, which is where the
 /// range started. A range covers an image when it starts at or before it
@@ -3055,9 +3168,13 @@ fn make_table(
 /// does the first when the copy began a line and lands on an empty
 /// paragraph. Into code, a card, or onto an image it goes as plain text.
 fn paste_fragment(tx: &mut Tx, at: Point, fragment: &Fragment) -> Point {
-    let text = fragment.text();
+    let text = fragment.raw_text();
     let target = tx.block(tx.ix(at.block));
     let (kind, empty) = (target.kind(), target.text().is_empty());
+    let holds_table = fragment.lines.iter().any(|line| line.kind.is_table());
+    if holds_table && !kind.is_table() && !kind.is_multiline() && !kind.is_atom() {
+        return paste_with_tables(tx, at, fragment);
+    }
     // Into a callout the lines go as its own lines, with their marks.
     if kind.is_callout() {
         let ix = tx.ix(at.block);
@@ -3069,9 +3186,12 @@ fn paste_fragment(tx: &mut Tx, at: Point, fragment: &Fragment) -> Point {
         }
         return end;
     }
-    // Into a table cell the lines go as one line, so no cell or row is
-    // made.
+    // Into a table cell, tab-separated lines go over the cells from it,
+    // and other lines go as one line, so no cell or row is made.
     if kind.is_table() {
+        if let Some(end) = spread_in_table(tx, at, &clean(&text), MarkSet::EMPTY) {
+            return end;
+        }
         let flat = clean(&text).replace(['\t', '\n'], " ");
         return place_text(tx, at, &flat, MarkSet::EMPTY);
     }
@@ -3119,6 +3239,64 @@ fn paste_fragment(tx: &mut Tx, at: Point, fragment: &Fragment) -> Point {
     end
 }
 
+/// A fragment that holds a table: the lines before it paste as any lines
+/// do, the table goes in as a block of its own after the line they end on,
+/// splitting it when they end inside, and the lines after it start the
+/// line after the table.
+fn paste_with_tables(tx: &mut Tx, at: Point, fragment: &Fragment) -> Point {
+    let mut at = at;
+    let mut end = at;
+    let mut run: Vec<FragmentLine> = vec![];
+    let mut starts_line = fragment.starts_line;
+    let count = fragment.lines.len();
+    for (n, line) in fragment.lines.iter().enumerate() {
+        let Some(table) = line.kind.table() else {
+            run.push(line.clone());
+            continue;
+        };
+        if !run.is_empty() {
+            let lines = std::mem::take(&mut run);
+            end = paste_fragment(tx, at, &Fragment { lines, starts_line });
+            at = end;
+        }
+        let ix = tx.ix(at.block);
+        let (len, kind) = (tx.block(ix).len(), tx.block(ix).kind());
+        // The line `at` is in stays after the table when the table goes
+        // before it or splits it.
+        let tail = !kind.is_atom()
+            && ((at.offset == 0 && len > 0)
+                || (at.offset > 0 && at.offset < len && !kind.is_multiline()));
+        let parsed = crate::ParsedBlock {
+            marks: line.marks.clone(),
+            ..crate::ParsedBlock::plain(BlockKind::Table(table), line.text.clone())
+        };
+        end = place_table(tx, at, &parsed);
+        starts_line = true;
+        if n + 1 < count {
+            let table_ix = tx.ix(end.block);
+            let next = match tail {
+                true => table_ix + 1,
+                false => tx.insert_after(table_ix, BlockKind::Paragraph),
+            };
+            at = Point {
+                block: tx.block(next).id(),
+                offset: 0,
+            };
+        }
+    }
+    if !run.is_empty() {
+        end = paste_fragment(
+            tx,
+            at,
+            &Fragment {
+                lines: run,
+                starts_line,
+            },
+        );
+    }
+    end
+}
+
 /// Does `op` at `at` in a table and returns where the caret goes. `None`
 /// when it can't, as for a thirteenth column.
 fn table_op(tx: &mut Tx, at: Point, op: TableOp) -> Option<Point> {
@@ -3146,8 +3324,8 @@ fn table_op(tx: &mut Tx, at: Point, op: TableOp) -> Option<Point> {
         }
         Plan::Leave => Some(leave_table(tx, ix)),
         // The text is written again in its new order, and each moved
-        // cell's marks and links laid back over it. Ink anchored in the
-        // table goes to its start, as for any text written over.
+        // cell's marks and links laid back over it. Ink anchored on a cell
+        // goes with the cell.
         Plan::Reorder {
             text,
             moved,
@@ -3156,9 +3334,11 @@ fn table_op(tx: &mut Tx, at: Point, op: TableOp) -> Option<Point> {
         } => {
             let marks = tx.block(ix).marks().clone();
             let pieces: Vec<(u32, Marks)> = moved
-                .into_iter()
-                .map(|(start, range)| (start, marks.slice(range)))
+                .iter()
+                .filter(|(_, range)| !range.is_empty())
+                .map(|(start, range)| (*start, marks.slice(range.clone())))
                 .collect();
+            let anchors = tx.anchors_in(at.block);
             let len = tx.block(ix).len();
             if len > 0 {
                 tx.remove_text(ix, 0..len);
@@ -3168,6 +3348,17 @@ fn table_op(tx: &mut Tx, at: Point, op: TableOp) -> Option<Point> {
             }
             for (start, piece) in &pieces {
                 tx.overlay_marks(ix, *start, piece);
+            }
+            for (held, was) in anchors {
+                let offset = moved
+                    .iter()
+                    .find(|(_, range)| range.start <= was && was <= range.end)
+                    .map_or(0, |(start, range)| start + (was - range.start));
+                let to = Point {
+                    block: at.block,
+                    offset,
+                };
+                tx.place_anchor(held, to);
             }
             tx.set_kind(ix, BlockKind::Table(table));
             Some(Point {
@@ -3223,6 +3414,105 @@ fn clear_text(tx: &mut Tx, ix: usize, range: std::ops::Range<u32>) {
     if !kept.is_empty() {
         tx.insert_text(ix, range.start, &kept, MarkSet::EMPTY);
     }
+}
+
+/// Pasted text with tabs or line breaks, into a table's cell at `at`: its
+/// cells go over the table's from that cell, right and down, each in place
+/// of the cell it lands on, the caret's own too, as a sheet takes a paste.
+/// A blank piece leaves its cell as it was, so a blank line or a tab
+/// pasted alone erases nothing. Rows are added below as it needs, and
+/// columns up to `Table::MAX_COLS`; a row's cells past the last column
+/// join it, with spaces. One piece left once the blank ones are dropped,
+/// as `x` with a line break or a tab after it, is typed at the caret with
+/// `marks`, as text of one cell is. Returns the end of the last cell it
+/// wrote or of the piece typed, the caret when every piece was blank, or
+/// `None` for text of one cell.
+fn spread_in_table(tx: &mut Tx, at: Point, text: &str, marks: MarkSet) -> Option<Point> {
+    // A line break at the end makes no empty row, and adds nothing to a
+    // single value: `x\n` types `x`.
+    let trimmed = text.strip_suffix('\n');
+    let text = trimmed.unwrap_or(text);
+    if !text.contains(['\t', '\n']) {
+        return trimmed.map(|text| place_text(tx, at, text, marks));
+    }
+    let ix = tx.ix(at.block);
+    // Blank pieces at a row's end, and blank rows at the end, reach no
+    // cell, so they add no column or row.
+    let mut pasted: Vec<Vec<&str>> = text
+        .split('\n')
+        .map(|row| {
+            let mut cells: Vec<&str> = row.split('\t').collect();
+            while cells.last().is_some_and(|cell| cell.is_empty()) {
+                cells.pop();
+            }
+            cells
+        })
+        .collect();
+    while pasted.last().is_some_and(Vec::is_empty) {
+        pasted.pop();
+    }
+    if pasted.is_empty() {
+        return Some(at);
+    }
+    if let [row] = &pasted[..]
+        && let [piece] = row[..]
+    {
+        return Some(place_text(tx, at, piece, marks));
+    }
+    let (row0, col0) = crate::cell_at(tx.block(ix).text(), at.offset);
+    let rows_now = crate::table_cells(tx.block(ix).text()).len();
+    let rows = row0 + pasted.len();
+    if rows > rows_now {
+        let len = tx.block(ix).len();
+        tx.insert_text(ix, len, &"\n".repeat(rows - rows_now), MarkSet::EMPTY);
+    }
+    let widest = pasted.iter().map(Vec::len).max().unwrap_or(1);
+    let cols = (col0 + widest).min(Table::MAX_COLS);
+    let cells = crate::table_cells(tx.block(ix).text());
+    for row in (row0..rows).rev() {
+        let have = cells[row].len();
+        if have < cols {
+            let end = cells[row][have - 1].end;
+            tx.insert_text(ix, end, &"\t".repeat(cols - have), MarkSet::EMPTY);
+        }
+    }
+    // The cells are written from the last, so each range is as it was.
+    let cells = crate::table_cells(tx.block(ix).text());
+    let mut end = None;
+    for (n, line) in pasted.iter().enumerate().rev() {
+        let row = row0 + n;
+        let mut targets: Vec<(usize, String)> = vec![];
+        for (k, cell) in line.iter().enumerate() {
+            let col = (col0 + k).min(cols - 1);
+            match targets.last_mut() {
+                Some((at, text)) if *at == col => {
+                    if !cell.is_empty() {
+                        if !text.is_empty() {
+                            text.push(' ');
+                        }
+                        text.push_str(cell);
+                    }
+                }
+                _ => targets.push((col, (*cell).to_owned())),
+            }
+        }
+        for (col, cell) in targets.into_iter().rev() {
+            if cell.is_empty() {
+                continue;
+            }
+            let range = cells[row][col].clone();
+            tx.remove_text(ix, range.clone());
+            tx.insert_text(ix, range.start, &cell, MarkSet::EMPTY);
+            end.get_or_insert(range.start + cell.len() as u32);
+        }
+    }
+    Some(match end {
+        Some(offset) => Point {
+            block: tx.block(ix).id(),
+            offset,
+        },
+        None => at,
+    })
 }
 
 /// A table `rows` of plain cells as one parsed block, with a header row.

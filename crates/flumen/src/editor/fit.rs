@@ -6,13 +6,15 @@
 //! this: whether a box fits is read from its width and its text.
 //!
 //! Boxes with a card, a code block, or an image keep their width: a card
-//! and a code block are panels, and an image box is the image's width.
+//! and a code block are panels, and an image box is the image's width. A
+//! box with a table widens as its columns want room, up to `TABLE_MOST`,
+//! and never narrows by itself.
 //!
 //! A box's text is measured at its own text size, so a bigger size makes a
 //! wider box, and with its rows on the left, so an alignment changes no
 //! width.
 
-use flumen_model::{BlockKind, BoxId, TextBox, label_shape};
+use flumen_model::{Block, BlockKind, BoxId, TextBox, label_shape};
 use gpui::{App, Context, Window, px};
 
 use super::DocumentEditor;
@@ -26,6 +28,9 @@ const CARET_ROOM: f32 = 2.;
 const FIT_MIN: f32 = 8.;
 /// How far a box's width may be from its text's and still fit it.
 const SLACK: f32 = 0.5;
+/// The widest a table makes its box, in canvas units; past it the table's
+/// columns share the room and wrap.
+const TABLE_MOST: f32 = 1200.;
 
 /// Whether a block of `kind` lets its box fit its text. A card, a code
 /// block, a callout, and a table are panels that keep their box's width.
@@ -48,7 +53,87 @@ fn fit_width(widest: f32) -> f32 {
         .clamp(FIT_MIN, TextBox::MAX_WIDTH)
 }
 
+/// The width a box of `current` units takes for a table `wants` units wide,
+/// insets included: wider up to `TABLE_MOST`, or `None` to keep its width.
+fn table_box_width(wants: f32, current: f32) -> Option<f32> {
+    let width = wants.ceil().min(TABLE_MOST);
+    (width > current + SLACK).then_some(width)
+}
+
+/// `table_box_width` after an edit that took a table from wanting `wanted`
+/// units to `wants`: only a table that grows past both what it wanted and
+/// its box widens it, so a box a handle made narrower stays narrow while
+/// its table doesn't grow.
+fn widened_box(wants: f32, wanted: f32, current: f32) -> Option<f32> {
+    table_box_width(wants, current.max(wanted))
+}
+
+/// Whether an edit changed the table `before` was, its text or its kind,
+/// which is all that may widen its box. A move between cells, as `Tab`'s,
+/// changes neither.
+fn table_edited(before: &Block, after: &Block) -> bool {
+    after.kind().is_table() && (after.text() != before.text() || after.kind() != before.kind())
+}
+
 impl DocumentEditor {
+    /// The table the caret is in, in the text box being written in, as it
+    /// is before an edit, for `widen_for_table` to compare.
+    pub(super) fn table_in_box(&self, cx: &App) -> Option<(BoxId, Block)> {
+        let Some(&Pointer::Editing { textbox }) = self.canvas.as_ref().map(|c| &c.pointer) else {
+            return None;
+        };
+        let head = self.selection?.head;
+        let block = self.document(cx).block(head.block)?;
+        (block.kind().is_table() && block.textbox() == Some(textbox))
+            .then(|| (textbox, block.clone()))
+    }
+
+    /// After an edit to a table in a box, as a column added or a cell
+    /// written wider: when the table now wants more room than it did
+    /// before, the box widens to the table's columns' own width, up to
+    /// `TABLE_MOST`, joining the edit, so one undo takes back both. A move
+    /// between cells changes no text, so it never widens, never joins an
+    /// undo step, and never takes back a width a handle gave the box.
+    pub(super) fn widen_for_table(
+        &mut self,
+        (textbox, before): (BoxId, Block),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = self.document(cx);
+        let Some(block) = doc
+            .block(before.id())
+            .filter(|block| table_edited(&before, block))
+        else {
+            return;
+        };
+        let Some(boxed) = doc.textbox(textbox) else {
+            return;
+        };
+        let current = boxed.width();
+        let room = super::surface::box_room(px(0.), boxed.text()).measuring(px(TABLE_MOST * 4.));
+        let text_system = window.text_system();
+        let wants = |block: &Block| {
+            let layout = layout::shape_with(block, room, text_system);
+            layout
+                .table()
+                .map(|table| f32::from(table.width() + layout.style.inset + layout.style.right))
+        };
+        let (Some(wants), Some(wanted)) = (wants(block), wants(&before)) else {
+            return;
+        };
+        let Some(width) = widened_box(wants, wanted, current) else {
+            return;
+        };
+        let (space, now) = (self.space, Clock::now(cx));
+        if self
+            .library
+            .update(cx, |library, _| library.fit_box(space, textbox, width, now))
+        {
+            cx.notify();
+        }
+    }
+
     /// The box with the caret, when it fits its text as the frame last
     /// placed it: as wide as its widest line, no row wrapped, and holding
     /// only text that may fit. The frame's own width is compared, so a
@@ -181,6 +266,100 @@ mod tests {
             TextBox::MAX_WIDTH,
             "past the widest, it wraps"
         );
+    }
+
+    #[test]
+    fn a_table_widens_its_box_up_to_a_limit_and_never_narrows_it() {
+        assert_eq!(table_box_width(400.2, 320.), Some(401.));
+        assert_eq!(
+            table_box_width(300., 320.),
+            None,
+            "a wider box keeps its width"
+        );
+        assert_eq!(table_box_width(320., 320.), None, "as wide as it wants");
+        assert_eq!(table_box_width(5000., 320.), Some(TABLE_MOST));
+        assert_eq!(
+            table_box_width(5000., 1400.),
+            None,
+            "past the limit it stays"
+        );
+        // A box a handle made narrower than its table stays so until the
+        // table grows.
+        assert_eq!(
+            widened_box(400., 400., 200.),
+            None,
+            "no growth, no widening"
+        );
+        assert_eq!(widened_box(420., 400., 200.), Some(420.), "it grew");
+        assert_eq!(widened_box(450., 400., 500.), None, "the box has room");
+    }
+
+    #[test]
+    fn a_move_between_cells_is_no_table_edit() {
+        use flumen_model::{
+            Edit, InsertBy, Layout, Library, MarkSet, Page, Point, Selection, Snapshot, TableOp,
+            Timestamp, UiState,
+        };
+        let mut library = Library::open(
+            Snapshot {
+                spaces: vec![],
+                ui: UiState::new(Page::Spaces, None),
+                open_document: None,
+                ..Snapshot::default()
+            },
+            Vec::<Vec<flumen_model::Change>>::new(),
+            Timestamp::from_millis(0),
+        );
+        let space = library.create_space(Layout::Pages, Timestamp::from_millis(1));
+        let block = |library: &Library<_>| library.shown(space).unwrap().get(0).unwrap().clone();
+        let start = library.shown(space).unwrap().start().unwrap();
+        let range = library.shown(space).unwrap().range(start, start).unwrap();
+        let paste = Edit::Insert {
+            range,
+            text: "a\tb\nc\td".into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        };
+        library.edit(
+            space,
+            Selection::caret(start).into(),
+            paste,
+            Timestamp::from_millis(2),
+        );
+        let before = block(&library);
+        assert!(before.kind().is_table());
+        let at = Point {
+            block: before.id(),
+            offset: 0,
+        };
+        let next = Edit::Table {
+            at,
+            op: TableOp::Next,
+        };
+        library.edit(
+            space,
+            Selection::caret(at).into(),
+            next,
+            Timestamp::from_millis(3),
+        );
+        assert!(
+            !table_edited(&before, &block(&library)),
+            "Tab moves the caret and leaves the table as it was"
+        );
+        let range = library.shown(space).unwrap().range(at, at).unwrap();
+        let typed = Edit::Insert {
+            range,
+            text: "x".into(),
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Typing,
+        };
+        library.edit(
+            space,
+            Selection::caret(at).into(),
+            typed,
+            Timestamp::from_millis(4),
+        );
+        assert!(table_edited(&before, &block(&library)));
     }
 
     #[test]

@@ -1149,6 +1149,12 @@ fn format_callout(callout: Callout, text: &str, marks: &Marks, titles: LinkNames
     out
 }
 
+/// A table's text and marks as a GFM table, as a copy of it gives another
+/// app, with note links written as their text.
+pub(crate) fn table_markdown(table: Table, text: &str, marks: &Marks) -> String {
+    format_table(table, text, marks, LinkNames::Text)
+}
+
 /// A GFM table: a header row, the row of dashes with each column's
 /// alignment, then the other rows. A table with no header writes an empty
 /// one, which reads back as no header. A `|` in a cell is escaped.

@@ -1,5 +1,6 @@
 //! `search`: the visible notes that hold every word, each with the lines
-//! that match.
+//! that match. A note one of whose other names holds every word comes
+//! first, as a title would, though the index never sees those names.
 //!
 //! The index knows nothing of what AI apps may see, so it is asked for the
 //! words alone and every note it gives is checked against the scope before
@@ -118,6 +119,12 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
             .collect();
         let mut seen = HashSet::new();
         let mut found: Vec<(SpaceId, Option<String>)> = vec![];
+        for note in lib.notes_called(&words.join(" ")) {
+            let space = note.id();
+            if visible.contains(&space) && narrow.keeps(lib, note) && seen.insert(space) {
+                found.push((space, None));
+            }
+        }
         for hit in hits {
             let Hit::Space { space, at, snippet } = hit else {
                 continue;

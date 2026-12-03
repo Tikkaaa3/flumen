@@ -411,32 +411,20 @@ pub(super) fn word_here(flat: &Flat, cursor: usize) -> Option<(usize, usize)> {
     Some((start, stop))
 }
 
-/// Where a search for `text` finds its `n`th match from `from`, wrapping
-/// round the page as Vim does. Lowercase text matches either case.
+/// Where a search for `pattern` finds its `n`th match from `from`,
+/// wrapping round the page as Vim does. A match starts on a character's
+/// edge.
 pub(super) fn search(
     flat: &Flat,
     from: usize,
-    text: &str,
-    whole: bool,
+    pattern: &regex::Regex,
     back: bool,
     n: usize,
 ) -> Option<usize> {
-    if text.is_empty() {
-        return None;
-    }
-    let fold = !text.chars().any(char::is_uppercase);
-    let (hay, needle) = match fold {
-        true => (flat.text.to_ascii_lowercase(), text.to_ascii_lowercase()),
-        false => (flat.text.clone(), text.to_owned()),
-    };
-    let word = |at: usize| flat.class(at, false) == Class::Word;
-    let found: Vec<usize> = hay
-        .match_indices(needle.as_str())
-        .map(|(at, _)| at)
-        .filter(|at| {
-            let end = at + needle.len();
-            !whole || ((*at == 0 || !word(flat.prev(*at))) && (end >= flat.len() || !word(end)))
-        })
+    let found: Vec<usize> = pattern
+        .find_iter(&flat.text)
+        .map(|m| m.start())
+        .filter(|at| flat.snap(*at) == *at)
         .collect();
     if found.is_empty() {
         return None;

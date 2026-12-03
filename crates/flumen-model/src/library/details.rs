@@ -145,6 +145,39 @@ impl<P: Persist> Library<P> {
         self.set_space_details(space, &details)
     }
 
+    /// Gives `space`'s detail at `place` the key `key`, keeping its value.
+    /// When another of its details has `key` but for case, that one goes,
+    /// as a note keeps a key once. Refused for a blank key and a key front
+    /// matter gives a meaning of its own, which would drop the detail.
+    pub fn rename_space_detail(
+        &mut self,
+        space: SpaceId,
+        place: usize,
+        key: &str,
+    ) -> Result<(), Refused> {
+        let wanted = crate::space::one_line(key);
+        let lower = wanted.to_lowercase();
+        if wanted.is_empty() || RESERVED_KEYS.contains(&lower.as_str()) {
+            return Err(Refused);
+        }
+        let mut details = self.details_of_space(space);
+        if place >= details.len() {
+            return Err(Refused);
+        }
+        details[place].0 = wanted.clone();
+        let mut k = 0;
+        details.retain(|(own, _)| {
+            let keep = k == place || own.to_lowercase() != lower;
+            k += 1;
+            keep
+        });
+        let details: Vec<(&str, &str)> = details
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        self.set_space_details(space, &details)
+    }
+
     /// Takes `space`'s detail at `place` off.
     pub fn remove_space_detail(&mut self, space: SpaceId, place: usize) -> Result<(), Refused> {
         let mut details = self.details_of_space(space);
@@ -238,7 +271,27 @@ mod tests {
             ],
             "one key once, and a reserved key left out"
         );
+        // A key renames in place, and takes over one it now matches.
+        lib.add_space_detail(id, "owner", "me").unwrap();
+        lib.rename_space_detail(id, 2, "Lead").unwrap();
+        assert_eq!(
+            lib.details_of_space(id)[2],
+            ("Lead".to_owned(), "me".to_owned())
+        );
+        lib.rename_space_detail(id, 2, "DUE").unwrap();
+        assert_eq!(
+            lib.details_of_space(id),
+            [
+                ("status".to_owned(), "done".to_owned()),
+                ("DUE".to_owned(), "me".to_owned())
+            ]
+        );
+        assert!(lib.rename_space_detail(id, 1, "  ").is_err());
+        assert!(lib.rename_space_detail(id, 1, "tags").is_err());
+        assert!(lib.rename_space_detail(id, 9, "x").is_err());
+        lib.remove_space_detail(id, 1).unwrap();
         lib.remove_space_detail(id, 0).unwrap();
+        lib.add_space_detail(id, "due", "2026-12-01").unwrap();
         assert_eq!(lib.details_of_space(id).len(), 1);
 
         let found: Vec<SpaceId> = lib.notes_called("summer").iter().map(|s| s.id()).collect();

@@ -1,11 +1,14 @@
 //! Vim mode (M31d): with the setting on, note pages and their code blocks
-//! take Vim's keys. Normal, Insert, and Visual modes; motions, operators,
-//! counts, text objects, and `.`. Registers, macros, marks, and `:`
-//! commands are left out. Titles, search, rename fields, and note spaces
-//! keep normal typing, and the app's own `Ctrl` shortcuts work in every
-//! mode.
+//! take Vim's keys. Normal, Insert, Visual, and Visual block; motions,
+//! operators, counts, text objects, `.`, registers, macros, marks, `/` and
+//! `?` with patterns, and a small `:` command line. Titles, search, rename
+//! fields, and note spaces keep normal typing. The app's own `Ctrl`
+//! shortcuts work in every mode but `Ctrl+D`, `Ctrl+U`, `Ctrl+F`,
+//! `Ctrl+B`, and `Ctrl+V` in Normal and Visual, and `Ctrl+W` in Insert,
+//! which are Vim's.
 
 mod engine;
+mod ex;
 mod flat;
 mod motions;
 #[cfg(test)]
@@ -14,7 +17,7 @@ mod tests;
 use std::ops::Range;
 
 use flumen_model::{Document, Selection};
-use gpui::{App, ClipboardItem, Context, Keystroke, SharedString, Window};
+use gpui::{App, ClipboardItem, Context, EntityInputHandler, Keystroke, SharedString, Window};
 
 use engine::Host;
 pub use engine::{Key, Mode, Vim};
@@ -24,8 +27,9 @@ use super::layout::Affinity;
 use super::motion::Dir;
 
 /// The key Vim reads from a keystroke, or `None` for one that stays the
-/// app's: anything with `Ctrl`, `Alt`, or the Windows key but `Ctrl+R`
-/// (`AltGr` letters are typed text), and keys that type nothing.
+/// app's: anything with `Ctrl`, `Alt`, or the Windows key but `Ctrl` and
+/// one of `R D U F B V W` (`AltGr` letters are typed text), and keys that
+/// type nothing.
 pub fn key_of(keystroke: &Keystroke) -> Option<Key> {
     let m = keystroke.modifiers;
     if m.platform || m.function {
@@ -37,8 +41,28 @@ pub fn key_of(keystroke: &Keystroke) -> Option<Key> {
         "enter" if plain => return Some(Key::Enter),
         "backspace" if plain => return Some(Key::Backspace),
         "delete" if plain => return Some(Key::Delete),
-        "r" if m.control && !m.alt && !m.shift => return Some(Key::CtrlR),
+        "left" if plain => return Some(Key::Left),
+        "right" if plain => return Some(Key::Right),
+        "up" if plain => return Some(Key::Up),
+        "down" if plain => return Some(Key::Down),
+        "tab" if plain => return Some(Key::Tab),
+        "tab" if m.shift && !m.control && !m.alt => return Some(Key::ShiftTab),
         _ => {}
+    }
+    if m.control && !m.alt && !m.shift {
+        let ctrl = match keystroke.key.as_str() {
+            "r" => Some(Key::CtrlR),
+            "d" => Some(Key::CtrlD),
+            "u" => Some(Key::CtrlU),
+            "f" => Some(Key::CtrlF),
+            "b" => Some(Key::CtrlB),
+            "v" => Some(Key::CtrlV),
+            "w" => Some(Key::CtrlW),
+            _ => None,
+        };
+        if ctrl.is_some() {
+            return ctrl;
+        }
     }
     if m.control != m.alt {
         return None;
@@ -63,13 +87,7 @@ impl Host for EditorHost<'_, '_> {
     }
 
     fn blocks(&self) -> Range<usize> {
-        let doc = self.editor.document(self.cx);
-        let start = self
-            .editor
-            .title_block(self.cx)
-            .and_then(|id| doc.index_of(id))
-            .map_or(0, |ix| ix + 1);
-        start..doc.iter().len()
+        page_blocks(self.editor, self.cx)
     }
 
     fn selection(&self) -> Option<Selection> {
@@ -99,25 +117,32 @@ impl Host for EditorHost<'_, '_> {
         self.editor.apply(|_, _| Some(edit), self.window, self.cx)
     }
 
-    fn undo(&mut self) -> bool {
-        self.editor.history_step(false, self.window, self.cx)
+    fn undo(&mut self, held: bool) -> bool {
+        self.editor.history_step(false, held, self.window, self.cx)
     }
 
-    fn redo(&mut self) -> bool {
-        self.editor.history_step(true, self.window, self.cx)
+    fn redo(&mut self, held: bool) -> bool {
+        self.editor.history_step(true, held, self.window, self.cx)
     }
 
-    fn rows(&mut self, dir: Dir, count: usize) {
-        for _ in 0..count {
-            let before = self.editor.selection.map(|s| s.head);
-            self.editor.vertical(dir, true, self.window, self.cx);
-            if self.editor.selection.map(|s| s.head) == before {
+    fn rows(&mut self, dir: Dir, count: usize) -> usize {
+        let mut moved = 0;
+        while moved < count {
+            let before = self.editor.selection.map(|selection| selection.head);
+            let went = self
+                .editor
+                .vertical_by(dir, true, false, self.window, self.cx);
+            // A move that left the head where it was is no move, so a
+            // count can't spin on an edge.
+            if !went || self.editor.selection.map(|selection| selection.head) == before {
                 break;
             }
+            moved += 1;
         }
         if let Some(selection) = self.editor.selection {
             self.editor.selection = Some(Selection::caret(selection.head));
         }
+        moved
     }
 
     fn hold(&mut self) {
@@ -140,6 +165,73 @@ impl Host for EditorHost<'_, '_> {
 
     fn clipboard(&mut self) -> Option<String> {
         self.cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    fn pass(&mut self, key: Key) {
+        // The editor's own Vim stands aside while this one runs; Insert
+        // lets the text through.
+        let held = std::mem::replace(&mut self.editor.vim.mode, Mode::Insert);
+        let (window, cx) = (&mut *self.window, &mut *self.cx);
+        match key {
+            Key::Char(c) => {
+                let mut buf = [0; 4];
+                self.editor
+                    .replace_text_in_range(None, c.encode_utf8(&mut buf), window, cx);
+            }
+            Key::Enter => self.editor.newline(&super::Newline, window, cx),
+            Key::Backspace | Key::Delete => {
+                let dir = match key {
+                    Key::Backspace => Dir::Back,
+                    _ => Dir::Forward,
+                };
+                if !self.editor.delete_table_pick(window, cx)
+                    && !self.editor.delete_selected(window, cx)
+                {
+                    self.editor
+                        .delete(dir, super::motion::Unit::Grapheme, window, cx);
+                }
+            }
+            Key::CtrlV => self.editor.paste(&super::Paste, window, cx),
+            Key::Left | Key::Right => {
+                let dir = match key {
+                    Key::Left => Dir::Back,
+                    _ => Dir::Forward,
+                };
+                self.editor
+                    .horizontal(dir, super::motion::Unit::Grapheme, false, window, cx);
+            }
+            Key::Up => self.editor.vertical(Dir::Back, false, window, cx),
+            Key::Down => self.editor.vertical(Dir::Forward, false, window, cx),
+            // Played keys never move the focus out of the note.
+            Key::Tab => self.editor.indent_or_leave(false, false, window, cx),
+            Key::ShiftTab => self.editor.indent_or_leave(true, false, window, cx),
+            _ => {}
+        }
+        self.editor.vim.mode = held;
+    }
+
+    fn screen(&mut self) -> Option<(flumen_model::Point, flumen_model::Point)> {
+        self.editor.screen_rows(self.window, self.cx)
+    }
+
+    fn page(&mut self, dir: Dir, half: bool) {
+        let part = match half {
+            true => 0.5,
+            false => 1.,
+        };
+        self.editor.page_by(dir, part, false, self.window, self.cx);
+        if let Some(selection) = self.editor.selection {
+            self.editor.selection = Some(Selection::caret(selection.head));
+        }
+    }
+
+    fn close(&mut self) {
+        self.window
+            .dispatch_action(Box::new(crate::tabs::CloseTab), self.cx);
+    }
+
+    fn spare_line(&mut self) -> bool {
+        self.editor.spare_line_below(self.window, self.cx)
     }
 }
 
@@ -220,10 +312,18 @@ impl DocumentEditor {
         took
     }
 
-    /// Leaving the page ends the undo step Insert holds open, so nothing
-    /// typed elsewhere joins it.
+    /// Leaving the page ends the undo step Insert or Replace holds open,
+    /// so nothing typed elsewhere joins it.
     pub(super) fn vim_blur(&mut self, cx: &mut Context<Self>) {
-        if self.vim.mode == Mode::Insert {
+        self.vim_let_go(cx);
+    }
+
+    /// Ends the undo step Insert or Replace holds open, once: on blur, when
+    /// the note's tab closes or its editor goes, and when Vim is turned
+    /// off. A hold left open would join every later edit of the note into
+    /// one undo step.
+    pub(crate) fn vim_let_go(&mut self, cx: &mut App) {
+        if self.vim.let_go() {
             let space = self.space;
             self.library
                 .update(cx, |library, _| library.release_step(space));
@@ -238,8 +338,93 @@ impl DocumentEditor {
         }
         let typed = self.vim.typed();
         Some(match typed.is_empty() {
-            true => self.vim.mode.label().into(),
-            false => format!("{}   {typed}", self.vim.mode.label()).into(),
+            true => self.vim.label().into(),
+            false => format!("{}   {typed}", self.vim.label()).into(),
         })
     }
+
+    /// A Visual block's lines besides its cursor's, which paint as
+    /// selected.
+    pub(super) fn vim_block_rows(
+        &self,
+        cx: &App,
+    ) -> Vec<(flumen_model::Point, flumen_model::Point)> {
+        if !self.vim_here(cx) {
+            return vec![];
+        }
+        let host = ReadHost { editor: self, cx };
+        self.vim.block_rows(&host)
+    }
+}
+
+/// The editor as a host Vim only reads from, for painting.
+struct ReadHost<'a> {
+    editor: &'a DocumentEditor,
+    cx: &'a App,
+}
+
+impl Host for ReadHost<'_> {
+    fn doc(&self) -> &Document {
+        self.editor.document(self.cx)
+    }
+
+    fn blocks(&self) -> Range<usize> {
+        page_blocks(self.editor, self.cx)
+    }
+
+    fn selection(&self) -> Option<Selection> {
+        self.editor.selection
+    }
+
+    fn set_selection(&mut self, _: Selection, _: bool) {}
+
+    fn edit(&mut self, _: flumen_model::Edit) -> bool {
+        false
+    }
+
+    fn undo(&mut self, _: bool) -> bool {
+        false
+    }
+
+    fn redo(&mut self, _: bool) -> bool {
+        false
+    }
+
+    fn rows(&mut self, _: Dir, _: usize) -> usize {
+        0
+    }
+
+    fn hold(&mut self) {}
+
+    fn release(&mut self) {}
+
+    fn copy(&mut self, _: String) {}
+
+    fn clipboard(&mut self) -> Option<String> {
+        None
+    }
+
+    fn pass(&mut self, _: Key) {}
+
+    fn screen(&mut self) -> Option<(flumen_model::Point, flumen_model::Point)> {
+        None
+    }
+
+    fn page(&mut self, _: Dir, _: bool) {}
+
+    fn close(&mut self) {}
+
+    fn spare_line(&mut self) -> bool {
+        false
+    }
+}
+
+/// The blocks Vim's caret moves in: the page's, after a hidden title.
+fn page_blocks(editor: &DocumentEditor, cx: &App) -> Range<usize> {
+    let doc = editor.document(cx);
+    let start = editor
+        .title_block(cx)
+        .and_then(|id| doc.index_of(id))
+        .map_or(0, |ix| ix + 1);
+    start..doc.iter().len()
 }

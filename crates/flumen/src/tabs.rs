@@ -1105,6 +1105,7 @@ impl Workspace {
                 return true;
             }
             editor.update(cx, |editor, cx| {
+                editor.vim_let_go(cx);
                 editor.keep_label(cx);
                 editor.save_view(cx);
             });
@@ -1192,6 +1193,7 @@ impl Workspace {
     pub fn before_quit(&mut self, cx: &mut Context<Self>) {
         for editor in self.editors.values() {
             editor.update(cx, |editor, cx| {
+                editor.vim_let_go(cx);
                 editor.keep_label(cx);
                 editor.save_view(cx);
             });

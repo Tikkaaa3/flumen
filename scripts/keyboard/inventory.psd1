@@ -476,8 +476,12 @@
                 @{ Page = 'Space'; Action = 'Change a detail'; Pointer = 'note-details-edit'
                     Keys = 'shift-tab', 'shift-tab', 'enter', 'ctrl-a', 'type:done', 'enter'
                     Expect = '^space-details snapshot=\d+ names=\["Holiday"\] details=\["status: done"\] ' }
+                # The key before the value renames the same way.
+                @{ Page = 'Space'; Action = 'Rename a detail''s key'; Pointer = 'note-details-key'
+                    Keys = 'shift-tab', 'enter', 'ctrl-a', 'type:state', 'enter'
+                    Expect = '^space-details snapshot=\d+ names=\["Holiday"\] details=\["state: done"\] ' }
                 @{ Page = 'Space'; Action = 'Remove a detail'; Pointer = 'note-details-remove'
-                    Keys = 'tab', 'enter'
+                    Keys = 'tab', 'tab', 'enter'
                     Expect = '^space-details snapshot=\d+ names=\["Holiday"\] details=\[\] ' }
                 @{ Page = 'Space'; Action = 'Remove another name'; Pointer = 'note-details-name-remove'
                     Keys = 'tab', 'enter'
@@ -496,9 +500,10 @@
                 @{ Page = 'Keys sheet'; Action = 'Open the keyboard shortcuts'; Pointer = 'note-menu-keys'
                     Keys = 'wait:note-name', 'ctrl-/', 'wait:keys-sheet-field'
                     Expect = '^keys-sheet open=true first="Page" rows=\d+ query="" ' }
+                # Bold, and Vim mode's A screen up.
                 @{ Page = 'Keys sheet'; Action = 'Find a shortcut by its keys'; Pointer = 'keys-sheet-field'
                     Keys = 'type:ctrl+b'
-                    Expect = '^keys-sheet open=true .* rows=1 query="ctrl\+b" ' }
+                    Expect = '^keys-sheet open=true .* rows=2 query="ctrl\+b" ' }
                 @{ Page = 'Keys sheet'; Action = 'Walk the shortcuts'; Pointer = @()
                     Keys = 'ctrl-a', 'type:table', 'down', 'down', 'up', 'wait:keys-sheet-row#1' }
                 @{ Page = 'Keys sheet'; Action = 'Close the keyboard shortcuts'; Pointer = @()

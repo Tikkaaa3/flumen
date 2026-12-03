@@ -784,21 +784,27 @@ impl<P: Persist> Library<P> {
         }
     }
 
-    /// Restores the records of the last step and returns what was selected
-    /// before it. Persists like an edit.
     /// From now until `release_step`, every edit of `space` joins one undo
-    /// step: Vim's change and the text typed after it.
+    /// step: Vim's change and the text typed after it. Holds nest; each
+    /// `hold_step` needs its own `release_step`.
     pub fn hold_step(&mut self, space: SpaceId) {
         if let Some(loaded) = self.documents.get_mut(&space) {
             loaded.history.hold();
         }
     }
 
-    /// Ends `hold_step`.
+    /// Ends the innermost `hold_step`.
     pub fn release_step(&mut self, space: SpaceId) {
         if let Some(loaded) = self.documents.get_mut(&space) {
-            loaded.history.release();
+            loaded.history.release(&loaded.document);
         }
+    }
+
+    /// Whether a `hold_step` on `space` is still open.
+    pub fn holds_step(&self, space: SpaceId) -> bool {
+        self.documents
+            .get(&space)
+            .is_some_and(|loaded| loaded.history.is_held())
     }
 
     /// Whether note `space` has an undone step to redo.
@@ -808,8 +814,27 @@ impl<P: Persist> Library<P> {
             .is_some_and(|loaded| loaded.history.has_redo())
     }
 
+    /// Restores the records of the last step and returns what was selected
+    /// before it. Persists like an edit. Ends every hold first.
     pub fn undo(&mut self, space: SpaceId, now: Timestamp) -> Option<Selected> {
         let selected = self.step(space, now, History::take_undo, History::push_redo);
+        self.follow_titles(vec![space], now);
+        selected
+    }
+
+    /// Undoes the last step made since the outer `hold_step`, which stays
+    /// open, as `u` inside a Vim macro does. `None` when the hold made no
+    /// step yet, or none is open.
+    pub fn undo_held(&mut self, space: SpaceId, now: Timestamp) -> Option<Selected> {
+        let selected = self.step(space, now, History::take_held_undo, History::push_redo);
+        self.follow_titles(vec![space], now);
+        selected
+    }
+
+    /// Redoes inside an open `hold_step`, which stays open: `Ctrl+R`
+    /// inside a Vim macro.
+    pub fn redo_held(&mut self, space: SpaceId, now: Timestamp) -> Option<Selected> {
+        let selected = self.step(space, now, History::take_held_redo, History::push_undo);
         self.follow_titles(vec![space], now);
         selected
     }

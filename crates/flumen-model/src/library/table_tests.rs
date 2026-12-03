@@ -185,11 +185,114 @@ fn pasting_tab_separated_text_or_a_markdown_table_makes_a_table() {
     );
 
     let mut lib = lib_with(&[(table(2), "a\tb")]);
-    type_text(&mut lib, at(1, 1), "x\ty\nz", InsertBy::Paste);
+    type_text(&mut lib, at(1, 1), "x y", InsertBy::Paste);
     assert_eq!(
         blocks(&lib)[0].1,
-        "ax y z\tb",
-        "pasted into a cell, its text stays in it"
+        "ax y\tb",
+        "text of one cell goes in at the caret"
+    );
+}
+
+#[test]
+fn tab_separated_text_pasted_into_a_cell_goes_over_the_cells() {
+    // From the caret's cell, right and down, each in place of the cell it
+    // lands on, the caret's own too, as a sheet takes a paste; a row is
+    // added below for the second line.
+    let mut lib = lib_with(&[(table(2), "a\tb")]);
+    type_text(&mut lib, at(1, 1), "x\ty\nz", InsertBy::Paste);
+    assert_eq!(blocks(&lib), vec![(table(2), "x\ty\nz\t".into())]);
+    lib.undo(space_id(), NOW);
+    assert_eq!(blocks(&lib), vec![(table(2), "a\tb".into())]);
+
+    // Columns grow for a wider paste, and every row gets the new cells.
+    let mut lib = lib_with(&[(table(2), "a\tb\nc\td")]);
+    type_text(&mut lib, at(1, 2), "1\t2\t3", InsertBy::Paste);
+    assert_eq!(
+        blocks(&lib),
+        vec![(table(4), "a\t1\t2\t3\nc\td\t\t".into())]
+    );
+
+    // Past the twelfth column the cells join the last one.
+    let mut lib = lib_with(&[(table(2), "a\tb")]);
+    let wide: Vec<String> = (1..=14).map(|n| n.to_string()).collect();
+    type_text(&mut lib, at(1, 0), &wide.join("\t"), InsertBy::Paste);
+    let text = blocks(&lib)[0].1.clone();
+    assert_eq!(cols(&lib, 0), Table::MAX_COLS);
+    assert!(text.starts_with("1\t2\t"), "{text}");
+    assert!(text.ends_with("\t11\t12 13 14"), "{text}");
+
+    // A blank piece leaves its cell as it was: a blank line erases no row,
+    // and a lone tab changes nothing and adds no column.
+    let mut lib = lib_with(&[(table(2), "a\tb\nc\td\ne\tf")]);
+    type_text(&mut lib, at(1, 0), "x\n\ny", InsertBy::Paste);
+    assert_eq!(blocks(&lib), vec![(table(2), "x\tb\nc\td\ny\tf".into())]);
+    let mut lib = lib_with(&[(table(2), "a\tb")]);
+    type_text(&mut lib, at(1, 3), "\t", InsertBy::Paste);
+    assert_eq!(blocks(&lib), vec![(table(2), "a\tb".into())]);
+
+    // A rich paste of lines with tabs spreads the same way.
+    let mut lib = lib_with(&[(table(2), "a\tb\n\td")]);
+    let edit = Edit::PasteFragment {
+        range: range(&lib, at(1, 4), at(1, 4)),
+        fragment: crate::Fragment::plain("p\tq"),
+    };
+    apply_at(&mut lib, caret(at(1, 4)), edit);
+    assert_eq!(blocks(&lib), vec![(table(2), "a\tb\np\tq".into())]);
+}
+
+#[test]
+fn a_rewrite_keeps_every_cell() {
+    // Vim's case changes and repeats write over text as a rewrite: never
+    // spread over the cells, and its tabs and line breaks become spaces.
+    let mut lib = lib_with(&[(table(3), "a\tb\tc")]);
+    let edit = Edit::Insert {
+        range: range(&lib, at(1, 1), at(1, 2)),
+        text: "\t".into(),
+        marks: crate::MarkSet::EMPTY,
+        by: InsertBy::Rewrite,
+    };
+    apply_at(&mut lib, caret(at(1, 1)), edit);
+    assert_eq!(blocks(&lib), vec![(table(3), "a \tb\tc".into())]);
+    let edit = Edit::Insert {
+        range: range(&lib, at(1, 0), at(1, 0)),
+        text: "x\ty\nz".into(),
+        marks: crate::MarkSet::EMPTY,
+        by: InsertBy::Rewrite,
+    };
+    apply_at(&mut lib, caret(at(1, 0)), edit);
+    assert_eq!(blocks(&lib), vec![(table(3), "x y za \tb\tc".into())]);
+}
+
+#[test]
+fn writing_over_all_of_a_last_table_keeps_the_table() {
+    // A title and a table of one cell, the page's last block: a rewrite or
+    // typing over all its text is no select-all Delete, so the table stays.
+    let heading = BlockKind::Heading(crate::HeadingLevel::One);
+    for by in [InsertBy::Rewrite, InsertBy::Typing, InsertBy::Paste] {
+        let mut lib = lib_with(&[(heading, "Title"), (table(1), "x")]);
+        let edit = Edit::Insert {
+            range: range(&lib, at(2, 0), at(2, 1)),
+            text: "X".into(),
+            marks: crate::MarkSet::EMPTY,
+            by,
+        };
+        let selection = Selection {
+            anchor: at(2, 0),
+            head: at(2, 1),
+        };
+        apply_at(&mut lib, selection, edit);
+        assert_eq!(
+            blocks(&lib),
+            vec![(heading, "Title".into()), (table(1), "X".into())],
+            "{by:?}"
+        );
+    }
+    // Delete over the same is a select-all's, which empties the page.
+    let mut lib = lib_with(&[(heading, "Title"), (table(1), "x")]);
+    delete(&mut lib, at(2, 0), at(2, 1), DeleteBy::Selection);
+    assert_eq!(
+        blocks(&lib),
+        vec![(heading, "Title".into()), (P, String::new())]
     );
 }
 
@@ -286,7 +389,7 @@ fn backspace_on_a_line_after_a_table_never_joins_its_last_cell() {
 }
 
 #[test]
-fn a_rich_paste_into_a_cell_stays_in_that_cell() {
+fn a_rich_paste_of_lines_into_a_cell_goes_down_its_column() {
     let source = lib_with(&[(P, "one"), (crate::document::BlockKind::Bulleted, "two")]);
     let copied = crate::Fragment::of(doc(&source), range(&source, at(1, 0), at(2, 3))).unwrap();
     let mut lib = lib_with(&[(table(2), "a\tb")]);
@@ -295,5 +398,147 @@ fn a_rich_paste_into_a_cell_stays_in_that_cell() {
         fragment: copied,
     };
     apply_at(&mut lib, caret(at(1, 1)), edit);
-    assert_eq!(blocks(&lib), vec![(table(2), "aone two\tb".into())]);
+    assert_eq!(
+        blocks(&lib),
+        vec![(table(2), "one\tb\ntwo\t".into())],
+        "each line takes its cell's place, the caret's too"
+    );
+    assert_eq!(doc(&lib).iter().len(), 1, "no block is made");
+}
+
+#[test]
+fn select_all_then_delete_empties_the_page_to_one_line() {
+    let heading = BlockKind::Heading(crate::HeadingLevel::One);
+    // A table alone goes, and an empty line takes its place.
+    let mut lib = lib_with(&[(table(2), "a\tb\nc\td")]);
+    delete(&mut lib, at(1, 0), at(1, 7), DeleteBy::Selection);
+    assert_eq!(blocks(&lib), vec![(P, String::new())]);
+    lib.undo(space_id(), NOW);
+    assert_eq!(blocks(&lib), vec![(table(2), "a\tb\nc\td".into())]);
+
+    // Under a heading that may be the hidden title, every line goes, the
+    // table and the last divider too, and the heading stays.
+    let mut lib = lib_with(&[
+        (heading, "Title"),
+        (P, "one"),
+        (table(2), "a\tb"),
+        (BlockKind::Divider, ""),
+    ]);
+    delete(&mut lib, at(2, 0), at(4, 0), DeleteBy::Selection);
+    assert_eq!(
+        blocks(&lib),
+        vec![(heading, "Title".into()), (P, String::new())]
+    );
+
+    // From a line further down, a table it ends in keeps its cells, as it
+    // did.
+    let mut lib = lib_with(&[(P, "x"), (P, "one"), (table(2), "a\tb")]);
+    delete(&mut lib, at(2, 0), at(3, 3), DeleteBy::Selection);
+    assert_eq!(
+        blocks(&lib),
+        vec![(P, "x".into()), (P, String::new()), (table(2), "\t".into())]
+    );
+}
+
+#[test]
+fn a_copy_that_runs_into_a_table_keeps_the_rows_it_touches_as_a_table() {
+    let source = lib_with(&[(P, "before"), (table(2), "a\tb\nc\td"), (P, "after")]);
+    // Into the table's first row: that row comes as a table.
+    let part = crate::Fragment::of(doc(&source), range(&source, at(1, 2), at(2, 2))).unwrap();
+    assert!(part.is_rich());
+    assert_eq!(part.text(), "fore\n| a | b |\n| --- | --- |");
+    let mut lib = lib_with(&[(P, "")]);
+    let edit = Edit::PasteFragment {
+        range: range(&lib, at(1, 0), at(1, 0)),
+        fragment: part,
+    };
+    apply_at(&mut lib, caret(at(1, 0)), edit);
+    assert_eq!(
+        blocks(&lib),
+        vec![(P, "fore".into()), (table(2), "a\tb".into())]
+    );
+
+    // Through the table and out: it comes whole, and the line after it
+    // stays a line of its own.
+    let whole = crate::Fragment::of(doc(&source), range(&source, at(1, 0), at(3, 3))).unwrap();
+    let mut lib = lib_with(&[(P, "")]);
+    let edit = Edit::PasteFragment {
+        range: range(&lib, at(1, 0), at(1, 0)),
+        fragment: whole,
+    };
+    apply_at(&mut lib, caret(at(1, 0)), edit);
+    assert_eq!(
+        blocks(&lib),
+        vec![
+            (P, "before".into()),
+            (table(2), "a\tb\nc\td".into()),
+            (P, "aft".into())
+        ]
+    );
+    // Inside one table a copy is still plain cells.
+    assert!(crate::Fragment::of(doc(&source), range(&source, at(2, 0), at(2, 3))).is_none());
+}
+
+#[test]
+fn ink_on_a_cell_moves_with_its_column_or_row() {
+    let table3 = BlockKind::Table(Table::from_stored(3, true, "---").unwrap());
+    // Ink in "bb" and on "e".
+    let mut lib = lib_with_ink(
+        &[(table3, "a\tbb\tc\nd\te\tff")],
+        &[text_ink(id(1), 3), text_ink(id(1), 9)],
+    );
+    op(&mut lib, at(1, 3), TableOp::MoveCol(2));
+    assert_eq!(blocks(&lib)[0].1, "a\tc\tbb\nd\tff\te");
+    assert_eq!(
+        ink(&lib),
+        vec![(sid(1), text_ink(id(1), 5)), (sid(2), text_ink(id(1), 12))],
+        "each stroke keeps its place in its cell"
+    );
+    lib.undo(space_id(), NOW);
+    assert_eq!(
+        ink(&lib),
+        vec![(sid(1), text_ink(id(1), 3)), (sid(2), text_ink(id(1), 9))]
+    );
+    op(&mut lib, at(1, 0), TableOp::MoveRow(1));
+    assert_eq!(blocks(&lib)[0].1, "d\te\tff\na\tbb\tc");
+    assert_eq!(
+        ink(&lib),
+        vec![(sid(1), text_ink(id(1), 10)), (sid(2), text_ink(id(1), 2))]
+    );
+}
+
+#[test]
+fn a_character_or_command_delete_keeps_a_lone_last_table() {
+    // Backspace over a one-cell table's only character, and a command's
+    // delete of it, as Vim's `x`, `cc`, and `:s` make, keep the table:
+    // only a select-all's Delete or cut empties the page.
+    let heading = BlockKind::Heading(crate::HeadingLevel::One);
+    for by in [DeleteBy::Char, DeleteBy::Command] {
+        let mut lib = lib_with(&[(heading, "Title"), (table(1), "x")]);
+        delete(&mut lib, at(2, 0), at(2, 1), by);
+        assert_eq!(
+            blocks(&lib),
+            vec![(heading, "Title".into()), (table(1), String::new())],
+            "{by:?}"
+        );
+    }
+}
+
+#[test]
+fn one_value_with_a_blank_after_it_is_typed_at_the_caret() {
+    // A value with a trailing line break or tab is one piece once the
+    // blank ones go: it is typed at the caret, not over the whole cell.
+    for text in ["x\n", "x\n\n", "x\t", "x\t\n"] {
+        let mut lib = lib_with(&[(table(2), "important data\tb")]);
+        type_text(&mut lib, at(1, 4), text, InsertBy::Paste);
+        assert_eq!(
+            blocks(&lib),
+            vec![(table(2), "impoxrtant data\tb".into())],
+            "{text:?}"
+        );
+    }
+    // A line break before it still sends it to the cell below.
+    let mut lib = lib_with(&[(table(2), "a\tb\nc\td")]);
+    type_text(&mut lib, at(1, 0), "\nfoo", InsertBy::Paste);
+    assert_eq!(blocks(&lib), vec![(table(2), "a\tb\nfoo\td".into())]);
 }

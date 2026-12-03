@@ -269,8 +269,8 @@ pub(crate) enum Plan {
     Leave,
     Remove,
     /// The table's cells in a new order: `text` in place of the old, and
-    /// each moved cell's start in it with the range it came from, so its
-    /// marks and links go with it.
+    /// each cell's start in it with the range it came from, so its marks,
+    /// links, and the ink on it go with it.
     Reorder {
         text: String,
         moved: Vec<(u32, Range<u32>)>,
@@ -496,9 +496,7 @@ fn reordered(
             if let Some(range) = cell {
                 let start = out.len() as u32;
                 out.push_str(&text[range.start as usize..range.end as usize]);
-                if !range.is_empty() {
-                    moved.push((start, range.clone()));
-                }
+                moved.push((start, range.clone()));
             }
             if (r, c) == caret {
                 at = out.len() as u32;
