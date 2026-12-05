@@ -4,8 +4,8 @@
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use flumen_model::{
-    AI_FOLDER, AiNoteError, BlockId, BlockKind, BoxId, Document, FolderId, HeadingLevel,
-    ImportNote, ParsedBlock, PathError, SpaceId, TextBox,
+    AI_FOLDER, AiNoteError, BlockId, BlockKind, BoxHolds, BoxId, CreatedCanvas, Document, FolderId,
+    HeadingLevel, ImportNote, ParsedBlock, PathError, SpaceId, TextBox,
 };
 use flumen_store::ImageStore;
 use serde_json::{Map, Value, json};
@@ -694,6 +694,20 @@ pub(super) fn nodes_without_alt(doc: &Document, nodes: impl Iterator<Item = BoxI
         .collect()
 }
 
+/// A warning for each box among `nodes` that the call gave a height but
+/// holds only a flashcard, code, or an image, which keeps its own height.
+pub(super) fn heights_kept(doc: &Document, nodes: impl Iterator<Item = BoxId>) -> Vec<String> {
+    nodes
+        .filter(|id| doc.textbox(*id).is_some() && doc.box_holds(*id) != BoxHolds::Text)
+        .map(|id| {
+            format!(
+                "box {id} ({:?}): height was left out, as a box that holds only a flashcard, code, or an image keeps its own height",
+                node_name(doc, id)
+            )
+        })
+        .collect()
+}
+
 /// What Flumen changed in what a call asked for: each box width it held to
 /// what a box may be, and each opacity it held to 10 to 100. `requested`
 /// pairs a box with the width the call gave it.
@@ -769,7 +783,6 @@ pub(super) async fn create_canvas<H: Host>(host: &mut H, call: &Call, args: &Val
     let canvas = resolve_node_images(host, canvas, "nodes", "canvas.nodes").await?;
     let spec = parse_canvas_spec(&canvas).map_err(|why| format!("canvas: {why}"))?;
     let wanted = auto_layout::Wanted::for_create(args, &canvas)?;
-    let widths: Vec<f32> = spec.nodes.iter().map(|node| node.width).collect();
     let detail = full(args);
     // With no folder, a diagram in a project goes to its Diagrams place.
     let diagrams = match str_arg(args, "folder") {
@@ -783,97 +796,115 @@ pub(super) async fn create_canvas<H: Host>(host: &mut H, call: &Call, args: &Val
     let now = host.now();
     let wts = host.text();
     // Laid out from the sizes a dry run measures, then made once.
-    let spec = match wanted.runs() {
-        false => spec,
+    let (spec, laid) = match wanted.runs() {
+        false => (spec, auto_layout::Laid::default()),
         true => {
             let dry = auto_layout::dry_create(&spec, &wts, now)?;
             let mut ops = auto_layout::spec_as_ops(spec);
             // A new note space has nothing locked.
-            auto_layout::lay_out_ops(host, &wanted, dry, &mut ops).await?;
-            auto_layout::ops_as_spec(ops)
+            let laid = auto_layout::lay_out_ops(host, &wanted, dry, None, &mut ops).await?;
+            (auto_layout::ops_as_spec(ops), laid)
         }
     };
+    // The widths asked for, as the layout left them: it narrows a box
+    // given none to its text.
+    let widths: Vec<f32> = spec.nodes.iter().map(|node| node.width).collect();
+    let given_heights: Vec<bool> = spec
+        .nodes
+        .iter()
+        .map(|node| node.height.is_some())
+        .collect();
     let mut keys = keys::Keys::default();
-    let (id, out) = host.lib_mut(|lib| -> Result<(SpaceId, Value), String> {
-        let measure = |doc: &Document, id: BoxId| measure_box(doc, id, &wts);
-        let folder = match &diagrams {
-            Some(path) => lib
-                .ai_ensure_folder(path, &call.scope, now)
-                .map_err(|err| format!("folder: {err}"))?,
-            None => folder_for_new(lib, call, args, now)?,
-        };
-        let made = lib
-            .create_ai_canvas_in(title, spec, folder, &call.scope, &tags, &measure, now)
-            .map_err(|err| match err {
-                AiNoteError::InvalidOp(why) => format!("canvas: {why}"),
-                other => note_error(other, "folder"),
-            })?;
-        let id = made.space_id;
-        let mut out = created(lib, call, id, args);
-        let doc = lib
-            .document(id)
-            .ok_or_else(|| "the new note space couldn't be read back; read it".to_owned())?;
-        let check = check_canvas(doc, &wts);
-        let heights = &check.heights;
-        let requested: Vec<(BoxId, f32)> = made
-            .node_ids
-            .iter()
-            .map(|(_, id)| *id)
-            .zip(widths.iter().copied())
-            .collect();
-        let mut warnings = clamp_warnings(Some(doc), &requested, &canvas);
-        warnings.extend(nodes_without_alt(
-            doc,
-            made.node_ids.iter().map(|(_, id)| *id),
-        ));
-        let named = keys::keep_new(
-            &mut keys,
-            doc,
-            &made.node_ids,
-            &made.shape_ids,
-            &made.edge_ids,
-        );
-        if !detail {
-            let mut short = Map::new();
-            short.insert("path".into(), out.remove("path").unwrap_or_default());
-            if let Some(tags) = out.remove("tags_normalized") {
-                short.insert("tags_normalized".into(), tags);
-            }
-            if !named.is_empty() {
-                short.insert("keys".into(), Value::Object(named));
-            }
-            short.extend(diagram::problems(
-                &keys,
+    let (id, out, made_ids) =
+        host.lib_mut(|lib| -> Result<(SpaceId, Value, CreatedCanvas), String> {
+            let measure = |doc: &Document, id: BoxId| measure_box(doc, id, &wts);
+            let folder = match &diagrams {
+                Some(path) => lib
+                    .ai_ensure_folder(path, &call.scope, now)
+                    .map_err(|err| format!("folder: {err}"))?,
+                None => folder_for_new(lib, call, args, now)?,
+            };
+            let made = lib
+                .create_ai_canvas_in(title, spec, folder, &call.scope, &tags, &measure, now)
+                .map_err(|err| match err {
+                    AiNoteError::InvalidOp(why) => format!("canvas: {why}"),
+                    other => note_error(other, "folder"),
+                })?;
+            let id = made.space_id;
+            let mut out = created(lib, call, id, args);
+            let doc = lib
+                .document(id)
+                .ok_or_else(|| "the new note space couldn't be read back; read it".to_owned())?;
+            let check = check_canvas(doc, &wts);
+            let heights = &check.heights;
+            let requested: Vec<(BoxId, f32)> = made
+                .node_ids
+                .iter()
+                .map(|(_, id)| *id)
+                .zip(widths.iter().copied())
+                .collect();
+            let mut warnings = clamp_warnings(Some(doc), &requested, &canvas);
+            warnings.extend(nodes_without_alt(
                 doc,
-                heights,
-                &check.crossings,
-                warnings,
+                made.node_ids.iter().map(|(_, id)| *id),
             ));
-            return Ok((id, Value::Object(short)));
-        }
-        // Each item with the place and size Flumen gave it; the call just
-        // sent each line's ends, so they aren't sent back.
-        let nodes: Vec<Value> = made
-            .node_ids
-            .iter()
-            .map(|(key, id)| node_summary(doc, key.as_deref(), *id, Some(heights)))
-            .collect();
-        let shapes: Vec<Value> = made
-            .shape_ids
-            .iter()
-            .map(|(key, id)| shape_summary(doc, key.as_deref(), *id, Some(heights)))
-            .collect();
-        let edges: Vec<Value> = made
-            .edge_ids
-            .iter()
-            .map(|(key, id)| edge_summary(doc, key.as_deref(), *id))
-            .collect();
-        out.insert("nodes".into(), Value::Array(nodes));
-        out.insert("shapes".into(), Value::Array(shapes));
-        out.insert("edges".into(), Value::Array(edges));
-        out.extend(layout_lists(doc, heights, &check.crossings, warnings));
-        Ok((id, Value::Object(out)))
-    })?;
+            warnings.extend(heights_kept(
+                doc,
+                made.node_ids
+                    .iter()
+                    .zip(&given_heights)
+                    .filter(|(_, given)| **given)
+                    .map(|((_, id), _)| *id),
+            ));
+            let named = keys::keep_new(
+                &mut keys,
+                doc,
+                &made.node_ids,
+                &made.shape_ids,
+                &made.edge_ids,
+            );
+            if !detail {
+                let mut short = Map::new();
+                short.insert("path".into(), out.remove("path").unwrap_or_default());
+                if let Some(tags) = out.remove("tags_normalized") {
+                    short.insert("tags_normalized".into(), tags);
+                }
+                if !named.is_empty() {
+                    short.insert("keys".into(), Value::Object(named));
+                }
+                short.extend(diagram::problems(
+                    &keys,
+                    doc,
+                    heights,
+                    &check.crossings,
+                    warnings,
+                ));
+                return Ok((id, Value::Object(short), made));
+            }
+            // Each item with the place and size Flumen gave it; the call just
+            // sent each line's ends, so they aren't sent back.
+            let nodes: Vec<Value> = made
+                .node_ids
+                .iter()
+                .map(|(key, id)| node_summary(doc, key.as_deref(), *id, Some(heights)))
+                .collect();
+            let shapes: Vec<Value> = made
+                .shape_ids
+                .iter()
+                .map(|(key, id)| shape_summary(doc, key.as_deref(), *id, Some(heights)))
+                .collect();
+            let edges: Vec<Value> = made
+                .edge_ids
+                .iter()
+                .map(|(key, id)| edge_summary(doc, key.as_deref(), *id))
+                .collect();
+            out.insert("nodes".into(), Value::Array(nodes));
+            out.insert("shapes".into(), Value::Array(shapes));
+            out.insert("edges".into(), Value::Array(edges));
+            out.extend(layout_lists(doc, heights, &check.crossings, warnings));
+            Ok((id, Value::Object(out), made))
+        })?;
+    auto_layout::remember(host, id, &laid, &made_ids.node_ids, &made_ids.shape_ids);
     keys::keep(host, id, &mut keys);
     keep_after(host, call, id);
     // A new diagram in the connection's project adds its line to the Log.

@@ -221,8 +221,8 @@ fn a_note_space_round_trips_backgrounds_gradients_frames_and_shape_text() {
             "a node's gradient needs its background too",
         ),
         (
-            json!({ "note": note.to_string(), "add_nodes": [{ "text": "x", "background": "#123456" }] }),
-            "unknown background colour \"#123456\"",
+            json!({ "note": note.to_string(), "add_nodes": [{ "text": "x", "background": "#12345" }] }),
+            "unknown background colour \"#12345\"",
         ),
         (
             json!({ "note": note.to_string(), "add_shapes": [{ "kind": "frame", "gradient": { "direction": "sideways" } }] }),
@@ -1097,4 +1097,531 @@ fn every_call_the_skill_shows_passes_the_tools_own_schemas() {
         checked >= 40,
         "only {checked} calls were found in the skill"
     );
+}
+
+#[test]
+fn new_text_for_a_box_keeps_its_unchanged_cards_schedules_and_takes_a_card_colour() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Study box",
+            "canvas": { "nodes": [
+                { "id": "deck", "text": "?? Two plus two?\nFour.\n\n?? The capital of France?\nParis.", "x": 0, "y": 0, "width": 300 },
+                { "id": "plain", "text": "No cards here", "x": 500, "y": 0 }
+            ] }
+        }),
+    );
+    let note = flumen_model::SpaceId::parse_str(made["id"].as_str().unwrap()).unwrap();
+    let deck = find(&made["nodes"], "key", "deck")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let plain = find(&made["nodes"], "key", "plain")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cards = |bench: &mut Bench| -> Vec<(flumen_model::BlockId, String)> {
+        let lib = bench.host.library();
+        let doc = lib.document(note).unwrap();
+        let id = flumen_model::BoxId::parse_str(&deck).unwrap();
+        doc.box_blocks(id)
+            .unwrap()
+            .filter_map(|ix| doc.get(ix))
+            .filter(|b| b.kind() == flumen_model::BlockKind::Card)
+            .map(|b| (b.id(), b.text().to_owned()))
+            .collect()
+    };
+    let before = cards(&mut bench);
+    assert_eq!(before.len(), 2);
+    let paris = before[1].0;
+    let today = flumen_model::Day::from_days((super::NOON / 86_400_000) as i32);
+    bench
+        .host
+        .library()
+        .grade_card(
+            flumen_model::CardRef {
+                space: note,
+                block: paris,
+                cloze: 0,
+            },
+            flumen_model::Grade::Good,
+            flumen_model::Sight::First,
+            today,
+        )
+        .unwrap();
+    // A heading and a new card go first; the card on Paris keeps its text.
+    bench.ok(
+        "edit_canvas",
+        json!({ "note": made["id"], "update_nodes": [{ "id": deck,
+            "text": "## Facts\n\n?? The largest ocean?\nThe Pacific.\n\n?? The capital of France?\nParis.",
+            "cardColor": "teal" }] }),
+    );
+    let after = cards(&mut bench);
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert_eq!(after[1].0, paris, "the unchanged card kept its block");
+    assert!(
+        bench.host.library().card_schedule(paris, 0).is_some(),
+        "and its schedule"
+    );
+    let read = bench.ok(
+        "read",
+        json!({ "detail": "full", "note": made["id"], "blocks": true }),
+    );
+    let node = find(&read["canvas"]["nodes"], "id", &deck);
+    for block in node["blocks"].as_array().unwrap() {
+        if block["kind"] == "card" {
+            assert_eq!(block["color"], "teal", "{block}");
+        }
+    }
+    let err = bench.err(
+        "edit_canvas",
+        json!({ "note": made["id"], "update_nodes": [{ "id": plain, "cardColor": "teal" }] }),
+    );
+    assert!(err.contains("holds no flashcard"), "{err}");
+}
+
+/// A deck box made from `text`, its cards each graded once, and a way to
+/// read its cards back.
+struct Deck {
+    note: flumen_model::SpaceId,
+    box_id: String,
+}
+
+impl Deck {
+    fn new(bench: &mut Bench, text: &str) -> Deck {
+        let made = bench.ok(
+            "create_canvas",
+            json!({ "detail": "full", "title": "Deck", "canvas": { "nodes": [
+                { "id": "deck", "text": text, "x": 0, "y": 0, "width": 300 }
+            ] } }),
+        );
+        let note = flumen_model::SpaceId::parse_str(made["id"].as_str().unwrap()).unwrap();
+        let box_id = find(&made["nodes"], "key", "deck")["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let deck = Deck { note, box_id };
+        let today = flumen_model::Day::from_days((super::NOON / 86_400_000) as i32);
+        for (block, _) in deck.cards(bench) {
+            bench
+                .host
+                .library()
+                .grade_card(
+                    flumen_model::CardRef {
+                        space: note,
+                        block,
+                        cloze: 0,
+                    },
+                    flumen_model::Grade::Good,
+                    flumen_model::Sight::First,
+                    today,
+                )
+                .unwrap();
+        }
+        deck
+    }
+
+    fn cards(&self, bench: &mut Bench) -> Vec<(flumen_model::BlockId, String)> {
+        let lib = bench.host.library();
+        let doc = lib.document(self.note).unwrap();
+        let id = flumen_model::BoxId::parse_str(&self.box_id).unwrap();
+        doc.box_blocks(id)
+            .unwrap()
+            .filter_map(|ix| doc.get(ix))
+            .filter(|b| b.kind() == flumen_model::BlockKind::Card)
+            .map(|b| (b.id(), b.text().to_owned()))
+            .collect()
+    }
+
+    fn texts(&self, bench: &mut Bench) -> Vec<String> {
+        let lib = bench.host.library();
+        let doc = lib.document(self.note).unwrap();
+        let id = flumen_model::BoxId::parse_str(&self.box_id).unwrap();
+        doc.box_blocks(id)
+            .unwrap()
+            .filter_map(|ix| doc.get(ix))
+            .map(|b| b.text().to_owned())
+            .collect()
+    }
+
+    fn set(&self, bench: &mut Bench, text: &str) {
+        bench.ok(
+            "edit_canvas",
+            json!({ "note": self.note.to_string(),
+                "update_nodes": [{ "id": self.box_id, "text": text }] }),
+        );
+    }
+
+    fn scheduled(&self, bench: &mut Bench, block: flumen_model::BlockId) -> bool {
+        bench.host.library().card_schedule(block, 0).is_some()
+    }
+}
+
+#[test]
+fn reordered_swapped_and_edited_cards_keep_their_blocks_and_schedules() {
+    const A: &str = "?? One?\nUno.";
+    const B: &str = "?? Two?\nDos.";
+    const C: &str = "?? Three?\nTres.";
+    let mut bench = Bench::new();
+
+    // Reordered: C, A, B.
+    let deck = Deck::new(&mut bench, &[A, B, C].join("\n\n"));
+    let before = deck.cards(&mut bench);
+    assert_eq!(before.len(), 3, "{before:?}");
+    deck.set(&mut bench, &[C, A, B].join("\n\n"));
+    let after = deck.cards(&mut bench);
+    let ids = |list: &[(flumen_model::BlockId, String)]| -> Vec<flumen_model::BlockId> {
+        list.iter().map(|(id, _)| *id).collect()
+    };
+    assert_eq!(
+        ids(&after),
+        vec![before[2].0, before[0].0, before[1].0],
+        "{after:?}"
+    );
+    assert!(
+        after[0].1.contains("Three") && after[2].1.contains("Two"),
+        "{after:?}"
+    );
+    for (id, _) in &after {
+        assert!(deck.scheduled(&mut bench, *id), "{after:?}");
+    }
+
+    // Swapped: B, A.
+    let deck = Deck::new(&mut bench, &[A, B].join("\n\n"));
+    let before = deck.cards(&mut bench);
+    deck.set(&mut bench, &[B, A].join("\n\n"));
+    let after = deck.cards(&mut bench);
+    assert_eq!(ids(&after), vec![before[1].0, before[0].0], "{after:?}");
+    for (id, _) in &after {
+        assert!(deck.scheduled(&mut bench, *id), "{after:?}");
+    }
+
+    // A paragraph removed and the card's typo fixed: the card keeps its block.
+    let deck = Deck::new(
+        &mut bench,
+        "An intro line\n\n?? The capitol of France?\nParis.",
+    );
+    let before = deck.cards(&mut bench);
+    deck.set(&mut bench, "?? The capital of France?\nParis.");
+    let after = deck.cards(&mut bench);
+    assert_eq!(ids(&after), ids(&before), "{after:?}");
+    assert!(after[0].1.contains("capital"), "{after:?}");
+    assert!(deck.scheduled(&mut bench, after[0].0));
+    let texts = deck.texts(&mut bench);
+    assert!(!texts.iter().any(|t| t.contains("intro")), "{texts:?}");
+
+    // Two cards with the same text and one between: each keeps a block, in
+    // order, and the one between moves to the front.
+    let deck = Deck::new(&mut bench, &[A, B, A].join("\n\n"));
+    let before = deck.cards(&mut bench);
+    deck.set(&mut bench, &[B, A, A].join("\n\n"));
+    let after = deck.cards(&mut bench);
+    assert_eq!(
+        ids(&after),
+        vec![before[1].0, before[0].0, before[2].0],
+        "{after:?}"
+    );
+    for (id, _) in &after {
+        assert!(deck.scheduled(&mut bench, *id), "{after:?}");
+    }
+}
+
+#[test]
+fn an_edited_card_keeps_the_schedule_of_the_card_its_question_is_most_like() {
+    const FRANCE: &str = "?? Capital of France?\nParis";
+    const SPAIN: &str = "?? Capital of Spain?\nMadrid";
+    let mut bench = Bench::new();
+    let ids = |list: &[(flumen_model::BlockId, String)]| -> Vec<flumen_model::BlockId> {
+        list.iter().map(|(id, _)| *id).collect()
+    };
+
+    // Only an edited Spain card left: it keeps Spain's block, not France's.
+    let deck = Deck::new(&mut bench, &[FRANCE, SPAIN].join("\n\n"));
+    let before = deck.cards(&mut bench);
+    deck.set(&mut bench, "?? The capital of Spain?\nMadrid.");
+    let after = deck.cards(&mut bench);
+    assert_eq!(ids(&after), vec![before[1].0], "{after:?}");
+    assert!(deck.scheduled(&mut bench, after[0].0));
+
+    // Reordered and both edited: each keeps its own block.
+    let deck = Deck::new(&mut bench, &[FRANCE, SPAIN].join("\n\n"));
+    let before = deck.cards(&mut bench);
+    deck.set(
+        &mut bench,
+        "?? What is the capital of Spain?\nMadrid.\n\n?? What is the capital of France?\nParis.",
+    );
+    let after = deck.cards(&mut bench);
+    assert_eq!(ids(&after), vec![before[1].0, before[0].0], "{after:?}");
+    assert!(after[0].1.contains("Spain"), "{after:?}");
+
+    // A card that replaces another but is like no card there is new: it has
+    // no schedule, and the card it replaced is gone.
+    let deck = Deck::new(&mut bench, &[FRANCE, SPAIN].join("\n\n"));
+    let before = deck.cards(&mut bench);
+    deck.set(
+        &mut bench,
+        &[FRANCE, "?? Boiling point of water?\n100 °C"].join("\n\n"),
+    );
+    let after = deck.cards(&mut bench);
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert_eq!(after[0].0, before[0].0, "{after:?}");
+    assert!(deck.scheduled(&mut bench, after[0].0));
+    assert!(!ids(&before).contains(&after[1].0), "{after:?}");
+    assert!(after[1].1.contains("Boiling"), "{after:?}");
+    assert!(!deck.scheduled(&mut bench, after[1].0), "{after:?}");
+
+    // A typo in the answer only: the card keeps its block.
+    let deck = Deck::new(&mut bench, &[FRANCE, SPAIN].join("\n\n"));
+    let before = deck.cards(&mut bench);
+    deck.set(
+        &mut bench,
+        &[FRANCE, "?? Capital of Spain?\nMadird"].join("\n\n"),
+    );
+    assert_eq!(ids(&deck.cards(&mut bench)), ids(&before));
+
+    // Every card replaced by one like none: the box keeps new cards, with
+    // no schedule, and nothing breaks.
+    let deck = Deck::new(&mut bench, FRANCE);
+    let before = deck.cards(&mut bench);
+    deck.set(&mut bench, "?? Boiling point of water?\n100 °C");
+    let after = deck.cards(&mut bench);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_ne!(after[0].0, before[0].0);
+    assert!(after[0].1.contains("Boiling"), "{after:?}");
+    assert!(!deck.scheduled(&mut bench, after[0].0));
+    let deck = Deck::new(&mut bench, &[FRANCE, SPAIN].join("\n\n"));
+    deck.set(
+        &mut bench,
+        "?? Two plus two?\nFour\n\n?? Largest ocean?\nPacific",
+    );
+    let after = deck.cards(&mut bench);
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert!(after[0].1.contains("Two") && after[1].1.contains("ocean"));
+}
+
+#[test]
+fn cards_that_share_a_question_line_keep_their_schedules_by_their_answers() {
+    let mut bench = Bench::new();
+    let ids = |list: &[(flumen_model::BlockId, String)]| -> Vec<flumen_model::BlockId> {
+        list.iter().map(|(id, _)| *id).collect()
+    };
+    let swapped = |bench: &mut Bench, old: [&str; 2], new: [&str; 2]| {
+        let deck = Deck::new(bench, &old.join("\n\n"));
+        let before = deck.cards(bench);
+        deck.set(bench, &new.join("\n\n"));
+        let after = deck.cards(bench);
+        assert_eq!(ids(&after), vec![before[1].0, before[0].0], "{after:?}");
+        for (id, _) in &after {
+            assert!(deck.scheduled(bench, *id), "{after:?}");
+        }
+    };
+
+    // The same question, the answers edited and swapped.
+    swapped(
+        &mut bench,
+        ["?? Translate:\nHund", "?? Translate:\nKatze"],
+        ["?? Translate:\ndie Katze", "?? Translate:\nder Hund"],
+    );
+    // No question line at all.
+    swapped(
+        &mut bench,
+        ["??\nThe first answer", "??\nAnother one"],
+        ["??\nAnother one, edited", "??\nThe first answer, edited"],
+    );
+    // Cloze cards that share a long first line.
+    swapped(
+        &mut bench,
+        [
+            "?? In this long line every card starts the same\n{{c1::Paris}} is in France",
+            "?? In this long line every card starts the same\n{{c1::Madrid}} is in Spain",
+        ],
+        [
+            "?? In this long line every card starts the same\n{{c1::Madrid}} is in Spain.",
+            "?? In this long line every card starts the same\n{{c1::Paris}} lies in France",
+        ],
+    );
+
+    // A card replaced by another with no question line and an unlike
+    // answer is a new card.
+    let new_card = |bench: &mut Bench, old: &str, new: &str| {
+        let deck = Deck::new(bench, old);
+        let before = deck.cards(bench);
+        deck.set(bench, new);
+        let after = deck.cards(bench);
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert_ne!(after[0].0, before[0].0, "{old} to {new}: {after:?}");
+        assert!(!deck.scheduled(bench, after[0].0), "{old} to {new}");
+    };
+    new_card(&mut bench, "??\nParis", "??\nBoiling");
+    new_card(
+        &mut bench,
+        "??\nThe {{c1::mitochondria}} powers a cell",
+        "??\nParis is on the {{c1::Seine}}",
+    );
+    // A templated question with another answer is a new card, short or
+    // long.
+    new_card(
+        &mut bench,
+        "?? Capital of Spain?\nMadrid",
+        "?? Capital of Italy?\nRome",
+    );
+    new_card(
+        &mut bench,
+        "?? What is the capital city of Spain?\nMadrid",
+        "?? What is the capital city of Italy?\nRome",
+    );
+    new_card(&mut bench, "?? What is 7 x 8?\n56", "?? What is 7 x 9?\n63");
+    // A common answer doesn't join two unlike cards.
+    new_card(
+        &mut bench,
+        "?? Is the sky blue?\nYes",
+        "?? Do penguins fly south in June?\nYes",
+    );
+    new_card(
+        &mut bench,
+        "?? The sun is a star\nTrue",
+        "?? Spiders are insects\ntrue",
+    );
+    new_card(
+        &mut bench,
+        "?? Days in a week\n7",
+        "?? Wonders of the ancient world\n7.",
+    );
+    // A card with a common answer and its question edited: the same card.
+    let deck = Deck::new(&mut bench, "?? Is the sky blue?\nYes");
+    let before = deck.cards(&mut bench);
+    deck.set(&mut bench, "?? Is the sky blue at noon?\nYes");
+    assert_eq!(ids(&deck.cards(&mut bench)), ids(&before));
+    // A question nearly the same, its answer wholly new: the same card.
+    let deck = Deck::new(&mut bench, "?? The capital of Australia?\nSydney");
+    let before = deck.cards(&mut bench);
+    deck.set(&mut bench, "?? Capital of Australia?\nCanberra");
+    assert_eq!(ids(&deck.cards(&mut bench)), ids(&before));
+
+    // A question edited past likeness, its answer the same: the same card.
+    let deck = Deck::new(&mut bench, "?? Hund\nDog\n\n?? Katze\nCat");
+    let before = deck.cards(&mut bench);
+    deck.set(&mut bench, "?? Hnud\nDog\n\n?? Katze\nCat");
+    assert_eq!(ids(&deck.cards(&mut bench)), ids(&before));
+
+    // The same answer on a new card, while the card it was on keeps its
+    // question and gets a longer answer: that card keeps its schedule, and
+    // the new one starts fresh.
+    let deck = Deck::new(&mut bench, "?? Capital of France?\nParis");
+    let before = deck.cards(&mut bench);
+    deck.set(
+        &mut bench,
+        "?? Capital of France?\nParis, on the Seine\n\n?? Where is the Eiffel Tower?\nParis",
+    );
+    let after = deck.cards(&mut bench);
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert_eq!(after[0].0, before[0].0, "{after:?}");
+    assert!(after[0].1.contains("Seine"), "{after:?}");
+    assert!(deck.scheduled(&mut bench, after[0].0));
+    assert!(!deck.scheduled(&mut bench, after[1].0), "{after:?}");
+}
+
+#[test]
+fn a_boxs_exact_border_reads_back_as_its_hex_and_a_background_as_the_nearest_colour() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full", "title": "Colours", "canvas": { "nodes": [
+            { "id": "a", "text": "Exact", "x": 0, "y": 0, "color": "#FF8800" },
+            { "id": "b", "text": "Palette", "x": 500, "y": 0, "color": "teal", "background": "#ff8800" }
+        ] } }),
+    );
+    let id = |key: &str| {
+        find(&made["nodes"], "key", key)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let read = bench.ok("read", json!({ "detail": "full", "note": made["id"] }));
+    let node = |key: &str| find(&read["canvas"]["nodes"], "id", &id(key)).clone();
+    assert_eq!(node("a")["color"], "#ff8800", "{}", node("a"));
+    assert_eq!(node("b")["color"], "teal");
+    assert_eq!(node("b")["background"], "orange");
+    // And an update to another exact colour.
+    bench.ok(
+        "edit_canvas",
+        json!({ "note": made["id"], "update_nodes": [{ "id": id("b"), "color": "#123456" }] }),
+    );
+    let read = bench.ok("read", json!({ "detail": "full", "note": made["id"] }));
+    let b = find(&read["canvas"]["nodes"], "id", &id("b"));
+    assert_eq!(b["color"], "#123456", "{b}");
+}
+
+#[test]
+fn a_frames_exact_colour_goes_out_in_a_canvas_file_after_a_restart() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full", "title": "Exact", "canvas": {
+            "nodes": [
+                { "id": "a", "text": "A", "x": 0, "y": 0 },
+                { "id": "b", "text": "B", "x": 500, "y": 0 }
+            ],
+            "shapes": [{ "id": "g", "kind": "frame", "x": -100, "y": -100, "width": 900,
+                "height": 400, "title": "Area", "strokeColor": "#ff8800" }]
+        } }),
+    );
+    let note = flumen_model::SpaceId::parse_str(made["id"].as_str().unwrap()).unwrap();
+    bench.host.reopen();
+    // An edit loads the note again from the database.
+    let a = find(&made["nodes"], "key", "a")["id"].clone();
+    bench.ok(
+        "edit_canvas",
+        json!({ "note": made["id"], "update_nodes": [{ "id": a, "text": "A again" }] }),
+    );
+    let lib = bench.host.library();
+    let (json, _) =
+        flumen_model::export::json_canvas(lib.document(note).unwrap(), "Exact", |_| "png");
+    let file: Value = serde_json::from_str(&json).unwrap();
+    let group = find(&file["nodes"], "type", "group");
+    assert_eq!(group["color"], "#ff8800", "{group}");
+}
+
+#[test]
+fn a_changed_list_line_takes_the_depth_its_markdown_gives() {
+    let mut bench = Bench::new();
+    bench.ok(
+        "create_page",
+        json!({ "title": "Depths", "markdown": "- Top\n- Second" }),
+    );
+    bench.ok(
+        "edit_page",
+        json!({ "note": "AI/Depths", "ops": [{ "op": "change", "find": "Second", "markdown": "  - Second, under Top" }] }),
+    );
+    let read = bench.ok("read", json!({ "note": "AI/Depths", "blocks": true }));
+    let line = find(&read["blocks"], "preview", "Second, under Top");
+    assert_eq!(line["depth"], 1, "{line}");
+
+    // Indents as a read writes them: a numbered line two spaces under a
+    // bullet, and a bullet six spaces under two numbered lines.
+    bench.ok(
+        "create_page",
+        json!({ "title": "Mixed", "markdown": "- Bullet\n- Was top\n\n1. One\n   1. Two\n   2. Was two" }),
+    );
+    bench.ok(
+        "edit_page",
+        json!({ "note": "AI/Mixed", "ops": [
+            { "op": "change", "find": "Was top", "markdown": "  1. Numbered under the bullet" },
+            { "op": "change", "find": "Was two", "markdown": "      - Under two" }
+        ] }),
+    );
+    let read = bench.ok("read", json!({ "note": "AI/Mixed", "blocks": true }));
+    let depth = |preview: &str| find(&read["blocks"], "preview", preview)["depth"].clone();
+    assert_eq!(depth("Numbered under the bullet"), 1);
+    assert_eq!(depth("Under two"), 2);
+
+    // No indent keeps the depth it had.
+    bench.ok(
+        "edit_page",
+        json!({ "note": "AI/Mixed", "ops": [{ "op": "change", "find": "Under two", "markdown": "- Still under two" }] }),
+    );
+    let read = bench.ok("read", json!({ "note": "AI/Mixed", "blocks": true }));
+    let line = find(&read["blocks"], "preview", "Still under two");
+    assert_eq!(line["depth"], 2, "{line}");
 }

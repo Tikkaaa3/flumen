@@ -138,21 +138,36 @@ $handle = @(($a.Right + 17), $a.MidY)
 $drag = { param($toX, $toY) @((Move-To $a.MidX $a.MidY), (Move-To $handle[0] $handle[1]), (Down $handle[0] $handle[1]), (Move-To ($handle[0] + 30) ($handle[1] + 30)), (Move-To $toX $toY), (Up $toX $toY)) }
 $run = Invoke-Flumen 'connect' (@(& $drag ($a.Left + 40) $clear) + @(& $drag $a.MidX $a.MidY) + @(& $drag $b.MidX $b.MidY))
 $end = $run[-1]
-Check ($end.Lines.Count -eq 1 -and $end.Lines[0].Seq -eq 0 -and $end.Boxes.Count -eq 3) "a drop on empty canvas opens its menu, which the next press closes making nothing, a drop on its own box makes nothing, and a drop on another box makes one connection ($($end.Lines.Count) lines, $($end.Boxes.Count) boxes)"
+# A connection's seq counts on from the boxes', so the first one here is 3.
+Check ($end.Lines.Count -eq 1 -and $end.Boxes.Count -eq 3) "a drop on empty canvas opens its menu, which the next press closes making nothing, a drop on its own box makes nothing, and a drop on another box makes one connection ($($end.Lines.Count) lines, $($end.Boxes.Count) boxes)"
 $c = $end.Lines[0]
 Check ($c.From -eq 0 -and $c.FromSide -eq 'right' -and $c.FromHead -eq 'none' -and $c.To -eq 1 -and $c.ToHead -eq 'arrow') "it leaves by the handle's side with one arrowhead, at its end ($($c.FromSide) to $($c.ToSide))"
-Check ($end.Line -eq '0' -and $end.Pointer -eq 'line') "the new connection is picked ($($end.Pointer))"
+Check ($end.Line -eq "$($c.Seq)" -and $end.Pointer -eq 'line') "the new connection is picked ($($end.Pointer) $($end.Line))"
 
 function Test-Attached($snap, [string]$what) {
     foreach ($l in $snap.Lines) {
         $from = $snap.Boxes | Where-Object Seq -eq $l.From
         $to = $snap.Boxes | Where-Object Seq -eq $l.To
-        $point = { param($box, $side) switch ($side) {
-                'top' { @(($box.X + $box.W / 2), $box.Y) } 'bottom' { @(($box.X + $box.W / 2), ($box.Y + $box.H)) }
-                'left' { @($box.X, ($box.Y + $box.H / 2)) } default { @(($box.X + $box.W), ($box.Y + $box.H / 2)) } } }
-        $s = & $point $from $l.FromSide; $e = & $point $to $l.ToSide
-        if (-not ((Near $l.SX $s[0]) -and (Near $l.SY $s[1]) -and (Near $l.EX $e[0]) -and (Near $l.EY $e[1]))) {
-            Check $false "$what`: connection $($l.Seq) is off its sides ($($l.SX),$($l.SY) to $($l.EX),$($l.EY))"
+        # A line ends on its box's painted frame: a card's reaches $padX past
+        # its text at the sides and $padY above and below. An end with an
+        # arrowhead has its tip 2 units out from the frame (HEAD_GAP).
+        $point = { param($box, $side, $head)
+            $gap = if ($head -and $head -ne 'none') { 2 } else { 0 }
+            $l = $box.X - $padX - $gap; $r = $box.X + $box.W + $padX + $gap; $t = $box.Y - $padY - $gap; $b = $box.Y + $box.H + $padY + $gap
+            switch ($side) {
+                'top' { @((($l + $r) / 2), $t) } 'bottom' { @((($l + $r) / 2), $b) }
+                'left' { @($l, (($t + $b) / 2)) } default { @($r, (($t + $b) / 2)) } } }
+        $s = & $point $from $l.FromSide $l.FromHead; $e = & $point $to $l.ToSide $l.ToHead
+        # Lines that meet one side of a box are spread along it (M30), so
+        # an end that shares its side may sit anywhere along that side.
+        $shared = { param($box, $side)
+            @($snap.Lines | ForEach-Object { if ($_.From -eq $box.Seq -and $_.FromSide -eq $side) { 1 }; if ($_.To -eq $box.Seq -and $_.ToSide -eq $side) { 1 } }).Count -gt 1 }
+        $along = { param($x, $y, $p, $box, $side)
+            if (-not (& $shared $box $side)) { return (Near $x $p[0]) -and (Near $y $p[1]) }
+            if ($side -eq 'top' -or $side -eq 'bottom') { (Near $y $p[1]) -and $x -ge $box.X - $padX -and $x -le $box.X + $box.W + $padX }
+            else { (Near $x $p[0]) -and $y -ge $box.Y - $padY -and $y -le $box.Y + $box.H + $padY } }
+        if (-not ((& $along $l.SX $l.SY $s $from $l.FromSide) -and (& $along $l.EX $l.EY $e $to $l.ToSide))) {
+            Check $false "$what`: connection $($l.Seq) is off its sides ($($l.SX),$($l.SY) to $($l.EX),$($l.EY), its sides at $($s -join ',') and $($e -join ','))"
             return
         }
     }
@@ -241,6 +256,9 @@ $grip = @($a.MidX, ($a.Top + 6))
 $edge = @($b.Right, $b.MidY)
 $steps = @(
     (Key 'escape'); (Move-To $grip[0] $grip[1]); (Down $grip[0] $grip[1]); (Move-To ($grip[0] + 20) ($grip[1] + 30)); (Up ($grip[0] + 30) ($grip[1] + 45))
+    # A box shows its edge handles only once it is picked (M31e), so a click
+    # picks the other box first.
+    (Move-To $b.MidX $b.MidY); (Down $b.MidX $b.MidY); (Up $b.MidX $b.MidY)
     (Move-To $edge[0] $edge[1]); (Down $edge[0] $edge[1]); (Move-To ($edge[0] - 30) $edge[1]); (Up ($edge[0] - 60) $edge[1])
     (Down ($a.MidX + 30) ($a.MidY + 45)); (Up ($a.MidX + 30) ($a.MidY + 45)); @{ text = 'more words ' }; (Key 'escape')
 )
@@ -275,7 +293,7 @@ $steps += @((Key 'delete'), (Key 'ctrl-z'), (Key 'escape'))
 $run = Invoke-Flumen 'keyboard' $steps
 $end = $run[-1]
 Check (@($run | Where-Object Pointer -eq 'aiming').Count -ge 1) 'Ctrl+L aims a connection from the picked box'
-Check (@($run | Where-Object { $_.Lines.Count -eq 2 -and $_.Line -eq '1' }).Count -ge 1) 'Enter makes it and picks it'
+Check (@($run | Where-Object { $_.Lines.Count -eq 2 -and $_.Line -eq "$(($_.Lines | ForEach-Object Seq | Measure-Object -Maximum).Maximum)" }).Count -ge 1) 'Enter makes it and picks it'
 Check (@($run | Where-Object { $_.Lines.Count -eq 1 }).Count -ge 2) 'Delete removes it, by the pick it made and by Tab'
 Check ($end.Lines.Count -eq 2) "undo brings it back each time ($($end.Lines.Count))"
 Test-Attached $end 'after the keyboard steps'
@@ -289,7 +307,7 @@ Test-Attached $end 'after a restart'
 
 # 7. The note space exports as a JSON Canvas file Obsidian can open.
 $file = Join-Path $Data 'Board.canvas'
-Invoke-Flumen 'export' @(@{ wait = 'space-row' }, @{ click = 'row-more' }, @{ wait = 'row-menu-export' }, @{ export = $file }) | Out-Null
+Invoke-Flumen 'export' @(@{ wait = 'tree-note' }, @{ click = 'row-more' }, @{ wait = 'row-menu-export' }, @{ export = $file }) | Out-Null
 for ($i = 0; $i -lt 50 -and -not (Test-Path $file); $i++) { Start-Sleep -Milliseconds 100 }
 Check (Test-Path $file) 'the export wrote a .canvas file'
 if (Test-Path $file) {

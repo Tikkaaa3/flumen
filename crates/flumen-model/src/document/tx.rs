@@ -1314,6 +1314,10 @@ impl<'d> Tx<'d> {
     /// Replaces a text box's blocks in place, keeping existing `BlockId`s and
     /// ink anchors wherever possible. Refuses image boxes so `ImageNotAlone`
     /// can never be violated.
+    ///
+    /// A card whose text the copies keep keeps its block, wherever it moves
+    /// to among them, and with it its study schedule and colour; a copy
+    /// with a colour gives the card it lands on that colour.
     pub(crate) fn replace_box_blocks(&mut self, id: BoxId, copies: Vec<Copied>) {
         let Some(run) = self.doc.box_blocks(id) else {
             return;
@@ -1331,6 +1335,11 @@ impl<'d> Tx<'d> {
         } else {
             copies
         };
+        let is_card = |tx: &Self, bid: BlockId| tx.block(tx.ix(bid)).kind() == BlockKind::Card;
+        if existing_ids.iter().any(|bid| is_card(self, *bid)) {
+            self.replace_box_blocks_keeping_cards(id, &existing_ids, copies);
+            return;
+        }
         let reuse = existing_ids.len().min(copies.len());
         let mut iter = copies.into_iter();
         for &bid in &existing_ids[..reuse] {
@@ -1363,6 +1372,227 @@ impl<'d> Tx<'d> {
                 }
             }
         }
+    }
+
+    /// `replace_box_blocks` for a box that holds a card. A card in the
+    /// copies keeps the block of a card there with the same text, wherever
+    /// it moves to; failing that, the card whose text is nearest its own.
+    /// The other copies take the blocks of their kind there in order, then
+    /// any left. Blocks are moved into the copies' order, new ones are
+    /// added, and the rest are removed, their ink moving to the nearest
+    /// block kept before them.
+    fn replace_box_blocks_keeping_cards(
+        &mut self,
+        id: BoxId,
+        existing: &[BlockId],
+        copies: Vec<Copied>,
+    ) {
+        let card_text = |tx: &Self, bid: BlockId| {
+            let block = tx.block(tx.ix(bid));
+            (block.kind() == BlockKind::Card).then(|| block.text().to_owned())
+        };
+        let texts: Vec<Option<String>> = existing.iter().map(|&b| card_text(self, b)).collect();
+        let mut target: Vec<Option<usize>> = vec![None; copies.len()];
+        let mut used = vec![false; existing.len()];
+        // A card with the same text, the first one left.
+        for (j, copy) in copies.iter().enumerate() {
+            if copy.kind != BlockKind::Card {
+                continue;
+            }
+            if let Some(p) =
+                (0..existing.len()).find(|&p| !used[p] && texts[p].as_deref() == Some(&*copy.text))
+            {
+                target[j] = Some(p);
+                used[p] = true;
+            }
+        }
+        // A card whose question changed but whose answer didn't: the one
+        // card left with that answer, when only one copy has it too. Not a
+        // common answer (yes, no, true, false, a number), and not a card
+        // whose question another copy left has kept, which is that card.
+        let answer = |text: &str| bare_answer(&card_parts(text).1);
+        let old_answers: Vec<Option<Vec<char>>> = texts
+            .iter()
+            .map(|text| text.as_deref().map(answer))
+            .collect();
+        let new_answers: Vec<Option<Vec<char>>> = copies
+            .iter()
+            .map(|copy| (copy.kind == BlockKind::Card).then(|| answer(&copy.text)))
+            .collect();
+        let question = |text: &str| card_parts(text).0;
+        let old_questions: Vec<Option<Vec<char>>> = texts
+            .iter()
+            .map(|text| text.as_deref().map(question))
+            .collect();
+        let new_questions: Vec<Option<Vec<char>>> = copies
+            .iter()
+            .map(|copy| (copy.kind == BlockKind::Card).then(|| question(&copy.text)))
+            .collect();
+        for j in 0..copies.len() {
+            let Some(mine) = new_answers[j]
+                .as_ref()
+                .filter(|a| !a.is_empty() && !common_answer(a))
+            else {
+                continue;
+            };
+            if target[j].is_some() {
+                continue;
+            }
+            let copies_with = (0..copies.len())
+                .filter(|&k| target[k].is_none() && new_answers[k].as_ref() == Some(mine))
+                .count();
+            let kept_by_another = |p: usize| {
+                old_questions[p]
+                    .as_ref()
+                    .filter(|q| !q.is_empty())
+                    .is_some_and(|old| {
+                        (0..copies.len()).any(|k| {
+                            k != j
+                                && target[k].is_none()
+                                && new_questions[k]
+                                    .as_ref()
+                                    .is_some_and(|new| likeness(old, new) >= SAME_QUESTION_LIKENESS)
+                        })
+                    })
+            };
+            let mut cards_with = (0..existing.len()).filter(|&p| {
+                !used[p] && old_answers[p].as_ref() == Some(mine) && !kept_by_another(p)
+            });
+            if let (1, Some(p), None) = (copies_with, cards_with.next(), cards_with.next()) {
+                target[j] = Some(p);
+                used[p] = true;
+            }
+        }
+        // Any other edited card: the card left whose question and answer
+        // together are most like its own. A card like none of them is a
+        // new card and takes no card's block, so no card's schedule.
+        let mut pairs: Vec<(CardLikeness, usize, usize, usize)> = Vec::new();
+        for (j, copy) in copies.iter().enumerate() {
+            if copy.kind != BlockKind::Card || target[j].is_some() {
+                continue;
+            }
+            for (p, text) in texts.iter().enumerate() {
+                if let (false, Some(text)) = (used[p], text)
+                    && let Some(likeness) = card_likeness(text, &copy.text)
+                {
+                    pairs.push((likeness, j.abs_diff(p), j, p));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| {
+            (b.0.both.total_cmp(&a.0.both))
+                .then(b.0.question.total_cmp(&a.0.question))
+                .then(a.1.cmp(&b.1))
+        });
+        for (_, _, j, p) in pairs {
+            if target[j].is_none() && !used[p] {
+                target[j] = Some(p);
+                used[p] = true;
+            }
+        }
+        // The other copies: blocks that aren't cards, in order, then any.
+        // A card's block goes only to a copy that isn't a card, so a new
+        // card never takes over an old card's schedule.
+        for cards_too in [false, true] {
+            for j in 0..copies.len() {
+                if target[j].is_some() || (!cards_too && copies[j].kind == BlockKind::Card) {
+                    continue;
+                }
+                let skip_cards = !cards_too || copies[j].kind == BlockKind::Card;
+                if let Some(p) =
+                    (0..existing.len()).find(|&p| !used[p] && !(skip_cards && texts[p].is_some()))
+                {
+                    target[j] = Some(p);
+                    used[p] = true;
+                }
+            }
+        }
+        // Each kept block takes its copy, in place.
+        let mut news: Vec<(usize, Copied)> = Vec::new();
+        for (j, (copy, at)) in copies.into_iter().zip(&target).enumerate() {
+            let Some(p) = *at else {
+                news.push((j, copy));
+                continue;
+            };
+            let ix = self.ix(existing[p]);
+            if !self.block(ix).kind().is_image() {
+                let (kind, text, marks, _, _, color, depth, _) = copy.into_parts();
+                self.replace_block_in_place(ix, kind, text, marks);
+                self.set_depth(ix, depth);
+                if color.is_some() {
+                    self.set_color(ix, color);
+                }
+            }
+        }
+        // No block kept: the copies go in after the last block first, so
+        // the box is never left empty and the ink has a block to move to.
+        let mut slots: Vec<Option<BlockId>> =
+            target.iter().map(|at| at.map(|p| existing[p])).collect();
+        let mut first_kept = (0..existing.len()).find(|&p| used[p]).map(|p| existing[p]);
+        if first_kept.is_none()
+            && let Some(&last) = existing.last()
+        {
+            let (at, copies): (Vec<usize>, Vec<Copied>) =
+                std::mem::take(&mut news).into_iter().unzip();
+            let made = self.insert_copies_after(self.ix(last), copies);
+            for (j, bid) in at.into_iter().zip(&made) {
+                slots[j] = Some(*bid);
+            }
+            first_kept = made.first().copied();
+        }
+        // The blocks no copy took, their ink to the block kept before them.
+        let mut landing_on: Option<BlockId> = None;
+        for (p, &bid) in existing.iter().enumerate() {
+            if used[p] {
+                landing_on = Some(bid);
+                continue;
+            }
+            // With no block kept to move its ink to, the block stays, so
+            // the box is never left empty and no ink is lost, in a release
+            // build too.
+            let Some(keep) = landing_on.or(first_kept) else {
+                landing_on = Some(bid);
+                continue;
+            };
+            let ix = self.ix(bid);
+            let anchors = self.remove(ix).anchors;
+            let landing = Point {
+                block: keep,
+                offset: match landing_on {
+                    Some(_) => self.block(self.ix(keep)).len(),
+                    None => 0,
+                },
+            };
+            for (held, _) in anchors {
+                self.reanchor(held, landing);
+            }
+        }
+        // The kept blocks into the copies' order, moving only those out of
+        // place.
+        let order: Vec<BlockId> = target.iter().flatten().map(|&p| existing[p]).collect();
+        for (k, &bid) in order.iter().enumerate() {
+            let Some(run) = self.doc.box_blocks(id) else {
+                break;
+            };
+            let here = run.start + k;
+            if self.block(here).id() != bid {
+                let before = self.block(here).id();
+                self.move_block(bid, Some(before));
+            }
+        }
+        // New blocks after the copy before them, or before the first.
+        for (j, copy) in news {
+            let made = match (j.checked_sub(1).and_then(|i| slots[i]), order.first()) {
+                (Some(before), _) => self.insert_copies_after(self.ix(before), vec![copy]),
+                (None, Some(&after)) => self.insert_copies_before(self.ix(after), vec![copy]),
+                (None, None) => Vec::new(),
+            };
+            slots[j] = made.first().copied();
+        }
+        debug_assert!(
+            self.doc.box_blocks(id).is_some_and(|run| !run.is_empty()),
+            "replacing a box's blocks left it empty"
+        );
     }
 
     /// Pins any strokes, shapes, or lines anchored inside `id`'s blocks to the
@@ -1782,6 +2012,123 @@ impl<'d> Tx<'d> {
         }
         changed
     }
+}
+
+/// How alike two cards' questions and answers together must be for an
+/// edited card to keep the old one's block and schedule.
+const SAME_CARD_LIKENESS: f32 = 0.5;
+
+/// How alike two cards' question lines must be for an edited card to keep
+/// the old one's block when its answer is wholly unlike the old one's.
+const SAME_QUESTION_LIKENESS: f32 = 0.9;
+
+/// Below this, two answers are wholly unlike.
+const UNLIKE_ANSWER: f32 = 0.25;
+
+/// How alike an old card and an edited one are: their question lines, and
+/// both lines together.
+#[derive(Clone, Copy, Debug)]
+struct CardLikeness {
+    both: f32,
+    question: f32,
+}
+
+/// How alike card text `new` is to card text `old`, or `None` when it is
+/// a new card: its answer is wholly unlike and its question not nearly the
+/// same, or question and answer together are too unlike.
+fn card_likeness(old: &str, new: &str) -> Option<CardLikeness> {
+    let (old_question, old_answer) = card_parts(old);
+    let (new_question, new_answer) = card_parts(new);
+    if old_question.is_empty() && new_question.is_empty() {
+        // No question line: the answers alone say which card it is.
+        let answer = likeness(&old_answer, &new_answer);
+        return (answer >= SAME_CARD_LIKENESS).then_some(CardLikeness {
+            both: answer,
+            question: answer,
+        });
+    }
+    let question = likeness(&old_question, &new_question);
+    // No answer, or the same common one (yes, a number) on both: the
+    // questions alone say which card it is.
+    let (old_bare, new_bare) = (bare_answer(&old_answer), bare_answer(&new_answer));
+    if old_bare == new_bare && (old_bare.is_empty() || common_answer(&old_bare)) {
+        return (question >= SAME_CARD_LIKENESS).then_some(CardLikeness {
+            both: question,
+            question,
+        });
+    }
+    let answer = likeness(&old_answer, &new_answer);
+    let both = (question + answer) / 2.;
+    let same = if answer < UNLIKE_ANSWER {
+        question >= SAME_QUESTION_LIKENESS
+    } else {
+        both >= SAME_CARD_LIKENESS
+    };
+    same.then_some(CardLikeness { both, question })
+}
+
+/// A card's text as its question line and its answer (the lines after),
+/// each in lower case with every run of spaces and line breaks one space.
+fn card_parts(text: &str) -> (Vec<char>, Vec<char>) {
+    fn normal(text: &str) -> Vec<char> {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    let (question, answer) = text.split_once('\n').unwrap_or((text, ""));
+    (normal(question), normal(answer))
+}
+
+/// An answer from `card_parts` without the stop it may end in, so
+/// `Madrid.` is the same answer as `Madrid`.
+fn bare_answer(answer: &[char]) -> Vec<char> {
+    let end = answer
+        .iter()
+        .rposition(|c| !matches!(c, '.' | '!' | '?' | ',' | ';' | ':' | ' '))
+        .map_or(0, |end| end + 1);
+    answer[..end].to_vec()
+}
+
+/// Whether an answer from `bare_answer` is one many unrelated cards share:
+/// yes, no, true, false, or a bare number.
+fn common_answer(answer: &[char]) -> bool {
+    let text: String = answer.iter().collect();
+    matches!(text.as_str(), "yes" | "no" | "true" | "false")
+        || (answer.iter().any(char::is_ascii_digit)
+            && answer
+                .iter()
+                .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+' | ' ')))
+}
+
+/// How alike two normalised lines are, from 0 to 1: the Dice coefficient
+/// of their character pairs.
+fn likeness(a: &[char], b: &[char]) -> f32 {
+    fn pairs(chars: &[char]) -> Vec<(char, char)> {
+        let mut pairs: Vec<(char, char)> = chars.windows(2).map(|w| (w[0], w[1])).collect();
+        pairs.sort_unstable();
+        pairs
+    }
+    if a.len() < 2 || b.len() < 2 {
+        return if a == b { 1.0 } else { 0.0 };
+    }
+    let (a, b) = (pairs(a), pairs(b));
+    // Count the pairs both share, each as often as both have it.
+    let (mut i, mut j, mut shared) = (0, 0, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                shared += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    (2 * shared) as f32 / (a.len() + b.len()) as f32
 }
 
 /// Byte length of the longest common UTF-8 prefix of `a` and `b`.

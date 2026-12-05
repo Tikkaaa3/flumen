@@ -1031,6 +1031,19 @@ pub fn parse_canvas_ops(value: &Value) -> Result<CanvasOps, String> {
                     Some(_) => return Err("a node's alt must be a string or null".into()),
                 },
                 card: parse_card_change(o)?,
+                card_color: match o.get("cardColor") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::String(raw)) => Some(Some(
+                        flumen_model::TagColor::from_key(&raw.trim().to_ascii_lowercase())
+                            .ok_or_else(|| {
+                                format!(
+                                    "unknown cardColor {raw:?}; a card takes red, orange, yellow, green, teal, blue, purple, or pink"
+                                )
+                            })?,
+                    )),
+                    Some(_) => return Err("a node's cardColor must be a string or null".into()),
+                },
             });
         }
     }
@@ -1139,7 +1152,11 @@ pub fn parse_canvas_ops(value: &Value) -> Result<CanvasOps, String> {
                 tint: o
                     .get("color")
                     .and_then(Value::as_str)
-                    .map(|raw| parse_tint(raw).ok_or_else(|| format!("unknown edge color {raw:?}")))
+                    .map(|raw| {
+                        parse_tint(raw)
+                            .map(Tint::palette)
+                            .ok_or_else(|| format!("unknown edge color {raw:?}"))
+                    })
                     .transpose()?,
                 from_head: o
                     .get("fromEnd")
@@ -1756,7 +1773,7 @@ fn parse_edge_spec(value: &Value) -> Result<CanvasEdgeSpec, String> {
         .get("color")
         .and_then(Value::as_str)
         .and_then(parse_tint)
-        .map(InkColor::Tint)
+        .map(|tint| InkColor::Tint(tint.palette()))
         .unwrap_or(InkColor::Tint(Tint::Text));
     let look = parse_look(o, Look::plain_line(base_color))?;
     Ok(CanvasEdgeSpec {
@@ -1868,9 +1885,11 @@ fn parse_box_fill_update(
         Some(Value::String(s)) if s.trim().is_empty() || s.eq_ignore_ascii_case("none") => {
             Some(None)
         }
-        Some(Value::String(s)) => Some(Some(parse_tint(s).ok_or_else(|| {
-            format!("unknown background colour {s:?}; a box takes a palette colour, like blue")
-        })?)),
+        Some(Value::String(s)) => {
+            Some(Some(parse_tint(s).map(Tint::palette).ok_or_else(|| {
+                format!("unknown background colour {s:?}; a box takes a palette colour, like blue")
+            })?))
+        }
         Some(_) => return Err("a node's background must be a colour name or null".into()),
     };
     let gradient = match o.get("gradient") {
@@ -1879,7 +1898,7 @@ fn parse_box_fill_update(
             let (to, dir) = gradient_parts(value)?;
             let to = to
                 .map(|raw| {
-                    parse_tint(raw).ok_or_else(|| {
+                    parse_tint(raw).map(Tint::palette).ok_or_else(|| {
                         format!("unknown gradient colour {raw:?}; a box takes a palette colour")
                     })
                 })
@@ -1952,10 +1971,14 @@ fn parse_ink_color(raw: &str) -> Option<InkColor> {
 }
 
 /// Accepts JSON Canvas 1.0 preset numbers (`"1"`..`"6"`), Flumen tint names
-/// (`"red"`, `"blue"`, etc.), or hex colors matching Flumen presets.
+/// (`"red"`, `"blue"`, etc.), the two hex colours a `.canvas` export writes
+/// for Blue and Pink, or any other `#rrggbb` or `#rgb` as that exact colour.
+/// A box's border keeps it; what takes only palette colours reads it as the
+/// one nearest (`Tint::palette`).
 pub fn parse_tint(raw: &str) -> Option<Tint> {
     let key = raw.trim().to_ascii_lowercase();
-    if let Some(t) = Tint::from_key(&key) {
+    // A palette name; a hex colour is read below, after the presets.
+    if let Some(t) = Tint::from_key(&key).filter(|t| !matches!(t, Tint::Hex(_))) {
         return Some(t);
     }
     match key.as_str() {
@@ -1968,7 +1991,18 @@ pub fn parse_tint(raw: &str) -> Option<Tint> {
         "6" => Some(Tint::Tag(TagColor::Purple)),
         "#2b4f9b" => Some(Tint::Tag(TagColor::Blue)),
         "#963a68" => Some(Tint::Tag(TagColor::Pink)),
+        _ if key.starts_with('#') => parse_hex(&short_hex(&key)).map(Tint::Hex),
         _ => None,
+    }
+}
+
+/// `#rgb` written out as `#rrggbb`; anything else as it is.
+fn short_hex(key: &str) -> String {
+    match key.strip_prefix('#') {
+        Some(digits) if digits.len() == 3 && digits.is_ascii() => {
+            digits.chars().flat_map(|c| [c, c]).collect()
+        }
+        _ => key.to_owned(),
     }
 }
 
@@ -1979,6 +2013,39 @@ fn opt_f32(o: &serde_json::Map<String, Value>, key: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hex_colour_is_kept_exactly_and_reads_as_the_palette_colour_nearest_it() {
+        let tint = |raw: &str| parse_tint(raw).map(Tint::palette);
+        assert_eq!(parse_tint("#ff8800"), Some(Tint::Hex([0xff, 0x88, 0x00])));
+        assert_eq!(parse_tint("#0cA"), Some(Tint::Hex([0x00, 0xcc, 0xaa])));
+        assert_eq!(tint("#ff8800"), Some(Tint::Tag(TagColor::Orange)));
+        assert_eq!(tint("#e03131"), Some(Tint::Tag(TagColor::Red)));
+        assert_eq!(tint("#2f9e44"), Some(Tint::Tag(TagColor::Green)));
+        assert_eq!(tint("#1971c2"), Some(Tint::Tag(TagColor::Blue)));
+        assert_eq!(tint("#7048e8"), Some(Tint::Tag(TagColor::Purple)));
+        assert_eq!(tint("#0cA"), Some(Tint::Tag(TagColor::Teal)));
+        assert_eq!(tint("#f0c"), Some(Tint::Tag(TagColor::Pink)));
+        assert_eq!(tint("#fab005"), Some(Tint::Tag(TagColor::Yellow)));
+        // A grey has no hue: the text's colour.
+        assert_eq!(tint("#808080"), Some(Tint::Text));
+        assert_eq!(tint("#000000"), Some(Tint::Text));
+        // The presets and names still read as they did.
+        assert_eq!(parse_tint("5"), Some(Tint::Tag(TagColor::Teal)));
+        assert_eq!(parse_tint("#2b4f9b"), Some(Tint::Tag(TagColor::Blue)));
+        assert_eq!(parse_tint("not a colour"), None);
+        assert_eq!(parse_tint("#12345"), None);
+        // A colour without its `#` is no tint, so ink keeps it exactly.
+        assert_eq!(parse_tint("123456"), None);
+        assert_eq!(
+            parse_ink_color("123456"),
+            Some(InkColor::Custom([0x12, 0x34, 0x56]))
+        );
+        assert_eq!(
+            parse_ink_color("#123456"),
+            Some(InkColor::Custom([0x12, 0x34, 0x56]))
+        );
+    }
 
     #[test]
     fn blocks_read_back_as_short_previews() {

@@ -2025,7 +2025,20 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 match change {
                     BoxLookChange::Border(border) => tx.set_border(*id, *border),
                     BoxLookChange::Frame(frame) => {
-                        tx.edit_box(*id, |textbox| textbox.set_frame(*frame));
+                        // A least height is the text's, under the frame's
+                        // padding; it changes by as much as the padding
+                        // does, so the frame keeps its height.
+                        let doc = tx.document();
+                        let holds = doc.box_holds(*id);
+                        let pdf = doc.layout() == crate::Layout::Pdf;
+                        let was = doc.box_pad(*id)[1];
+                        let now = crate::textbox::box_pad(*frame, holds, pdf)[1];
+                        tx.edit_box(*id, |textbox| {
+                            textbox.set_frame(*frame);
+                            if let Some(least) = textbox.min_height() {
+                                textbox.set_min_height(Some((least + 2. * (was - now)).max(1.)));
+                            }
+                        });
                     }
                     _ => tx.edit_box(*id, |textbox| {
                         textbox.set_text(change.applied(textbox.text()));

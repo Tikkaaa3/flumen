@@ -545,8 +545,8 @@ commit_statements! {
                      grp = excluded.grp";
     STROKE_DELETE = "DELETE FROM stroke WHERE id = ?1";
     TEXTBOX_UPSERT = "INSERT INTO textbox (id, space, x, y, width, seq, border, grp, text_color,
-                     text_size, text_align, frame, min_height)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                     text_size, text_align, frame, min_height, border_hex)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT (id) DO UPDATE SET
                      x = excluded.x,
                      y = excluded.y,
@@ -558,7 +558,8 @@ commit_statements! {
                      text_size = excluded.text_size,
                      text_align = excluded.text_align,
                      frame = excluded.frame,
-                     min_height = excluded.min_height";
+                     min_height = excluded.min_height,
+                     border_hex = excluded.border_hex";
     TEXTBOX_DELETE = "DELETE FROM textbox WHERE id = ?1";
     TEXTBOX_FILL_UPSERT = "INSERT INTO textbox_fill (textbox, color, gradient, gradient_to)
                  VALUES (?1, ?2, ?3, ?4)
@@ -1076,13 +1077,19 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 f64::from(y),
                 f64::from(textbox.width()),
                 textbox.seq() as i64,
-                textbox.border().map(Tint::key),
+                // An exact border keeps the palette colour nearest it in
+                // `border`, and itself in `border_hex`.
+                textbox.border().map(Tint::palette_key),
                 textbox.group().map(|id| id.to_bytes()),
-                textbox.text().color.key(),
+                textbox.text().color.palette_key(),
                 textbox.text().size.key(),
                 textbox.text().align.key(),
                 textbox.frame().key(),
                 textbox.min_height().map(f64::from),
+                match textbox.border() {
+                    Some(Tint::Hex(rgb)) => Some(flumen_model::hex(rgb)),
+                    _ => None,
+                },
             ])?;
             write_lock(
                 conn,
@@ -1096,9 +1103,9 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                     .execute(params![textbox.id().to_bytes()])?,
                 Some(fill) => conn.prepare_cached(TEXTBOX_FILL_UPSERT)?.execute(params![
                     textbox.id().to_bytes(),
-                    fill.color.key(),
+                    fill.color.palette_key(),
                     fill.gradient.map(|(_, dir)| dir.key()),
-                    fill.gradient.map(|(to, _)| to.key()),
+                    fill.gradient.map(|(to, _)| to.palette_key()),
                 ])?,
             };
         }
@@ -3011,7 +3018,8 @@ fn load_boxes(conn: &Connection, space: SpaceId) -> Result<Vec<TextBox>, String>
     let mut stmt = conn
         .prepare_cached(
             "SELECT id, x, y, width, seq, border, grp, fill.color, fill.gradient,
-                 fill.gradient_to, text_color, text_size, text_align, frame, min_height
+                 fill.gradient_to, text_color, text_size, text_align, frame, min_height,
+                 border_hex
              FROM textbox LEFT JOIN textbox_fill AS fill ON fill.textbox = textbox.id
              WHERE space = ?1 ORDER BY seq, id",
         )
@@ -3042,6 +3050,14 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
             Some(Tint::from_key(&key).ok_or_else(|| bad(format!("unknown border {key:?}")))?)
         }
         None => None,
+    };
+    // An exact border, which `border` holds the nearest palette colour of.
+    let exact: Option<String> = row.get(15).map_err(column)?;
+    let border = match exact {
+        Some(raw) => Some(Tint::Hex(
+            flumen_model::parse_hex(&raw).ok_or_else(|| bad(format!("unknown border {raw:?}")))?,
+        )),
+        None => border,
     };
     let group = group_from(row.get(6).map_err(column)?);
     let tint = |ix: usize| -> Result<Option<Tint>, String> {

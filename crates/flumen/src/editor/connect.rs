@@ -1102,6 +1102,33 @@ impl DocumentEditor {
         cx.notify();
     }
 
+    /// What a screen reader is told while `Ctrl+L` aims: from which box, at
+    /// which, and the keys. `None` when nothing aims.
+    pub(super) fn aim_status(&self, cx: &App) -> Option<SharedString> {
+        let Some(Pointer::Aiming { from, target }) = self.canvas.as_ref().map(|c| &c.pointer)
+        else {
+            return None;
+        };
+        let name = |id: BoxId| {
+            let spoken = self.spoken_box(id, cx);
+            match spoken.trim() {
+                "" => "an empty box".to_owned(),
+                words => format!("\u{201c}{words}\u{201d}"),
+            }
+        };
+        let aims = match target {
+            Some(to) => format!("at {}. Tab for the next box, Enter joins them", name(*to)),
+            None => "at no other box".to_owned(),
+        };
+        Some(
+            format!(
+                "Joining a line from {} {aims}; N makes a new box, F a new flashcard, Esc stops.",
+                name(*from)
+            )
+            .into(),
+        )
+    }
+
     /// `Tab` while aiming moves to the next box, or the one before, leaving
     /// out the box the connection starts from.
     pub(super) fn aim_in_turn(&mut self, forward: bool, frame: &Frame, cx: &mut Context<Self>) {

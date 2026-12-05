@@ -112,6 +112,48 @@ fn a_connection_and_a_border_come_back_as_they_were_saved() {
 }
 
 #[test]
+fn an_exact_border_comes_back_exactly_and_keeps_the_nearest_palette_colour_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let space = seeded(&path);
+    let (writer, snapshot) = crate::start(path.clone()).wait().unwrap();
+    let mut library = Library::open(snapshot, writer.clone(), Timestamp::now());
+    library.attach_document(load_note(&writer, space), Timestamp::now());
+    let id = library
+        .document(space)
+        .unwrap()
+        .boxes()
+        .next()
+        .unwrap()
+        .id();
+    let border = Some(Tint::Hex([0xff, 0x88, 0x00]));
+    library.edit(
+        space,
+        Selected::Nothing,
+        Edit::SetBorder { id, border },
+        Timestamp::now(),
+    );
+    writer.flush(SAVE).unwrap();
+    drop((library, writer));
+
+    assert_eq!(reopen(&path, space).textbox(id).unwrap().border(), border);
+    let (palette, exact): (Option<String>, Option<String>) = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT border, border_hex FROM textbox WHERE id = ?1",
+            params![id.to_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        palette.as_deref(),
+        Some("orange"),
+        "what a Flumen from before shows"
+    );
+    assert_eq!(exact.as_deref(), Some("#ff8800"));
+}
+
+#[test]
 fn a_locked_box_and_line_come_back_locked_and_unlocking_clears_the_row() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("flumen.db");

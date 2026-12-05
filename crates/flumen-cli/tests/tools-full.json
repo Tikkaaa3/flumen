@@ -1497,6 +1497,12 @@
                 },
                 "above": {
                   "type": "string"
+                },
+                "cardColor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [

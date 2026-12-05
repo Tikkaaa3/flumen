@@ -702,7 +702,7 @@ impl DocumentEditor {
                     seq: line.seq,
                     from: (from_end.0, from_end.1, from.head.key()),
                     to: (to_end.0, to_end.1, to.head.key()),
-                    tint: connection.tint().key(),
+                    tint: connection.tint().palette_key(),
                     label: connection.label().to_owned(),
                     start: line.drawn.start(),
                     end: line.drawn.end(),
@@ -715,7 +715,7 @@ impl DocumentEditor {
         };
         let mut borders: Vec<(u64, &'static str)> = document
             .boxes()
-            .filter_map(|textbox| Some((textbox.seq(), textbox.border()?.key())))
+            .filter_map(|textbox| Some((textbox.seq(), textbox.border()?.palette_key())))
             .collect();
         borders.sort_unstable();
         let snapshot = CanvasSnapshot {

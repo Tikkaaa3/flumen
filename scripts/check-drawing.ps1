@@ -172,7 +172,7 @@ Check ((((Shapes $after) + (Lines $after)) -join '|') -ceq ($before -join '|')) 
 
 # 7. Markdown export draws the shapes into a drawing image.
 $md = Join-Path $Data 'exported.md'
-Invoke-Flumen $dir 'export' @(@{ wait = 'space-row' }, (Click 'row-more'), @{ wait = 'row-menu-export' }, @{ export = $md }) | Out-Null
+Invoke-Flumen $dir 'export' @(@{ wait = 'tree-note' }, (Click 'row-more'), @{ wait = 'row-menu-export' }, @{ export = $md }) | Out-Null
 for ($i = 0; $i -lt 60 -and -not (Test-Path $md); $i++) { Start-Sleep -Milliseconds 100 }
 Check (Test-Path $md) 'the note space exports as Markdown'
 if (Test-Path $md) {

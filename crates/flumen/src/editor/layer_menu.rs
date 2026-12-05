@@ -331,6 +331,12 @@ impl DocumentEditor {
             MenuKind::Table { .. } => ("table-menu", "Table"),
             MenuKind::Text | MenuKind::Paste => ("edit-menu", "Edit"),
         };
+        // What a line let go on empty canvas makes is a few short words,
+        // over the canvas where it lands.
+        let menu = match kind {
+            MenuKind::Joined(_) => crate::context_menu::small_menu,
+            _ => menu,
+        };
         Some(menu(
             id,
             label,

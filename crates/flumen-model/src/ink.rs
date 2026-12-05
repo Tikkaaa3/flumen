@@ -76,6 +76,8 @@ impl InkColor {
             InkColor::Green => "green".into(),
             InkColor::Tint(Tint::Text) => "text".into(),
             InkColor::Tint(Tint::Tag(color)) => format!("tag-{}", color.key()),
+            // Stored as the custom colour it is, which it reads back as.
+            InkColor::Tint(Tint::Hex(rgb)) => hex(rgb),
             InkColor::Custom(rgb) => hex(rgb),
         }
     }

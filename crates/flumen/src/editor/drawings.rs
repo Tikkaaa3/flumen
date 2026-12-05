@@ -480,7 +480,7 @@ pub(crate) fn ink_rgb(color: InkColor) -> [u8; 3] {
             TagColor::Purple => [0x6b, 0x3f, 0x97],
             TagColor::Pink => [0x96, 0x3a, 0x68],
         },
-        InkColor::Custom(rgb) => rgb,
+        InkColor::Custom(rgb) | InkColor::Tint(Tint::Hex(rgb)) => rgb,
     }
 }
 

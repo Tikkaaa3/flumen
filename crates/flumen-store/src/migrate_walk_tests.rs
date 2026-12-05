@@ -763,6 +763,9 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     let pages = id(0x00, 0x0a);
     let canvas = id(0x00, 0x0b);
     let inbox = SpaceId::INBOX.to_bytes().to_vec();
+    // Migration 41 empties the Inbox of what a file from before it holds.
+    // A file seeded at 41 or later keeps its Inbox rows as they are.
+    let split = (6..41).contains(&v);
     let mut tables: BTreeMap<&'static str, Vec<Vec<Value>>> = BTreeMap::new();
 
     let favorite = if v >= 8 { vi(1) } else { vi(0) };
@@ -813,7 +816,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
     );
     // Migration 41: each capture and the draft are scratch notes, named
     // after their first lines. The draft takes the Inbox's last change.
-    if v >= 6 {
+    if split {
         let note = |id: &[u8], title: &str, at: i64| {
             vec![
                 vb(id),
@@ -842,7 +845,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vb(&pages),
             vt(if v >= 5 { "today" } else { "all" }),
             // Migration 41 makes the draft a note.
-            vt(""),
+            vt(if v >= 41 { CAPTURE } else { "" }),
             vi(0),
         ]],
     );
@@ -1013,9 +1016,10 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
         ));
     }
     if v >= 6 {
+        let note_of = |own: Vec<u8>| if split { own } else { inbox.clone() };
         blocks.push(block_row(
             &id(0xb2, 1),
-            &id(0xb2, 1),
+            &note_of(id(0xb2, 1)),
             &[0x80],
             "p",
             None,
@@ -1028,7 +1032,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
         ));
         blocks.push(block_row(
             &id(0xb2, 2),
-            &id(0xb2, 2),
+            &note_of(id(0xb2, 2)),
             &[0x81],
             "bullet",
             None,
@@ -1039,7 +1043,12 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vi(4500),
             None,
         ));
-        for (n, text) in [(0u8, "half a thought"), (1, "on two lines")] {
+        let draft: &[(u8, &str)] = if split {
+            &[(0, "half a thought"), (1, "on two lines")]
+        } else {
+            &[]
+        };
+        for &(n, text) in draft {
             let mut block = DRAFT_NOTE;
             block[0] = b'd';
             block[12..].copy_from_slice(&u32::from(n).to_be_bytes());
@@ -1176,6 +1185,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             // height.
             vt("card"),
             vn(),
+            // Migration 42 gives every box no exact border.
+            vn(),
         ]);
         textboxes.push(vec![
             vb(&id(0xd0, 2)),
@@ -1193,6 +1204,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             // Migration 40 gives every box the card frame and no least
             // height.
             vt("card"),
+            vn(),
+            // Migration 42 gives every box no exact border.
             vn(),
         ]);
     }
@@ -1213,6 +1226,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             // Migration 40 gives every box the card frame and no least
             // height.
             vt("card"),
+            vn(),
+            // Migration 42 gives every box no exact border.
             vn(),
         ]);
     }
@@ -1473,7 +1488,7 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
         (Vec::new(), Vec::new())
     };
     let (mut tags, mut space_tags) = (tags, space_tags);
-    if v >= 6 {
+    if split {
         tags.push(vec![vb(&SCRATCH_TAG), vt("scratch"), vi(0), vn()]);
         for note in [id(0xb2, 1), id(0xb2, 2), DRAFT_NOTE.to_vec()] {
             space_tags.push(vec![vb(&note), vb(&SCRATCH_TAG)]);

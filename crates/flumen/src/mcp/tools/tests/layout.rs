@@ -1594,3 +1594,760 @@ fn an_update_keeps_what_it_leaves_out_of_a_link_card() {
     );
     assert!(err.contains("url and title are for link cards"), "{err}");
 }
+
+// M32: the layout on a big note space, around frames, kept placements,
+// and boxes as wide as their text.
+
+/// A note space of `count` boxes placed by hand in rows with room between
+/// them, with a line from each to the next.
+fn big_note(bench: &mut Bench, count: usize) -> (SpaceId, HashMap<String, String>) {
+    let nodes: Vec<Value> = (0..count)
+        .map(|i| {
+            json!({ "id": format!("n{i}"), "text": format!("Box {i}"), "width": 200,
+                "x": (i % 30) * 600, "y": (i / 30) * 500 })
+        })
+        .collect();
+    let edges: Vec<Value> = (1..count)
+        .map(|i| edge(&format!("n{}", i - 1), &format!("n{i}")))
+        .collect();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full", "title": "Big", "canvas": { "nodes": nodes, "edges": edges } }),
+    );
+    (note_of(&made), ids(&made))
+}
+
+#[test]
+fn a_box_added_to_a_note_space_of_700_boxes_is_laid_out_and_a_relayout_is_still_held() {
+    let mut bench = Bench::new();
+    let (note, ids) = big_note(&mut bench, 700);
+    let before = corners(&mut bench, note);
+    let started = std::time::Instant::now();
+    let added = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full",
+            "note": note.to_string(),
+            "add_nodes": [node("new", "## New\nHangs from box 345")],
+            "add_edges": [{ "fromNode": ids["n345"], "toNode": "new" }]
+        }),
+    );
+    eprintln!("one box added to 700 in {:?}", started.elapsed());
+    assert_eq!(added["overlaps"], json!([]), "{}", added["overlaps"]);
+    let after = corners(&mut bench, note);
+    for (id, at) in &before {
+        assert_eq!(after[id], *at, "a box that was there moved");
+    }
+    // Near the box it hangs from, not off past the whole note.
+    let r = rects(&added);
+    let new = r["new"];
+    let n345 = BoxId::parse_str(&ids["n345"]).unwrap();
+    let [x, y] = after[&n345];
+    assert!(
+        ((new[0] as f32) - x).abs() < 1500. && ((new[1] as f32) - y).abs() < 1500.,
+        "{new:?} is far from {x}, {y}"
+    );
+    // One with no line goes beside everything, still clear of it all.
+    let alone = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note.to_string(), "add_nodes": [node("alone", "On its own")] }),
+    );
+    assert_eq!(alone["overlaps"], json!([]), "{}", alone["overlaps"]);
+
+    // Laying the whole note out again is still held to the limit.
+    let all: Vec<String> = ids.values().cloned().collect();
+    let err = bench.err(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note.to_string(), "relayout": all }),
+    );
+    assert!(
+        err.starts_with("layout: automatic layout takes at most 600"),
+        "{err}"
+    );
+}
+
+#[test]
+fn new_boxes_keep_clear_of_a_frame_and_a_new_frame_goes_around_them() {
+    let mut bench = Bench::new();
+    // A box with a frame right under it, where the box it feeds would go.
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Frame below",
+            "canvas": {
+                "nodes": [{ "id": "p", "text": "Parent", "x": 0, "y": 0, "width": 200 }],
+                "shapes": [{ "id": "f", "kind": "frame", "x": -300, "y": 150, "width": 800, "height": 500, "title": "Area" }]
+            }
+        }),
+    );
+    let ids = ids(&made);
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full",
+            "note": made["id"],
+            "add_nodes": [node("child", "Child")],
+            "add_edges": [{ "fromNode": ids["p"], "toNode": "child" }]
+        }),
+    );
+    let child = rects(&edited)["child"];
+    let frame = [-300, 150 - 32, 500, 650];
+    let apart = child[2] <= frame[0]
+        || frame[2] <= child[0]
+        || child[3] <= frame[1]
+        || frame[3] <= child[1];
+    assert!(apart, "{child:?} is in the frame {frame:?}");
+
+    // A frame added with no place, with boxes, is laid out around them.
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Framed group",
+            "canvas": {
+                "nodes": [node("a", "A"), node("b", "B"), node("c", "C")],
+                "shapes": [{ "id": "g", "kind": "frame", "title": "Group" }],
+                "edges": [edge("a", "b"), edge("a", "c")]
+            }
+        }),
+    );
+    let r = rects(&made);
+    let g = r["g"];
+    for key in ["a", "b", "c"] {
+        let b = r[key];
+        assert!(
+            g[0] < b[0] && g[1] < b[1] && b[2] < g[2] && b[3] < g[3],
+            "{key} {b:?} is not inside the frame {g:?}"
+        );
+    }
+}
+
+#[test]
+fn a_relayout_keeps_a_box_beside_the_one_a_call_placed_it_beside() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Notes below",
+            "canvas": {
+                "nodes": [node("a", "## Step\nThe one"), { "id": "n", "text": "A note on it", "below": "a" }]
+            }
+        }),
+    );
+    let ids = ids(&made);
+    let (a, n) = (
+        BoxId::parse_str(&ids["a"]).unwrap(),
+        BoxId::parse_str(&ids["n"]).unwrap(),
+    );
+    // The step moves by hand, far off; laying the note out again puts it
+    // below the step again.
+    bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"], "update_nodes": [{ "id": ids["a"], "x": 3000, "y": 2000 }] }),
+    );
+    bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"], "relayout": [ids["n"]] }),
+    );
+    let at = corners(&mut bench, note_of(&made));
+    assert_eq!(at[&a], [3000., 2000.]);
+    assert!(
+        at[&n][1] > 2000. && (at[&n][0] - 3000.).abs() < 200.,
+        "the note is at {:?}, the step at {:?}",
+        at[&n],
+        at[&a]
+    );
+}
+
+#[test]
+fn a_box_given_no_width_is_as_wide_as_its_text() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Narrow",
+            "canvas": {
+                "nodes": [node("short", "Hi"), { "id": "wide", "text": "Hi", "width": 320 },
+                    node("long", "A box whose text runs on well past the width a new box takes, so it wraps")],
+                "edges": [edge("short", "wide"), edge("wide", "long")]
+            }
+        }),
+    );
+    let width = |key: &str| {
+        made["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["key"] == key)
+            .unwrap()["width"]
+            .as_i64()
+            .unwrap()
+    };
+    assert_eq!(width("short"), 160, "short text, down to half a new box");
+    assert_eq!(width("wide"), 320, "a width given is kept");
+    let long = width("long");
+    assert!(
+        (160..=320).contains(&long),
+        "text that wraps keeps about the width: {long}"
+    );
+    assert!(
+        made["warnings"].as_array().is_none_or(|w| w.is_empty()),
+        "{made}"
+    );
+}
+
+#[test]
+fn a_list_or_quote_box_narrowed_to_its_text_wraps_no_row_and_code_keeps_its_width() {
+    let mut bench = Bench::new();
+    let list = "- A list line of a few words\n  - And one more under it";
+    let quote = "> A quoted line of a few words";
+    let code = "```\nlet x = 1;\n```";
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Insets",
+            "canvas": { "nodes": [node("list", list), node("quote", quote), node("code", code)],
+                "edges": [edge("list", "quote"), edge("quote", "code")] }
+        }),
+    );
+    let wide = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Insets at 320",
+            "canvas": { "nodes": [
+                { "id": "list320", "text": list, "x": 0, "y": 0, "width": 320 },
+                { "id": "quote320", "text": quote, "x": 0, "y": 600, "width": 320 }
+            ] }
+        }),
+    );
+    let get = |key: &str, what: &str| {
+        made["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(wide["nodes"].as_array().unwrap())
+            .find(|n| n["key"] == key)
+            .unwrap()[what]
+            .as_i64()
+            .unwrap()
+    };
+    for key in ["list", "quote"] {
+        assert!(get(key, "width") < 320, "{key} was narrowed: {made}");
+        assert_eq!(
+            get(key, "height"),
+            get(&format!("{key}320"), "height"),
+            "{key} at {} wraps no row",
+            get(key, "width")
+        );
+    }
+    assert_eq!(get("code", "width"), 320, "a code panel keeps its width");
+}
+
+#[test]
+fn a_box_below_one_in_a_frame_stays_in_the_frame() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Framed",
+            "canvas": {
+                "nodes": [{ "id": "a", "text": "Inside", "x": 0, "y": 0, "width": 200 }],
+                "shapes": [{ "id": "f", "kind": "frame", "x": -200, "y": -100, "width": 700, "height": 600, "title": "Area" }]
+            }
+        }),
+    );
+    let ids = ids(&made);
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"],
+            "add_nodes": [{ "id": "n", "text": "A note on it", "below": ids["a"] }] }),
+    );
+    let n = rects(&edited)["n"];
+    let frame = [-200, -100, 500, 500];
+    assert!(
+        frame[0] <= n[0] && frame[1] <= n[1] && n[2] <= frame[2] && n[3] <= frame[3],
+        "{n:?} left the frame {frame:?}"
+    );
+    assert!(n[1] > 0, "{n:?} is below the box");
+}
+
+#[test]
+fn a_placement_is_forgotten_once_the_box_is_placed_by_x_and_y() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Notes below",
+            "canvas": {
+                "nodes": [node("a", "## Step\nThe one"), { "id": "n", "text": "A note on it", "below": "a" },
+                    { "id": "m", "text": "Another note", "below": "a" }]
+            }
+        }),
+    );
+    let ids = ids(&made);
+    let file = bench
+        .host
+        .dir
+        .0
+        .join(super::super::auto_layout::PLACES_FILE);
+    let kept = |key: &str| -> bool {
+        let book: Value = serde_json::from_slice(&std::fs::read(&file).unwrap_or_default())
+            .unwrap_or(Value::Null);
+        book[made["id"].as_str().unwrap()].get(&ids[key]).is_some()
+    };
+    assert!(kept("n") && kept("m"), "both placements are kept");
+    // By x and y with no layout to run.
+    bench.ok(
+        "edit_canvas",
+        json!({ "note": made["id"], "update_nodes": [{ "id": ids["n"], "x": 3000, "y": 2000 }] }),
+    );
+    assert!(!kept("n"), "placed by hand, it is forgotten");
+    // And with the layout set to manual.
+    bench.ok(
+        "edit_canvas",
+        json!({ "note": made["id"], "layout": "manual",
+            "update_nodes": [{ "id": ids["m"], "x": 4000, "y": 2000 }] }),
+    );
+    assert!(
+        !kept("m"),
+        "placed by hand with manual layout, it is forgotten"
+    );
+}
+
+#[test]
+fn a_box_below_a_new_frame_goes_below_the_frame() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full", "title": "Empty", "canvas": { "nodes": [] } }),
+    );
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"],
+            "add_shapes": [{ "id": "g", "kind": "frame", "title": "Group" }],
+            "add_nodes": [{ "id": "x", "text": "x" }, { "id": "y", "text": "y" },
+                { "id": "legend", "text": "legend", "below": "g" }],
+            "add_edges": [edge("x", "y")] }),
+    );
+    let r = rects(&edited);
+    let (g, legend) = (r["g"], r["legend"]);
+    for key in ["x", "y"] {
+        let b = r[key];
+        assert!(
+            g[0] < b[0] && g[1] < b[1] && b[2] < g[2] && b[3] < g[3],
+            "{key} {b:?} is not inside the frame {g:?}"
+        );
+    }
+    assert!(legend[1] >= g[3], "{legend:?} is below the frame {g:?}");
+    assert!(
+        legend[0] < g[2] && g[0] < legend[2],
+        "{legend:?} is under the frame {g:?}"
+    );
+}
+
+/// Whether two `[left, top, right, bottom]` rectangles don't overlap.
+fn apart(a: [i64; 4], b: [i64; 4]) -> bool {
+    a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1]
+}
+
+/// Whether `inner` is inside `outer`.
+fn within(inner: [i64; 4], outer: [i64; 4]) -> bool {
+    outer[0] <= inner[0] && outer[1] <= inner[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+}
+
+#[test]
+fn a_frame_something_is_placed_beside_keeps_what_it_holds_in_it() {
+    let mut bench = Bench::new();
+    // A box below one in a frame, and a legend below the frame.
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Framed",
+            "canvas": {
+                "nodes": [{ "id": "a", "text": "Inside", "x": 0, "y": 0, "width": 200 }],
+                "shapes": [{ "id": "f", "kind": "frame", "x": -200, "y": -100, "width": 700, "height": 600, "title": "Area" }]
+            }
+        }),
+    );
+    let first = ids(&made);
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"],
+            "add_nodes": [{ "id": "n", "text": "A note on it", "below": first["a"] },
+                { "id": "legend", "text": "legend", "below": first["f"] }] }),
+    );
+    let r = rects(&edited);
+    let frame = [-200, -100, 500, 500];
+    assert!(
+        within(r["n"], frame),
+        "{:?} left the frame {frame:?}",
+        r["n"]
+    );
+    assert!(
+        r["legend"][1] >= frame[3],
+        "{:?} is not below the frame",
+        r["legend"]
+    );
+    assert!(apart(r["n"], r["legend"]), "{r:?}");
+
+    // Laid out again: the boxes in a frame, and a legend placed below it.
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Framed again",
+            "canvas": {
+                "nodes": [{ "id": "x", "text": "X", "x": 100, "y": 100, "width": 200 },
+                    { "id": "y", "text": "Y", "x": 400, "y": 100, "width": 200 },
+                    { "id": "legend", "text": "legend", "below": "g" }],
+                "shapes": [{ "id": "g", "kind": "frame", "x": 0, "y": 0, "width": 800, "height": 500, "title": "Group" }],
+                "edges": [edge("x", "y")]
+            }
+        }),
+    );
+    let keys = ids(&made);
+    let laid = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"],
+            "relayout": [keys["x"], keys["y"], keys["legend"]] }),
+    );
+    let r = rects(&laid);
+    let at = |key: &str| r.get(key).or_else(|| r.get(&keys[key])).copied().unwrap();
+    let frame = [0, 0, 800, 500];
+    for key in ["x", "y"] {
+        assert!(within(at(key), frame), "{key} {:?} left the frame", at(key));
+    }
+    let legend = at("legend");
+    assert!(legend[1] >= frame[3], "{legend:?} is not below the frame");
+}
+
+#[test]
+fn items_placed_beside_a_new_frame_stack_and_bring_what_hangs_from_them() {
+    let mut bench = Bench::new();
+    let empty = || json!({ "detail": "full", "title": "Empty", "canvas": { "nodes": [] } });
+    // Two items below the frame, and one below one of them.
+    let made = bench.ok("create_canvas", empty());
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"],
+            "add_shapes": [{ "id": "g", "kind": "frame", "title": "Group" }],
+            "add_nodes": [{ "id": "x", "text": "x" }, { "id": "y", "text": "y" },
+                { "id": "legend", "text": "legend", "below": "g" },
+                { "id": "key", "text": "key to it", "below": "g" },
+                { "id": "caption", "text": "caption", "below": "legend" }],
+            "add_edges": [edge("x", "y")] }),
+    );
+    let r = rects(&edited);
+    let g = r["g"];
+    for key in ["x", "y"] {
+        assert!(
+            within(r[key], g),
+            "{key} {:?} is not in the frame {g:?}",
+            r[key]
+        );
+    }
+    for key in ["legend", "key", "caption"] {
+        assert!(
+            r[key][1] >= g[3],
+            "{key} {:?} is not below the frame {g:?}",
+            r[key]
+        );
+    }
+    for (a, b) in [("legend", "key"), ("legend", "caption"), ("key", "caption")] {
+        assert!(
+            apart(r[a], r[b]),
+            "{a} {:?} and {b} {:?} overlap",
+            r[a],
+            r[b]
+        );
+    }
+    let (legend, caption) = (r["legend"], r["caption"]);
+    assert!(
+        caption[1] >= legend[3],
+        "{caption:?} is not below {legend:?}"
+    );
+    assert!(
+        caption[0] < legend[2] && legend[0] < caption[2],
+        "{caption:?} is not under {legend:?}"
+    );
+
+    // Only a legend with the frame: the frame has nothing to go around, so
+    // it is laid out as a box, and the legend goes below it.
+    let made = bench.ok("create_canvas", empty());
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"],
+            "add_shapes": [{ "id": "g", "kind": "frame", "title": "Group" }],
+            "add_nodes": [{ "id": "legend", "text": "legend", "below": "g" }] }),
+    );
+    let r = rects(&edited);
+    let (g, legend) = (r["g"], r["legend"]);
+    assert!(legend[1] >= g[3], "{legend:?} is not below the frame {g:?}");
+    assert!(
+        legend[0] < g[2] && g[0] < legend[2],
+        "{legend:?} is not under the frame {g:?}"
+    );
+
+    // A box there where the legend would go: the legend goes past it.
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "In the way",
+            "canvas": {
+                "nodes": [{ "id": "b", "text": "In the way", "x": 150, "y": 330, "width": 300 }],
+                "shapes": [{ "id": "f", "kind": "frame", "x": 0, "y": 0, "width": 600, "height": 300, "title": "Area" }]
+            }
+        }),
+    );
+    let ids = ids(&made);
+    let b = rects(&made)["b"];
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"],
+            "add_nodes": [{ "id": "legend", "text": "legend", "below": ids["f"] }] }),
+    );
+    let legend = rects(&edited)["legend"];
+    assert!(legend[1] >= 300, "{legend:?} is not below the frame");
+    assert!(apart(legend, b), "{legend:?} is on {b:?}");
+}
+
+#[test]
+fn a_legend_below_a_frame_inside_another_goes_just_below_the_inner_one() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Nested",
+            "canvas": {
+                "nodes": [{ "id": "a", "text": "Inside", "x": 150, "y": 150, "width": 200 }],
+                "shapes": [
+                    { "id": "o", "kind": "frame", "x": 0, "y": 0, "width": 1000, "height": 900, "title": "Outer" },
+                    { "id": "f", "kind": "frame", "x": 100, "y": 100, "width": 400, "height": 300, "title": "Inner" }
+                ]
+            }
+        }),
+    );
+    let first = ids(&made);
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"],
+            "add_nodes": [{ "id": "legend", "text": "legend", "below": first["f"] }] }),
+    );
+    let legend = rects(&edited)["legend"];
+    assert!(legend[1] >= 400, "{legend:?} is not below the inner frame");
+    assert!(
+        within(legend, [0, 0, 1000, 900]),
+        "{legend:?} went out of the outer frame"
+    );
+
+    // With another new box beside the legend: that box stays off the outer
+    // frame's border, inside the outer frame or out past it.
+    let outer = [0, 0, 1000, 900];
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"],
+            "add_nodes": [
+                { "id": "legend2", "text": "legend", "below": first["f"] },
+                { "id": "free", "text": "free" }
+            ] }),
+    );
+    let r = rects(&edited);
+    let (legend, free) = (r["legend2"], r["free"]);
+    assert!(legend[1] >= 400, "{legend:?} is not below the inner frame");
+    assert!(
+        within(legend, outer),
+        "{legend:?} went out of the outer frame"
+    );
+    assert!(
+        within(free, outer) || apart(free, outer),
+        "{free:?} is across the outer frame's border"
+    );
+
+    // Above an inner frame too near the outer frame's top: the box goes out
+    // past the outer frame instead of across its top edge.
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"],
+            "add_nodes": [{ "id": "legend3", "text": "legend", "above": first["f"] }] }),
+    );
+    let legend = rects(&edited)["legend3"];
+    assert!(
+        within(legend, outer) || apart(legend, outer),
+        "{legend:?} is across the outer frame's border"
+    );
+}
+
+#[test]
+fn a_new_frame_whose_items_all_hang_from_frames_is_laid_out_as_a_box() {
+    let mut bench = Bench::new();
+    let framed = |bench: &mut Bench| {
+        let made = bench.ok(
+            "create_canvas",
+            json!({ "detail": "full",
+                "title": "Framed",
+                "canvas": {
+                    "nodes": [{ "id": "a", "text": "Inside", "x": 100, "y": 100, "width": 200 }],
+                    "shapes": [{ "id": "f", "kind": "frame", "x": 0, "y": 0, "width": 600, "height": 300, "title": "Area" }]
+                }
+            }),
+        );
+        let id = made["id"].clone();
+        (id, ids(&made)["f"].clone())
+    };
+    let f = [0, 0, 600, 300];
+
+    // A legend below the new frame and another item below the old one.
+    let (note, old) = framed(&mut bench);
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note,
+            "add_shapes": [{ "id": "g", "kind": "frame", "title": "Group" }],
+            "add_nodes": [{ "id": "legend", "text": "legend", "below": "g" },
+                { "id": "other", "text": "other", "below": old }] }),
+    );
+    let r = rects(&edited);
+    let (g, legend, other) = (r["g"], r["legend"], r["other"]);
+    assert!(legend[1] >= g[3], "{legend:?} is not below the frame {g:?}");
+    assert!(
+        legend[0] < g[2] && g[0] < legend[2],
+        "{legend:?} is not under the frame {g:?}"
+    );
+    assert!(other[1] >= f[3], "{other:?} is not below the old frame");
+    for (key, b) in [("g", g), ("legend", legend)] {
+        assert!(apart(b, f), "{key} {b:?} is on the old frame");
+    }
+    assert!(apart(g, other) && apart(legend, other), "{r:?}");
+
+    // Only an item below the old frame, beside the new one.
+    let (note, old) = framed(&mut bench);
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": note,
+            "add_shapes": [{ "id": "g", "kind": "frame", "title": "Group" }],
+            "add_nodes": [{ "id": "legend", "text": "legend", "below": old }] }),
+    );
+    let r = rects(&edited);
+    let (g, legend) = (r["g"], r["legend"]);
+    assert!(legend[1] >= f[3], "{legend:?} is not below the old frame");
+    assert!(apart(g, f), "{g:?} is on the old frame");
+    assert!(apart(g, legend), "{g:?} is on {legend:?}");
+}
+
+#[test]
+fn what_hangs_from_a_locked_box_stays_with_it_not_with_a_legend() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Locked",
+            "canvas": {
+                "nodes": [{ "id": "l", "text": "Locked", "x": 1200, "y": 0, "width": 200 }],
+                "shapes": [{ "id": "f", "kind": "frame", "x": 0, "y": 0, "width": 600, "height": 300, "title": "Area" }]
+            }
+        }),
+    );
+    let first = ids(&made);
+    let note = note_of(&made);
+    let l = BoxId::parse_str(&first["l"]).unwrap();
+    let now = bench.host.now;
+    let locked = bench.host.library().edit(
+        note,
+        flumen_model::Selected::Nothing,
+        flumen_model::Edit::LockObjects {
+            objects: flumen_model::ObjectIds {
+                boxes: vec![l],
+                ..flumen_model::ObjectIds::default()
+            },
+            locked: true,
+        },
+        now,
+    );
+    assert!(locked.is_some());
+    let before = rects(&made)["l"];
+    let edited = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"],
+            "add_nodes": [{ "id": "legend", "text": "legend", "below": first["f"] },
+                { "id": "x", "text": "x", "below": first["l"] }],
+            "update_nodes": [{ "id": first["l"], "below": "legend" }] }),
+    );
+    let r = rects(&edited);
+    let at = |key: &str| r.get(key).or_else(|| r.get(&first[key])).copied().unwrap();
+    let (l, x) = (at("l"), at("x"));
+    assert_eq!(l, before, "the locked box moved");
+    assert!(x[1] >= l[3], "{x:?} is not below the locked box {l:?}");
+    assert!(
+        x[0] < l[2] && l[0] < x[2],
+        "{x:?} is not under the locked box {l:?}"
+    );
+}
+
+#[test]
+fn a_whole_relayout_keeps_clear_of_ink_where_it_was() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Inked",
+            "canvas": {
+                "nodes": [{ "id": "a", "text": "A", "x": 0, "y": 0, "width": 200 },
+                    { "id": "b", "text": "B", "x": 400, "y": 0, "width": 200 },
+                    { "id": "c", "text": "C", "x": 0, "y": 400, "width": 200 }],
+                "edges": [edge("a", "b")]
+            }
+        }),
+    );
+    let note = note_of(&made);
+    // Ink drawn on the canvas right where the boxes start.
+    let now = bench.host.now;
+    let drawn = bench.host.library().edit(
+        note,
+        flumen_model::Selected::Nothing,
+        flumen_model::Edit::AddStroke {
+            anchor: flumen_model::InkAnchor::Canvas { origin: [0., 0.] },
+            width: flumen_model::InkWidth::Medium,
+            color: flumen_model::InkColor::Red,
+            points: vec![[0., 0.], [600., 0.], [600., 200.], [0., 200.]],
+        },
+        now,
+    );
+    assert!(drawn.is_some());
+    let ids = ids(&made);
+    let all: Vec<&String> = ids.values().collect();
+    let laid = bench.ok(
+        "edit_canvas",
+        json!({ "detail": "full", "note": made["id"], "relayout": all }),
+    );
+    let r = rects(&laid);
+    for (key, b) in &r {
+        assert!(b[1] > 200, "{key} {b:?} is on the ink");
+    }
+}
+
+#[test]
+fn a_height_on_a_lone_flashcard_is_left_out_and_said() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "detail": "full",
+            "title": "Lone card",
+            "canvas": { "nodes": [
+                { "id": "card", "text": "?? Two plus two?\nFour.", "x": 0, "y": 0, "width": 300, "height": 400 },
+                { "id": "text", "text": "Words", "x": 500, "y": 0, "width": 300, "height": 400 }
+            ] }
+        }),
+    );
+    let warnings = made["warnings"].to_string();
+    assert!(warnings.contains("height was left out"), "{made}");
+    assert!(
+        !warnings.contains("Words"),
+        "a text box keeps it: {warnings}"
+    );
+    let note = note_of(&made);
+    let ids = ids(&made);
+    let lib = bench.host.library();
+    let doc = lib.document(note).unwrap();
+    let least = |key: &str| {
+        doc.textbox(BoxId::parse_str(&ids[key]).unwrap())
+            .unwrap()
+            .min_height()
+    };
+    assert_eq!(least("card"), None);
+    assert!(least("text").is_some());
+}

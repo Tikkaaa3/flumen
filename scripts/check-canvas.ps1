@@ -53,7 +53,7 @@ function Near([double]$a, [double]$b, [double]$by = 0.011) { [Math]::Abs($a - $b
 # that places boxes.
 $styles = @{
     p = @(26, 8, 0); h1 = @(38, 20, 0); h2 = @(32, 16, 0); h3 = @(28, 12, 0)
-    bullet = @(26, 4, 0); number = @(26, 4, 0); check = @(26, 4, 0); done = @(26, 4, 0); code = @(22, 8, 12); card = @(30, 12, 10)
+    bullet = @(26, 4, 0); number = @(26, 4, 0); check = @(26, 4, 0); done = @(26, 4, 0); code = @(22, 8, 22); card = @(30, 12, 10)
 }
 
 function Get-Dump([string]$dir) {
@@ -357,7 +357,9 @@ $view = (Read-DumpCanvas (Get-Dump $closed)).View
 Check ($view -and $view.X -eq -40 -and $view.Y -eq 116) "closing the window 150 ms after a pan saves the view at once ($($view.X),$($view.Y))"
 
 & "$examples\seed.exe" (Join-Path $Data 'empty') 3 | Out-Null
-$empty = Invoke-Flumen (Join-Path $Data 'empty') (Save-Replay 'empty' @(@{ text = 'abc' }, @{ key = 'enter' }, @{ hold = 'space' }, @{ release = 'space' }))
+# Letters a tool takes with no caret (a, r, d, o, l, n, k: M30 and M31e)
+# pick that tool, so these are letters no tool takes.
+$empty = Invoke-Flumen (Join-Path $Data 'empty') (Save-Replay 'empty' @(@{ text = 'wuz' }, @{ key = 'enter' }, @{ hold = 'space' }, @{ release = 'space' }))
 $emptyDump = Get-Dump (Join-Path $Data 'empty')
 Check ($empty.Snapshots[0].Count -eq 0 -and (Near $empty.Snapshots[0].X -40) -and $empty.Snapshots[0].Zoom -eq 1) "an empty canvas opens at 100% with no boxes ($($empty.Snapshots[0].Line))"
 $canvasLines = @($emptyDump | Select-Object -Skip ([Array]::FindIndex([string[]]$emptyDump, [Predicate[string]] { param($l) $l -like 'space * canvas' }) + 1))
@@ -475,11 +477,16 @@ $pending = @($s | Where-Object { $_.Pointer -eq 'pending' })
 Check ($pending.Count -ge 1 -and $pending[0].Count -eq 0 -and $pending[0].Caret -eq '-' -and $pending[0].ImeLen -eq 0 -and $pending[0].ImeSelected -eq '0..0') "a click on empty canvas waits with no box and no caret, and the IME sees an empty string with its caret at 0 ($($pending[0].Line))"
 $first = @($s | Where-Object { $_.Pointer -eq 'editing' })[0]
 $box = $first.Boxes[0]
-Check ($first.Count -eq 1 -and $first.Caret -eq '0:1-0:1' -and (Near $box.X 260) -and (Near $box.Y 147) -and $box.Width -eq 320) "the first character makes a box 320 wide at the click, its first row centred on canvas 260,160, with the caret after the character ($(Box-Line $box), caret $($first.Caret))"
+# Since M31e a box typed into starts as narrow as what it holds and grows
+# with its text, up to the 320 a new box takes: its row's width, with 2 for
+# the caret, rounded up (fit.rs).
+$fitted = [Math]::Max(8, [Math]::Ceiling($box.Rows[0].Widest + 2))
+Check ($first.Count -eq 1 -and $first.Caret -eq '0:1-0:1' -and (Near $box.X 260) -and (Near $box.Y 147) -and $box.Rows[0].Widest -gt 0 -and (Near $box.Width $fitted 1)) "the first character makes a box as wide as it at the click, its first row centred on canvas 260,160, with the caret after the character ($(Box-Line $box), fitted $fitted, caret $($first.Caret))"
 $listed = @($s | Where-Object { $_.Pointer -eq 'editing' })[-1].Boxes[0]
 Check ((($listed.Rows | ForEach-Object { $_.Kind }) -join ',') -eq 'p,bullet,bullet' -and (Near $listed.Height (3 * 26 + 2 * 4))) "Enter and '- ' make a list in the same box ($(Box-Line $listed))"
 $typedBlocks = Canvas-Blocks (Get-Dump (Join-Path $Data 'type'))
-Check ($typedBlocks[0] -like 'box 0 * 320' -and (($typedBlocks | Select-Object -Skip 1) -join '; ') -eq 'p [] "Plan"; bullet [] "one"; bullet [] "two"') "the dump holds that one box and its list ($($typedBlocks -join '; '))"
+$typedWidth = if ($typedBlocks[0] -match '^box 0 \S+ (\S+)$') { Read-Number $Matches[1] } else { 0 }
+Check ($typedBlocks[0] -like 'box 0 260,147 *' -and $typedWidth -gt $listed.Rows[0].Widest -and $typedWidth -lt 320 -and (($typedBlocks | Select-Object -Skip 1) -join '; ') -eq 'p [] "Plan"; bullet [] "one"; bullet [] "two"') "the dump holds that one box and its list ($($typedBlocks -join '; '))"
 $tail = @($s | Select-Object -Last 5 | ForEach-Object { "$($_.Pointer):$($_.Count)" }) -join ','
 Check ($tail -eq 'pressed:1,pending:1,idle:1,pressed:1,pending:1' -and @($typedBlocks | Where-Object { $_ -like 'box *' }).Count -eq 1) "a click away leaves the box, Esc drops the next click, and an abandoned click makes no box ($tail)"
 

@@ -132,6 +132,11 @@ pub struct LayoutRequest {
     pub gap_x: f32,
     /// The gap along the direction, between layers.
     pub gap_y: f32,
+    /// Rectangles, `[x, y, width, height]`, that the boxes laid out keep
+    /// clear of as they do of pinned boxes, but that no line reaches and
+    /// that aren't checked or given back: what lies far from a local edit
+    /// on a big note space, so that edit costs the same at any size.
+    pub obstacles: Vec<[f32; 4]>,
 }
 
 impl LayoutRequest {
@@ -143,6 +148,7 @@ impl LayoutRequest {
             direction,
             gap_x: GAP_ACROSS,
             gap_y: GAP_LAYERS,
+            obstacles: Vec::new(),
         }
     }
 }
@@ -392,6 +398,12 @@ struct Layout<'a> {
     /// The unit each node is in.
     unit_of: Vec<usize>,
     units: Vec<Unit>,
+    /// Where each box of a pinned unit was placed on the page, exactly, so
+    /// a box beside a pinned box isn't moved a hair by way of its unit's
+    /// corner.
+    fixed_at: HashMap<usize, [f32; 2]>,
+    /// The request's obstacles that are usable.
+    obstacles: Vec<Rect>,
 }
 
 impl<'a> Layout<'a> {
@@ -412,6 +424,14 @@ impl<'a> Layout<'a> {
             .iter()
             .map(|e| Some((*index.get(e.from.as_str())?, *index.get(e.to.as_str())?)))
             .collect();
+        let obstacles = req
+            .obstacles
+            .iter()
+            .filter(|[x, y, ..]| {
+                x.is_finite() && y.is_finite() && x.abs() < MAX_PIN && y.abs() < MAX_PIN
+            })
+            .map(|&[x, y, w, h]| Rect::new(x, y, clean_size(w), clean_size(h)))
+            .collect();
         let mut layout = Layout {
             req,
             gap_x,
@@ -420,6 +440,8 @@ impl<'a> Layout<'a> {
             edges,
             unit_of: Vec::new(),
             units: Vec::new(),
+            fixed_at: HashMap::new(),
+            obstacles,
         };
         layout.make_units(&index);
         layout
@@ -521,6 +543,7 @@ impl<'a> Layout<'a> {
                 let [x, y] = self.pin(i)?;
                 (roots[i] == i).then(|| Rect::new(x, y, self.sizes[i][0], self.sizes[i][1]))
             })
+            .chain(self.obstacles.iter().copied())
             .collect();
         self.unit_of = vec![0; n];
         for (root, mut rest) in groups {
@@ -570,6 +593,9 @@ impl<'a> Layout<'a> {
                 .collect();
             if pinned {
                 fixed.extend(mine.iter().skip(1).copied());
+                for &i in &order {
+                    self.fixed_at.insert(i, [placed[&i].x, placed[&i].y]);
+                }
             }
             self.units.push(Unit {
                 members,
@@ -656,7 +682,7 @@ impl<'a> Layout<'a> {
             .collect();
         let lines = self.edges.iter().flatten().count();
         let plan = Plan {
-            has_fixed: self.units.iter().any(|u| u.at.is_some()),
+            has_fixed: self.units.iter().any(|u| u.at.is_some()) || !self.obstacles.is_empty(),
             // A drawing small enough has its lines drawn as the editor
             // draws them and checked, its sides changed where that leaves
             // less wrong, and its layers moved apart where a label has no
@@ -902,10 +928,11 @@ impl<'a> Layout<'a> {
                 rects[i] = Rect::new(at[0] + dx, at[1] + dy, self.sizes[i][0], self.sizes[i][1]);
             }
         }
-        // A pinned box comes back exactly where it was, not by way of its
-        // unit's corner, which rounding can move by a hair.
+        // A pinned box, and a box beside one, comes back exactly where it
+        // was placed, not by way of its unit's corner, which rounding can
+        // move by a hair.
         for (i, rect) in rects.iter_mut().enumerate() {
-            if let Some([x, y]) = self.pin(i) {
+            if let Some([x, y]) = self.pin(i).or_else(|| self.fixed_at.get(&i).copied()) {
                 rect.x = x;
                 rect.y = y;
             }
@@ -966,12 +993,12 @@ impl<'a> Layout<'a> {
         for unit in &self.units {
             if let Some(at) = unit.at {
                 for &(i, [dx, dy]) in &unit.members {
-                    known[i] = Some(Rect::new(
-                        at[0] + dx,
-                        at[1] + dy,
-                        self.sizes[i][0],
-                        self.sizes[i][1],
-                    ));
+                    let [x, y] = self
+                        .fixed_at
+                        .get(&i)
+                        .copied()
+                        .unwrap_or([at[0] + dx, at[1] + dy]);
+                    known[i] = Some(Rect::new(x, y, self.sizes[i][0], self.sizes[i][1]));
                 }
             }
         }
@@ -1026,7 +1053,12 @@ impl<'a> Layout<'a> {
                 }
                 cross.push(dot(there.centre(), across) - dot(here.centre(), across));
             }
-            let obstacles: Vec<Rect> = known.iter().flatten().copied().collect();
+            let obstacles: Vec<Rect> = known
+                .iter()
+                .flatten()
+                .chain(&self.obstacles)
+                .copied()
+                .collect();
             let all = bounds(obstacles.iter().copied()).unwrap_or_default();
             let ideal = if cross.is_empty() {
                 // Nothing joins it to the pinned boxes: beside them, across.
@@ -1099,6 +1131,12 @@ impl<'a> Layout<'a> {
                         .chain(&others)
                         .filter(|(j, r)| *j != a && *j != b && r.near(&reach, 0.))
                         .map(|(_, r)| *r)
+                        .chain(
+                            self.obstacles
+                                .iter()
+                                .filter(|r| r.near(&reach, 0.))
+                                .copied(),
+                        )
                         .collect();
                     if !Side::ALL.iter().any(|&out| {
                         Side::ALL.iter().any(|&back| {
@@ -1169,12 +1207,19 @@ fn push_out(mut r: Rect, others: &[Rect], beside: Beside, gap: f32) -> Rect {
     // A box set exactly `gap` from another can read as a hair closer after
     // rounding; that isn't a clash.
     const SLACK: f32 = 0.01;
-    // It only ever moves further out, and each step passes one rectangle
-    // for good, so this ends.
-    for _ in 0..=others.len() {
-        let Some(o) = others.iter().find(|o| r.near(o, (gap - SLACK).max(0.))) else {
+    // It only ever moves further out, so each rectangle it is pushed past
+    // stays behind it for good: one step per rectangle. One it was pushed
+    // past is never looked at again, so a step that rounding on far-out
+    // places leaves a hair short can't use up the steps of the others.
+    let mut passed = vec![false; others.len()];
+    for _ in 0..others.len() {
+        let Some(at) =
+            (0..others.len()).find(|&k| !passed[k] && r.near(&others[k], (gap - SLACK).max(0.)))
+        else {
             break;
         };
+        passed[at] = true;
+        let o = &others[at];
         match beside {
             Beside::Below => r.y = r.y.max(o.bottom() + gap),
             Beside::Above => r.y = r.y.min(o.y - gap - r.h),

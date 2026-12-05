@@ -2529,8 +2529,19 @@ impl DocumentEditor {
             _ if n == 0 => None,
             (None, Dir::Back) => None,
             (None, Dir::Forward) => Some(0),
-            (Some(ix), Dir::Forward) => Some((ix + 1) % n),
-            (Some(ix), Dir::Back) => Some((ix + n - 1) % n),
+            // Past the last item, or before the first, the keys go on to
+            // the rest of the window: the toolbar, whose rows act on what
+            // stays picked.
+            (Some(ix), Dir::Forward) if ix + 1 == n => {
+                window.focus_next(cx);
+                return;
+            }
+            (Some(0), Dir::Back) => {
+                window.focus_prev(cx);
+                return;
+            }
+            (Some(ix), Dir::Forward) => Some(ix + 1),
+            (Some(ix), Dir::Back) => Some(ix - 1),
         };
         let Some(next) = next else {
             cx.propagate();

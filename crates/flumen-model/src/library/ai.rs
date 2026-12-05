@@ -321,6 +321,9 @@ pub struct CanvasNodeUpdate {
     /// What a card node shows now: another note, or another address and
     /// title. A note card stays a note card and a link card a link card.
     pub card: Option<NodeCard>,
+    /// A colour for every flashcard the box holds, after its new text, or
+    /// `Some(None)` to take theirs off.
+    pub card_color: Option<Option<TagColor>>,
 }
 
 /// Partial style update for an existing shape so unspecified fields keep their
@@ -1088,6 +1091,8 @@ impl<P: Persist> Library<P> {
                             if let Some(lang) = lang {
                                 target_kind = BlockKind::Code(lang);
                             }
+                            // A list line's Markdown sets its depth too.
+                            let mut new_depth: Option<u8> = None;
                             let (target_text, target_marks) = match markdown {
                                 Some(md) => {
                                     if target_kind.is_code() {
@@ -1121,6 +1126,9 @@ impl<P: Persist> Library<P> {
                                                     && only.kind != BlockKind::Paragraph
                                                 {
                                                     target_kind = only.kind;
+                                                }
+                                                if only.kind.is_list() {
+                                                    new_depth = list_depth(tx.document(), ix, &md);
                                                 }
                                                 (only.text, only.marks)
                                             }
@@ -1160,6 +1168,11 @@ impl<P: Persist> Library<P> {
                                     })?,
                             };
                             tx.replace_block_in_place(ix, target_kind, target_text, target_marks);
+                            if let Some(depth) = new_depth
+                                && target_kind.is_list()
+                            {
+                                tx.set_depth(ix, depth.min(crate::document::MAX_DEPTH));
+                            }
                             touched_ids.push(block_id);
                         }
                         PageOp::ReplaceText {
@@ -1725,6 +1738,29 @@ impl<P: Persist> Library<P> {
                     if let Some(md) = upd.markdown {
                         let copies = canvas_markdown_to_copies(&md, now);
                         tx.replace_box_blocks(upd.id, copies);
+                    }
+                    if let Some(color) = upd.card_color {
+                        let cards: Vec<usize> = tx
+                            .document()
+                            .box_blocks(upd.id)
+                            .map(|run| {
+                                run.filter(|ix| {
+                                    tx.document()
+                                        .get(*ix)
+                                        .is_some_and(|b| b.kind() == BlockKind::Card)
+                                })
+                                .collect()
+                            })
+                            .unwrap_or_default();
+                        if cards.is_empty() {
+                            return Err(AiNoteError::InvalidOp(format!(
+                                "node {} holds no flashcard; cardColor is a flashcard's colour",
+                                upd.id
+                            )));
+                        }
+                        for ix in cards {
+                            tx.set_color(ix, color);
+                        }
                     }
                     if let Some(alt) = upd.alt {
                         let image = tx
@@ -2356,6 +2392,37 @@ fn markdown_to_copies(
         .collect()
 }
 
+/// How deep one list line's Markdown puts block `ix`, by how far it is
+/// indented under the list lines above it, as a read writes them: under
+/// a bullet two spaces, under `1. ` three, and so on down. `None`, to keep
+/// the depth it has, when the line isn't indented.
+fn list_depth(doc: &Document, ix: usize, markdown: &str) -> Option<u8> {
+    let line = markdown
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
+    let indent: usize = line
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum();
+    if indent == 0 {
+        return None;
+    }
+    let textbox = doc.get(ix)?.textbox();
+    let mut start = ix;
+    while let Some(above) = start.checked_sub(1).and_then(|k| doc.get(k))
+        && above.kind().is_list()
+        && above.textbox() == textbox
+    {
+        start -= 1;
+    }
+    Some(crate::export::depth_at_indent(
+        (start..ix).filter_map(|k| doc.get(k)),
+        indent,
+    ))
+}
+
 fn canvas_markdown_to_copies(markdown: &str, now: Timestamp) -> Vec<Copied> {
     linked_canvas_copies(markdown, &|_| None, now)
 }
@@ -2430,6 +2497,11 @@ fn least_height(
     let Some(h) = height else {
         return kept.map(|_| None);
     };
+    // A flashcard, code, or an image alone is its own frame and keeps the
+    // height it has, so a least height on it would be kept for nothing.
+    if doc.box_holds(id) != crate::BoxHolds::Text {
+        return kept.map(|_| None);
+    }
     let [_, pad] = doc.box_pad(id);
     let [_, text] = measure(doc, id);
     if (h - read).abs() <= 1. {
@@ -4534,6 +4606,7 @@ mod tests {
                         layer: None,
                         alt: None,
                         card: None,
+                        card_color: None,
                     }],
                     ..CanvasOps::default()
                 },
@@ -5005,11 +5078,203 @@ screen ",
                 layer: None,
                 alt: Some(alt.into()),
                 card: None,
+                card_color: None,
             }],
             ..CanvasOps::default()
         };
         lib.apply_ai_canvas_ops(created.space_id, "ai", None, update("Sales"), &rough, now)
             .unwrap();
         assert_eq!(alt_of(&lib), "Sales");
+    }
+
+    /// The ids of box `id`'s blocks, with their kinds and texts.
+    fn box_blocks_of(
+        lib: &Library<Vec<Vec<Change>>>,
+        space: SpaceId,
+        id: BoxId,
+    ) -> Vec<(BlockId, BlockKind, String)> {
+        let doc = lib.document(space).unwrap();
+        doc.box_blocks(id)
+            .unwrap()
+            .filter_map(|ix| doc.get(ix))
+            .map(|b| (b.id(), b.kind(), b.text().to_owned()))
+            .collect()
+    }
+
+    /// A canvas with one text node holding `markdown`, and a stroke drawn
+    /// on each of its blocks.
+    fn inked_box(markdown: &str, now: Timestamp) -> (Library<Vec<Vec<Change>>>, SpaceId, BoxId) {
+        let mut lib = fresh_lib();
+        let created = lib
+            .create_ai_canvas(
+                Some("Deck"),
+                CanvasSpec {
+                    nodes: vec![CanvasNodeSpec {
+                        height: None,
+                        fill: None,
+                        key: Some("n1".into()),
+                        x: 0.0,
+                        y: 0.0,
+                        width: 280.0,
+                        border: None,
+                        markdown: markdown.into(),
+                        layer: None,
+                        image: None,
+                        alt: String::new(),
+                        card: None,
+                    }],
+                    ..CanvasSpec::default()
+                },
+                "ai",
+                &[],
+                &rough,
+                now,
+            )
+            .unwrap();
+        let (space, id) = (created.space_id, created.node_ids[0].1);
+        for (block, _, _) in box_blocks_of(&lib, space, id) {
+            lib.edit(
+                space,
+                Selected::Nothing,
+                Edit::AddStroke {
+                    anchor: InkAnchor::Text { block, at: 2 },
+                    width: InkWidth::Fine,
+                    color: InkColor::Ink,
+                    points: vec![[1., 1.], [5., 5.]],
+                },
+                now,
+            )
+            .unwrap();
+        }
+        (lib, space, id)
+    }
+
+    fn new_text(id: BoxId, markdown: &str) -> CanvasOps {
+        CanvasOps {
+            update_nodes: vec![CanvasNodeUpdate {
+                height: None,
+                fill: None,
+                id,
+                x: None,
+                y: None,
+                width: None,
+                border: None,
+                markdown: Some(markdown.into()),
+                layer: None,
+                alt: None,
+                card: None,
+                card_color: None,
+            }],
+            ..CanvasOps::default()
+        }
+    }
+
+    #[test]
+    fn cards_replaced_by_cards_like_none_of_them_leave_new_cards_holding_the_ink() {
+        let now = Timestamp::from_millis(8000);
+        for (old, new, count) in [
+            (
+                "?? Capital of France?\nParis",
+                "?? Boiling point of water?\n100 °C",
+                1,
+            ),
+            (
+                "?? Capital of France?\nParis\n\n?? Two plus two?\nFour",
+                "?? Boiling point of water?\n100 °C\n\n?? Largest ocean?\nPacific",
+                2,
+            ),
+        ] {
+            let (mut lib, space, id) = inked_box(old, now);
+            let before: Vec<BlockId> = box_blocks_of(&lib, space, id)
+                .into_iter()
+                .map(|(b, _, _)| b)
+                .collect();
+            lib.apply_ai_canvas_ops(space, "ai", None, new_text(id, new), &rough, now)
+                .unwrap();
+            let after = box_blocks_of(&lib, space, id);
+            assert_eq!(after.len(), count, "{after:?}");
+            assert!(
+                after
+                    .iter()
+                    .all(|(b, kind, _)| *kind == BlockKind::Card && !before.contains(b))
+            );
+            assert!(after[0].2.starts_with("Boiling point"), "{after:?}");
+            // The ink moved to the first new card.
+            let doc = lib.document(space).unwrap();
+            assert_eq!(doc.strokes().len(), count);
+            for stroke in doc.strokes() {
+                assert_eq!(
+                    stroke.anchor().point().map(|at| at.block),
+                    Some(after[0].0),
+                    "{:?}",
+                    stroke.anchor()
+                );
+            }
+            // And undo brings the old cards back.
+            lib.undo(space, now);
+            let back: Vec<BlockId> = box_blocks_of(&lib, space, id)
+                .into_iter()
+                .map(|(b, _, _)| b)
+                .collect();
+            assert_eq!(back, before);
+        }
+    }
+
+    #[test]
+    fn a_shape_label_holding_a_card_rewritten_wholesale_keeps_its_label() {
+        let now = Timestamp::from_millis(8000);
+        let mut lib = fresh_lib();
+        let label = |text: &str| ShapeLabel {
+            markdown: text.into(),
+            at: LabelAt::Middle,
+        };
+        let created = lib
+            .create_ai_canvas(
+                Some("Labels"),
+                CanvasSpec {
+                    shapes: vec![CanvasShapeSpec {
+                        title: String::new(),
+                        key: Some("db".into()),
+                        kind: ShapeKind::Rectangle,
+                        x: 0.0,
+                        y: 0.0,
+                        width: 400.0,
+                        height: 200.0,
+                        angle: 0.0,
+                        look: Look::default(),
+                        layer: None,
+                        label: Some(label("?? Capital of France?\nParis")),
+                    }],
+                    ..CanvasSpec::default()
+                },
+                "ai",
+                &[],
+                &rough,
+                now,
+            )
+            .unwrap();
+        let (sid, lid) = created.shape_labels[0];
+        let space = created.space_id;
+        assert_eq!(box_blocks_of(&lib, space, lid)[0].1, BlockKind::Card);
+        let ops = CanvasOps {
+            update_shapes: vec![CanvasShapeUpdate {
+                title: None,
+                id: sid,
+                x: None,
+                y: None,
+                width: None,
+                height: None,
+                angle: None,
+                look: None,
+                layer: None,
+                label: Some(label("?? Boiling point of water?\n100 °C")),
+            }],
+            ..CanvasOps::default()
+        };
+        lib.apply_ai_canvas_ops(space, "ai", None, ops, &rough, now)
+            .unwrap();
+        let after = box_blocks_of(&lib, space, lid);
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert!(after[0].2.starts_with("Boiling point"), "{after:?}");
     }
 }

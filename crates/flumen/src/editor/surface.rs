@@ -2796,7 +2796,11 @@ impl Frame {
             .filter_map(|piece| Some((piece, self.blocks[piece.block].layout()?.as_ref())))
             .flat_map(|(piece, layout)| {
                 piece.rows.clone().map(move |row| {
-                    let height = layout.line_height();
+                    // An image's one row is the image, so ink drawn over
+                    // any of it, not only over its top line, rides it.
+                    let height = layout
+                        .image()
+                        .map_or(layout.line_height(), |image| image.size.height);
                     let end = layout.line_width(row);
                     let line = Bounds::new(
                         point(

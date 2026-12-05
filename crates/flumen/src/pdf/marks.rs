@@ -418,7 +418,7 @@ pub fn encode(record: Record, document: &Document, page: [f32; 2]) -> Option<Str
                 hex(&id.to_bytes()),
                 end(l.from()),
                 end(l.to()),
-                l.tint().key().into(),
+                l.tint().key(),
                 escape(l.label()),
                 l.line().key().into(),
                 look(l.look()),

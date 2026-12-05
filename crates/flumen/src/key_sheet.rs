@@ -620,6 +620,12 @@ pub const ROWS: &[Row] = &[
         SPACE,
     ),
     bound(Space, "New box joined to it", boxed::<e::AimNewBox>, AIMING),
+    bound(
+        Space,
+        "New flashcard joined to it",
+        boxed::<e::AimNewCard>,
+        AIMING,
+    ),
     bound(Space, "Line colour", boxed::<e::StepTint>, PICKED_LINE),
     bound(Space, "Line ends", boxed::<e::StepHeads>, PICKED_LINE),
     bound(Space, "Box border", boxed::<e::StepBorder>, PICKED_BOX),

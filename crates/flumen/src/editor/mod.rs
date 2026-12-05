@@ -77,7 +77,7 @@ use crate::shell::AppLibrary;
 use crate::theme::Theme;
 use canvas::Canvas;
 pub use canvas_check::{
-    ALONG, Crossing, NEAR, box_heights, check_canvas, line_label_size, measure_box,
+    ALONG, Crossing, NEAR, box_sizes, check_canvas, line_label_size, measure_box,
 };
 pub use canvas_export::{CanvasBackground, CardsShown, canvas_png, canvas_png_fit, canvas_svg};
 use capture::Captures;
@@ -307,6 +307,7 @@ actions!(
         WritePick,
         DeletePick,
         AimNewBox,
+        AimNewCard,
         InsertRowAbove,
         InsertRowBelow,
         InsertColumnLeft,
@@ -418,6 +419,7 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
         KeyBinding::new("@", ZoomToPick, Some(SPACE_KEYS)),
         KeyBinding::new("shift-2", ZoomToPick, Some(SPACE_KEYS)),
         KeyBinding::new("n", AimNewBox, Some(AIMING)),
+        KeyBinding::new("f", AimNewCard, Some(AIMING)),
         KeyBinding::new("c", StepTint, Some("Editor && LinePicked")),
         KeyBinding::new("a", StepHeads, Some("Editor && LinePicked")),
         KeyBinding::new("b", StepBorder, Some("Editor && BoxPicked")),
@@ -4600,6 +4602,22 @@ impl Render for DocumentEditor {
                 Some(self.spoken_box(id, cx).into())
             })
             .unwrap_or_default();
+        // Said as soon as `Ctrl+L` starts aiming, and again as `Tab` aims
+        // at another box.
+        let aiming = self
+            .aim_status(cx)
+            .filter(|_| window.is_a11y_active())
+            .map(|said| {
+                div()
+                    .id("aim-status")
+                    .role(Role::Status)
+                    .aria_label(said)
+                    .a11y_synthetic_children(|tree| {
+                        tree.parent_node().set_live(gpui::accesskit::Live::Polite)
+                    })
+                    .absolute()
+                    .size_0()
+            });
         let keyed = div()
             .id("editor")
             .role(Role::MultilineTextInput)
@@ -4616,6 +4634,7 @@ impl Render for DocumentEditor {
             .overflow_hidden()
             .flex()
             .flex_col()
+            .children(aiming)
             .on_action(cx.listener(|e, _: &Left, w, cx| {
                 e.horizontal(Dir::Back, Unit::Grapheme, false, w, cx)
             }))
@@ -4866,6 +4885,7 @@ impl Render for DocumentEditor {
             .when(self.canvas.is_some() && !self.pdf, |el| {
                 el.on_action(cx.listener(|e, _: &FitAll, _, cx| e.zoom_to_fit(cx)))
                     .on_action(cx.listener(|e, _: &AimNewBox, w, cx| e.aim_new_box(w, cx)))
+                    .on_action(cx.listener(|e, _: &AimNewCard, w, cx| e.aim_new_card(w, cx)))
                     .on_action(
                         cx.listener(|e, _: &NoteCardPick, w, cx| e.open_note_card_pick(w, cx)),
                     )

@@ -660,7 +660,8 @@ where
 
 /// A note card as a file node naming its note's file, by the path an
 /// export of every note gives it or else by its title, and a link card as
-/// a link node. A link node has no title of its own, so a link card's goes.
+/// a link node. A link node has no title of its own, so a link card's goes
+/// in `title`, which other readers pass over and Flumen reads back.
 fn card_node(card: &Block, style: Style<'_>) -> String {
     match card.kind() {
         BlockKind::NoteCard { target } => {
@@ -689,10 +690,16 @@ fn card_node(card: &Block, style: Style<'_>) -> String {
                 });
             format!("\"type\":\"file\",\"file\":{}", json_string(&file))
         }
-        _ => format!(
-            "\"type\":\"link\",\"url\":{}",
-            json_string(card.url().unwrap_or_default())
-        ),
+        _ => {
+            let url = card.url().unwrap_or_default();
+            // A blank title shows the address, which then names no title.
+            let title = match card.text().trim() {
+                "" => String::new(),
+                title if title == url => String::new(),
+                title => format!(",\"title\":{}", json_string(title)),
+            };
+            format!("\"type\":\"link\",\"url\":{}{title}", json_string(url))
+        }
     }
 }
 
@@ -714,11 +721,7 @@ fn group_json(shape: &Shape) -> String {
         _ => [0., 0.],
     };
     let ([x, y], [w, h]) = (shape.at(), shape.size());
-    let color = match shape.look().stroke {
-        InkColor::Tint(tint) => canvas_color(tint),
-        _ => None,
-    }
-    .map_or(String::new(), |color| {
+    let color = stroke_canvas_color(shape.look().stroke).map_or(String::new(), |color| {
         format!(",\"color\":{}", json_string(&color))
     });
     format!(
@@ -778,7 +781,7 @@ fn edge(connection: &Connection) -> Option<String> {
     let (from, to) = (connection.from(), connection.to());
     let from_fields = edge_end_fields("from", from, origin);
     let to_fields = edge_end_fields("to", to, origin);
-    let color = canvas_color(connection.tint()).map_or(String::new(), |color| {
+    let color = stroke_canvas_color(connection.look().stroke).map_or(String::new(), |color| {
         format!(",\"color\":{}", json_string(&color))
     });
     let label = match connection.label() {
@@ -817,11 +820,23 @@ fn edge_end_fields(prefix: &str, end: End, origin: [f32; 2]) -> String {
 }
 
 /// A tint as a `.canvas` colour: the format's six numbered presets where one
-/// matches, a hex colour for the two it lacks, and no colour for the text's,
-/// which the reader's own theme draws.
+/// matches, a hex colour for the two it lacks and for an exact colour, and
+/// no colour for the text's, which the reader's own theme draws.
+/// A frame's or line's edge colour in a `.canvas` file. An exact colour,
+/// which reads back from the database as a custom one, stays its hex.
+fn stroke_canvas_color(stroke: InkColor) -> Option<String> {
+    match stroke {
+        InkColor::Tint(tint) => canvas_color(tint),
+        InkColor::Custom(rgb) => Some(crate::ink::hex(rgb)),
+        _ => None,
+    }
+}
+
 fn canvas_color(tint: Tint) -> Option<String> {
-    let Tint::Tag(color) = tint else {
-        return None;
+    let color = match tint {
+        Tint::Text => return None,
+        Tint::Hex(rgb) => return Some(crate::ink::hex(rgb)),
+        Tint::Tag(color) => color,
     };
     Some(
         match color {
@@ -969,6 +984,28 @@ impl Lists {
         }
         (number, indent)
     }
+}
+
+/// The depth a list line indented `indent` spaces takes below `before`,
+/// the blocks above it in order, read as `Lists` writes depths: the
+/// deepest level, at most one past the line above, whose lines start at
+/// or before that column.
+pub(crate) fn depth_at_indent<'a>(
+    before: impl IntoIterator<Item = &'a Block>,
+    indent: usize,
+) -> u8 {
+    let mut lists = Lists::default();
+    for block in before {
+        lists.next(block);
+    }
+    let most = lists.above.map_or(0, |up| up + 1).min(MAX_DEPTH as usize);
+    (0..=most)
+        .rev()
+        .find(|&depth| match lists.columns[depth] {
+            0 if depth > 0 => 2 * depth <= indent,
+            column => column <= indent,
+        })
+        .unwrap_or(0) as u8
 }
 
 fn text_node_height(blocks: &[&Block], width: f32) -> f32 {

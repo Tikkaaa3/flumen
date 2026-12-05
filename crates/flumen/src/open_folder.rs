@@ -512,12 +512,16 @@ pub fn canvas_spec(
                     }
                 }
             }
-            // A link card, when its address is one a link card opens.
+            // A link card, when its address is one a link card opens, with
+            // the title Flumen writes beside it.
             "link" => {
                 let url = node.get("url").and_then(Value::as_str).unwrap_or("");
                 match WebUrl::parse(url) {
                     Some(url) => {
                         out.insert("url".into(), json!(url.as_str()));
+                        if let Some(title) = node.get("title").and_then(Value::as_str) {
+                            out.insert("title".into(), json!(title));
+                        }
                     }
                     None => {
                         out.insert("text".into(), json!(escape(url)));
@@ -927,9 +931,10 @@ mod tests {
         let value: Value = serde_json::from_str(
             r##"{"nodes":[
                 {"id":"g","type":"group","x":-50,"y":-50,"width":600,"height":400,"label":"Ideas"},
-                {"id":"t","type":"text","x":0,"y":0,"width":250,"height":60,"text":"Hello"},
+                {"id":"t","type":"text","x":0,"y":0,"width":250,"height":60,"text":"Hello","color":"#ff8800"},
                 {"id":"f","type":"file","x":300,"y":0,"width":250,"height":60,"file":"Notes/Plan.md"},
                 {"id":"l","type":"link","x":0,"y":200,"width":250,"height":60,"url":"https://example.com"},
+                {"id":"lt","type":"link","x":300,"y":200,"width":250,"height":60,"url":"https://example.org","title":"The example"},
                 {"id":"m","type":"file","x":0,"y":300,"width":250,"height":60,"file":"gone.pdf"}
             ],"edges":[
                 {"id":"e1","fromNode":"t","toNode":"f","fromSide":"right","toSide":"left"},
@@ -948,8 +953,13 @@ mod tests {
         assert_eq!(frames, vec![("g".to_owned(), "Ideas".to_owned())]);
         assert_eq!(spec.shapes.len(), 1);
         assert!(spec.shapes[0].kind.is_frame());
+        // A colour off the palette is kept exactly.
+        assert_eq!(
+            spec.nodes[0].border,
+            Some(flumen_model::Tint::Hex([0xff, 0x88, 0x00]))
+        );
         let texts: Vec<&str> = spec.nodes.iter().map(|n| n.markdown.as_str()).collect();
-        assert_eq!(texts, ["Hello", "", "", "gone.pdf"]);
+        assert_eq!(texts, ["Hello", "", "", "", "gone.pdf"]);
         // A file node naming a note comes in as a note card, which the import
         // looks up by its name, and a link node as a link card.
         assert_eq!(
@@ -963,6 +973,14 @@ mod tests {
                 title: String::new(),
             })
         );
+        // A link node Flumen wrote keeps its card's title.
+        assert_eq!(
+            spec.nodes[3].card,
+            Some(flumen_model::NodeCard::Link {
+                url: WebUrl::parse("https://example.org").unwrap(),
+                title: "The example".into(),
+            })
+        );
         assert_eq!(
             spec.edges.len(),
             2,
@@ -972,7 +990,7 @@ mod tests {
         let heights: Vec<Option<f32>> = spec.nodes.iter().map(|n| n.height).collect();
         assert_eq!(
             heights,
-            [Some(60.), Some(60.), None, None],
+            [Some(60.), Some(60.), None, None, None],
             "a text node and a note card keep their height as their least height"
         );
     }

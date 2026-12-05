@@ -1368,3 +1368,97 @@ fn seating_never_sends_the_boxes_off_the_page() {
         assert_eq!(lay_out(&req), out, "gap {gap_y}");
     }
 }
+
+#[test]
+fn obstacles_are_kept_clear_of_like_pinned_boxes_and_given_no_place() {
+    // A box joined to a pinned one, with a wall of obstacles right where it
+    // would go, and a part joined to nothing, which goes past them all.
+    let mut req = graph(
+        &[("p", 200., 80.), ("q", 200., 80.), ("r", 200., 80.)],
+        &[("p", "q")],
+        Direction::Down,
+    );
+    req.nodes[0].pinned = Some((0., 0.));
+    req.obstacles = (0..20)
+        .map(|i| [-1000. + i as f32 * 110., 200., 100., 200.])
+        .chain([[5000., -400., 50., 50.]])
+        .collect();
+    let out = lay_out(&req);
+    assert_eq!(out.positions.len(), 3, "obstacles get no place");
+    assert_eq!(pos(&out, "p"), (0., 0.));
+    let rects = rects_of(&req, &out);
+    for [x, y, w, h] in &req.obstacles {
+        let o = Rect::new(*x, *y, *w, *h);
+        for (i, r) in rects.iter().enumerate().skip(1) {
+            assert!(!r.near(&o, 0.), "{} at {r:?} is on {o:?}", req.nodes[i].key);
+        }
+    }
+    assert!(
+        pos(&out, "r").0 >= 5050.,
+        "past every obstacle: {:?}",
+        pos(&out, "r")
+    );
+}
+
+#[test]
+fn boxes_piled_below_a_far_pinned_box_never_overlap() {
+    // Found in M32: far out, a gap smaller than a step of f32 rounds away,
+    // so a push left a box touching the one it was pushed past, and the
+    // push used up its steps on it instead of passing the next one.
+    let mut nodes = vec![LayoutNode::new("a", 100., 40.)];
+    nodes[0].pinned = Some((9_000_000., 9_000_000.));
+    for k in 0..6 {
+        let mut node = LayoutNode::new(format!("b{k}"), 100., 40.);
+        node.relative = Some(Relative {
+            beside: Beside::Below,
+            of: "a".into(),
+            gap: Some(0.3),
+        });
+        nodes.push(node);
+    }
+    let req = LayoutRequest::new(nodes, vec![], Direction::Down);
+    let out = lay_out(&req);
+    let rects = rects_of(&req, &out);
+    for i in 0..rects.len() {
+        for j in i + 1..rects.len() {
+            let (a, b) = (rects[i], rects[j]);
+            let overlap = a.y < b.bottom() - 1. && b.y < a.bottom() - 1.;
+            assert!(!overlap, "{i} {a:?} overlaps {j} {b:?}");
+        }
+    }
+}
+
+#[test]
+fn a_box_beside_a_pinned_box_comes_back_exactly_where_it_was_placed() {
+    // Found in M32: placed through its unit's corner, it came back about
+    // 1e-5 off.
+    for beside in [
+        Beside::RightOf,
+        Beside::LeftOf,
+        Beside::Below,
+        Beside::Above,
+    ] {
+        let mut req = graph(
+            &[("p", 192.116, 30.98), ("q", 249.516, 74.81)],
+            &[],
+            Direction::Down,
+        );
+        req.nodes[0].pinned = Some((1234.567, 6543.21));
+        req.nodes[1].relative = Some(Relative {
+            beside,
+            of: "p".into(),
+            gap: None,
+        });
+        let out = lay_out(&req);
+        let p = Rect::new(1234.567, 6543.21, 192.116, 30.98);
+        let (w, h) = (249.516, 74.81);
+        let [cx, cy] = p.centre();
+        let (x, y) = match beside {
+            Beside::RightOf => (p.right() + RELATIVE_GAP, cy - h / 2.),
+            Beside::LeftOf => (p.x - RELATIVE_GAP - w, cy - h / 2.),
+            Beside::Below => (cx - w / 2., p.bottom() + RELATIVE_GAP),
+            Beside::Above => (cx - w / 2., p.y - RELATIVE_GAP - h),
+        };
+        assert_eq!(pos(&out, "q"), (x, y), "{beside:?}");
+    }
+}

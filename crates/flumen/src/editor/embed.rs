@@ -34,8 +34,10 @@ use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
 
 /// The most blocks a page's preview lays out, and the most characters of
-/// text it takes, so a long page costs no more than a short one.
-const PREVIEW_BLOCKS: usize = 12;
+/// text it takes, so a long page costs no more than a short one. The
+/// characters run out first on all but a page of short lines, which a tall
+/// card can show more of.
+const PREVIEW_BLOCKS: usize = 40;
 const PREVIEW_CHARS: usize = 900;
 /// The most notes the card picker lists at once.
 const ROWS: usize = 8;
@@ -252,11 +254,21 @@ pub(super) fn preview_frame(
         if placed.len() >= PREVIEW_BLOCKS || chars >= PREVIEW_CHARS {
             break;
         }
-        // An image, a divider, or a card paints nothing a preview needs,
-        // and the card's title already says the heading that repeats it.
-        if block.kind().is_atom() || hidden == Some(block.id()) {
+        // The card's title already says the heading that repeats it.
+        if hidden == Some(block.id()) {
             continue;
         }
+        // A divider shows as on its page; a note card, a link card, or an
+        // image with words says them as a line, and one without none.
+        let said = match block.kind() {
+            BlockKind::Divider => None,
+            kind if kind.is_atom() => match said_as_line(block) {
+                Some(line) => Some(line),
+                None => continue,
+            },
+            _ => None,
+        };
+        let block = said.as_ref().unwrap_or(block);
         let cut = cut_block(block, PREVIEW_CHARS - chars);
         let block = cut.as_ref().unwrap_or(block);
         chars += block.text().chars().count();
@@ -287,6 +299,81 @@ pub(super) fn preview_frame(
         min_height: None,
     };
     Some(surface::place_canvas(placed, vec![(shown, run)]))
+}
+
+/// How far apart a new card keeps from what is there, and the step it is
+/// tried at, out from where it was wanted.
+const FREE_GAP: f32 = 24.;
+const FREE_STEP: f32 = 40.;
+/// How far out a free place is looked for before the card goes where it
+/// was wanted after all.
+const FREE_REACH: f32 = 2_000.;
+
+/// The top-left corner nearest `want` where a rectangle of `size` keeps
+/// `FREE_GAP` clear of every rectangle in `taken` (`[l, t, r, b]`): `want`
+/// itself when that is free, and `want` when nothing within `FREE_REACH`
+/// is.
+fn free_spot(want: [f32; 2], [w, h]: [f32; 2], taken: &[[f32; 4]]) -> [f32; 2] {
+    let free = |[x, y]: [f32; 2]| {
+        taken.iter().all(|[l, t, r, b]| {
+            x + w + FREE_GAP <= *l
+                || *r + FREE_GAP <= x
+                || y + h + FREE_GAP <= *t
+                || *b + FREE_GAP <= y
+        })
+    };
+    if free(want) {
+        return want;
+    }
+    let rings = (FREE_REACH / FREE_STEP) as i32;
+    let mut tries: Vec<(f32, [f32; 2])> = Vec::new();
+    for i in -rings..=rings {
+        for j in -rings..=rings {
+            let (dx, dy) = (i as f32 * FREE_STEP, j as f32 * FREE_STEP);
+            tries.push((dx.hypot(dy), [want[0] + dx, want[1] + dy]));
+        }
+    }
+    tries.sort_by(|a, b| a.0.total_cmp(&b.0));
+    tries
+        .into_iter()
+        .map(|(_, at)| at)
+        .find(|at| free(*at))
+        .unwrap_or(want)
+}
+
+/// A note card, a link card, or an image as one line of a preview: its
+/// title, or its alt text, in italics. `None` when it has no words.
+fn said_as_line(block: &flumen_model::Block) -> Option<flumen_model::Block> {
+    let words = match block.kind() {
+        BlockKind::NoteCard { .. } => block.card_title().unwrap_or_default().to_owned(),
+        BlockKind::Image { .. } => block.alt().to_owned(),
+        _ => block.text().to_owned(),
+    };
+    let words = words.trim();
+    if words.is_empty() {
+        return None;
+    }
+    let len = words.len() as u32;
+    let marks = flumen_model::Marks::from_spans(
+        words,
+        &[flumen_model::MarkSpan {
+            start: 0,
+            end: len,
+            mark: flumen_model::Mark::Italic,
+        }],
+    )
+    .unwrap_or_else(|_| flumen_model::Marks::plain(len));
+    flumen_model::Block::from_stored(
+        block.id(),
+        block.space(),
+        block.textbox(),
+        block.order().clone(),
+        BlockKind::Paragraph,
+        words.to_owned(),
+        marks,
+        block.created_at(),
+    )
+    .ok()
 }
 
 /// `block` cut to its first `most` characters, its marks with it, for a
@@ -535,16 +622,55 @@ impl DocumentEditor {
         Some(self.view.to_window(corner) - self.view.viewport().origin)
     }
 
-    /// **Note card**: opens the picker, which makes a card at the middle of
-    /// the view.
+    /// **Note card**: opens the picker, which makes a card in the free
+    /// space nearest the middle of the view.
     pub(super) fn open_note_card_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.is_none() || self.pdf {
             return;
         }
         let [w, h] = NOTE_CARD_SIZE;
         let middle = self.view.to_page(self.view.viewport().center()).coords();
-        let origin = [middle[0] - w / 2., middle[1] - h / 2.];
+        let want = [middle[0] - w / 2., middle[1] - h / 2.];
+        let taken = self.taken_on_canvas(cx);
+        // The card's own frame reaches past its text as any box's does.
+        let [px, py] =
+            flumen_model::box_pad(self.next_frame(), flumen_model::BoxHolds::Text, false);
+        let at = free_spot(
+            [want[0] - px, want[1] - py],
+            [w + 2. * px, h + 2. * py],
+            &taken,
+        );
+        let origin = [at[0] + px, at[1] + py];
         self.open_card_pick(CardPlace::At(origin), window, cx);
+    }
+
+    /// Where boxes, shapes, and ink are on the canvas, as `[l, t, r, b]`.
+    fn taken_on_canvas(&self, cx: &Context<Self>) -> Vec<[f32; 4]> {
+        let Some(frame) = self.frame.as_ref() else {
+            return Vec::new();
+        };
+        let doc = self.document(cx);
+        let boxes = frame.boxes().iter().map(|column| {
+            let outline = column.outline();
+            [
+                f32::from(outline.left()),
+                f32::from(outline.top()),
+                f32::from(outline.right()),
+                f32::from(outline.bottom()),
+            ]
+        });
+        let shapes = doc
+            .shapes()
+            .filter_map(|shape| super::picks::placed_shape(frame, shape))
+            .map(|placed| placed.bounds());
+        let ink = doc.strokes().filter_map(|stroke| {
+            let flumen_model::InkAnchor::Canvas { origin } = stroke.anchor() else {
+                return None;
+            };
+            let [l, t, r, b] = stroke.bounds();
+            Some([origin[0] + l, origin[1] + t, origin[0] + r, origin[1] + b])
+        });
+        boxes.chain(shapes).chain(ink).collect()
     }
 
     /// Opens the note card picker for a card at `place`.
@@ -1061,6 +1187,25 @@ mod tests {
             })
             .collect();
         Document::pages(space, blocks, vec![]).unwrap()
+    }
+
+    #[test]
+    fn a_new_card_goes_in_the_free_space_nearest_where_it_was_wanted() {
+        // Nothing there: where it was wanted.
+        assert_eq!(free_spot([0., 0.], [100., 50.], &[]), [0., 0.]);
+        // A box right there: the nearest place clear of it.
+        let taken = [[-20., -20., 200., 120.]];
+        let at = free_spot([0., 0.], [100., 50.], &taken);
+        let [l, t, r, b] = taken[0];
+        let clear = at[0] + 100. + FREE_GAP <= l
+            || r + FREE_GAP <= at[0]
+            || at[1] + 50. + FREE_GAP <= t
+            || b + FREE_GAP <= at[1];
+        assert!(clear, "{at:?}");
+        assert!(at[0].abs().hypot(at[1].abs()) < 300., "nearby: {at:?}");
+        // Everything near taken: where it was wanted after all.
+        let wall = [[-5000., -5000., 5000., 5000.]];
+        assert_eq!(free_spot([0., 0.], [100., 50.], &wall), [0., 0.]);
     }
 
     #[test]

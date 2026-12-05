@@ -99,10 +99,12 @@ pub fn check_canvas(document: &Document, text_system: &WindowTextSystem) -> Canv
         .iter()
         .map(|column| (column.id, f32::from(column.outline().size.height)))
         .collect();
-    let crossings = crossings(&frame, document, |label| {
+    let mut routes = connect::line_routes(&frame, document);
+    routes.sort_by_key(|route| route.id);
+    let crossings = crossings(&frame, document, &routes, |label| {
         measure_label_width(label, text_system) + f32::from(LINE_LABEL_PAD) * 2.
     });
-    let routes = connect::line_routes(&frame, document)
+    let routes = routes
         .into_iter()
         .map(|route| (route.id, route.samples))
         .collect();
@@ -113,14 +115,52 @@ pub fn check_canvas(document: &Document, text_system: &WindowTextSystem) -> Canv
     }
 }
 
-/// Each box's outer height, as `check_canvas` gives it, without the
-/// crossing checks, which cost far more on a big canvas.
-pub fn box_heights(document: &Document, text_system: &WindowTextSystem) -> HashMap<BoxId, f32> {
-    place_document(document, text_system)
+/// Each box's outer height, as `check_canvas` gives it, and how wide its
+/// widest row of text runs, as `measure_box` gives it, from one layout of
+/// the note and without the crossing checks, which cost far more on a big
+/// canvas.
+pub fn box_sizes(
+    document: &Document,
+    text_system: &WindowTextSystem,
+) -> (HashMap<BoxId, f32>, HashMap<BoxId, f32>) {
+    let frame = place_document(document, text_system);
+    let heights = frame
         .boxes()
         .iter()
         .map(|column| (column.id, f32::from(column.outline().size.height)))
-        .collect()
+        .collect();
+    let widest = frame
+        .boxes()
+        .iter()
+        .map(|column| (column.id, widest_row(document, &frame, column)))
+        .collect();
+    (heights, widest)
+}
+
+/// How wide `column`'s widest row runs on `frame`, its block's insets
+/// included, as a box that fits its text counts it. Zero for a box with a
+/// panel (a card, code, a callout, a table) or an image, which keeps its
+/// width.
+fn widest_row(document: &Document, frame: &Frame, column: &super::surface::Column) -> f32 {
+    let mut widest = 0f32;
+    for ix in column.blocks.clone() {
+        let Some(block) = document.block(frame.id(ix)) else {
+            return 0.;
+        };
+        if !super::fit::fits_kind(block.kind()) {
+            return 0.;
+        }
+        let Some(layout) = frame.layout(ix) else {
+            continue;
+        };
+        let style = &layout.style;
+        for row in 0..layout.rows().len() {
+            widest = widest.max(f32::from(
+                layout.text_width(row) + style.inset + style.right,
+            ));
+        }
+    }
+    widest
 }
 
 /// How wide and tall a line's label shows, as `check_canvas` counts it, or
@@ -172,17 +212,24 @@ pub fn measure_lone_box(
     [widest, f32::from(column.text_height)]
 }
 
-/// What runs into what on `frame`, with `label_width` giving how wide a
-/// line's label shows.
-fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -> Vec<Crossing> {
+/// What runs into what on `frame`, with `routes` its lines as drawn, in
+/// id order, and `label_width` giving how wide a line's label shows.
+///
+/// Each pair of things is first tested by the boxes around them, grown by
+/// more than any test below reaches, so on a big note space only what is
+/// near each line is tested point by point.
+fn crossings(
+    frame: &Frame,
+    doc: &Document,
+    routes: &[connect::Route],
+    label_width: impl Fn(&str) -> f32,
+) -> Vec<Crossing> {
     let mut boxes: Vec<(BoxId, Edges)> = frame
         .boxes()
         .iter()
         .map(|column| (column.id, connect::edges(column.outline())))
         .collect();
     boxes.sort_by_key(|(id, _)| *id);
-    let mut routes = connect::line_routes(frame, doc);
-    routes.sort_by_key(|route| route.id);
     // A frame lies under what it holds by design, so it runs into nothing.
     let mut shapes: Vec<(ShapeId, Placed, ShapeKind)> = doc
         .shapes()
@@ -190,6 +237,15 @@ fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -
         .filter_map(|shape| Some((shape.id(), placed_shape(frame, shape)?, shape.kind())))
         .collect();
     shapes.sort_by_key(|(id, ..)| *id);
+    // Around each shape, turned or not, with room for every reach below.
+    let shape_bounds: Vec<Edges> = shapes
+        .iter()
+        .map(|(_, placed, _)| grow(placed.bounds(), REACH))
+        .collect();
+    let route_bounds: Vec<Edges> = routes
+        .iter()
+        .map(|route| grow(bounds_of(&route.samples), REACH))
+        .collect();
     // A label node can run past a small shape's side, where a line leaves it.
     let labels_of: HashMap<BoxId, ShapeId> = doc
         .shapes()
@@ -220,7 +276,8 @@ fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -
         })
         .collect();
 
-    for route in &routes {
+    for (rx, route) in routes.iter().enumerate() {
+        let around = route_bounds[rx];
         let segments: Vec<([f32; 2], [f32; 2])> = route
             .samples
             .windows(2)
@@ -231,7 +288,7 @@ fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -
             continue;
         };
         for (node, edges) in &boxes {
-            if route.ends.contains(&Some(*node)) {
+            if route.ends.contains(&Some(*node)) || !may_meet(around, *edges) {
                 continue;
             }
             let inside = grow(*edges, -GRAZE);
@@ -276,9 +333,10 @@ fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -
                 near,
             });
         }
-        for (shape, placed, kind) in &shapes {
+        for (sx, (shape, placed, kind)) in shapes.iter().enumerate() {
             // A band or frame around one of its ends is meant to hold it.
-            if route.shapes.contains(&Some(*shape))
+            if !may_meet(around, shape_bounds[sx])
+                || route.shapes.contains(&Some(*shape))
                 || placed.holds(*kind, *first, NEAR)
                 || placed.holds(*kind, *last, NEAR)
             {
@@ -291,8 +349,9 @@ fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -
                 });
             }
         }
-        for (shape, placed, kind) in &shapes {
-            if route.shapes.contains(&Some(*shape))
+        for (sx, (shape, placed, kind)) in shapes.iter().enumerate() {
+            if !may_meet(around, shape_bounds[sx])
+                || route.shapes.contains(&Some(*shape))
                 || found.contains(&Crossing::ThroughShape {
                     line: route.id,
                     shape: *shape,
@@ -308,7 +367,7 @@ fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -
             }
         }
         for (other, label) in &labels {
-            if *other == route.id {
+            if *other == route.id || !may_meet(around, *label) {
                 continue;
             }
             let near = if enters(grow(*label, -GRAZE)) {
@@ -343,8 +402,12 @@ fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -
                 });
             }
         }
-        for (shape, placed, kind) in &shapes {
-            if points_in(grow(*label, -GRAZE)).any(|at| placed.on_outline(*kind, at, GRAZE)) {
+        for (sx, (shape, placed, kind)) in shapes.iter().enumerate() {
+            // Every point over the label is tested against the outline, so
+            // only a shape near it is.
+            if may_meet(*label, shape_bounds[sx])
+                && points_in(grow(*label, -GRAZE)).any(|at| placed.on_outline(*kind, at, GRAZE))
+            {
                 found.push(Crossing::LabelOnShape {
                     line: *line,
                     shape: *shape,
@@ -354,7 +417,10 @@ fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -
     }
 
     for (ix, a) in routes.iter().enumerate() {
-        for b in &routes[ix + 1..] {
+        for (b, around) in routes[ix + 1..].iter().zip(&route_bounds[ix + 1..]) {
+            if !may_meet(route_bounds[ix], *around) {
+                continue;
+            }
             if side_by_side(&a.samples, &b.samples) >= ALONG {
                 found.push(Crossing::LinesOverlap { a: a.id, b: b.id });
             } else if let Some([x, y]) = cross_point(&a.samples, &b.samples) {
@@ -367,6 +433,25 @@ fn crossings(frame: &Frame, doc: &Document, label_width: impl Fn(&str) -> f32) -
         }
     }
     found
+}
+
+/// How far past a line or a shape the boxes around them reach, for the
+/// first test of a pair: more than any test reaches (`NEAR` past a turned
+/// outline, `SIDE_BY_SIDE` between lines).
+const REACH: f32 = NEAR * 2. + SIDE_BY_SIDE + 1.;
+
+/// The box around `points`, as `[l, t, r, b]`.
+fn bounds_of(points: &[[f32; 2]]) -> Edges {
+    points.iter().fold(
+        [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+        |[l, t, r, b], [x, y]| [l.min(*x), t.min(*y), r.max(*x), b.max(*y)],
+    )
+}
+
+/// Whether the boxes `a` and `b` touch or overlap at all: the first,
+/// cheap test of a pair.
+fn may_meet(a: Edges, b: Edges) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
 }
 
 /// `edges` grown by `by` on every side, or shrunk when `by` is negative.

@@ -552,11 +552,13 @@ impl Theme {
     }
 
     /// A connection's or a border's colour: the text's, or a tag chip's text
-    /// colour, which reads on the canvas in both palettes.
+    /// colour, which reads on the canvas in both palettes, or an exact colour
+    /// as it is.
     pub fn tint(&self, tint: Tint) -> Hsla {
         match tint {
             Tint::Text => self.text,
             Tint::Tag(color) => self.tag(color).1,
+            Tint::Hex([r, g, b]) => rgb(u32::from_be_bytes([0, r, g, b])).into(),
         }
     }
 

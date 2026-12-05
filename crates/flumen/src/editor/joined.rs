@@ -2,7 +2,7 @@
 //! small menu there, which makes what the line joins: a box or a flashcard,
 //! already joined, as one undo step. `Esc` or a press elsewhere closes it and
 //! makes nothing. While `Ctrl+L` aims, `N` makes a joined box beside the box
-//! the line starts from.
+//! the line starts from, and `F` a joined flashcard.
 
 use flumen_model::{BlockKind, BoxHolds, BoxSide, Edit, EndAt, Selected, TextBox, box_pad};
 use gpui::{Context, Pixels, Point, Window};
@@ -208,6 +208,15 @@ impl DocumentEditor {
     /// `N` while `Ctrl+L` aims: a new box beside the box the line starts
     /// from, to its right, joined to it, with the caret in it.
     pub(super) fn aim_new_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.aim_new(Joins::Box, window, cx);
+    }
+
+    /// `F` while `Ctrl+L` aims: a new flashcard there, as `N` makes a box.
+    pub(super) fn aim_new_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.aim_new(Joins::Card, window, cx);
+    }
+
+    fn aim_new(&mut self, joins: Joins, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Pointer::Aiming { from, .. }) = self.canvas.as_ref().map(|c| c.pointer.clone())
         else {
             return;
@@ -220,7 +229,7 @@ impl DocumentEditor {
             side: BoxSide::Right,
             at: PagePoint::new(start[0] + BESIDE, start[1]),
         };
-        self.make_joined(end, Joins::Box, window, cx);
+        self.make_joined(end, joins, window, cx);
     }
 }
 

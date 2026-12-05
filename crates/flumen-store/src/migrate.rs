@@ -47,6 +47,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0039_local_ai.sql"),
     include_str!("../migrations/0040_canvas_blocks.sql"),
     include_str!("../migrations/0041_inbox_to_notes.sql"),
+    include_str!("../migrations/0042_exact_border.sql"),
 ];
 
 /// Rust that runs in a migration's transaction just before its SQL, for a step
@@ -299,7 +300,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=41 => {
+            11..=42 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -387,7 +388,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=41 => {
+            11..=42 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -408,7 +409,7 @@ mod tests {
     /// every capture out, so each loads empty.
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
-            0..=41 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
+            0..=42 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
             _ => panic!("add the expected Inbox for fixture v{version}"),
         }
     }
@@ -878,6 +879,9 @@ mod tests {
             40 => expected(39),
             // Migration 41 empties the Inbox, which `emptied_inbox` adds.
             41 => expected(40),
+            // Migration 42 adds an exact border, and no seeded box has a
+            // border.
+            42 => expected(41),
             // Migration 25 keys schedules by cloze, the old one becoming
             // cloze 0, and adds suspended cards.
             25 => {

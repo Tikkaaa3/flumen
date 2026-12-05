@@ -158,7 +158,9 @@ function Drag([double[]]$from, [double[]]$to, [int]$moves = 3) {
     @{ up = @{ x = $to[0]; y = $to[1] } }
 }
 function Box-Of($snap, [int]$seq) { @($snap.Boxes | Where-Object { $_.Seq -eq $seq })[0] }
-function Stroke-Of($snap, [int]$seq) { @($snap.Strokes | Where-Object { $_.Seq -eq $seq })[0] }
+# The note's nth stroke, in the order they were drawn. A stroke's seq counts
+# on from the boxes' (M31e), so the first stroke on the 8-image board is 8.
+function Stroke-Of($snap, [int]$nth) { @($snap.Strokes | Sort-Object Seq)[$nth] }
 function Show-Box($b) { if ($null -eq $b) { 'none' } else { "seq $($b.Seq) at $([Math]::Round($b.X, 2)),$([Math]::Round($b.Y, 2)) $([Math]::Round($b.Width, 2))x$([Math]::Round($b.Height, 2)) rows $($b.Rows)" } }
 function Show-Stroke($s) {
     if ($null -eq $s) { return 'none' }
@@ -278,7 +280,9 @@ Check ((Stroke-Of $back 0).Block -eq $s0.Block -and (Same-Bounds $scaled (Stroke
 Check ((Near (Box-Of $end 0).X 40) -and (Box-Of $end 0).Width -eq 640 -and (Same-Bounds $s0 (Stroke-Of $end 0))) "undoing the resize and the move puts the image and its stroke back as drawn ($(Show-Box (Box-Of $end 0)); $(Show-Stroke (Stroke-Of $end 0)))"
 
 $group = Invoke-Board 'group' @(
-    Click 300 620; Text 'beside'; Key 'escape'
+    # Esc after typing leaves the box picked (M31e), and Ctrl+D with a pick
+    # copies it, so a second Esc drops the pick first.
+    Click 300 620; Text 'beside'; Key 'escape'; Key 'escape'
     Key 'ctrl-d'
     Drag @(300, 300) @(400, 350) 4
     Drag @(60, 600) @(60, 640) 2
@@ -288,9 +292,11 @@ $group = Invoke-Board 'group' @(
     Key 'ctrl-z'
 )
 $g = $group.Snapshots
-$gp = @($g | Where-Object { $_.Pointer -eq 'selected' })[0]
+# Esc after typing leaves the box picked (M31e), so the marquee's pick is
+# the first that holds strokes.
+$gp = @($g | Where-Object { $_.Pointer -eq 'selected' -and $_.PickedStrokes -ne '-' })[0]
 $text = @($gp.Boxes | Where-Object { $_.Rows -like 'p:*' })[0]
-Check ($gp.Count -eq 9 -and $gp.Picked -eq "0,$($text.Seq)" -and $gp.PickedStrokes -eq '0,1') "a marquee round image 0, the text box, and both strokes picks all four ($($gp.Line))"
+Check ($gp.Count -eq 9 -and $gp.Picked -eq "0,$($text.Seq)" -and @($gp.PickedStrokes -split ',').Count -eq 2) "a marquee round image 0, the text box, and both strokes picks all four ($($gp.Line))"
 $gm = @($g | Where-Object { $_.Pointer -eq 'selected' -and (Near (Box-Of $_ 0).X 70) })[0]
 $tm = Box-Of $gm $text.Seq
 Check ($gm -and (Near (Box-Of $gm 0).Y 20) -and (Near $tm.X ($text.X + 30)) -and (Near $tm.Y ($text.Y - 20)) -and (Same-Bounds (Stroke-Of $gp 0) (Stroke-Of $gm 0) 30 -20) -and (Same-Bounds (Stroke-Of $gp 1) (Stroke-Of $gm 1) 30 -20) -and (Stroke-Of $gm 0).Block -ge 0) "dragging the pick by 30,-20 moves the image, the text box, and both strokes by 30,-20, the image's stroke still on it ($(Show-Box (Box-Of $gm 0)); $(Show-Box $tm))"
@@ -301,12 +307,14 @@ $far = Invoke-Board 'far' @(
     @{ wheel = 16; ctrl = $true; over = @{ x = 0; y = 0 } }
     @{ pause = 1500 }
     Click 100 80
-    Drag @(100, 80) @(110, 80)
+    # Down, not right: 10 px right brings its right edge within snap reach
+    # of image 1's left (M31e snapping), which it then meets.
+    Drag @(100, 80) @(100, 90)
 )
 $f = $far.Snapshots
 $fs = @($f | Where-Object { $_.Pointer -eq 'selected' })
 Check ($fs.Count -ge 1 -and $fs[0].Zoom -lt 0.4 -and $fs[0].Picked -eq '0') "at $([Math]::Round($fs[0].Zoom * 100))% a click on image 0 picks it ($($fs[0].Line))"
-Check ((Near (Box-Of $f[-1] 0).X (40 + 10 / $fs[0].Zoom) 0.05)) "and a drag moves it by 10 screen pixels ($(Show-Box (Box-Of $f[-1] 0)))"
+Check ((Near (Box-Of $f[-1] 0).X 40) -and (Near (Box-Of $f[-1] 0).Y (40 + 10 / $fs[0].Zoom) 0.05)) "and a drag moves it by 10 screen pixels ($(Show-Box (Box-Of $f[-1] 0)))"
 $farImages = @($fs[0].Images | Where-Object { $_.Seq -eq 0 })
 Check ($farImages.Count -eq 1 -and $farImages[0].Paint -eq 'ready' -and (Near $farImages[0].W 640) -and (Near $farImages[0].H 480)) "and its image paints there, at 640 by 480 canvas units, where text paints as bars ($(($fs[0].Images | ForEach-Object { "$($_.Seq):$($_.Paint)" }) -join ','))"
 

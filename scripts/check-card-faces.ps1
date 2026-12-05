@@ -255,7 +255,8 @@ Check ($board[1] -ceq 'card [] "Canvas question\nCanvas answer more"') "Enter wr
 # twice, and a click away. The empty line Enter made stays in the note, but
 # once the caret leaves it the box is the card again: its outline is the
 # card's frame, its bottom is the card's, and its bottom connection handle
-# sits 12 px below the card, on the question face and after a flip.
+# sits 19 px below the card (as on every side since M31e moved the handles
+# past the corner handles' reach), on the question face and after a flip.
 $diagramDir = Join-Path $Data 'diagram'
 $diagram = @(
     Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
@@ -288,7 +289,7 @@ function Test-Hug($box, [string]$face) {
     $off = @(0..3 | Where-Object { $box.Outline.Count -ne 4 -or [Math]::Abs($box.Outline[$_] - $box.Card[$_]) -gt 0.5 })
     Check ($box.Last.Blocks -eq 2 -and $box.Card.Count -eq 4 -and [Math]::Abs($box.Last.Bottom - $box.Card[3]) -le 2) "on the $face face the box's bottom is the card's ($($box.Last.Bottom) and $($box.Card[3]))"
     Check ($off.Count -eq 0) "on the $face face the box's outline is the card's frame ($($box.Line))"
-    Check ([Math]::Abs(($box.Handle - $box.Card[3]) * $box.Zoom - 12) -le 0.5) "on the $face face the bottom connection handle sits 12 px below the card ($($box.Handle), the card's bottom at $($box.Card[3]))"
+    Check ([Math]::Abs(($box.Handle - $box.Card[3]) * $box.Zoom - 19) -le 0.5) "on the $face face the bottom connection handle sits 19 px below the card ($($box.Handle), the card's bottom at $($box.Card[3]))"
 }
 $run = Invoke-Flumen $diagramDir (Save-Replay 'diagram' $diagram)
 Check (Ran $run $diagram) "the diagram replay ran all its steps ($($run.Steps.Count) step lines)"
@@ -298,7 +299,9 @@ $box = Get-Box $run
 Check (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.3 side=question ') "the card shows its question ($($run.Faces[-1] -join ' / '))"
 Test-Hug $box 'question'
 Check (@($box.Bottoms | Where-Object { $_ -gt $box.Card[3] + 20 }).Count -ge 1) 'while the caret was on the empty line the box held it'
-$flip = @(Pause 800; @{ move = @{ x = 230; y = 190 } }; Pause 300; TapView 260 190; Pause 500)
+# A click on a note space acts when it lets go (M31e), so the flip needs
+# the release as well as the press.
+$flip = @(Pause 800; @{ move = @{ x = 230; y = 190 } }; Pause 300; TapView 260 190; @{ up = @{ x = 260; y = 190 } }; Pause 500)
 $run = Invoke-Flumen $diagramDir (Save-Replay 'diagram-flip' $flip)
 Check ((Ran $run $flip) -and (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.3 side=answer ')) "a click flips the card to its answer ($($run.Faces[-1] -join ' / '))"
 Test-Hug (Get-Box $run) 'answer'

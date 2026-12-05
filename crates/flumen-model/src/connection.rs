@@ -98,11 +98,15 @@ impl LineStyle {
 }
 
 /// A colour a connection or a box's border takes: the text's, which follows
-/// the theme, or one of the tag chips' eight.
+/// the theme, or one of the tag chips' eight. A box's border can also be
+/// an exact colour from elsewhere, such as an imported canvas's, which
+/// paints as it is in both palettes; anything else that takes a tint keeps
+/// the palette colour nearest it (`palette`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Tint {
     Text,
     Tag(TagColor),
+    Hex([u8; 3]),
 }
 
 impl Tint {
@@ -119,16 +123,75 @@ impl Tint {
         Tint::Tag(TagColor::Pink),
     ];
 
-    /// The stable name stored in the database.
-    pub fn key(self) -> &'static str {
+    /// The stable name stored in the database: a palette name, or an
+    /// exact colour's `#rrggbb`.
+    pub fn key(self) -> String {
         match self {
-            Tint::Text => "text",
+            Tint::Hex(rgb) => crate::ink::hex(rgb),
+            palette => palette.palette_key().to_owned(),
+        }
+    }
+
+    /// The palette name of this tint, or of the palette colour nearest an
+    /// exact one.
+    pub fn palette_key(self) -> &'static str {
+        match self.palette() {
             Tint::Tag(color) => color.key(),
+            _ => "text",
         }
     }
 
     pub fn from_key(key: &str) -> Option<Tint> {
-        Tint::ALL.into_iter().find(|tint| tint.key() == key)
+        if let Some(rgb) = key.strip_prefix('#').and(crate::ink::parse_hex(key)) {
+            return Some(Tint::Hex(rgb));
+        }
+        Tint::ALL.into_iter().find(|tint| tint.palette_key() == key)
+    }
+
+    /// This tint, or the palette colour nearest an exact one.
+    pub fn palette(self) -> Tint {
+        match self {
+            Tint::Hex(rgb) => Tint::nearest(rgb),
+            palette => palette,
+        }
+    }
+
+    /// The palette colour a colour from elsewhere reads as: by its hue, or
+    /// the text's colour for a grey, black, or white, which has none.
+    pub fn nearest(rgb: [u8; 3]) -> Tint {
+        let [r, g, b] = rgb.map(|c| f32::from(c) / 255.);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let chroma = max - min;
+        if chroma < 0.12 {
+            return Tint::Text;
+        }
+        let hue = if max == r {
+            60. * ((g - b) / chroma).rem_euclid(6.)
+        } else if max == g {
+            60. * ((b - r) / chroma + 2.)
+        } else {
+            60. * ((r - g) / chroma + 4.)
+        };
+        // Each palette colour's hue, as the theme paints it.
+        const HUES: [(f32, TagColor); 8] = [
+            (0., TagColor::Red),
+            (30., TagColor::Orange),
+            (52., TagColor::Yellow),
+            (125., TagColor::Green),
+            (178., TagColor::Teal),
+            (218., TagColor::Blue),
+            (272., TagColor::Purple),
+            (325., TagColor::Pink),
+        ];
+        let apart = |a: f32| {
+            let d = (hue - a).abs();
+            d.min(360. - d)
+        };
+        let nearest = HUES
+            .iter()
+            .min_by(|a, b| apart(a.0).total_cmp(&apart(b.0)))
+            .map_or(TagColor::Red, |(_, color)| *color);
+        Tint::Tag(nearest)
     }
 
     /// The tint after this one in `ALL`, wrapping round, which a key steps
@@ -535,8 +598,14 @@ mod tests {
             assert_eq!(BoxSide::from_key(side.key()), Some(side));
         }
         for tint in Tint::ALL {
-            assert_eq!(Tint::from_key(tint.key()), Some(tint));
+            assert_eq!(Tint::from_key(&tint.key()), Some(tint));
         }
+        let exact = Tint::Hex([0xff, 0x88, 0x00]);
+        assert_eq!(exact.key(), "#ff8800");
+        assert_eq!(Tint::from_key("#ff8800"), Some(exact));
+        assert_eq!(exact.palette(), Tint::Tag(TagColor::Orange));
+        assert_eq!(exact.palette_key(), "orange");
+        assert_eq!(Tint::from_key("ff8800"), None);
         assert_eq!(Head::from_key("arrow"), Some(Head::Arrow));
         for line in LineStyle::ALL {
             assert_eq!(LineStyle::from_key(line.key()), Some(line));

@@ -181,6 +181,51 @@ pub fn menu_at<V: 'static>(
     close: fn(&mut V, &mut Context<V>),
     cx: &mut Context<V>,
 ) -> AnyElement {
+    menu_of(id, label, at, anchor, rows, theme, close, MENU_WIDTH, cx)
+}
+
+/// The least width of a menu, so rows of different lengths line up.
+const MENU_WIDTH: Pixels = px(220.);
+/// The least width of a small menu of a few short rows, which opens where
+/// the pointer is, over what it is about.
+const SMALL_MENU_WIDTH: Pixels = px(120.);
+
+/// `menu`, as narrow as its rows allow: for a few short rows opened over
+/// the canvas, such as what a line let go on empty canvas makes.
+pub fn small_menu<V: 'static>(
+    id: &'static str,
+    label: &'static str,
+    at: Point<Pixels>,
+    rows: Vec<MenuRow<V>>,
+    theme: &Theme,
+    close: fn(&mut V, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> AnyElement {
+    menu_of(
+        id,
+        label,
+        at,
+        Anchor::TopLeft,
+        rows,
+        theme,
+        close,
+        SMALL_MENU_WIDTH,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn menu_of<V: 'static>(
+    id: &'static str,
+    label: &'static str,
+    at: Point<Pixels>,
+    anchor: Anchor,
+    rows: Vec<MenuRow<V>>,
+    theme: &Theme,
+    close: fn(&mut V, &mut Context<V>),
+    min_width: Pixels,
+    cx: &mut Context<V>,
+) -> AnyElement {
     let (hover, muted, faint, border) = (theme.hover, theme.muted, theme.faint, theme.border);
     let accent = theme.accent;
     let hints: Vec<Option<SharedString>> = rows
@@ -333,7 +378,7 @@ pub fn menu_at<V: 'static>(
             .aria_label(label)
             .key_context(keys::ITEMS)
             .occlude()
-            .min_w(px(220.))
+            .min_w(min_width)
             .p(px(4.))
             .rounded(px(8.))
             .border_1()

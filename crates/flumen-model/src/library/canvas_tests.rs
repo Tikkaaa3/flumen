@@ -1492,8 +1492,8 @@ fn cards_go_out_as_links_and_file_and_link_nodes() {
     let (json, _) = crate::export::json_canvas(doc(&lib), "Board", |_| "png");
     assert!(json.contains(r#""type":"file","file":"Plan.md""#), "{json}");
     assert!(
-        json.contains(r#""type":"link","url":"https://example.com/docs""#),
-        "{json}"
+        json.contains(r#""type":"link","url":"https://example.com/docs","title":"Docs""#),
+        "a link node keeps its card's title beside the address: {json}"
     );
 
     let files = |id: SpaceId| (id == plan).then(|| "Work/Plan.md".to_owned());

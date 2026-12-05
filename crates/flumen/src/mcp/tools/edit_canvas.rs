@@ -8,7 +8,9 @@ use flumen_model::{
 };
 use serde_json::{Map, Value, json};
 
-use super::create::{clamp_warnings, nodes_without_alt, note_error, resolve_node_images};
+use super::create::{
+    clamp_warnings, heights_kept, nodes_without_alt, note_error, resolve_node_images,
+};
 use super::{
     Call, Host, Reply, auto_layout, diagram, full, keep_after, keys, note_ref, open_note,
     require_write, str_arg, text,
@@ -18,6 +20,10 @@ use crate::mcp::canvas_json::{
     Linked, edge_summary, layout_lists, names_of, node_name, node_summary, parse_canvas_ops,
     removed_json, shape_name, shape_summary,
 };
+
+/// How many times an edit is laid out again when the note changes in
+/// Flumen while it is laid out.
+const LAYOUT_TRIES: usize = 3;
 
 /// The lists of the call that change the note.
 const LISTS: [&str; 8] = [
@@ -94,12 +100,36 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
     let now = host.now();
     let wts = host.text();
     // Laid out from the sizes a dry run on a copy measures, then applied
-    // once, as one undo step.
+    // once, as one undo step. The layout runs off the UI thread, so the
+    // user may change the note meanwhile: then it is laid out again from
+    // the note as it is now, and refused when it keeps changing.
+    let mut laid = auto_layout::Laid::default();
     if wanted.runs() {
-        let dry = host.lib(|lib| auto_layout::dry_edit(lib, note, scope, &ops, &wts, now))?;
-        kept.extend(auto_layout::lay_out_ops(host, &wanted, dry, &mut ops).await?);
+        let rev = |host: &mut H| host.lib(|lib| lib.document(note).map(|doc| doc.rev()));
+        let mut tries = 0;
+        loop {
+            let before = rev(host);
+            let dry =
+                host.lib(|lib| auto_layout::dry_edit(lib, note, scope, &wanted, &ops, &wts, now))?;
+            let mut placed = ops.clone();
+            let done =
+                auto_layout::lay_out_ops(host, &wanted, dry, Some(note), &mut placed).await?;
+            if rev(host) == before {
+                ops = placed;
+                laid = done;
+                break;
+            }
+            tries += 1;
+            if tries == LAYOUT_TRIES {
+                return Err(
+                    "note: it kept changing in Flumen while it was laid out; nothing in this call was applied; try again"
+                        .into(),
+                );
+            }
+        }
+        kept.extend(std::mem::take(&mut laid.stayed));
     }
-    let out = host.lib_mut(|lib| -> Result<Value, String> {
+    let (out, added) = host.lib_mut(|lib| -> Result<(Value, UpdatedCanvas), String> {
         let measure = |doc: &Document, id: BoxId| measure_box(doc, id, &wts);
         let asked = Asked::of(&ops);
         // Names from before, for what the call removes; what had lines, to
@@ -162,6 +192,16 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
                 .map(|(_, id)| *id)
                 .chain(asked.nodes.iter().copied()),
         ));
+        warnings.extend(heights_kept(
+            doc,
+            updated
+                .added_nodes
+                .iter()
+                .zip(&asked.added_heights)
+                .filter(|(_, given)| **given)
+                .map(|((_, id), _)| *id)
+                .chain(asked.heights.iter().copied()),
+        ));
         let mut made = keys::keep_new(
             &mut keys,
             doc,
@@ -188,7 +228,7 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
                 &check.crossings,
                 warnings,
             ));
-            return Ok(Value::Object(out));
+            return Ok((Value::Object(out), updated));
         }
         if let Value::Object(named) = note_ref(lib, scope, note) {
             out.extend(named);
@@ -205,8 +245,10 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
             out.insert("removed".into(), removed);
         }
         out.extend(layout_lists(doc, heights, &check.crossings, warnings));
-        Ok(Value::Object(out))
+        Ok((Value::Object(out), updated))
     })?;
+    laid.forget_placed(&wanted);
+    auto_layout::remember(host, note, &laid, &added.added_nodes, &added.added_shapes);
     keys::keep(host, note, &mut keys);
     keep_after(host, call, note);
     match wanted.args.render {
@@ -311,6 +353,9 @@ struct Asked {
     /// Each updated box with the width asked for it.
     widths: Vec<(BoxId, f32)>,
     added_widths: Vec<f32>,
+    /// The updated boxes given a least height, and which adds are.
+    heights: Vec<BoxId>,
+    added_heights: Vec<bool>,
     removes: bool,
     moves: bool,
 }
@@ -330,6 +375,17 @@ impl Asked {
                 .filter_map(|upd| Some((upd.id, upd.width?)))
                 .collect(),
             added_widths: ops.add_nodes.iter().map(|node| node.width).collect(),
+            heights: ops
+                .update_nodes
+                .iter()
+                .filter(|upd| matches!(upd.height, Some(Some(_))))
+                .map(|upd| upd.id)
+                .collect(),
+            added_heights: ops
+                .add_nodes
+                .iter()
+                .map(|node| node.height.is_some())
+                .collect(),
             edges: ops.update_edges.iter().map(|u| u.id).collect(),
             nodes,
             shapes,

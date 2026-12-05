@@ -435,6 +435,25 @@ fn json_canvas_writes_a_frame_as_a_group_and_a_background_as_a_nodes_colour() {
 }
 
 #[test]
+fn json_canvas_writes_an_exact_border_as_its_hex() {
+    let mut lib = two_boxes();
+    let border = Some(Tint::Hex([0xff, 0x88, 0x00]));
+    apply_at(
+        &mut lib,
+        Selected::Nothing,
+        Edit::SetBorder { id: bx(1), border },
+    );
+    assert_eq!(doc(&lib).textbox(bx(1)).unwrap().border(), border);
+    let (json, _) = json_canvas(doc(&lib), "note", |_| None::<&str>);
+    let boxed = json.find("\"text\":\"one\"").unwrap();
+    let line_end = json[boxed..].find(['\n']).unwrap() + boxed;
+    assert!(
+        json[boxed..line_end].contains("\"color\":\"#ff8800\""),
+        "{json}"
+    );
+}
+
+#[test]
 fn json_canvas_writes_a_least_height_with_its_frame() {
     let mut lib = two_boxes();
     let edit = Edit::ResizeBox {
@@ -638,6 +657,36 @@ A",
         },
     );
     assert_eq!(pad(&lib, 1), [PLAIN_PAD; 2]);
+    // A least height keeps the frame's height through a change of frame.
+    edit(
+        &mut lib,
+        Edit::ResizeBox {
+            id: bx(4),
+            width: 300.,
+            height: Some(Some(100.)),
+        },
+    );
+    edit(
+        &mut lib,
+        Edit::SetBoxLook {
+            boxes: vec![bx(4)],
+            change: BoxLookChange::Frame(BoxFrame::Plain),
+        },
+    );
+    let least = |lib: &Lib, n: u8| doc(lib).textbox(bx(n)).unwrap().min_height();
+    assert_eq!(
+        least(&lib, 4),
+        Some(100. + 2. * (CARD_PAD[1] - PLAIN_PAD)),
+        "card to plain: the text's least height grows by the padding lost"
+    );
+    edit(
+        &mut lib,
+        Edit::SetBoxLook {
+            boxes: vec![bx(4)],
+            change: BoxLookChange::Frame(BoxFrame::Card),
+        },
+    );
+    assert_eq!(least(&lib, 4), Some(100.), "and back");
     let paste = Paste {
         boxes: vec![PastedBox {
             source: bx(1),

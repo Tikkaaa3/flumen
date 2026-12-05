@@ -100,9 +100,9 @@ function Read-Report([string[]]$lines) {
 function New-Replay {
     $script:steps = [Collections.Generic.List[object]]::new(); $script:t = 0
     # The seed opens its canvas last, so the Images Space is the notes bar's
-    # second row.
-    Add-Step @{ wait = 'space-row'; nth = 1 } 120
-    Add-Step @{ click = 'space-row'; nth = 1; clicks = 1 } 120
+    # second note.
+    Add-Step @{ wait = 'tree-note'; nth = 1 } 120
+    Add-Step @{ click = 'tree-note'; nth = 1; clicks = 1 } 120
     Add-Step @{ wait = 'note-name'; nth = 0 } 900
 }
 function Add-Step($step, [int]$then) { $step.at = $script:t; $script:steps.Add($step); $script:t += $then }
@@ -246,7 +246,7 @@ Ran $ink
 $drawn = @($ink.Ink | Where-Object { $_.Count -eq 1 })
 $on = $drawn[0][0]; $moved = $drawn | ForEach-Object { $_[0] } | Where-Object { $_.Block -eq 17 -and $_.Sheet -eq 2 } | Select-Object -First 1
 $scaled = $drawn[-1][0]
-Check ($on.Anchor -eq 'text' -and $on.Block -eq 1 -and $on.At -eq 0 -and $on.Sheet -eq 1 -and (Near $on.X 76) -and (Near $on.Y 136)) "a stroke over an image anchors on it, at the image's top-left ($($on.Line))"
+Check ($on.Anchor -eq 'text' -and $on.Block -eq 1 -and $on.At -eq 0 -and $on.Sheet -eq 1 -and (Near $on.X 76) -and (Near $on.Y 164)) "a stroke over an image anchors on it, at the image's top-left ($($on.Line))"
 Check ($null -ne $moved -and (Near $moved.X 76) -and (Near $moved.Y 76) -and (@(0..3 | Where-Object { -not (Near $moved.Rel[$_] $on.Rel[$_]) }).Count -eq 0)) "pushed to the next sheet, the image takes its stroke along at the same offset ($($moved.Line))"
 Check ($scaled.Block -eq 17 -and (Near $scaled.Centre[0] ($on.Centre[0] / 2) 0.1) -and (Near $scaled.Centre[1] ($on.Centre[1] / 2) 0.1)) "halving the image's width halves the stroke's offsets on it ($($on.Centre -join ',') to $($scaled.Centre -join ','), $($scaled.Line))"
 

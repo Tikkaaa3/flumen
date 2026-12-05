@@ -719,6 +719,8 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         );
         // A number, or null to let the text alone set the height again.
         update_node["properties"]["height"]["type"] = json!(["number", "null"]);
+        // The colour of every flashcard in the box.
+        update_node["properties"]["cardColor"] = json!({ "type": ["string", "null"] });
         let (node, node_update) = items(node_schema(), update_node);
         let (shape, shape_update) = items(
             shape_schema(),

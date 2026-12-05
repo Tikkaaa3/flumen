@@ -34,7 +34,7 @@ const TABLE_MOST: f32 = 1200.;
 
 /// Whether a block of `kind` lets its box fit its text. A card, a code
 /// block, a callout, and a table are panels that keep their box's width.
-fn fits_kind(kind: BlockKind) -> bool {
+pub(super) fn fits_kind(kind: BlockKind) -> bool {
     !matches!(
         kind,
         BlockKind::Card
