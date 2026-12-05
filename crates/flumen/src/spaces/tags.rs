@@ -862,7 +862,11 @@ impl SpacesPage {
             // The most used first. Picking one doesn't move any, so a chip
             // stays under the pointer.
             tags.sort_by_key(|(id, _, _)| std::cmp::Reverse(carried.active(*id)));
-            let (_, counts) = super::filter_strip::live_tag_counts(library, &self.filter);
+            let (_, counts) = super::filter_strip::live_tag_counts(
+                library,
+                &self.filter,
+                self.changed_by_ai.as_ref(),
+            );
             (tags, counts)
         };
         let (hover, accent) = (theme.hover, theme.accent);
@@ -1000,7 +1004,7 @@ impl SpacesPage {
                         None => None,
                         Some(k) => (page.filter.kind != Some(k)).then_some(k),
                     };
-                    page.notice = None;
+                    page.clear_notice(cx);
                     page.popover = None;
                     cx.notify();
                 }))
@@ -1068,7 +1072,7 @@ impl SpacesPage {
                             6 => page.set_changed_by_ai(!picked, cx),
                             _ => page.filter.trash = !page.filter.trash,
                         }
-                        page.notice = None;
+                        page.clear_notice(cx);
                         page.popover = None;
                         cx.notify();
                     }))
@@ -1143,7 +1147,7 @@ impl SpacesPage {
                         }
                         page.popover = Some(Popover::Manage);
                         page.manage_color = None;
-                        page.notice = None;
+                        page.clear_notice(cx);
                         let first = page.library.read(cx).tags().next().map(|tag| tag.id());
                         if let Some(first) = first {
                             page.controls
@@ -1488,7 +1492,7 @@ impl SpacesPage {
                         if !page.filter.tags.remove(&tag) {
                             page.filter.tags.insert(tag);
                         }
-                        page.notice = None;
+                        page.clear_notice(cx);
                         cx.notify();
                     }))
                     .on_mouse_down(
@@ -1516,7 +1520,7 @@ impl SpacesPage {
 
     pub(super) fn open_menu(&mut self, tag: TagId, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = Some(Popover::Menu(tag));
-        self.notice = None;
+        self.clear_notice(cx);
         self.controls.focus(Control::MenuRename, window, cx);
         cx.notify();
     }
@@ -1882,7 +1886,7 @@ impl SpacesPage {
 
     fn ask_delete(&mut self, tag: TagId, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = Some(Popover::Delete(tag));
-        self.notice = None;
+        self.clear_notice(cx);
         // So a stray Enter keeps the tag.
         self.controls.focus(Control::KeepTag, window, cx);
         cx.notify();
@@ -1926,7 +1930,7 @@ impl SpacesPage {
         )
         .detach();
         cx.subscribe_in(&field, window, |page, _, _: &Cancelled, window, cx| {
-            page.notice = None;
+            page.clear_notice(cx);
             page.close_popover(true, window, cx);
         })
         .detach();
@@ -1934,7 +1938,7 @@ impl SpacesPage {
         let _blur = cx.on_blur(&field.focus_handle(cx), window, |page, window, cx| {
             if matches!(page.popover, Some(Popover::Rename { .. })) {
                 page.popover = None;
-                page.notice = None;
+                page.clear_notice(cx);
                 cx.notify();
                 if window.focused(cx).is_none() {
                     window.focus(&page.list_focus, cx);
@@ -1942,7 +1946,7 @@ impl SpacesPage {
             }
         });
         window.focus(&field.focus_handle(cx), cx);
-        self.notice = None;
+        self.clear_notice(cx);
         self.popover = Some(Popover::Rename { tag, field, _blur });
         cx.notify();
     }
@@ -1973,12 +1977,48 @@ impl SpacesPage {
                 return;
             }
         };
+        self.popover = None;
+        // Renaming a tag to the AI tag's name shares its notes with AI
+        // apps, so it asks first, as a move into a shared folder does.
+        let scope = super::ai_share::bar_scope(cx);
+        let shares =
+            super::ai_share::tag_rename_shares(self.library.read(cx), tag, name.as_str(), &scope);
+        if shares > 0 {
+            let notes = match shares {
+                1 => "1 note".to_owned(),
+                n => format!("{n} notes"),
+            };
+            let question = (
+                format!("Share {notes} with AI apps?"),
+                format!(
+                    "#{} is the tag that shares notes with AI apps, so connected AI apps will see the {notes} this tag is on.",
+                    name.as_str()
+                ),
+            );
+            self.ask_share(
+                question,
+                super::ai_share::ShareMove::RenameTag { tag, name },
+                window,
+                cx,
+            );
+            return;
+        }
+        self.rename_tag_now(tag, name, window, cx);
+    }
+
+    /// Renames `tag` to `name`, merging it into a tag of that name.
+    pub(super) fn rename_tag_now(
+        &mut self,
+        tag: TagId,
+        name: TagName,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let old = self
             .library
             .read(cx)
             .tag(tag)
             .map(|tag| tag.name().as_str().to_owned());
-        self.popover = None;
         let mut renamed = Err(flumen_model::Refused);
         self.edit(cx, |library, _| renamed = library.rename_tag(tag, &name));
         let survivor = match renamed {
@@ -1998,12 +2038,12 @@ impl SpacesPage {
                             cx,
                         );
                     }
-                    _ => self.notice = None,
+                    _ => self.clear_notice(cx),
                 }
                 tag
             }
             Err(_) => {
-                self.notice = None;
+                self.clear_notice(cx);
                 tag
             }
             Ok(Renamed::Merged { into }) => {

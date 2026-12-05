@@ -17,7 +17,7 @@
 //! to open here or beside, and while split onto either pane to show there,
 //! swapping when the tab came from the other pane.
 
-mod history;
+pub(crate) mod history;
 mod state;
 
 use std::collections::{HashMap, HashSet};
@@ -700,8 +700,12 @@ impl Workspace {
     /// screen, which takes the keys, or opens in the keyed pane, and a note
     /// gone to the Trash leaves.
     fn follow(&mut self, library: Entity<AppLibrary>, window: &mut Window, cx: &mut Context<Self>) {
-        self.follow_history(cx);
         let lib = library.read(cx);
+        // An AI call's open trial may yet be taken back; its end tells
+        // again.
+        if lib.in_trial() {
+            return;
+        }
         let ui = *lib.ui();
         let live = |id: SpaceId| lib.space(id).is_some_and(|space| space.is_active());
         let dropped = self.tabs.retain(live);
@@ -753,6 +757,10 @@ impl Workspace {
         if changed {
             self.changed(cx);
         }
+        // Once the tabs show what the library opened: History opened from a
+        // note's row menu, for a note that wasn't open, opens that note
+        // first, and closing History before its tab showed closed it at once.
+        self.follow_history(cx);
         cx.notify();
     }
 

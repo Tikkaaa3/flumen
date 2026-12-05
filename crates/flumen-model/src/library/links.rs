@@ -5,6 +5,7 @@ use crate::link::{Link, LinkFrom};
 
 /// Every link, with the two lookups the pages need: a task's or session's
 /// Spaces, and what points at a Space.
+#[derive(Clone)]
 pub(super) struct Links {
     all: BTreeMap<LinkId, Link>,
     pairs: BTreeMap<(LinkFrom, SpaceId), LinkId>,

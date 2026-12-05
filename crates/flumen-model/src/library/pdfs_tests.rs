@@ -32,7 +32,7 @@ fn seen(path: &str, byte: u8) -> PdfSeen {
 }
 
 fn changes(lib: &mut Lib) -> Vec<Change> {
-    std::mem::take(&mut lib.sink)
+    std::mem::take(&mut *lib.sink)
         .into_iter()
         .flatten()
         .collect()
@@ -57,7 +57,7 @@ fn a_linked_pdf_is_a_named_note_with_its_file_record_saved_with_it() {
         !lib.needs_document(id),
         "a new PDF note's document of marks is in memory already"
     );
-    let batches = std::mem::take(&mut lib.sink);
+    let batches = std::mem::take(&mut *lib.sink);
     assert!(
         batches[0]
             .iter()
@@ -366,11 +366,11 @@ fn drawing_on_a_pdf_puts_its_file_behind_in_the_same_batch_and_undo_keeps_it_beh
         panic!()
     };
     assert!(!lib.pdf_behind(id), "a new PDF is not behind");
-    std::mem::take(&mut lib.sink);
+    std::mem::take(&mut *lib.sink);
     lib.edit(id, crate::Selected::Nothing, stroke_at(10.), t(20))
         .expect("a stroke draws on a PDF note's page");
     assert!(lib.pdf_behind(id));
-    let batches = std::mem::take(&mut lib.sink);
+    let batches = std::mem::take(&mut *lib.sink);
     assert_eq!(batches.len(), 1, "one batch: {batches:?}");
     assert!(batches[0].iter().any(|c| matches!(c, Change::Stroke(_))));
     assert_eq!(

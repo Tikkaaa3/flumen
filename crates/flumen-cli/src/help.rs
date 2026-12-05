@@ -16,8 +16,9 @@ Options:
 Values: numbers and true or false as typed, a list as a,b,c, JSON when it
 starts with [ or {. In text typed here, \\n is a line break, unless the
 text holds any other backslash or a drive path such as C:\\temp; then it
-stays as typed. name=@file reads a file (@- reads stdin; @@ starts a value
-with a plain @); a file .flumen-<letters and digits>.md or .json in the
+stays as typed. name=@file.md reads a file named with a dot or a slash, as
+@plan.md or @./notes (@- reads stdin; @@ starts a value with a plain @; a
+bare @word is text); a file .flumen-<letters and digits>.md or .json in the
 current folder is deleted once the call is done. In names, - and _ are the
 same.
 
@@ -48,6 +49,7 @@ pub fn overview(tools: &[Value]) -> String {
     out.push('\n');
     out.push_str(OFF_TOOLS);
     out.push_str("\nEvery tool also takes model=<your model's name>, for note history.");
+    out.push_str("\nA reply with needs_confirmation: ask the user; only on a yes, run it again with confirm=<the token>.");
     out.push_str("\nRun flumen help <tool> for its arguments.\n\n");
     out.push_str(OPTIONS);
     out.push('\n');
@@ -73,13 +75,15 @@ pub fn tool_help(tool: &Value) -> String {
         .and_then(Value::as_array)
         .map(|list| list.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    // Every tool takes `model`; the overview says so once, and context,
-    // where an app gives it first, shows it.
+    // Every tool takes `model`, and each that writes `confirm`; the
+    // overview says so once, and context, where an app gives the model
+    // first, shows it.
     let props = properties(tool).map(|props| {
         let mut props = props.clone();
         if name != "context" {
             props.remove("model");
         }
+        props.remove("confirm");
         props
     });
     match props {

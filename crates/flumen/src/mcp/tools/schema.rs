@@ -33,7 +33,7 @@ fn strings() -> Value {
 }
 
 fn notes_list() -> Value {
-    json!({ "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 50, "description": "Paths, 1 to 50" })
+    json!({ "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 50, "description": "Paths" })
 }
 
 fn detail() -> Value {
@@ -63,14 +63,14 @@ fn node_schema() -> Value {
         "properties": {
             "id": { "type": "string", "description": "A key naming it in each call" },
             "text": { "type": "string", "description": "Markdown" },
-            "image": { "type": "string", "description": "Makes an image box: the full path of an image file on this PC, or an image hash" },
+            "image": { "type": "string", "description": "Makes an image box: an image file's full path on this PC, or an image hash" },
             "alt": { "type": "string" },
             "type": { "type": "string", "enum": ["text", "file"] },
             "x": { "type": "number" },
             "y": { "type": "number" },
             "width": { "type": "number", "description": "Default 320" },
-            "height": { "type": "number", "description": "Least height; its text can make it taller" },
-            "note": { "type": "string", "description": "Makes a note card showing this note: its path" },
+            "height": { "type": "number", "description": "Least height; text can grow it" },
+            "note": { "type": "string", "description": "Makes a note card for this note path" },
             "url": { "type": "string", "description": "Makes a link card; never fetched" },
             "title": { "type": "string", "description": "A link card's title" },
             "color": { "type": "string", "description": "Border colour" },
@@ -430,6 +430,23 @@ const UNLISTED: [(&str, &str); 29] = [
 /// that is off are left out, as in the MCP list.
 pub fn full_tool_definitions(settings: &McpSettings) -> Vec<Value> {
     let mut tools = definitions(settings, true);
+    // The flumen command takes the token a crucial change to a shared note
+    // asked about. The MCP list leaves it out, for its size: any call
+    // takes it all the same.
+    for tool in &mut tools {
+        if super::READS_ONLY.contains(&tool["name"].as_str().unwrap_or_default()) {
+            continue;
+        }
+        if let Some(props) = tool["inputSchema"]["properties"].as_object_mut() {
+            props.insert(
+                "confirm".into(),
+                json!({
+                    "type": "string",
+                    "description": "The token a needs_confirmation reply gave, once the user said yes"
+                }),
+            );
+        }
+    }
     if !settings.can_trash() {
         for tool in &mut tools {
             let field = match tool["name"].as_str() {
@@ -507,7 +524,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
 
     tools.push(json!({
         "name": "context",
-        "description": "This project's places, next decision number, and what this connection may do; only when work needs them.",
+        "description": "The project's places, next decision number, and this connection's access; only when work needs them.",
         "annotations": reads(),
         "inputSchema": { "type": "object", "properties": {
             "project": { "type": "string" }
@@ -527,17 +544,17 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
             "tags": { "type": "array", "items": { "type": "string" } },
             "kind": { "type": "string", "enum": ["page", "canvas", "pdf"] },
             "filter": { "type": "string" },
-            "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Up to 50 (default 10)" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Default 10" },
             "detail": detail()
         });
         // Checked always, so a call with the Trash off is told why.
         if full || trash {
-            browse["trash"] = json!({ "type": "boolean", "description": "List the Trash instead" });
+            browse["trash"] = json!({ "type": "boolean", "description": "The Trash instead" });
             search["in_trash"] = json!({ "type": "boolean" });
         }
         tools.push(json!({
             "name": "browse",
-            "description": "List a folder (default: the project, or top level): its Index line, folders, notes, newest first.",
+            "description": "List a folder (default: the project, else the top): its Index line, folders, notes, newest first.",
             "annotations": reads(),
             "inputSchema": { "type": "object", "properties": browse }
         }));
@@ -549,18 +566,18 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }));
         let mut read = json!({
             "note": { "type": ["string", "array"], "items": { "type": "string" }, "minItems": 1, "maxItems": 10, "description": "A path, or up to 10" },
-            "from": { "type": "string", "description": "A cut-off read's next_from" },
-            "max_blocks": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Default 400" },
+            "from": { "type": "string", "description": "A cut read's next_from" },
+            "max_blocks": { "type": "integer", "minimum": 1, "maximum": 2000 },
             "blocks": { "type": "boolean", "description": "List blocks with ids" },
-            "images": { "type": "boolean", "description": "Attach up to 6 images" },
+            "images": { "type": "boolean", "description": "Up to 6 images" },
             "render": { "type": "boolean", "description": "A note space's picture instead" },
-            "image": { "type": "string", "description": "One image's picture: its box or block id" },
+            "image": { "type": "string", "description": "One image: its box or block id" },
             "detail": detail()
         });
         // A picture's finer settings, for help and checking.
         if full {
             read["crop"] = json!({ "type": "object", "description": "With image: part of it, in its pixels", "properties": { "x": { "type": "integer", "minimum": 0 }, "y": { "type": "integer", "minimum": 0 }, "width": { "type": "integer", "minimum": 1 }, "height": { "type": "integer", "minimum": 1 } }, "required": ["x", "y", "width", "height"] });
-            read["max_side"] = json!({ "type": "integer", "minimum": 64, "maximum": 4096, "description": "A picture's longest side in px (default 1568)" });
+            read["max_side"] = json!({ "type": "integer", "minimum": 64, "maximum": 4096, "description": "Longest side in px (default 1568)" });
             read["background"] =
                 json!({ "type": "string", "enum": ["light", "dark", "transparent"] });
         }
@@ -793,12 +810,12 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }));
         tools.push(json!({
             "name": "log",
-            "description": "Add a dated line to the project's Log, with your app, for work outside Flumen.",
+            "description": "Add a dated line to the project's Log for work outside Flumen.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "text": { "type": "string", "description": "What happened" },
+                    "text": { "type": "string" },
                     "project": project.clone()
                 },
                 "required": ["text"]
@@ -806,7 +823,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }));
         tools.push(json!({
             "name": "decide",
-            "description": "Record the project's next numbered decision, with its Status and Log lines.",
+            "description": "Record the project's next numbered decision, with Status and Log lines.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
@@ -880,7 +897,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "view": { "type": "string", "enum": ["all", "today", "upcoming", "board"] },
-                    "column": { "type": "string", "description": "A board column's name" },
+                    "column": { "type": "string", "description": "A column's name" },
                     "label": { "type": "string" },
                     "include_done": { "type": "boolean" },
                     "detail": detail()
@@ -889,7 +906,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }));
         tools.push(json!({
             "name": "create_task",
-            "description": "Add a task, or with column, description, checklist, or labels, a board card.",
+            "description": "Add a task; with column, description, checklist, or labels, a board card.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
@@ -921,6 +938,8 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                     "description": { "type": "string" },
                     "add_checklist": strings(),
                     "tick": { "type": "string", "description": "A checklist step" },
+                    "untick": { "type": "string" },
+                    "remove_step": { "type": "string" },
                     "estimate": { "type": ["string", "integer", "null"] },
                     "repeat": { "type": ["string", "null"] },
                     "labels": { "type": "array", "items": { "type": "string" }, "description": "Replaces its labels" }

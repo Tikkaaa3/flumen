@@ -227,8 +227,15 @@ where
 }
 
 /// A visible note's title and the path the Local AI tools name it by, or
-/// `None` for a note the caller may not name.
+/// `None` for a note Flumen no longer holds. A note the caller may not
+/// name gives its title and an empty path: a link to it reads as plain
+/// text, and as "private note" where its text is that title, which the
+/// caller may not learn.
 pub type NotePaths<'a> = &'a dyn Fn(SpaceId) -> Option<(String, String)>;
+
+/// What a link to a note the caller may not see reads as, where its text
+/// would be that note's title.
+pub const PRIVATE_LINK: &str = "private note";
 
 /// `markdown_with` in the Local AI form, each note link whose text isn't
 /// its note's title as `[[Folder/Title|text]]`, which links again when
@@ -248,6 +255,78 @@ where
         files: None,
     };
     markdown_in(doc, &files_dir_name(stem), vec![], ext_of, style)
+}
+
+/// What a reader may not see: the title of a note it may not see, or
+/// `None` for a note it may see, or that Flumen no longer holds.
+pub type HiddenNotes<'a> = &'a dyn Fn(SpaceId) -> Option<String>;
+
+/// `markdown_with`, a link to a note `hidden` names showing no link and not
+/// that note's title (its words when someone wrote others, else
+/// [`PRIVATE_LINK`]), and a note card to one as `note card`. For text one
+/// note gives an AI app that names other notes: Connect's copies of
+/// Preferences and Skills, and an `Index` in the context.
+pub fn markdown_hiding<'a, E>(
+    doc: &Document,
+    stem: &str,
+    hidden: HiddenNotes<'_>,
+    ext_of: impl FnMut(ImageHash) -> E,
+    cards: Cards,
+) -> (String, Vec<Asset>)
+where
+    E: Into<Option<&'a str>>,
+{
+    let style = Style {
+        cards,
+        titles: LinkNames::Hiding(hidden),
+        files: None,
+    };
+    markdown_in(doc, &files_dir_name(stem), vec![], ext_of, style)
+}
+
+/// `text`, whose links `marks` holds, as plain text with each link to a
+/// note `hidden` names read as [`PRIVATE_LINK`] where its words are that
+/// note's title, which a link takes again on every rename; words someone
+/// wrote stay. For a line or a preview of one note's text.
+pub fn hide_links<'t>(
+    text: &'t str,
+    marks: &Marks,
+    hidden: HiddenNotes<'_>,
+) -> std::borrow::Cow<'t, str> {
+    let mut links: Vec<(usize, usize, SpaceId)> = marks
+        .links()
+        .iter()
+        .filter_map(|link| Some((link.start as usize, link.end as usize, link.target.note()?)))
+        .collect();
+    links.sort_unstable_by_key(|(start, end, _)| (*start, *end));
+    let mut out = String::new();
+    let mut at = 0;
+    for (start, end, note) in links {
+        if start < at
+            || end > text.len()
+            || !text.is_char_boundary(start)
+            || !text.is_char_boundary(end)
+        {
+            continue;
+        }
+        let Some(title) = hidden(note) else {
+            continue;
+        };
+        let words = &text[start..end];
+        if words.trim().is_empty() || words.trim() != title.trim() {
+            continue;
+        }
+        let lead = words.len() - words.trim_start().len();
+        let trail = words.len() - words.trim_end().len();
+        out.push_str(&text[at..start + lead]);
+        out.push_str(PRIVATE_LINK);
+        at = end - trail;
+    }
+    if at == 0 && out.is_empty() {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[at..]);
+    std::borrow::Cow::Owned(out)
 }
 
 /// The title each note a link goes to has now, or `None` for a note Flumen
@@ -291,6 +370,8 @@ struct Style<'t> {
 enum LinkNames<'t> {
     /// Only its text.
     Text,
+    /// Only its text, but none of a note the reader may not see.
+    Hiding(HiddenNotes<'t>),
     /// Its note's title, when that isn't its text.
     Titles(NoteTitles<'t>),
     /// Its note's path, when its title isn't its text.
@@ -1067,10 +1148,14 @@ fn format_note_card(block: &Block, target: SpaceId, titles: LinkNames<'_>) -> St
     let last = block.card_title().map(str::to_owned);
     let name = match titles {
         LinkNames::Text => last,
+        LinkNames::Hiding(hidden) => match hidden(target) {
+            Some(_) => return "note card".to_owned(),
+            None => last,
+        },
         LinkNames::Titles(titles) => titles(target).or(last),
         LinkNames::Paths(paths) => match paths(target) {
-            Some((_, path)) => Some(path),
-            None => return "note card".to_owned(),
+            Some((_, path)) if !path.is_empty() => Some(path),
+            _ => return "note card".to_owned(),
         },
     };
     // A title that holds a bracket or a bar keeps it behind a backslash,
@@ -1310,6 +1395,27 @@ fn format_inline_at(
         // someone changed it. Text that can't sit between `[[` and `]]`
         // stays plain.
         let words = &text[start as usize..end as usize];
+        // A link to a note the caller may not see shows no link, and not
+        // that note's title: its own words when someone wrote others.
+        let private = match (link.target.note(), titles) {
+            (Some(note), LinkNames::Paths(paths)) => paths(note)
+                .filter(|(_, path)| path.is_empty())
+                .map(|(title, _)| title),
+            (Some(note), LinkNames::Hiding(hidden)) => hidden(note),
+            _ => None,
+        };
+        if let Some(title) = private {
+            if at < start {
+                let line_start = line_start && at == slice.start;
+                out.push_str(&format_marks(text, marks, at..start, line_start));
+            }
+            match title.trim() == words.trim() {
+                true => out.push_str(PRIVATE_LINK),
+                false => out.push_str(&format_marks(text, marks, start..end, false)),
+            }
+            at = end;
+            continue;
+        }
         let wiki = link.target.note().is_some()
             && !words.contains(['[', ']', '|', '\n'])
             && !words.starts_with(' ');

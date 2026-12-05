@@ -288,7 +288,16 @@ pub fn rendered_skill_files(flavor: &SkillFlavor) -> Vec<(&'static str, String)>
             Needs::Write => flavor.can_write,
             Needs::TasksOrTimer => flavor.tasks || flavor.timer,
         })
-        .map(|&(path, text, _)| (path, render_skill(text, flavor)))
+        .map(|&(path, text, _)| {
+            let mut out = render_skill(text, flavor);
+            if path == "SKILL.md"
+                && flavor.via == SkillVia::Command
+                && let Some(note) = powershell_note(&flavor.command)
+            {
+                out.push_str(&format!("\n{note}\n"));
+            }
+            (path, out)
+        })
         .collect()
 }
 
@@ -646,10 +655,24 @@ fn command_string(text: &str) -> String {
 /// PowerShell both take (bash would eat a bare `\`), and quoted only when
 /// it holds a space.
 fn command_word(command: &str) -> String {
-    match is_plain_word(command) {
+    // A path that comes quoted already is quoted once.
+    let command = command.trim().trim_matches('"');
+    // A short 8.3 path's `~` sits mid-word, where no shell expands it.
+    let plain = !command.starts_with('~') && is_plain_word(&command.replace('~', "-"));
+    match plain {
         true => command.to_owned(),
         false => command_string(&command.replace('\\', "/")),
     }
+}
+
+/// What a command that must be quoted needs said: PowerShell runs a quoted
+/// path only after `& `, which bash and cmd don't take, so the skill says
+/// it rather than writing it into every call. `None` for a plain command.
+pub fn powershell_note(command: &str) -> Option<String> {
+    let word = command_word(command);
+    word.starts_with('"').then(|| {
+        format!("The command's path holds a space, so it is in quotes. In PowerShell, put `& ` before it, as in `& {word} help`.")
+    })
 }
 
 fn command_value(value: &Arg) -> String {
@@ -1227,6 +1250,40 @@ mod tests {
             assert!(!description.contains(['<', '>']));
             assert!(front[description.len()..].starts_with("\n---\n"));
         }
+    }
+
+    #[test]
+    fn a_quoted_command_is_quoted_once_and_powershell_is_told_about_it() {
+        assert_eq!(command_word("flumen"), "flumen");
+        assert_eq!(
+            command_word(r#""C:/Program Files/Flumen/bin/flumen.exe""#),
+            r#""C:/Program Files/Flumen/bin/flumen.exe""#
+        );
+        assert_eq!(
+            command_word(r"C:\Program Files\Flumen\bin\flumen.exe"),
+            r#""C:/Program Files/Flumen/bin/flumen.exe""#
+        );
+        assert_eq!(powershell_note("flumen"), None);
+        assert_eq!(powershell_note("C:/PROGRA~1/Flumen/bin/flumen.exe"), None);
+        let note = powershell_note(r#""C:/Program Files/Flumen/bin/flumen.exe""#).unwrap();
+        assert!(
+            note.contains(r#"`& "C:/Program Files/Flumen/bin/flumen.exe" help`"#),
+            "{note}"
+        );
+        let mut flavor = SkillFlavor::for_settings(
+            SkillVia::Command,
+            &McpSettings::default(),
+            r#""C:/Program Files/Flumen/bin/flumen.exe""#,
+        );
+        let skill = &rendered_skill_files(&flavor)[0].1;
+        assert!(skill.contains("In PowerShell, put `& `"), "{skill}");
+        assert!(!skill.contains(r#""""#), "quoted once");
+        flavor.via = SkillVia::Mcp;
+        assert!(
+            !rendered_skill_files(&flavor)[0]
+                .1
+                .contains("PowerShell, put")
+        );
     }
 
     #[test]

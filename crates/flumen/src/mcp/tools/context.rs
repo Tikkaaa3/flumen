@@ -103,7 +103,7 @@ pub(super) async fn context<H: Host>(host: &mut H, call: &Call, args: &Value) ->
         }
         if context.strict && context.project.is_none() {
             out["note"] = json!(
-                "this connection is strict and has no project folder, so it sees no notes; the user picks one in Flumen Settings"
+                "this connection is strict and has no project folder yet, so it sees no notes; ask the user to allow the project it asks for, or pick one, in Flumen Settings, Local AI, under this app"
             );
         }
         if let Some(model) = &call.model {

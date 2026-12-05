@@ -160,6 +160,13 @@ fn types(schema: &Value) -> Vec<&str> {
     }
 }
 
+/// Whether `@source` names a file to read: stdin (`-`), or a name with a
+/// dot or a path separator, as `plan.md` or `./notes`. A bare word, as in
+/// `@alice`, is text, even when a file of that name is there.
+fn names_a_file(source: &str) -> bool {
+    source.is_empty() || source == "-" || source.contains(['.', '/', '\\'])
+}
+
 /// One value by its schema: text as is, numbers and `true`/`false`
 /// parsed, a list as `a,b,c` or JSON, an object as JSON. `@file` reads the
 /// file (`@-` reads stdin), and `@@` starts a value with a plain `@`.
@@ -171,7 +178,7 @@ pub fn value_for(
 ) -> Result<Value, String> {
     let (text, from_file) = if let Some(rest) = raw.strip_prefix("@@") {
         (format!("@{rest}"), false)
-    } else if let Some(source) = raw.strip_prefix('@') {
+    } else if let Some(source) = raw.strip_prefix('@').filter(|s| names_a_file(s)) {
         if source.is_empty() {
             return Err(format!(
                 "{name}=@ needs a file after the @ (or @- for stdin, or @@ for a value that starts with @)"
@@ -621,6 +628,11 @@ pub mod tests {
         );
         let missing = value_for("q", &text, "@nope.md", &mut files).unwrap_err();
         assert!(missing.contains("@@"), "{missing}");
+        // A bare @word is text, never a file of that name.
+        assert_eq!(
+            value_for("q", &text, "@alice", &mut files).unwrap(),
+            json!("@alice")
+        );
         assert!(value_for("q", &text, "@", &mut files).is_err());
         assert!(
             value_for("tags", &list, "@plan.md", &mut files).is_err(),
@@ -820,5 +832,48 @@ pub mod tests {
             build_words(&read, &["note=Plans/Sync plan"]).unwrap(),
             json!({ "note": "Plans/Sync plan" })
         );
+    }
+}
+
+#[cfg(test)]
+mod confirm_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn full(name: &str) -> Value {
+        let list: Value = serde_json::from_str(include_str!("../tests/tools-full.json")).unwrap();
+        list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .cloned()
+            .unwrap()
+    }
+
+    struct NoFiles;
+
+    impl Files for NoFiles {
+        fn read_text(&mut self, source: &str) -> Result<String, String> {
+            Err(format!("can't read {source}"))
+        }
+    }
+
+    #[test]
+    fn the_command_passes_a_confirm_token_on_a_write() {
+        let words: Vec<String> = [
+            "note=Preferences/Index",
+            "append=- Keep it short.",
+            "confirm=0123abcd",
+        ]
+        .iter()
+        .map(|w| w.to_string())
+        .collect();
+        let args = build(&full("edit_page"), &words, &mut NoFiles).unwrap();
+        assert_eq!(args["confirm"], json!("0123abcd"));
+        assert_eq!(args["note"], json!("Preferences/Index"));
+        // A read takes none.
+        let words = vec!["note=Preferences/Index".to_owned(), "confirm=x".to_owned()];
+        assert!(build(&full("read"), &words, &mut NoFiles).is_err());
     }
 }

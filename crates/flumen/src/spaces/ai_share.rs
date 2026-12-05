@@ -120,36 +120,76 @@ pub(super) fn note_move_shares<P: Persist>(
         && !seen(library, space, scope)
 }
 
-/// The notes in folder `folder` or below, in the Trash or not, that moving
-/// it into `target` lets AI apps see when they don't now: every one of
-/// them, when `target` is shared.
+/// Whether moving folder `folder` into `target` lets AI apps see something
+/// of it they don't see now: when `target` is shared, a note in it or
+/// below, in the Trash or not, or the name of it or a folder below it,
+/// which shows once it is shared even with no note in it.
 pub(super) fn folder_move_shares<P: Persist>(
     library: &Library<P>,
     folder: FolderId,
     target: Option<FolderId>,
     scope: &AiScope,
-) -> Vec<SpaceId> {
+) -> bool {
     if !shared_target(library, target) {
-        return vec![];
+        return false;
+    }
+    let shown: std::collections::HashSet<FolderId> =
+        library.ai_visible_folders(scope).into_iter().collect();
+    let names = library
+        .folders()
+        .any(|f| library.folder_within(f.id(), folder) && !shown.contains(&f.id()));
+    names
+        || library
+            .active()
+            .chain(library.trashed())
+            .filter(|note| !note.is_inbox())
+            .filter(|note| {
+                library
+                    .space_folder(note.id())
+                    .is_some_and(|at| library.folder_within(at, folder))
+            })
+            .any(|note| !seen(library, note.id(), scope))
+}
+
+/// The notes carrying `tag` that AI apps don't see now: the ones renaming
+/// it to the AI tag's name, or merging it into the AI tag, would share.
+pub(super) fn tag_rename_shares<P: Persist>(
+    library: &Library<P>,
+    tag: flumen_model::TagId,
+    new_name: &str,
+    scope: &AiScope,
+) -> usize {
+    let joins = flumen_model::TagName::parse(new_name)
+        .ok()
+        .zip(flumen_model::TagName::parse(&scope.allowlist_tag).ok())
+        .is_some_and(|(new, ai)| new.key() == ai.key());
+    let already = library
+        .tag(tag)
+        .and_then(|t| {
+            flumen_model::TagName::parse(&scope.allowlist_tag)
+                .ok()
+                .map(|ai| t.key() == ai.key())
+        })
+        .unwrap_or(false);
+    if !joins || already {
+        return 0;
     }
     library
         .active()
         .chain(library.trashed())
-        .filter(|note| !note.is_inbox())
-        .map(|note| note.id())
-        .filter(|id| {
-            library
-                .space_folder(*id)
-                .is_some_and(|at| library.folder_within(at, folder))
-        })
-        .filter(|id| !seen(library, *id, scope))
-        .collect()
+        .filter(|note| !note.is_inbox() && note.tags().contains(&tag))
+        .filter(|note| !seen(library, note.id(), scope))
+        .count()
 }
 
 /// The question a move asks before AI apps see what it moves: its title
 /// line and the line under it.
 pub(super) fn question(name: &str, folder: &str, note: bool) -> (String, String) {
-    let what = if note { "this note" } else { "the notes in it" };
+    let what = if note {
+        "this note"
+    } else {
+        "it and what is in it"
+    };
     (
         format!("Share \u{201c}{name}\u{201d} with AI apps?"),
         format!("\u{201c}{folder}\u{201d} is shared, so connected AI apps will see {what}."),
@@ -169,6 +209,11 @@ pub(super) enum ShareMove {
     /// The notice line's Undo, which puts a note or folder back in a
     /// shared folder it was moved out of while a note it holds is private.
     Undo(TreeUndo),
+    /// A tag renamed to the AI tag's name, which shares its notes.
+    RenameTag {
+        tag: flumen_model::TagId,
+        name: flumen_model::TagName,
+    },
 }
 
 /// A move waiting on the question.
@@ -189,7 +234,7 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) {
         self.popover = None;
-        self.notice = None;
+        self.clear_notice(cx);
         self.share_ask = Some(ShareAsk { title, detail, act });
         self.controls.focus(Control::ShareCancel, window, cx);
         cx.notify();
@@ -210,6 +255,10 @@ impl SpacesPage {
                 ShareMove::Note { space, target } => self.move_note_now(space, target, cx),
                 ShareMove::Folder { folder, target } => self.move_folder_now(folder, target, cx),
                 ShareMove::Undo(undo) => self.undo_tree_now(undo, cx),
+                ShareMove::RenameTag { tag, name } => {
+                    self.rename_tag_now(tag, name, window, cx);
+                    return;
+                }
             }
         }
         window.focus(&self.list_focus, cx);
@@ -460,25 +509,69 @@ mod tests {
         tag_ai(&mut lib, tagged);
         let trashed = note(&mut lib, Some(deeper));
         lib.trash_space(trashed, t(7));
-        let mut shares = folder_move_shares(&lib, moved, Some(shared), &scope());
-        shares.sort();
-        let mut want = vec![a, b, trashed];
-        want.sort();
-        assert_eq!(shares, want, "every private note below it, the Trash too");
-        assert!(folder_move_shares(&lib, moved, None, &scope()).is_empty());
+        let _ = (a, b, trashed);
+        assert!(folder_move_shares(&lib, moved, Some(shared), &scope()));
+        assert!(!folder_move_shares(&lib, moved, None, &scope()));
         let private = folder(&mut lib, "Diary", None, false);
-        assert!(folder_move_shares(&lib, moved, Some(private), &scope()).is_empty());
+        assert!(!folder_move_shares(&lib, moved, Some(private), &scope()));
+        // A note in the Trash alone asks too.
+        let bin = folder(&mut lib, "Bin", None, false);
+        let gone = note(&mut lib, Some(bin));
+        lib.trash_space(gone, t(8));
+        let _ = lib.set_folder_shared(bin, false, t(9));
+        assert!(folder_move_shares(&lib, bin, Some(shared), &scope()));
     }
 
     #[test]
-    fn an_empty_or_shared_folder_moves_without_asking() {
+    fn an_empty_private_folder_asks_since_its_name_would_show() {
         let mut lib = open();
         let shared = folder(&mut lib, "Projects", None, true);
         let empty = folder(&mut lib, "Empty", None, false);
-        assert!(folder_move_shares(&lib, empty, Some(shared), &scope()).is_empty());
+        assert!(
+            folder_move_shares(&lib, empty, Some(shared), &scope()),
+            "its name shows once it is in a shared folder"
+        );
+        // A shared folder shows already: nothing new.
         let own = folder(&mut lib, "Topics", None, true);
         note(&mut lib, Some(own));
-        assert!(folder_move_shares(&lib, own, Some(shared), &scope()).is_empty());
+        assert!(!folder_move_shares(&lib, own, Some(shared), &scope()));
+        // An empty private folder inside one that shows asks too.
+        let inner = folder(&mut lib, "Drafts", Some(own), false);
+        let _ = inner;
+        let host = folder(&mut lib, "Host", None, false);
+        let seen = note(&mut lib, Some(host));
+        tag_ai(&mut lib, seen);
+        folder(&mut lib, "Secret", Some(host), false);
+        assert!(folder_move_shares(&lib, host, Some(shared), &scope()));
+    }
+
+    #[test]
+    fn renaming_a_tag_to_the_ai_tag_counts_the_notes_it_shares() {
+        let mut lib = open();
+        let a = note(&mut lib, None);
+        let b = note(&mut lib, None);
+        let work = flumen_model::TagName::parse("work").unwrap();
+        lib.tag_space(a, &work, t(20)).unwrap();
+        lib.tag_space(b, &work, t(21)).unwrap();
+        tag_ai(&mut lib, b);
+        let tag = lib
+            .tags()
+            .find(|t| t.name().as_str() == "work")
+            .unwrap()
+            .id();
+        let s = scope();
+        assert_eq!(
+            tag_rename_shares(&lib, tag, "AI", &s),
+            1,
+            "b is seen already"
+        );
+        assert_eq!(tag_rename_shares(&lib, tag, "jobs", &s), 0);
+        let ai = lib.ai_tag_id(&s.allowlist_tag).unwrap();
+        assert_eq!(
+            tag_rename_shares(&lib, ai, "ai", &s),
+            0,
+            "the AI tag itself"
+        );
     }
 
     #[test]
@@ -555,9 +648,9 @@ mod tests {
         let moved = folder(&mut lib, "Plans", Some(shared), false);
         let a = note(&mut lib, Some(moved));
         lib.move_folder(moved, None, t(10)).unwrap();
-        assert_eq!(
+        let _ = a;
+        assert!(
             folder_move_shares(&lib, moved, Some(shared), &s),
-            vec![a],
             "a folder put back asks for the notes AI apps don't see now"
         );
     }
@@ -580,6 +673,6 @@ mod tests {
             "\u{201c}Flumen\u{201d} is shared, so connected AI apps will see this note."
         );
         let (_, detail) = question("Plans", "Flumen", false);
-        assert!(detail.ends_with("will see the notes in it."));
+        assert!(detail.ends_with("will see it and what is in it."));
     }
 }

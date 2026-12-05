@@ -12,7 +12,7 @@ use crate::task::Task;
 use crate::time::Timestamp;
 
 /// Every completion, oldest first within each task.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Completions {
     by_task: BTreeMap<TaskId, Vec<Completion>>,
 }

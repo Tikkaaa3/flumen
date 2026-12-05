@@ -665,6 +665,18 @@ struct FragmentLine {
 }
 
 impl Fragment {
+    /// The fragment with only plain text ([`crate::plain`]); marks and links
+    /// keep to the words they were on.
+    fn into_plain(mut self) -> Fragment {
+        for line in &mut self.lines {
+            for span in crate::plain::unplain_spans(&line.text).into_iter().rev() {
+                line.marks.remove(span.start as u32..span.end as u32);
+                line.text.replace_range(span, "");
+            }
+        }
+        self
+    }
+
     /// The lines of `range`, or `None` when it is empty or touches a code
     /// block, a card, or an image. A callout's lines come one by one. A
     /// table the range runs into or out of comes as one line of the rows it
@@ -812,9 +824,12 @@ pub enum InsertBy {
     /// Starts an IME composition.
     Composition,
     /// Replaces the composition in progress: the next reading, a conversion,
-    /// the commit, or a cancel. It joins the composition's undo step however
-    /// long the person took to pick a candidate.
+    /// or a cancel. It joins the composition's undo step however long the
+    /// person took to pick a candidate.
     CompositionUpdate,
+    /// Ends the composition with its result, as `CompositionUpdate` does:
+    /// what lands for good, so the one a note Connect copies takes plain.
+    CompositionEnd,
     Paste,
     /// Text a command writes in place of other text, as Vim's case
     /// changes, Replace, and repeats do: one undo step, as a paste is, but
@@ -836,6 +851,186 @@ pub enum DeleteBy {
 }
 
 impl Edit {
+    /// The edit with only plain text ([`crate::plain`]) in what it types,
+    /// pastes, or names: what the user's typing into a note Connect copies
+    /// into AI apps lands as. Marks and links keep to the words they were
+    /// on.
+    pub fn into_plain(self) -> Edit {
+        fn plain(text: String) -> String {
+            match crate::plain::first_unplain(&text) {
+                Some(_) => crate::plain::plain_only(&text),
+                None => text,
+            }
+        }
+        let card = |card: NewCard| match card {
+            NewCard::Note { target, title } => NewCard::Note {
+                target,
+                title: plain(title),
+            },
+            NewCard::Link { title, url } => NewCard::Link {
+                title: plain(title),
+                url,
+            },
+        };
+        let shape = |shape: NewShape| NewShape {
+            title: plain(shape.title),
+            ..shape
+        };
+        // A composition in progress lands as the IME gave it, so the range
+        // the editor marks is the text it placed; its end is made plain.
+        let typed = |text: String, by: InsertBy| match by {
+            InsertBy::Composition | InsertBy::CompositionUpdate => text,
+            InsertBy::Typing | InsertBy::CompositionEnd | InsertBy::Paste | InsertBy::Rewrite => {
+                plain(text)
+            }
+        };
+        // Every edit that carries text a user gave is named here, so a new
+        // one can't slip by: no arm takes the rest.
+        match self {
+            Edit::Insert {
+                range,
+                text,
+                marks,
+                by,
+            } => Edit::Insert {
+                range,
+                text: typed(text, by),
+                marks,
+                by,
+            },
+            Edit::InsertLink { range, text, link } => Edit::InsertLink {
+                range,
+                text: plain(text),
+                link,
+            },
+            Edit::PasteFragment { range, fragment } => Edit::PasteFragment {
+                range,
+                fragment: fragment.into_plain(),
+            },
+            Edit::PutLines { at, below, lines } => Edit::PutLines {
+                at,
+                below,
+                lines: lines.into_plain(),
+            },
+            Edit::Many { edits, selected } => Edit::Many {
+                edits: edits.into_iter().map(Edit::into_plain).collect(),
+                selected,
+            },
+            Edit::AddCard {
+                card: new,
+                origin,
+                width,
+                height,
+                from,
+            } => Edit::AddCard {
+                card: card(new),
+                origin,
+                width,
+                height,
+                from,
+            },
+            Edit::SetCard { id, card: new } => Edit::SetCard {
+                id,
+                card: card(new),
+            },
+            Edit::ChangeConnection {
+                id,
+                change: ConnectionChange::Label(label),
+            } => Edit::ChangeConnection {
+                id,
+                change: ConnectionChange::Label(plain(label)),
+            },
+            Edit::AddShape(new) => Edit::AddShape(shape(new)),
+            Edit::PasteObjects(mut paste) => {
+                for pasted in &mut paste.shapes {
+                    pasted.shape.title = plain(std::mem::take(&mut pasted.shape.title));
+                }
+                Edit::PasteObjects(paste)
+            }
+            Edit::AddBox {
+                origin,
+                text,
+                kind,
+                marks,
+                by,
+            } => Edit::AddBox {
+                origin,
+                text: typed(text, by),
+                kind,
+                marks,
+                by,
+            },
+            Edit::AddLabel {
+                shape,
+                text,
+                marks,
+                by,
+            } => Edit::AddLabel {
+                shape,
+                text: typed(text, by),
+                marks,
+                by,
+            },
+            Edit::SetAlt { block, alt } => Edit::SetAlt {
+                block,
+                alt: plain(alt),
+            },
+            Edit::SetFrameTitle { id, title } => Edit::SetFrameTitle {
+                id,
+                title: plain(title),
+            },
+            // Edits that carry no new text: they move, mark, shape, or take
+            // away what the note holds, or copy what it holds already.
+            edit @ (Edit::Delete { .. }
+            | Edit::Break { .. }
+            | Edit::BackspaceAtStart { .. }
+            | Edit::SetKind { .. }
+            | Edit::ToggleMark { .. }
+            | Edit::Indent { .. }
+            | Edit::SetLink { .. }
+            | Edit::MakeCloze { .. }
+            | Edit::ToggleDone { .. }
+            | Edit::ToggleFold { .. }
+            | Edit::RemoveBlocks { .. }
+            | Edit::CardsFromCallouts
+            | Edit::Table { .. }
+            | Edit::AddStroke { .. }
+            | Edit::ResizeBox { .. }
+            | Edit::AddImages { .. }
+            | Edit::ResizeImage { .. }
+            | Edit::MoveImage { .. }
+            | Edit::SetColor { .. }
+            | Edit::AddEndLine { .. }
+            | Edit::RemoveEndLine { .. }
+            | Edit::RemoveStrokes { .. }
+            | Edit::ReplaceStrokes { .. }
+            | Edit::CutStrokes { .. }
+            | Edit::RemoveObjects { .. }
+            | Edit::MoveObjects { .. }
+            | Edit::RemoveEmptyBox { .. }
+            | Edit::AddJoinedBox { .. }
+            | Edit::AddConnection { .. }
+            | Edit::ChangeConnection {
+                change: ConnectionChange::Tint(_) | ConnectionChange::Heads { .. },
+                ..
+            }
+            | Edit::RemoveConnection { .. }
+            | Edit::SetBorder { .. }
+            | Edit::SetBoxFill { .. }
+            | Edit::SetBoxLook { .. }
+            | Edit::AddInk { .. }
+            | Edit::AddLine(_)
+            | Edit::BendLine { .. }
+            | Edit::RemoveDrawn { .. }
+            | Edit::PlaceObjects { .. }
+            | Edit::SetLook { .. }
+            | Edit::Reorder { .. }
+            | Edit::GroupObjects { .. }
+            | Edit::UngroupObjects { .. }
+            | Edit::LockObjects { .. }) => edit,
+        }
+    }
+
     /// How many UTF-16 units `text` takes in `Document::to_utf16` once an
     /// `Insert` places it, so the text begins that far before the caret the
     /// edit returns. A `'\n'` is one unit whether it starts a block or stays
@@ -1182,7 +1377,7 @@ impl Edit {
                 let fits = doc.layout().is_free()
                     && finite(&origin)
                     && !kind.is_atom()
-                    && by != InsertBy::CompositionUpdate
+                    && !matches!(by, InsertBy::CompositionUpdate | InsertBy::CompositionEnd)
                     && (starts_empty || !clean(&text).is_empty());
                 fits.then_some(Edit::AddBox {
                     origin,
@@ -1302,7 +1497,7 @@ impl Edit {
                     && !on.kind().is_frame()
                     && matches!(on.anchor(), InkAnchor::Canvas { .. })
                     && crate::library::shape_label(doc, shape).is_none()
-                    && by != InsertBy::CompositionUpdate
+                    && !matches!(by, InsertBy::CompositionUpdate | InsertBy::CompositionEnd)
                     && !clean(&text).is_empty();
                 fits.then_some(Edit::AddLabel {
                     shape,
@@ -2552,7 +2747,7 @@ fn inserted(by: InsertBy, text: &str) -> Class {
             ends_blank: text.ends_with(char::is_whitespace),
         },
         InsertBy::Composition => Class::Composition,
-        InsertBy::CompositionUpdate => Class::CompositionUpdate,
+        InsertBy::CompositionUpdate | InsertBy::CompositionEnd => Class::CompositionUpdate,
         InsertBy::Paste | InsertBy::Rewrite => Class::Standalone,
     }
 }

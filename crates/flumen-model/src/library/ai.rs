@@ -18,7 +18,7 @@ use crate::ink::{InkAnchor, InkColor, InkWidth};
 use crate::markdown_import::{
     ParsedBlock, link_note_titles, parse_canvas_markdown, parse_inline_markdown, parse_markdown,
 };
-use crate::marks::{MarkSet, Marks};
+use crate::marks::{LinkTarget, MarkSet, Marks};
 use crate::shape::{Dash, Fill, Gradient, Look, Rough, Shape, ShapeKind, check_box, within_reach};
 use crate::space::{Layout, Space, Title};
 use crate::tag::{Tag, TagColor, TagName};
@@ -801,6 +801,13 @@ impl<P: Persist> Library<P> {
         // it was.
         self.sink.keep_version(space);
 
+        // The notes this note links that the caller can't see: it wrote
+        // its ops against a copy where their links are hidden, so a find
+        // matches and quotes that copy, an edit into one is refused, and a
+        // block it writes back keeps the user's link.
+        let hidden_titles = self.hidden_in(gate, &self.documents[&space].document);
+        let hidden = |note: SpaceId| hidden_titles.get(&note).cloned();
+
         // Validate every targeted block ID up front so no partial mutation happens.
         {
             let doc = &self.documents[&space].document;
@@ -1053,6 +1060,18 @@ impl<P: Persist> Library<P> {
                             let current_kind = tx.block(ix).kind();
                             let current_text = tx.block(ix).text().to_owned();
                             let current_marks = tx.block(ix).marks().clone();
+                            // The caller's copy of the block, each link to a
+                            // note it can't see as it read it.
+                            let (shown_before, spans) = tx.document().masked_block(ix, &hidden);
+                            let (own_text, own_marks) =
+                                (current_text.clone(), current_marks.clone());
+                            let kept = KeptLinks {
+                                shown: &shown_before,
+                                spans: &spans,
+                                text: &own_text,
+                                marks: &own_marks,
+                            };
+                            let writes_text = markdown.is_some();
 
                             // A divider given text becomes a paragraph, unless
                             // its Markdown is a divider again.
@@ -1127,6 +1146,19 @@ impl<P: Persist> Library<P> {
                                     (text, marks)
                                 }
                             };
+                            // A link to a note the caller can't see stays
+                            // exactly as it is, at its place, or the change
+                            // is refused.
+                            let (target_text, target_marks) = match spans.is_empty() {
+                                true => (target_text, target_marks),
+                                false => kept
+                                    .keep(writes_text, target_kind, target_text, target_marks)
+                                    .ok_or_else(|| {
+                                        AiNoteError::InvalidOp(format!(
+                                            "block {block_id} holds a link to a note you can't see, and this change would change or drop it; Flumen leaves that link as it is, so change only the words before or after it, or use replace"
+                                        ))
+                                    })?,
+                            };
                             tx.replace_block_in_place(ix, target_kind, target_text, target_marks);
                             touched_ids.push(block_id);
                         }
@@ -1145,30 +1177,34 @@ impl<P: Persist> Library<P> {
                                     };
                                     vec![ix]
                                 }
-                                None => tx
-                                    .document()
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, (block, _))| {
-                                        !block.kind().is_image() && block.text().contains(&find)
-                                    })
-                                    .map(|(ix, _)| ix)
+                                None => (0..tx.document().iter().len())
+                                    .filter(|&ix| !tx.block(ix).kind().is_image())
                                     .collect(),
                             };
-                            let hits: Vec<(usize, usize)> = targets
-                                .iter()
-                                .flat_map(|&ix| {
-                                    tx.block(ix)
-                                        .text()
-                                        .match_indices(find.as_str())
-                                        .map(move |(at, _)| (ix, at))
-                                        .collect::<Vec<_>>()
-                                })
-                                .collect();
                             let place = match block_id {
                                 Some(id) => format!("block {id}"),
                                 None => "this note".to_owned(),
                             };
+                            // Matched in the caller's copy, and quoted from
+                            // it: a link to a note it can't see reads there
+                            // as it read it, never as the note's title.
+                            let mut hits: Vec<(usize, usize)> = Vec::new();
+                            let mut shown_at: Vec<(String, usize)> = Vec::new();
+                            for &ix in &targets {
+                                let (shown, spans) = tx.document().masked_block(ix, &hidden);
+                                for (at, _) in shown.match_indices(find.as_str()) {
+                                    let over = at..at + find.len();
+                                    if spans.iter().any(|s| {
+                                        s.shown.start < over.end && over.start < s.shown.end
+                                    }) {
+                                        return Err(AiNoteError::InvalidOp(format!(
+                                            "text {find:?} runs into a link to a note you can't see, in {place}; Flumen leaves that link as it is, so change only the words around it"
+                                        )));
+                                    }
+                                    hits.push((ix, real_offset(&spans, at)));
+                                    shown_at.push((shown.clone(), at));
+                                }
+                            }
                             if hits.is_empty() {
                                 return Err(AiNoteError::InvalidOp(format!(
                                     "text {find:?} isn't in {place}"
@@ -1183,13 +1219,13 @@ impl<P: Persist> Library<P> {
                             if hits.len() > 1 && !all {
                                 let listed: Vec<String> = hits
                                     .iter()
+                                    .zip(&shown_at)
                                     .take(10)
-                                    .map(|&(ix, at)| {
-                                        let block = tx.block(ix);
+                                    .map(|(&(ix, _), (shown, at))| {
                                         format!(
                                             "{} ({:?})",
-                                            block.id(),
-                                            snippet(block.text(), at, find.len())
+                                            tx.block(ix).id(),
+                                            snippet(shown, *at, find.len())
                                         )
                                     })
                                     .collect();
@@ -1241,6 +1277,14 @@ impl<P: Persist> Library<P> {
                                     "block {block_id} isn't in this note; read the note with blocks: true for current block ids"
                                 )));
                             };
+                            let card = tx.block(ix).kind().card_target();
+                            if card.is_some_and(|note| hidden(note).is_some())
+                                || !tx.document().masked_block(ix, &hidden).1.is_empty()
+                            {
+                                return Err(AiNoteError::InvalidOp(format!(
+                                    "block {block_id} holds a link to a note you can't see, so Flumen leaves it; remove the words around the link with replace, or ask the user"
+                                )));
+                            }
                             removed.push((block_id, tx.block(ix).kind()));
                             tx.remove_blocks(ix..ix + 1);
                         }
@@ -1416,6 +1460,50 @@ impl<P: Persist> Library<P> {
             return Err(AiNoteError::NeedsDocument(space));
         }
         self.sink.keep_version(space);
+
+        // A box, label, or note card holding a link to a note the caller
+        // can't see keeps its text and its link: it read them masked, so
+        // text written back would change or drop the link.
+        {
+            let doc = &self.documents[&space].document;
+            let hidden_titles = self.hidden_in(gate, doc);
+            let hides = |id: BoxId| {
+                doc.box_blocks(id).is_some_and(|run| {
+                    run.into_iter().any(|ix| {
+                        let hidden = |note: SpaceId| hidden_titles.get(&note).cloned();
+                        doc.get(ix)
+                            .and_then(|b| b.kind().card_target())
+                            .is_some_and(|note| hidden_titles.contains_key(&note))
+                            || !doc.masked_block(ix, &hidden).1.is_empty()
+                    })
+                })
+            };
+            let refuse = |what: &str, id: &dyn std::fmt::Display| {
+                Err(AiNoteError::InvalidOp(format!(
+                    "{what} {id} holds a link to a note you can't see, so Flumen leaves its text and that link as they are; change its other fields, or ask the user"
+                )))
+            };
+            for upd in &ops.update_nodes {
+                if (upd.markdown.is_some() || upd.card.is_some()) && hides(upd.id) {
+                    return refuse("node", &upd.id);
+                }
+            }
+            for id in &ops.remove_nodes {
+                if hides(*id) {
+                    return refuse("node", id);
+                }
+            }
+            for upd in &ops.update_shapes {
+                if upd.label.is_some() && shape_label(doc, upd.id).is_some_and(hides) {
+                    return refuse("shape", &upd.id);
+                }
+            }
+            for id in &ops.remove_shapes {
+                if shape_label(doc, *id).is_some_and(hides) {
+                    return refuse("shape", id);
+                }
+            }
+        }
 
         validate_canvas_additions(&ops.add_nodes, &ops.add_shapes)?;
         for upd in &ops.update_nodes {
@@ -1883,6 +1971,9 @@ impl<P: Persist> Library<P> {
             );
             sink.commit_now();
         }
+        // A new first text renames a note named by it: the links to it take
+        // the name now, inside this call, as a page edit's do.
+        self.follow_titles(vec![space], now);
         Ok(updated)
     }
 
@@ -1976,6 +2067,7 @@ impl<P: Persist> Library<P> {
             );
             sink.commit_now();
         }
+        self.follow_titles(vec![space], now);
         Ok(AddedCards {
             blocks: block_ids,
             node,
@@ -2108,6 +2200,99 @@ fn shared_ends(a: &str, b: &str) -> (usize, usize) {
 }
 
 /// About 30 characters of `text` around the match at `at`.
+/// Where offset `at` of a block's masked copy (`Document::masked_block`)
+/// falls in its own text, for an offset outside every hidden link.
+fn real_offset(spans: &[crate::document::HiddenLink], at: usize) -> usize {
+    let mut real = at;
+    for span in spans.iter().filter(|span| span.shown.end <= at) {
+        real = real + span.real.len() - span.shown.len();
+    }
+    real
+}
+
+/// A block holding links to notes the caller can't see, as it is and as
+/// the caller read it, for a change written against that copy.
+struct KeptLinks<'a> {
+    /// The caller's copy of its text.
+    shown: &'a str,
+    spans: &'a [crate::document::HiddenLink],
+    text: &'a str,
+    marks: &'a Marks,
+}
+
+impl KeptLinks<'_> {
+    /// The block's text and marks after a change that gives it `text` and
+    /// `marks` as `kind`, each hidden link kept exactly, at its place:
+    /// `None` when the change would change or drop one. Text the caller
+    /// wrote (`written`) is in its copy, so it may change only what lies
+    /// wholly before or after every such link, which takes its own marks
+    /// again; a change of kind alone must leave each link's words and mark
+    /// as they are.
+    fn keep(
+        &self,
+        written: bool,
+        kind: BlockKind,
+        text: String,
+        marks: Marks,
+    ) -> Option<(String, Marks)> {
+        if kind.is_code() {
+            return None;
+        }
+        if !written {
+            let kept = self.spans.iter().all(|span| {
+                text.get(span.real.clone()) == self.text.get(span.real.clone())
+                    && marks.links().iter().any(|link| {
+                        link.target == LinkTarget::Note(span.note)
+                            && link.start as usize == span.real.start
+                            && link.end as usize == span.real.end
+                    })
+            });
+            return kept.then_some((text, marks));
+        }
+        // The same text as the copy: only its kind changes.
+        if text == self.shown {
+            return Some((self.text.to_owned(), self.marks.clone()));
+        }
+        // The part of the copy the change replaced, found from both ends.
+        let (old, new) = (self.shown.as_bytes(), text.as_bytes());
+        let mut front = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        while !self.shown.is_char_boundary(front) || !text.is_char_boundary(front) {
+            front -= 1;
+        }
+        let most = old.len().min(new.len()) - front;
+        let mut back = old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take(most)
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !self.shown.is_char_boundary(old.len() - back)
+            || !text.is_char_boundary(new.len() - back)
+        {
+            back -= 1;
+        }
+        let changed = front..old.len() - back;
+        // A change in or touching what stands for a link changes the link.
+        if self
+            .spans
+            .iter()
+            .any(|span| span.shown.start <= changed.end && changed.start <= span.shown.end)
+        {
+            return None;
+        }
+        let real_front = real_offset(self.spans, changed.start);
+        let real_back = real_offset(self.spans, changed.end);
+        let mut out = self.text[..real_front].to_owned();
+        out.push_str(&text[front..new.len() - back]);
+        out.push_str(&self.text[real_back..]);
+        let mut kept = self.marks.slice(0..real_front as u32);
+        kept.append(marks.slice(front as u32..(new.len() - back) as u32));
+        kept.append(self.marks.slice(real_back as u32..self.text.len() as u32));
+        Some((out, kept))
+    }
+}
+
 fn snippet(text: &str, at: usize, len: usize) -> String {
     let start = text[..at]
         .char_indices()
@@ -2873,6 +3058,136 @@ impl<P: Persist> Library<P> {
         sink.persist(batch);
         loaded.history.join_latest(records);
         true
+    }
+
+    /// Names the notes Connect copies into AI apps, `ids`: what the user
+    /// types or pastes into one lands as plain text. `true` when the set
+    /// changed.
+    pub fn set_plain_notes(&mut self, ids: std::collections::BTreeSet<SpaceId>) -> bool {
+        let changed = self.plain_notes != ids;
+        self.plain_notes = ids;
+        changed
+    }
+
+    /// Ends a composition the IME didn't commit, from `start` to `end` of
+    /// note `space`, as when the focus or the caret leaves it: its text
+    /// stays as it stands, and in a note Connect copies into AI apps
+    /// (`set_plain_notes`) it lands plain, as a commit does there, one
+    /// undo step with the composition. Gives how many bytes went from it,
+    /// `None` when nothing changed.
+    pub fn end_composition(
+        &mut self,
+        space: SpaceId,
+        start: crate::Point,
+        end: crate::Point,
+        now: Timestamp,
+    ) -> Option<u32> {
+        if !self.plain_notes.contains(&space) {
+            return None;
+        }
+        let doc = self.shown(space)?;
+        let range = doc.range(start, end)?;
+        let text = doc.ime_text_in(range);
+        crate::plain::first_unplain(&text)?;
+        let gone = text.len() - crate::plain::plain_only(&text).len();
+        let edit = crate::Edit::Insert {
+            range,
+            text,
+            marks: doc.inherited_marks(range.start()),
+            by: crate::InsertBy::CompositionEnd,
+        };
+        let at = Selected::Text(crate::Selection {
+            anchor: start,
+            head: end,
+        });
+        self.edit(space, at, edit, now)?;
+        Some(gone as u32)
+    }
+
+    /// Takes every character that isn't plain text ([`crate::plain`]) but a
+    /// private-use glyph the user had (`clean_spans`) out
+    /// of note `space`'s text, its images' alt text, and the name it was
+    /// given once, when it comes into the notes Connect copies into AI apps
+    /// with some: a version of it first, so History has the old text, and
+    /// no undo step, so Ctrl+Z never brings it back on its own. Returns how
+    /// many it took out.
+    pub fn clean_unplain(&mut self, space: SpaceId, now: Timestamp) -> usize {
+        if !self.is_editable(space) {
+            return 0;
+        }
+        let title = self
+            .spaces
+            .get(&space)
+            .filter(|note| !note.auto_title())
+            .and_then(|note| note.title())
+            .map(|title| title.as_str().to_owned())
+            .filter(|title| !crate::plain::clean_spans(title).is_empty());
+        let alts: Vec<(usize, String, usize)> = match self.documents.get(&space) {
+            Some(loaded) => loaded
+                .document
+                .iter()
+                .enumerate()
+                .filter_map(|(ix, (block, _))| {
+                    let took = crate::plain::clean_spans(block.alt()).len();
+                    (took > 0).then(|| (ix, crate::plain::clean_only(block.alt()), took))
+                })
+                .collect(),
+            None => return 0,
+        };
+        let found: Vec<(usize, Vec<std::ops::Range<u32>>)> = match self.documents.get(&space) {
+            Some(loaded) => loaded
+                .document
+                .iter()
+                .enumerate()
+                .filter_map(|(ix, (block, _))| {
+                    let ranges: Vec<std::ops::Range<u32>> = crate::plain::clean_spans(block.text())
+                        .into_iter()
+                        .map(|span| span.start as u32..span.end as u32)
+                        .collect();
+                    (!ranges.is_empty()).then_some((ix, ranges))
+                })
+                .collect(),
+            None => return 0,
+        };
+        if found.is_empty() && alts.is_empty() && title.is_none() {
+            return 0;
+        }
+        self.sink.keep_version(space);
+        let mut count = 0;
+        if let Some(title) = title {
+            let plain = crate::plain::clean_only(&title);
+            count += title.chars().count() - plain.chars().count();
+            self.rename_space(space, &plain, now);
+        }
+        let Library {
+            spaces,
+            documents,
+            tasks,
+            sink,
+            ..
+        } = self;
+        let Some(loaded) = documents.get_mut(&space) else {
+            return count;
+        };
+        let mut tx = Tx::new(&mut loaded.document, now);
+        for (ix, ranges) in found {
+            for range in ranges.into_iter().rev() {
+                tx.remove_text(ix, range);
+                count += 1;
+            }
+        }
+        for (ix, alt, took) in alts {
+            tx.set_alt(ix, &alt);
+            count += took;
+        }
+        let records = tx.finish();
+        if records.is_empty() {
+            return count;
+        }
+        let mut batch = changes(&loaded.document, &records, tasks, now);
+        notes::touched(spaces, &loaded.document, now, &mut batch);
+        sink.persist(batch);
+        count
     }
 
     /// Gives the box `id`, just started by typing, the look the text tool

@@ -495,7 +495,7 @@ fn created(lib: &AppLibrary, call: &Call, id: SpaceId, args: &Value) -> Map<Stri
     if let Value::Object(named) = note_ref(lib, &call.scope, id) {
         out.extend(named);
     }
-    let renamed = tags_normalized(lib, args, &["tags"]);
+    let renamed = tags_normalized(lib, &call.scope, args, &["tags"]);
     if !renamed.is_empty() {
         out.insert("tags_normalized".into(), Value::Array(renamed));
     }
@@ -551,7 +551,7 @@ pub(super) fn note_error(err: AiNoteError, field: &str) -> String {
 /// before anything touches the disk: a relative path, a network or device
 /// path (opening `\\host\share` makes Windows sign in to that host), a
 /// name that isn't a text file's, and a device name such as `CON.txt`.
-fn text_file(raw: &str) -> Result<PathBuf, String> {
+pub(super) fn text_file(raw: &str) -> Result<PathBuf, String> {
     let raw = raw.trim().trim_matches('"');
     let two: String = raw.chars().take(2).collect();
     if two.chars().count() == 2 && two.chars().all(|c| c == '\\' || c == '/') {
@@ -609,8 +609,10 @@ fn no_text_at(path: &Path) -> String {
 
 /// The text of the file at `path`, which `text_file` has checked the name
 /// of: a plain file, not a link to one, of at most 2 MB of UTF-8.
-fn read_text_file(path: &Path) -> Result<String, String> {
+pub(super) fn read_text_file(path: &Path) -> Result<String, String> {
     use std::io::Read as _;
+    note_images::stays_local(path)
+        .map_err(|_| format!("file: {NETWORK_PATH}").replace("the image", "the file"))?;
     let meta = std::fs::symlink_metadata(path).map_err(|_| no_text_at(path))?;
     if !meta.is_file() || meta.len() > FILE_BYTES {
         return Err(no_text_at(path));

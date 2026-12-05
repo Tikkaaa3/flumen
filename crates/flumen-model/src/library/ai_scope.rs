@@ -47,6 +47,18 @@ pub const AI_PATH_DEPTH_MAX: usize = 16;
 /// The most characters of a path an error repeats.
 const PATH_SHOWN_MAX: usize = 200;
 
+/// One Preferences note as AI apps get it: `Preferences/Index`, whose
+/// lines are the Always lines, or a topic.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct AiPreference {
+    pub id: SpaceId,
+    /// It is `Preferences/Index`.
+    pub index: bool,
+    /// Its title and lines. A note whose document isn't in memory has no
+    /// lines.
+    pub topic: AiTopic,
+}
+
 /// What one AI connection may see.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct AiScope {
@@ -162,8 +174,9 @@ impl fmt::Display for PathError {
             ),
             PathError::NoProject => write!(
                 f,
-                "this connection is strict and has no project folder; ask the user to pick \
-                 one in Flumen Settings"
+                "this connection is strict and has no project folder yet, so it sees no \
+                 notes; ask the user to allow the project it asks for, or pick one, in Flumen \
+                 Settings, Local AI, under this app"
             ),
             PathError::TooDeep { .. } => write!(
                 f,
@@ -279,8 +292,12 @@ fn cut_words(text: &str, max: usize) -> String {
 }
 
 /// The lines of a page's text blocks, headings, code, cards, and images
-/// left out, each trimmed and none empty.
-fn text_lines(doc: &Document) -> impl Iterator<Item = String> + '_ {
+/// left out, each trimmed and none empty, a link to a note `hidden` names
+/// as `hide_links` shows it.
+fn text_lines<'d>(
+    doc: &'d Document,
+    hidden: crate::export::HiddenNotes<'d>,
+) -> impl Iterator<Item = String> + 'd {
     doc.iter()
         .filter(|(block, _)| {
             matches!(
@@ -293,9 +310,8 @@ fn text_lines(doc: &Document) -> impl Iterator<Item = String> + '_ {
                     | BlockKind::Callout(_)
             )
         })
-        .flat_map(|(block, _)| {
-            block
-                .text()
+        .flat_map(move |(block, _)| {
+            crate::export::hide_links(block.text(), block.marks(), hidden)
                 .split('\n')
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
@@ -477,6 +493,13 @@ impl<P: Persist> Library<P> {
     /// children, by path. With `strict` it starts at the project.
     pub fn ai_visible_folders(&self, scope: &AiScope) -> Vec<FolderId> {
         self.sorted_folders(self.shown_folders(scope, false))
+    }
+
+    /// The folders that can be a connection's project: every folder that
+    /// shows to `scope`. Settings offers these, and Connect copies each
+    /// one's `Index`, so a change to any project's rules is told.
+    pub fn ai_project_folders(&self, scope: &AiScope) -> Vec<FolderId> {
+        self.ai_visible_folders(scope)
     }
 
     fn sorted_folders(&self, folders: HashSet<FolderId>) -> Vec<FolderId> {
@@ -888,9 +911,18 @@ impl<P: Persist> Library<P> {
         if doc.layout() != Layout::Pages {
             return None;
         }
-        text_lines(doc)
+        let hidden = |id| self.ai_hidden_title(id, scope);
+        text_lines(doc, &hidden)
             .next()
             .map(|line| cut_words(&line, INDEX_LINE_MAX))
+    }
+
+    /// The title of `note` when `scope` can't see it, which a link to it
+    /// mustn't show; `None` when `scope` sees it, or Flumen no longer holds
+    /// it.
+    pub fn ai_hidden_title(&self, note: SpaceId, scope: &AiScope) -> Option<String> {
+        let space = self.spaces.get(&note)?;
+        (!self.ai_visible(note, scope)).then(|| link_title(space))
     }
 
     /// The top-level folder named `name`, ignoring case, when it shows to
@@ -927,6 +959,71 @@ impl<P: Persist> Library<P> {
     /// `strict` the Always lines and the project's `Index` still come, as
     /// they are the user's instructions, while the topics don't.
     pub fn ai_context(&self, scope: &AiScope) -> AiContext {
+        self.ai_context_with(scope, &self.ai_preferences(&scope.allowlist_tag))
+    }
+
+    /// The Preferences notes AI apps see, with no project: `Preferences/Index`
+    /// first, then the topics by title, each with its title and lines, a
+    /// link to a private note in them as `hide_links` shows it.
+    pub fn ai_preferences(&self, tag: &str) -> Vec<AiPreference> {
+        let open = AiScope::new(tag.to_owned());
+        let Some(prefs) = self.top_folder_shown(PREFERENCES_FOLDER, &open) else {
+            return Vec::new();
+        };
+        let hidden = |id| self.ai_hidden_title(id, &open);
+        let lines_of = |id: SpaceId, title: String| {
+            let mut topic = AiTopic {
+                title,
+                ..AiTopic::default()
+            };
+            if let Some(doc) = self.documents.get(&id).map(|doc| &doc.document) {
+                let mut lines = text_lines(doc, &hidden);
+                topic.lines = lines.by_ref().take(ALWAYS_MAX).collect();
+                topic.truncated = lines.next().is_some();
+            }
+            topic
+        };
+        let index = self.ai_folder_index(Some(prefs), &open);
+        let mut out: Vec<AiPreference> = index
+            .and_then(|id| self.spaces.get(&id))
+            .map(|note| AiPreference {
+                id: note.id(),
+                index: true,
+                topic: lines_of(note.id(), link_title(note)),
+            })
+            .into_iter()
+            .collect();
+        let mut topics: Vec<AiPreference> = self
+            .topic_notes(prefs, index, &open)
+            .into_iter()
+            .map(|note| AiPreference {
+                id: note.id(),
+                index: false,
+                topic: lines_of(note.id(), link_title(note)),
+            })
+            .collect();
+        topics.sort_by_key(|p| (p.topic.title.to_lowercase(), p.id));
+        out.extend(topics);
+        out
+    }
+
+    /// Every line of a Preferences note as `ai_preferences` reads its
+    /// first [`ALWAYS_MAX`], a link to a note AI apps can't see as
+    /// `hide_links` shows it: Connect holds an AI app's change to any of
+    /// them, since the apps read the rest in the note. `None` while its
+    /// document isn't in memory.
+    pub fn ai_page_lines(&self, id: SpaceId, tag: &str) -> Option<Vec<String>> {
+        let open = AiScope::new(tag.to_owned());
+        let hidden = |note| self.ai_hidden_title(note, &open);
+        let doc = &self.documents.get(&id)?.document;
+        Some(text_lines(doc, &hidden).collect())
+    }
+
+    /// `ai_context`, with `prefs` for its Always lines and topics in place
+    /// of what Preferences holds now: Connect gives what the user made or
+    /// let through of them. The first entry marked `index` gives the Always
+    /// lines; the topics come sorted by title.
+    pub fn ai_context_with(&self, scope: &AiScope, prefs: &[AiPreference]) -> AiContext {
         let open = scope.open();
         let root = self.ai_folder_index(None, &open);
         let mut context = AiContext {
@@ -935,43 +1032,28 @@ impl<P: Persist> Library<P> {
             // Always lines and the project's own `Index`.
             root_index: root
                 .filter(|_| !scope.strict)
-                .and_then(|id| self.index_markdown(id)),
+                .and_then(|id| self.index_markdown(id, scope)),
             strict: scope.strict,
             ..AiContext::default()
         };
-        if let Some(prefs) = self.top_folder_shown(PREFERENCES_FOLDER, &open) {
-            let index = self.ai_folder_index(Some(prefs), &open);
-            if let Some(doc) = index.and_then(|id| self.documents.get(&id)) {
-                let mut lines = text_lines(&doc.document);
-                context.always = lines.by_ref().take(ALWAYS_MAX).collect();
-                context.always_truncated = lines.next().is_some();
-            }
-            if !scope.strict {
-                let mut topics: Vec<AiTopic> = self
-                    .topic_notes(prefs, index, scope)
-                    .into_iter()
-                    .map(|note| {
-                        let mut topic = AiTopic {
-                            title: link_title(note),
-                            ..AiTopic::default()
-                        };
-                        if let Some(doc) = self.documents.get(&note.id()) {
-                            let mut lines = text_lines(&doc.document);
-                            topic.lines = lines.by_ref().take(ALWAYS_MAX).collect();
-                            topic.truncated = lines.next().is_some();
-                        }
-                        topic
-                    })
-                    .collect();
-                topics.sort_by_key(|topic| topic.title.to_lowercase());
-                context.topics = topics.iter().map(|topic| topic.title.clone()).collect();
-                context.topic_lines = topics;
-            }
+        if let Some(index) = prefs.iter().find(|p| p.index) {
+            context.always = index.topic.lines.clone();
+            context.always_truncated = index.topic.truncated;
+        }
+        if !scope.strict {
+            let mut topics: Vec<AiTopic> = prefs
+                .iter()
+                .filter(|p| !p.index)
+                .map(|p| p.topic.clone())
+                .collect();
+            topics.sort_by_key(|topic| topic.title.to_lowercase());
+            context.topics = topics.iter().map(|topic| topic.title.clone()).collect();
+            context.topic_lines = topics;
         }
         if let Some(project) = self.ai_project(scope) {
             context.project = Some(self.folder_path(project));
             let index = self.ai_folder_index(Some(project), &open);
-            context.project_index = index.and_then(|id| self.index_markdown(id));
+            context.project_index = index.and_then(|id| self.index_markdown(id, scope));
         }
         context
     }
@@ -990,14 +1072,16 @@ impl<P: Persist> Library<P> {
     }
 
     /// An `Index` note as Markdown, cut at [`PROJECT_INDEX_MAX`]
-    /// characters. `None` while its document isn't in memory. The caller
-    /// has checked that its scope sees the note.
-    fn index_markdown(&self, index: SpaceId) -> Option<String> {
+    /// characters, a link to a note `scope` can't see showing neither link
+    /// nor title. `None` while its document isn't in memory. The caller has
+    /// checked that its scope sees the note.
+    fn index_markdown(&self, index: SpaceId, scope: &AiScope) -> Option<String> {
         let doc = &self.documents.get(&index)?.document;
-        let (markdown, _) = crate::export::markdown_with(
+        let hidden = |id| self.ai_hidden_title(id, scope);
+        let (markdown, _) = crate::export::markdown_hiding(
             doc,
             INDEX_TITLE,
-            vec![],
+            &hidden,
             |_| None::<&str>,
             crate::export::Cards::Shorthand,
         );
@@ -1009,7 +1093,7 @@ impl<P: Persist> Library<P> {
     /// `None` when there is none or its document isn't in memory.
     pub fn ai_index_markdown(&self, folder: Option<FolderId>, scope: &AiScope) -> Option<String> {
         self.ai_folder_index(folder, scope)
-            .and_then(|id| self.index_markdown(id))
+            .and_then(|id| self.index_markdown(id, scope))
     }
 
     /// The project folder for an app working in a folder named
@@ -1034,6 +1118,52 @@ impl<P: Persist> Library<P> {
         });
         let first = found.next()?;
         found.next().is_none().then_some(first.id())
+    }
+
+    /// The title of `note` when `gate` doesn't let its caller see it, which
+    /// a link to it mustn't show.
+    pub(super) fn gate_hidden_title(&self, gate: AiGate<'_>, note: SpaceId) -> Option<String> {
+        match gate {
+            AiGate::Scope(scope) => self.ai_hidden_title(note, scope),
+            AiGate::Tag(_) => {
+                let space = self.spaces.get(&note)?;
+                (!self.gate_allows(gate, note)).then(|| link_title(space))
+            }
+        }
+    }
+
+    /// The notes `doc` links, or shows a note card of, that `gate` doesn't
+    /// let its caller see, with their titles: what its copy masks.
+    pub(super) fn hidden_in(
+        &self,
+        gate: AiGate<'_>,
+        doc: &Document,
+    ) -> std::collections::HashMap<SpaceId, String> {
+        doc.iter()
+            .flat_map(|(block, _)| {
+                block
+                    .marks()
+                    .links()
+                    .iter()
+                    .filter_map(|link| link.target.note())
+                    .chain(block.kind().card_target())
+                    .collect::<Vec<_>>()
+            })
+            .filter_map(|note| Some((note, self.gate_hidden_title(gate, note)?)))
+            .collect()
+    }
+
+    /// Whether block `block` of `space` holds a link to a note `scope`
+    /// can't see. `false` while its document isn't in memory.
+    pub fn ai_block_hides_link(&self, space: SpaceId, block: BlockId, scope: &AiScope) -> bool {
+        let Some(doc) = self.document(space) else {
+            return false;
+        };
+        let Some(ix) = doc.index_of(block) else {
+            return false;
+        };
+        let hidden = |note| self.ai_hidden_title(note, scope);
+        !doc.masked_block(ix, &hidden).1.is_empty()
     }
 
     pub(super) fn gate_allows(&self, gate: AiGate<'_>, space: SpaceId) -> bool {

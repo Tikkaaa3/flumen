@@ -56,10 +56,12 @@ pub(super) async fn view<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
                 return Err("note: a PDF can't be drawn here; search finds its pages".to_owned());
             }
         }
-        let doc = lib
+        let real = lib
             .document(note)
-            .cloned()
             .ok_or_else(|| "note: it couldn't be read; try again".to_owned())?;
+        // The picture names no note this agent can't see.
+        let hidden = |id| lib.ai_hidden_title(id, scope);
+        let doc = real.hiding_links(&hidden).unwrap_or_else(|| real.clone());
         let cards = picture_cards(lib, &doc, scope);
         Ok((doc, note_ref(lib, scope, note), cards))
     })?;

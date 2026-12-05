@@ -63,7 +63,7 @@ pub fn link_title(space: &Space) -> String {
         .map_or_else(|| "Untitled".to_owned(), |title| title.as_str().to_owned())
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct NoteLinks {
     /// What the store said links, by the note the lines are in. Only read
     /// for a note whose document isn't in memory.
@@ -144,6 +144,56 @@ impl<P: Persist> Library<P> {
         found
     }
 
+    /// Whether `space` links to a note `named` picks, or holds a note card
+    /// of one: its words may then hold that note's title. Read from its
+    /// document when it's in memory, else from what the store said it
+    /// links.
+    pub fn links_to_any(&self, space: SpaceId, named: &dyn Fn(SpaceId) -> bool) -> bool {
+        match self.documents.get(&space) {
+            Some(loaded) => loaded.document.iter().any(|(block, _)| {
+                block.kind().card_target().is_some_and(named)
+                    || block.marks().links().iter().any(|link| match link.target {
+                        LinkTarget::Note(target) => named(target),
+                        _ => false,
+                    })
+            }),
+            None => self
+                .note_links
+                .stored
+                .get(&space)
+                .is_some_and(|lines| lines.iter().any(|line| named(line.target))),
+        }
+    }
+
+    /// `from`'s line for a reader who may not see the notes `hidden` names:
+    /// a link to one reads as `hide_links` shows it. A line whose note
+    /// isn't in memory keeps no links, only the notes its block links to,
+    /// so each such note's title reads as "private note" wherever the line
+    /// holds it.
+    pub fn linked_line(&self, from: &LinkedFrom, hidden: crate::export::HiddenNotes<'_>) -> String {
+        if let Some(block) = self
+            .documents
+            .get(&from.space)
+            .and_then(|loaded| loaded.document.block(from.block))
+        {
+            return crate::export::hide_links(block.text(), block.marks(), hidden).into_owned();
+        }
+        let mut line = from.line.clone();
+        let targets = self
+            .note_links
+            .stored
+            .get(&from.space)
+            .into_iter()
+            .flatten()
+            .filter(|stored| stored.block == from.block);
+        for stored in targets {
+            if let Some(title) = hidden(stored.target).filter(|t| !t.trim().is_empty()) {
+                line = line.replace(title.trim(), crate::export::PRIVATE_LINK);
+            }
+        }
+        line
+    }
+
     /// What a link to `target` shows: live, in the Trash, or gone.
     pub fn note_link_state(&self, target: SpaceId) -> NoteLinkState {
         match self.spaces.get(&target) {
@@ -182,6 +232,80 @@ impl<P: Persist> Library<P> {
         );
         self.commit(vec![crate::library::Change::Space(space)]);
         Some(id)
+    }
+
+    /// A task's title as a reader who may not see the notes `hidden` names
+    /// reads it. A task that is a checklist line of a note has the line's
+    /// text as its title, and a link in the line to such a note gives that
+    /// note's title away: it reads as [`crate::export::PRIVATE_LINK`], as
+    /// the note's own text does. From the line itself while its note is in
+    /// memory and the line reads so, else by the titles of the hidden
+    /// notes that note links, as the store keeps them.
+    pub fn task_title_hiding(
+        &self,
+        task: &crate::task::Task,
+        hidden: crate::export::HiddenNotes<'_>,
+    ) -> String {
+        let title = task.display_title();
+        let Some(line) = task.line() else {
+            return title.to_owned();
+        };
+        let doc = self.documents.get(&line.space()).map(|l| &l.document);
+        if let Some(block) = doc.and_then(|doc| doc.block(line.block()))
+            && block.text() == task.title()
+        {
+            return crate::export::hide_links(block.text(), block.marks(), hidden).into_owned();
+        }
+        let targets: BTreeSet<SpaceId> = match doc {
+            Some(doc) => doc
+                .iter()
+                .flat_map(|(block, _)| {
+                    block
+                        .marks()
+                        .links()
+                        .iter()
+                        .filter_map(|link| link.target.note())
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+            None => self
+                .note_links
+                .stored
+                .get(&line.space())
+                .into_iter()
+                .flatten()
+                .map(|link| link.target)
+                .collect(),
+        };
+        let mut out = title.to_owned();
+        for target in targets {
+            if let Some(name) = hidden(target).filter(|name| !name.trim().is_empty()) {
+                out = out.replace(name.trim(), crate::export::PRIVATE_LINK);
+            }
+        }
+        out
+    }
+
+    /// `follow_titles` for every note whose title changed since its links
+    /// were last given one, whatever changed it. The Local AI bridge runs
+    /// it as each AI app's call ends, so every link a call's renames
+    /// rewrite is rewritten inside that call, and none later, when the
+    /// note is opened or starred. Returns whether any title moved on.
+    pub fn follow_all_titles(&mut self, now: Timestamp) -> bool {
+        let moved: Vec<SpaceId> = self
+            .spaces
+            .values()
+            .filter(|space| {
+                self.note_links
+                    .titles
+                    .get(&space.id())
+                    .is_some_and(|title| *title != link_title(space))
+            })
+            .map(Space::id)
+            .collect();
+        let any = !moved.is_empty();
+        self.follow_titles(moved, now);
+        any
     }
 
     /// Keeps the links to each of `ids` showing its title: when a title
@@ -246,16 +370,34 @@ impl<P: Persist> Library<P> {
 
     /// In `space`'s document, gives each link to a note in `olds` whose
     /// text is one of its old titles that note's title now, as one undo
-    /// step. Returns whether that changed `space`'s own title.
+    /// step. Returns whether that changed `space`'s own title. A note
+    /// Connect copies into AI apps takes the title's plain text only, as
+    /// the user's typing there does, and a link there whose text is an old
+    /// title's plain text follows too; one whose title has no plain text
+    /// keeps the text it has.
     fn relabel_in(
         &mut self,
         space: SpaceId,
         olds: &BTreeMap<SpaceId, BTreeSet<String>>,
         now: Timestamp,
     ) -> bool {
+        let plain = self.plain_notes.contains(&space);
+        let shown = |title: String| match plain {
+            true => crate::plain::plain_only(&title).trim().to_owned(),
+            false => title,
+        };
         let titles: BTreeMap<SpaceId, String> = olds
             .keys()
-            .filter_map(|id| Some((*id, link_title(self.spaces.get(id)?))))
+            .filter_map(|id| Some((*id, shown(link_title(self.spaces.get(id)?)))))
+            .filter(|(_, title)| !title.is_empty())
+            .collect();
+        let olds: BTreeMap<SpaceId, BTreeSet<String>> = olds
+            .iter()
+            .map(|(id, was)| {
+                let mut was = was.clone();
+                was.extend(was.iter().map(|w| shown(w.clone())).collect::<Vec<_>>());
+                (*id, was)
+            })
             .collect();
         let Library {
             spaces,

@@ -218,6 +218,22 @@ fn decide_continues_the_series_and_ignores_pages_that_dont_fit() {
         );
         assert!(made.get("numbered").is_none(), "{title}");
     }
+    // A private D-0014 there, which this connection can't see, takes its
+    // number all the same: the next skips it, saying nothing of why.
+    let private = bench.page("D-0014 Private", "Secret.", Some(decisions), false, &[]);
+    {
+        let lib = bench.host.library();
+        if let Some(tag) = lib.ai_tag_id("ai") {
+            let _ = lib.untag_space(private, tag);
+        }
+        assert!(!lib.is_ai_note(private, "ai"));
+    }
+    let after = bench.ok(
+        "decide",
+        json!({ "title": "After the gap", "markdown": "Yes." }),
+    );
+    assert_eq!(after["number"], "D-0015");
+    assert!(!after.to_string().contains("Private"));
 }
 
 #[test]

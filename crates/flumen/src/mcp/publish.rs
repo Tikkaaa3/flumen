@@ -115,7 +115,15 @@ pub struct Publish<'a> {
     pub command: Option<&'a str>,
     /// This `flumen.exe --mcp`, for the MCP way in.
     pub mcp: &'a McpCommand,
+    /// Where the user's skills go for the Claude app's Chat tab, which has
+    /// no skills folder and gets them from the MCP bridge: a folder in the
+    /// data folder. `None` writes none there.
+    pub mcp_skills: Option<&'a Path>,
 }
+
+/// The folder in the data folder that holds the user's skills for the MCP
+/// bridge to serve.
+pub const MCP_SKILLS_DIR: &str = "mcp-skills";
 
 /// What a publish did that the user should hear about.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -536,6 +544,10 @@ pub fn block_body(
     let mut out = format!(
         "## Flumen\n\nFlumen is the user's notes app, shared by their AI apps. Reach it with the `{command}` command, one per shell call. What the user asks you to make or keep (notes, plans, decisions, diagrams, cards) goes into Flumen, not only the chat."
     );
+    if let Some(note) = super::skill::powershell_note(command) {
+        out.push(' ');
+        out.push_str(&note);
+    }
     let jobs = one_call_jobs(&flavor, can_read);
     if !jobs.is_empty() {
         out.push_str(&format!(
@@ -787,18 +799,98 @@ fn publish_skills(client: &DetectedClient, via: SkillVia, p: &Publish, report: &
     }
 }
 
+/// Writes the user's skills into `dir` for the MCP bridge to serve the
+/// Claude app's Chat tab, when it is connected, not strict, and notes can
+/// be read; else takes out the ones Flumen wrote there.
+fn publish_mcp_skills(dir: &Path, p: &Publish, report: &mut Report) {
+    let kind = ClientKind::ClaudeDesktop;
+    let wanted_here = p.settings.connected.get(kind.key()) == Some(&WayIn::Mcp)
+        && !p.settings.adopted.contains(kind.key())
+        && !strict_for(p.settings, kind)
+        && p.settings.notes_access.can_read();
+    let mut wanted = BTreeSet::new();
+    if wanted_here {
+        for skill in p.snapshot.skills.iter().take(SKILLS_MAX) {
+            let Some(slug) = skill_slug(&skill.folder) else {
+                continue;
+            };
+            if slug == FLUMEN_SKILL || !wanted.insert(slug.clone()) {
+                continue;
+            }
+            let files = user_skill_files(skill, &slug);
+            let source = format!("{USER_SOURCE}{}", skill.folder);
+            if let Err(err) = write_skill_dir(&dir.join(&slug), &files, &source) {
+                report.problem(kind, err);
+            }
+        }
+    }
+    for stale in user_skill_dirs(dir) {
+        if !wanted.contains(&stale)
+            && let Err(err) = remove_skill_dir(&dir.join(&stale))
+        {
+            report.problem(kind, err);
+        }
+    }
+}
+
+/// The skills Flumen wrote into `dir` from the user's `Skills/`, each by
+/// its folder's name with its files, as the MCP bridge serves them.
+pub fn read_user_skills(dir: &Path) -> Vec<(String, Vec<(String, String)>)> {
+    user_skill_dirs(dir)
+        .into_iter()
+        .filter_map(|name| {
+            let skill = dir.join(&name);
+            let marker = read_marker(&skill)?;
+            let files: Vec<(String, String)> = marker
+                .files
+                .iter()
+                .filter(|rel| safe_rel(rel))
+                .filter_map(|rel| {
+                    let text = std::fs::read_to_string(skill.join(rel)).ok()?;
+                    Some((rel.replace('\\', "/"), text))
+                })
+                .take(SKILL_FILES_MAX)
+                .collect();
+            files
+                .iter()
+                .any(|(rel, _)| rel == "SKILL.md")
+                .then_some((name, files))
+        })
+        .collect()
+}
+
 /// Removes every skill Flumen wrote into `client`'s skills folder.
 fn remove_skills(client: &DetectedClient, report: &mut Report) {
-    let Some(dir) = &client.files.skills_dir else {
-        return;
-    };
+    if let Some(dir) = &client.files.skills_dir {
+        remove_skills_in(client.kind, dir, report);
+    }
+}
+
+/// Removes every skill Flumen wrote into the skills folder `dir`.
+fn remove_skills_in(kind: ClientKind, dir: &Path, report: &mut Report) {
     if let Err(err) = remove_skill_dir(&dir.join(FLUMEN_SKILL)) {
-        report.problem(client.kind, err);
+        report.problem(kind, err);
     }
     for stale in user_skill_dirs(dir) {
         if let Err(err) = remove_skill_dir(&dir.join(stale)) {
-            report.problem(client.kind, err);
+            report.problem(kind, err);
         }
+    }
+}
+
+/// Removes what Connect wrote under the app's other layout, which it no
+/// longer writes (Windsurf's, once Devin for Desktop is there).
+fn remove_other_layout(client: &DetectedClient, report: &mut Report) {
+    let Some((skills, instructions)) = &client.files.other_layout else {
+        return;
+    };
+    if let Some(dir) = skills {
+        remove_skills_in(client.kind, dir, report);
+    }
+    if let Some(target) = instructions
+        && let Err(err) = remove_instructions(target)
+    {
+        report.problem(client.kind, err);
     }
 }
 
@@ -882,6 +974,7 @@ pub fn publish_app(
     let mut report = Report::default();
     let kind = client.kind;
     remove_legacy(client, &mut report);
+    remove_other_layout(client, &mut report);
     match way {
         WayIn::Command => {
             let Some(command) = p.command else {
@@ -892,6 +985,13 @@ pub fn publish_app(
                 return report;
             };
             if let Err(err) = remove_mcp_entries(client) {
+                report.problem(kind, err);
+            }
+            // The code that proves this app's commands to Flumen.
+            if let (Some(path), Some(code)) =
+                (&client.files.code_env, p.settings.codes.get(kind.key()))
+                && let Err(err) = super::clients::write_code_env(path, code)
+            {
                 report.problem(kind, err);
             }
             publish_skills(client, SkillVia::Command, p, &mut report);
@@ -916,7 +1016,13 @@ pub fn publish_app(
             }
         }
         WayIn::Mcp => {
-            if let Err(err) = write_mcp_entries(client, p.mcp) {
+            let code = p.settings.codes.get(kind.key()).map(String::as_str);
+            if let Err(err) = write_mcp_entries(client, p.mcp, code) {
+                report.problem(kind, err);
+            }
+            if let Some(path) = &client.files.code_env
+                && let Err(err) = super::clients::remove_code_env(path)
+            {
                 report.problem(kind, err);
             }
             publish_skills(client, SkillVia::Mcp, p, &mut report);
@@ -948,11 +1054,26 @@ pub fn home_matches(settings: &McpSettings, home: Option<&Path>) -> bool {
     }
 }
 
+/// Whether this Flumen may write into the apps: Connect set them up from
+/// this same program, or from none it recorded (before M32). A dev build
+/// on the installed build's data folder leaves the installed build's
+/// paths in the apps until the user connects or updates them there.
+pub fn exe_matches(settings: &McpSettings, exe: &Path) -> bool {
+    let norm = |text: &str| text.trim().replace('/', "\\").to_lowercase();
+    settings
+        .connected_exe
+        .as_deref()
+        .is_none_or(|set_up| norm(set_up) == norm(&exe.to_string_lossy()))
+}
+
 /// Publishes every app `settings.connected` names, as it says, except
 /// the ones taken as connected from before M31 (`adopted`): their files
 /// stay as they are until the user switches, updates, or disconnects one.
 pub fn publish_all(all: &[DetectedClient], p: &Publish) -> Report {
     let mut report = Report::default();
+    if let Some(dir) = p.mcp_skills {
+        publish_mcp_skills(dir, p, &mut report);
+    }
     for client in all {
         if p.settings.adopted.contains(client.kind.key()) {
             continue;
@@ -976,7 +1097,13 @@ pub fn disconnect_app(
     let mut report = Report::default();
     let kind = client.kind;
     remove_legacy(client, &mut report);
+    remove_other_layout(client, &mut report);
     if let Err(err) = remove_mcp_entries(client) {
+        report.problem(kind, err);
+    }
+    if let Some(path) = &client.files.code_env
+        && let Err(err) = super::clients::remove_code_env(path)
+    {
         report.problem(kind, err);
     }
     let skills_shared = used_by_other(all, settings, kind, |other, _| {
@@ -998,6 +1125,75 @@ pub fn disconnect_app(
 
 /// The files Connect writes for `client` with `way`, for tests and the
 /// real check.
+#[cfg(test)]
+mod mcp_skill_tests {
+    use super::*;
+
+    #[test]
+    fn the_claude_app_gets_the_user_skills_through_the_data_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "flumen-mcp-skills-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut settings = McpSettings {
+            enabled: true,
+            ..McpSettings::default()
+        };
+        settings
+            .connected
+            .insert("claude-desktop".into(), WayIn::Mcp);
+        let snapshot = Snapshot {
+            skills: vec![UserSkill {
+                folder: "Weekly review".into(),
+                index: "Look back at the week.".into(),
+                notes: vec![("Steps".into(), "- One".into())],
+            }],
+            ..Snapshot::default()
+        };
+        let mcp = McpCommand {
+            exe: "flumen.exe".into(),
+            args: vec!["--mcp".into()],
+        };
+        let publish = |settings: &McpSettings| {
+            publish_all(
+                &[],
+                &Publish {
+                    settings,
+                    snapshot: &snapshot,
+                    command: None,
+                    mcp: &mcp,
+                    mcp_skills: Some(&dir),
+                },
+            )
+        };
+        assert!(publish(&settings).problems.is_empty());
+        let skills = read_user_skills(&dir);
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].0, "weekly-review");
+        assert!(
+            skills[0]
+                .1
+                .iter()
+                .any(|(rel, text)| rel == "SKILL.md" && text.contains("Look back"))
+        );
+        // Strict, or disconnected: they go.
+        settings.connections.insert(
+            "claude-desktop".into(),
+            super::super::settings::ConnectionSettings {
+                strict: true,
+                ..Default::default()
+            },
+        );
+        publish(&settings);
+        assert!(read_user_skills(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[cfg(test)]
 pub fn written_paths(client: &DetectedClient, way: WayIn) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
@@ -1535,6 +1731,7 @@ mod tests {
                     snapshot,
                     command: Some("flumen"),
                     mcp: &self.mcp,
+                    mcp_skills: None,
                 },
             )
         }
@@ -1977,6 +2174,7 @@ mod tests {
             snapshot: &Snapshot::default(),
             command: None,
             mcp: &rig.mcp,
+            mcp_skills: None,
         };
         let report = publish_app(claude, WayIn::Command, &all, &p);
         assert!(report.problems[0].contains("isn't installed"));
@@ -2027,6 +2225,72 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    #[test]
+    fn an_app_focus_set_up_runs_flumen_after_the_first_publish_with_no_update() {
+        let rig = Rig::new("focus-mcp");
+        let claude_json = rig.home.join(".claude.json");
+        touch(
+            &claude_json,
+            r#"{"mcpServers": {"focus": {"command": "C:\\Program Files\\Focus\\focus-mcp.exe"}, "other": {"command": "x"}}}"#,
+        );
+        let mut settings = settings_with(&[]);
+        assert!(adopt_old_connections(&rig.dirs, &rig.mcp, &mut settings));
+        assert_eq!(settings.connected.get("claude"), Some(&WayIn::Mcp));
+        assert!(
+            !settings.adopted.contains("claude"),
+            "not left alone: its entry runs a program the upgrade removed"
+        );
+        let mut n = 0;
+        settings.ensure_codes(&mut || {
+            n += 1;
+            format!("{n:064}")
+        });
+        let report = rig.publish(&settings, &snapshot());
+        assert!(report.problems.is_empty(), "{report:?}");
+        let text = read(&claude_json);
+        assert!(!text.contains("focus-mcp.exe"), "{text}");
+        assert!(text.contains("\"other\""), "{text}");
+        let written: Value = serde_json::from_str(&text).unwrap();
+        let args = written["mcpServers"]["flumen"]["args"].as_array().unwrap();
+        // The connection code goes with the entry.
+        assert!(args.contains(&json!("--connection")), "{args:?}");
+        assert!(args.contains(&json!(settings.codes["claude"])));
+        let all = rig.detect(&settings);
+        let claude = all
+            .iter()
+            .find(|c| c.kind == ClientKind::ClaudeCode)
+            .unwrap();
+        assert_eq!(claude.status, ClientStatus::Connected);
+    }
+
+    #[test]
+    fn the_command_way_gives_claude_code_its_code_in_its_settings_and_takes_it_back() {
+        let rig = Rig::new("code-env");
+        let mut settings = settings_with(&[(ClientKind::ClaudeCode, WayIn::Command)]);
+        let mut n = 0;
+        settings.ensure_codes(&mut || {
+            n += 1;
+            format!("{n:064}")
+        });
+        let env = rig.home.join(".claude").join("settings.json");
+        let report = rig.publish(&settings, &snapshot());
+        assert!(report.problems.is_empty(), "{report:?}");
+        assert!(super::super::clients::env_holds_code(
+            &env,
+            &settings.codes["claude"]
+        ));
+        let all = rig.detect(&settings);
+        let claude = all
+            .iter()
+            .find(|c| c.kind == ClientKind::ClaudeCode)
+            .unwrap();
+        assert_eq!(claude.status, ClientStatus::Connected);
+        let mut next = settings.clone();
+        next.connected.remove("claude");
+        disconnect_app(claude, &all, &next);
+        assert!(!env.exists(), "a settings file Flumen made goes again");
     }
 
     #[test]
@@ -2181,6 +2445,74 @@ mod tests {
         assert!(command.contains(&rig.home.join(".claude").join("CLAUDE.md")));
         let mcp = written_paths(&claude, WayIn::Mcp);
         assert!(mcp.contains(&rig.home.join(".claude.json")));
+        let _ = std::fs::remove_dir_all(&rig.root);
+    }
+
+    #[test]
+    fn a_switch_to_devin_takes_out_what_connect_wrote_for_windsurf() {
+        let rig = Rig::new("devin");
+        touch(
+            &rig.root
+                .join("local")
+                .join("Programs")
+                .join("Windsurf")
+                .join("Windsurf.exe"),
+            "",
+        );
+        let way = ClientKind::Windsurf.default_way();
+        let mut settings = settings_with(&[(ClientKind::Windsurf, way)]);
+        let windsurf = rig.home.join(".codeium").join("windsurf");
+        let old_skill = windsurf.join("skills").join(FLUMEN_SKILL);
+        let old_rules = windsurf.join("memories").join("global_rules.md");
+        rig.publish(&settings, &snapshot());
+        assert!(old_skill.join(MARKER).is_file(), "Windsurf's layout first");
+        let had_rules = old_rules.is_file() && read(&old_rules).contains("flumen:start");
+        let has_block = |path: &Path| path.is_file() && read(path).contains("flumen:start");
+        // Devin for Desktop comes: the next publish writes its layout and
+        // takes Windsurf's copies out.
+        std::fs::create_dir_all(rig.home.join(".config").join("devin")).unwrap();
+        rig.publish(&settings, &snapshot());
+        let devin_skill = rig
+            .home
+            .join(".config")
+            .join("devin")
+            .join("skills")
+            .join(FLUMEN_SKILL);
+        assert!(devin_skill.join(MARKER).is_file());
+        assert!(!old_skill.exists(), "Windsurf's skill copy is gone");
+        assert!(!has_block(&old_rules), "Windsurf's rules block is gone");
+        let devin_rules = rig.home.join(".devin").join("global_rules.md");
+        assert_eq!(has_block(&devin_rules), had_rules);
+        // Disconnect takes out both layouts.
+        rig.disconnect(&mut settings, ClientKind::Windsurf);
+        assert!(!devin_skill.exists() && !old_skill.exists());
+        assert!(!has_block(&devin_rules) && !has_block(&old_rules));
+        let _ = std::fs::remove_dir_all(&rig.root);
+    }
+
+    #[test]
+    fn an_app_another_flumen_set_up_shows_update() {
+        let rig = Rig::new("other-exe");
+        let mut settings = settings_with(&[(ClientKind::ClaudeCode, WayIn::Command)]);
+        rig.publish(&settings, &snapshot());
+        assert_eq!(
+            rig.client(&settings, ClientKind::ClaudeCode).status,
+            ClientStatus::Connected
+        );
+        // Set up by the Flumen at another path: its files look right, but
+        // this one writes nothing into them, so Settings offers Update.
+        settings.connected_exe = Some(r"C:\Elsewhere\flumen.exe".into());
+        assert_eq!(
+            rig.client(&settings, ClientKind::ClaudeCode).status,
+            ClientStatus::NeedsUpdate
+        );
+        settings.connected_exe = std::env::current_exe()
+            .ok()
+            .map(|exe| exe.to_string_lossy().into_owned());
+        assert_eq!(
+            rig.client(&settings, ClientKind::ClaudeCode).status,
+            ClientStatus::Connected
+        );
         let _ = std::fs::remove_dir_all(&rig.root);
     }
 }

@@ -112,17 +112,58 @@ pub(super) fn tasks<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     Ok(text(out))
 }
 
+/// A task's title as this connection may read it: a link in its checklist
+/// line to a note it can't see doesn't give that note's title.
+pub(super) fn task_title(lib: &AppLibrary, call: &Call, task: &Task) -> String {
+    lib.task_title_hiding(task, &|id| lib.ai_hidden_title(id, &call.scope))
+}
+
 /// Whether a task may come out. One that is, or was, a checklist line of
 /// a note has that note's text as its title, also after the line is
 /// deleted or stops being a checklist item. So it shows only when this
-/// connection may read that note; to any other it reads as no task.
+/// connection may read that note; to any other it reads as no task. A
+/// strict connection sees nothing outside its project, and tasks sit in
+/// no folder, so it sees only the tasks of notes in its project: a line
+/// of one, or a task linked to one.
 pub(super) fn task_shows(lib: &AppLibrary, call: &Call, task: &Task) -> bool {
+    let reads = call.settings.notes_access.can_read();
     match task.line() {
-        Some(line) => {
-            call.settings.notes_access.can_read() && lib.ai_visible(line.space(), &call.scope)
+        Some(line) => reads && lib.ai_visible(line.space(), &call.scope),
+        None if call.scope.strict => {
+            reads
+                && lib
+                    .task_spaces(task.id())
+                    .into_iter()
+                    .any(|note| lib.ai_visible(note, &call.scope))
         }
         None => true,
     }
+}
+
+/// The note a task a strict connection makes is tied to, so it shows to
+/// that connection as a task of its project (`task_shows`) and to no other
+/// strict one: the project's `Index`, else its newest note. `None` for a
+/// connection that isn't strict. Refused when the project holds no note
+/// to tie it to, or the connection has no project.
+fn strict_anchor(lib: &AppLibrary, call: &Call) -> Result<Option<SpaceId>, String> {
+    if !call.scope.strict {
+        return Ok(None);
+    }
+    let Some(project) = lib.ai_project(&call.scope) else {
+        return Err("this connection is strict and has no project, so a task it made would show to no one; ask the user to pick its project in Flumen Settings, Local AI".into());
+    };
+    if let Some(index) = lib.ai_folder_index(Some(project), &call.scope) {
+        return Ok(Some(index));
+    }
+    lib.ai_visible_notes(&call.scope)
+        .into_iter()
+        .filter(|note| {
+            lib.space_folder(note.id())
+                .is_some_and(|folder| lib.folder_within(folder, project))
+        })
+        .max_by_key(|note| (note.updated_at(), note.id()))
+        .map(|note| Some(note.id()))
+        .ok_or_else(|| "this connection is strict, so a task it makes is tied to a note of its project, and the project holds none yet; make a page there first".into())
 }
 
 /// A task or a card as every reply gives it. `detail` adds its
@@ -130,7 +171,7 @@ pub(super) fn task_shows(lib: &AppLibrary, call: &Call, task: &Task) -> bool {
 fn task_entry(lib: &AppLibrary, call: &Call, task: &Task, detail: bool) -> Value {
     let mut entry = Map::new();
     entry.insert("id".into(), json!(task.id().to_string()));
-    entry.insert("title".into(), json!(task.display_title()));
+    entry.insert("title".into(), json!(task_title(lib, call, task)));
     entry.insert("done".into(), json!(task.is_done()));
     if let Some(column) = task.card().and_then(|card| lib.column(card.column())) {
         entry.insert("column".into(), json!(column.title()));
@@ -363,6 +404,7 @@ fn strings<'a>(args: &'a Value, key: &str) -> Vec<&'a str> {
 
 pub(super) fn create_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_tasks(&call.settings)?;
+    let anchor = host.lib(|lib| strict_anchor(lib, call))?;
     let title = str_arg(args, "title").unwrap_or("");
     if title.trim().is_empty() {
         return Err("title: it is empty; give the task a title".into());
@@ -417,6 +459,10 @@ pub(super) fn create_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> R
         if !labels.is_empty() {
             set_labels(lib, id, &labels, now);
         }
+        // Under strict, a task of the project: tied to one of its notes.
+        if let Some(note) = anchor {
+            lib.link_task(id, note);
+        }
         let task = lib
             .task(id)
             .ok_or_else(|| "the task wasn't kept; try again".to_owned())?;
@@ -426,7 +472,8 @@ pub(super) fn create_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> R
 }
 
 /// The live task `raw` names: by its id, or by its exact title when one
-/// task has it.
+/// task has it, as this connection reads it, so a link in a task's line
+/// to a note it can't see matches only by what stands for it.
 pub(super) fn task_named(lib: &AppLibrary, call: &Call, raw: &str) -> Result<TaskId, String> {
     let raw = raw.trim();
     if let Some(id) = TaskId::parse_str(raw)
@@ -445,7 +492,7 @@ pub(super) fn task_named(lib: &AppLibrary, call: &Call, raw: &str) -> Result<Tas
     let mut found: Vec<&&Task> = all
         .iter()
         .filter(|task| task_shows(lib, call, task))
-        .filter(|task| task.display_title().to_lowercase() == wanted)
+        .filter(|task| task_title(lib, call, task).to_lowercase() == wanted)
         .collect();
     // An open task wins over a done one of the same title; a done one is
     // named only when no open one has it.
@@ -492,12 +539,16 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
     let description = str_arg(args, "description");
     let add_checklist = strings(args, "add_checklist");
     let tick = str_arg(args, "tick");
+    let untick = str_arg(args, "untick");
+    let remove_step = str_arg(args, "remove_step");
     let labels = has("labels").then(|| strings(args, "labels"));
     let card_fields: Vec<&str> = [
         ("column", column.is_some()),
         ("description", description.is_some()),
         ("add_checklist", !add_checklist.is_empty()),
         ("tick", tick.is_some()),
+        ("untick", untick.is_some()),
+        ("remove_step", remove_step.is_some()),
         ("labels", labels.is_some()),
     ]
     .into_iter()
@@ -511,7 +562,7 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
         || has("repeat")
         || !card_fields.is_empty();
     if !changes {
-        return Err("nothing to change: give title, done, due, column, description, add_checklist, tick, estimate, repeat, or labels".into());
+        return Err("nothing to change: give title, done, due, column, description, add_checklist, tick, untick, remove_step, estimate, repeat, or labels".into());
     }
 
     // A task that is a checklist line of a note takes its title and its
@@ -574,12 +625,35 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
             None => None,
         };
         let step = match tick {
-            Some(wanted) => Some(step_named(lib.task(task), wanted)?),
+            Some(wanted) => Some(step_named(lib.task(task), wanted, "tick")?),
+            None => None,
+        };
+        let unstep = match untick {
+            Some(wanted) => Some(step_named(lib.task(task), wanted, "untick")?),
+            None => None,
+        };
+        let gone_step = match remove_step {
+            Some(wanted) => Some(step_named(lib.task(task), wanted, "remove_step")?),
             None => None,
         };
         if let Some(title) = title {
-            lib.rename_task(task, title, now)
-                .map_err(|_| "task: its note couldn't be read; try again".to_owned())?;
+            // A line holding a link to a note this connection can't see
+            // keeps its text, as it read it masked: a title written back
+            // would change or drop that link.
+            let hides = current
+                .joined_line()
+                .is_some_and(|line| lib.ai_block_hides_link(line.space(), line.block(), scope));
+            let same = task_title(lib, call, current).trim() == title.trim();
+            match (hides, same) {
+                (true, true) => {}
+                (true, false) => {
+                    return Err("title: this task's checklist line links to a note you can't see, so Flumen leaves its title as it is; change its other fields, or ask the user".into());
+                }
+                (false, _) => {
+                    lib.rename_task(task, title, now)
+                        .map_err(|_| "task: its note couldn't be read; try again".to_owned())?;
+                }
+            }
         }
         if let Some(due) = due {
             lib.set_due(task, due, now);
@@ -610,6 +684,13 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
         }
         if let Some(index) = step {
             lib.set_card_step_done(task, index, true, now);
+        }
+        if let Some(index) = unstep {
+            lib.set_card_step_done(task, index, false, now);
+        }
+        // Last, so the steps named above are found where they were.
+        if let Some(index) = gone_step {
+            lib.remove_card_step(task, index, now);
         }
         if let Some(labels) = &labels {
             set_labels(lib, task, labels, now);
@@ -642,9 +723,9 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
     Ok(text(out))
 }
 
-/// The step of a card's checklist that `wanted` names: the one with that
-/// text, or else the one step holding it.
-fn step_named(task: Option<&Task>, wanted: &str) -> Result<usize, String> {
+/// The step of a card's checklist that `wanted` names, for `field`: the
+/// one with that text, or else the one step holding it.
+fn step_named(task: Option<&Task>, wanted: &str, field: &str) -> Result<usize, String> {
     let steps = task.map(Task::steps).unwrap_or_default();
     let lower = wanted.trim().to_lowercase();
     let exact = steps
@@ -660,7 +741,7 @@ fn step_named(task: Option<&Task>, wanted: &str) -> Result<usize, String> {
         (Some(ix), _) => Ok(ix),
         (None, [only]) if !lower.is_empty() => Ok(*only),
         _ => Err(format!(
-            "tick: no one step is {wanted:?}; the checklist's steps are {}",
+            "{field}: no one step is {wanted:?}; the checklist's steps are {}",
             names(steps.iter().map(|step| step.text()))
         )),
     }

@@ -359,22 +359,101 @@ fn the_ai_bridge_links_only_notes_it_may_see_and_keeps_links_a_note_holds() {
     assert_eq!(note_links_in(&lib, made), vec![("Shared".into(), shared)]);
 
     // A link someone made by hand to a note the bridge can't see survives
-    // the bridge writing it back.
-    link_at_start(&mut lib, made, private, "Private");
-    let first = lib.document(made).unwrap().iter().next().unwrap().0.id();
-    lib.apply_ai_page_ops(
-        made,
-        "ai",
-        None,
-        vec![PageOp::UpdateBlock {
-            block_id: first,
-            kind: None,
-            markdown: Some("[[Private]] now".into()),
-            done: None,
-            lang: None,
-        }],
-        NOW,
-    )
-    .unwrap();
-    assert_eq!(note_links_in(&lib, made), vec![("Private".into(), private)]);
+    // the bridge writing the block back: a change that would touch it is
+    // refused, and one beside it leaves it where it is.
+    let (hand, _) = lib
+        .create_ai_page(Some("Hand"), parse_markdown(" and more"), "ai", &[], NOW)
+        .unwrap();
+    link_at_start(&mut lib, hand, private, "Private");
+    let first = lib.document(hand).unwrap().iter().next().unwrap().0.id();
+    let change = |markdown: &str| PageOp::UpdateBlock {
+        block_id: first,
+        kind: None,
+        markdown: Some(markdown.into()),
+        done: None,
+        lang: None,
+    };
+    let kept = vec![("Private".into(), private)];
+    let refused = lib.apply_ai_page_ops(hand, "ai", None, vec![change("[[Private]] now")], NOW);
+    assert!(refused.is_err());
+    assert_eq!(note_links_in(&lib, hand), kept);
+    // Words after it, written against the bridge's copy, go in, and the
+    // link stays.
+    let hidden = |id: SpaceId| (id == private).then(|| "Private".to_owned());
+    let (shown, _) = lib.document(hand).unwrap().masked_block(0, &hidden);
+    assert_eq!(shown, format!("{}and more", crate::export::PRIVATE_LINK));
+    lib.apply_ai_page_ops(hand, "ai", None, vec![change(&format!("{shown} now"))], NOW)
+        .unwrap();
+    assert_eq!(texts(&lib, hand), vec!["Privateand more now"]);
+    assert_eq!(note_links_in(&lib, hand), kept);
+}
+
+#[test]
+fn a_link_to_a_note_the_caller_cant_see_shows_neither_the_link_nor_its_title() {
+    let mut lib = lib_with(&[(P, "see ")]);
+    let secret = page(&mut lib, "Secret merger");
+    let seen = page(&mut lib, "Plan");
+    let host = space_id();
+    link_to(&mut lib, 1, 4, secret, "Secret merger");
+    link_to(&mut lib, 1, 0, seen, "Plan ");
+    link_to(&mut lib, 1, 0, secret, "my alias ");
+    let paths = |id: SpaceId| -> Option<(String, String)> {
+        if id == secret {
+            Some(("Secret merger".into(), String::new()))
+        } else if id == seen {
+            Some(("Plan".into(), "Projects/Plan".into()))
+        } else {
+            None
+        }
+    };
+    let (md, _) = crate::ai_markdown(lib.document(host).unwrap(), "note", &paths, |_| "png");
+    assert!(!md.contains("Secret"), "{md}");
+    assert!(md.contains(crate::export::PRIVATE_LINK), "{md}");
+    assert!(
+        md.contains("my alias") && !md.contains("[[my alias"),
+        "{md}"
+    );
+    assert!(md.contains("[[Plan]]"), "a visible note still links: {md}");
+}
+
+#[test]
+fn a_copy_for_a_reader_names_no_note_it_cant_see() {
+    let mut lib = lib_with(&[(P, "see ")]);
+    let secret = page(&mut lib, "Secret merger");
+    let seen = page(&mut lib, "Plan");
+    let host = space_id();
+    link_to(&mut lib, 1, 4, secret, "Secret merger");
+    link_to(&mut lib, 1, 0, seen, "Plan ");
+    link_to(&mut lib, 1, 0, secret, "my alias ");
+    let hidden = |id: SpaceId| (id == secret).then(|| "Secret merger".to_owned());
+    let doc = lib.document(host).unwrap();
+    let shown = doc.hiding_links(&hidden).unwrap();
+    let text: Vec<String> = shown.iter().map(|(b, _)| b.text().to_owned()).collect();
+    let text = text.join("\n");
+    assert!(!text.contains("Secret"), "{text}");
+    assert!(text.contains(crate::export::PRIVATE_LINK), "{text}");
+    assert!(text.contains("my alias") && text.contains("Plan"), "{text}");
+    // Only the link to the note it sees is a link still.
+    let linked: Vec<SpaceId> = shown
+        .iter()
+        .flat_map(|(b, _)| {
+            b.marks()
+                .links()
+                .iter()
+                .filter_map(|l| l.target.note())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(linked, vec![seen]);
+    assert!(doc.hiding_links(&|_| None).is_none(), "nothing to hide");
+    // Its Linked from line, and plain text, hide it the same way.
+    let from = lib.linked_from(seen);
+    let line = lib.linked_line(&from[0], &hidden);
+    assert!(
+        !line.contains("Secret") && line.contains(crate::export::PRIVATE_LINK),
+        "{line}"
+    );
+    let block = doc.iter().next().unwrap().0;
+    let plain = crate::export::hide_links(block.text(), block.marks(), &hidden);
+    assert!(!plain.contains("Secret"), "{plain}");
 }

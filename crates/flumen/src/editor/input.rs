@@ -195,7 +195,19 @@ impl EntityInputHandler for DocumentEditor {
         Some(self.ime_offset(start, cx)..self.ime_offset(end, cx))
     }
 
-    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The composition stays as it stands: that is its end, so a note
+        // Connect copies takes it plain, as a commit does. Plain text is
+        // left alone.
+        if let Some((start, end)) = self.marked
+            && let Some(range) = self.document(cx).range(start, end)
+        {
+            let text = self.document(cx).ime_text_in(range);
+            if flumen_model::plain::first_unplain(&text).is_some() {
+                self.marked = None;
+                self.insert((start, end), &text, InsertBy::CompositionEnd, window, cx);
+            }
+        }
         self.marked = None;
         cx.notify();
     }
@@ -210,7 +222,7 @@ impl EntityInputHandler for DocumentEditor {
         // Letters pick tools while the draw row is open, and text waits.
         // A composition's result that arrives then ends it as it stands.
         if self.draw.is_some() || !self.loaded(cx) {
-            self.marked = None;
+            self.end_composition(cx);
             return;
         }
         // The character of a key Vim took, and in Normal and Visual every
@@ -223,7 +235,7 @@ impl EntityInputHandler for DocumentEditor {
             return;
         }
         let by = if self.marked.is_some() {
-            InsertBy::CompositionUpdate
+            InsertBy::CompositionEnd
         } else {
             InsertBy::Typing
         };

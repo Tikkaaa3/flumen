@@ -418,7 +418,9 @@ pub(super) async fn project_places<H: Host>(
 
 /// The number the next decision in `folder` gets: one more than the
 /// highest among the visible pages there whose titles fit the naming, or
-/// the naming's first.
+/// the naming's first, past any number a private page there (in the Trash
+/// too) has taken already, so no two decisions share one. A skipped number
+/// says nothing of why.
 pub(super) fn next_decision(
     lib: &AppLibrary,
     scope: &AiScope,
@@ -428,11 +430,21 @@ pub(super) fn next_decision(
     let Some(folder) = folder else {
         return naming.first;
     };
-    titles_in(lib, scope, folder)
+    let mut next = titles_in(lib, scope, folder)
         .iter()
         .filter_map(|title| naming.number_of(title))
         .max()
-        .map_or(naming.first, |n| n.saturating_add(1))
+        .map_or(naming.first, |n| n.saturating_add(1));
+    let taken: std::collections::HashSet<u64> = lib
+        .active()
+        .chain(lib.trashed())
+        .filter(|note| lib.space_folder(note.id()) == Some(folder))
+        .filter_map(|note| naming.number_of(&link_title(note)))
+        .collect();
+    while taken.contains(&next) && next < u64::MAX {
+        next += 1;
+    }
+    next
 }
 
 /// The titles of the visible pages in `folder`.

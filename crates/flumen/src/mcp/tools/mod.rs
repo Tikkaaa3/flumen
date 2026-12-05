@@ -19,6 +19,7 @@ mod dates;
 mod diagram;
 mod edit_canvas;
 mod edit_page;
+mod guard;
 mod host;
 mod jobs;
 mod keys;
@@ -46,14 +47,18 @@ use flumen_store::{ImageStore, Writer};
 use gpui::{TextSystem, WindowTextSystem};
 use serde_json::{Value, json};
 
-pub(super) use caller::Client;
 pub use caller::ModelMemory;
-pub use host::handle_ipc_request;
+pub(super) use caller::{Client, ask_project};
+pub(crate) use guard::digest_as;
+#[cfg(test)]
+pub(crate) use guard::digest_of;
+pub(crate) use guard::digest_with;
+pub use host::{AppHost, handle_ipc_request};
 #[allow(unused_imports)]
 pub use schema::tool_definitions;
 
 use super::settings::McpSettings;
-use super::validate;
+use super::{connect, validate};
 use crate::shell::AppLibrary;
 
 /// A tool's answer: MCP content parts, or one line saying what was wrong
@@ -85,10 +90,37 @@ pub(super) trait Host {
     fn saved_filters(&mut self) -> Vec<SavedFilter>;
     /// The file that keeps the keys naming diagrams' items (`keys`).
     fn keys_file(&mut self) -> Option<PathBuf>;
+    /// Runs `step` on the record of what AI apps saved to the notes
+    /// Connect copies: the app's bridge keeps it. `None` for a host that
+    /// keeps none, whose calls carry no receipts.
+    fn changes<R>(
+        &mut self,
+        step: impl FnOnce(&mut crate::mcp::changes::Changes) -> R,
+    ) -> Option<R>;
+    /// An AI call saved `saved` to those notes: the app shows its notice
+    /// and brings the apps' copies up to date.
+    fn saved(&mut self, _saved: &[crate::mcp::changes::Change]) {}
+    /// Loads every note Connect copies, with the AI tag `tag`.
+    async fn load_shared(&mut self, tag: &str) {
+        let ids = self.lib(|lib| crate::mcp::connect::shared_ids(lib, tag));
+        for id in ids {
+            if self.lib(|lib| lib.needs_document(id)) {
+                let _ = self.load(id).await;
+            }
+        }
+    }
     /// Loads `space`'s document into the library.
     async fn load(&mut self, space: SpaceId) -> Result<(), String>;
     /// Runs slow work off the UI thread.
     async fn offload<R: Send + 'static>(&mut self, work: impl FnOnce() -> R + Send + 'static) -> R;
+    /// While `on`, `load` and `offload` finish before they return, so a
+    /// call in a trial runs to its end without giving the UI a turn, and
+    /// no edit of the user's lands in the trial.
+    fn set_blocking(&mut self, _on: bool) {}
+    /// Waits for `future` here, without giving the UI a turn.
+    fn wait<T>(&mut self, future: impl std::future::Future<Output = T>) -> T {
+        block_on(future)
+    }
 
     /// The user's home folder, where `setup` reads the other AI apps'
     /// files. The tests give a folder of their own.
@@ -125,6 +157,11 @@ impl Call {
 
     pub fn tag(&self) -> &str {
         &self.settings.allowlist_tag
+    }
+
+    /// The Preferences as this caller reads them.
+    pub fn ai_context(&self, lib: &AppLibrary) -> flumen_model::AiContext {
+        lib.ai_context(&self.scope)
     }
 }
 
@@ -175,7 +212,7 @@ pub(super) async fn handle_request<H: Host>(
                 None | Some(Value::Null) => json!({}),
                 Some(args) => args.clone(),
             };
-            let client = Client::from_request(req.get("client"));
+            let client = Client::from_request(req.get("client"), &settings);
             let result = call_tool(host, &name, args, client, settings, memory).await;
             match result {
                 Ok(content) => ipc_ok(json!({ "content": content, "isError": false })),
@@ -197,6 +234,27 @@ fn ipc_error(message: &str) -> Value {
     json!({ "ok": false, "error": message })
 }
 
+/// The bridge's `instructions` request on any host: what an app's
+/// instructions carry of the user.
+pub(super) async fn instructions<H: Host>(
+    host: &mut H,
+    req: &Value,
+    settings: &McpSettings,
+) -> Value {
+    let tag = settings.allowlist_tag.clone();
+    let client = Client::from_request(req.get("client"), settings);
+    if settings.enabled && settings.notes_access.can_read() {
+        host.load_shared(&tag).await;
+        let ids = host.lib(|lib| lib.ai_context_notes(&client.scope(lib, settings)));
+        for id in ids {
+            if host.lib(|lib| lib.needs_document(id)) {
+                let _ = host.load(id).await;
+            }
+        }
+    }
+    host.lib(|lib| connect::instructions_result(lib, req, settings))
+}
+
 async fn call_tool<H: Host>(
     host: &mut H,
     name: &str,
@@ -210,11 +268,18 @@ async fn call_tool<H: Host>(
     let Some(schema) = schema::input_schema(&settings, name) else {
         return Err(schema::not_a_tool(&settings, name));
     };
+    // `confirm` goes with any call a crucial change to a shared note
+    // asked about; no tool lists it.
+    let mut args = args;
+    let confirm = args
+        .as_object_mut()
+        .and_then(|fields| fields.remove("confirm"));
     validate::check_args(name, &schema, &args)?;
     let now = host.now();
     let today = host.today();
     // Any call may say which model the app runs; it is kept for the day.
-    if let Some(model) = str_arg(&args, "model") {
+    // The instructions' own placeholder, sent as it stands, names none.
+    if let Some(model) = str_arg(&args, "model").filter(|model| !is_placeholder(model)) {
         memory.remember(&client, model, now, today);
     }
     let scope = host.lib(|lib| client.scope(lib, &settings));
@@ -225,29 +290,322 @@ async fn call_tool<H: Host>(
         scope,
         model,
     };
+    if !writes(name, &args) || host.changes(|_| ()).is_none() {
+        return run_tool(host, &call, name, &args).await;
+    }
+    // The call runs in a trial, so what it did to the notes Connect copies
+    // into AI apps (Preferences, Skills, and each project's Index) is
+    // judged from the library after it, and taken back whole when it is
+    // refused or waits for the user's yes.
+    let tag = call.tag().to_owned();
+    host.load_shared(&tag).await;
+    let before = host.lib(|lib| guard::Before::take(lib, &tag, &call.scope));
+    host.set_blocking(true);
+    if !host.lib_mut(|lib| lib.begin_trial()) {
+        host.set_blocking(false);
+        return Err("Flumen is in the middle of another change; try again".into());
+    }
+    let outcome = judged(host, &call, name, &args, confirm.as_ref(), &before).await;
+    let (reply, saved, unseen) = match outcome {
+        Judged::Refused(why) => {
+            host.lib_mut(|lib| lib.drop_trial());
+            host.set_blocking(false);
+            return why;
+        }
+        Judged::Kept(reply, saved, unseen) => (reply, saved, unseen),
+    };
+    host.set_blocking(false);
+    if saved.is_empty() {
+        return reply;
+    }
+    host.saved(&saved);
+    reply.map(|parts| with_receipts(parts, &saved, &unseen))
+}
+
+/// How a call in a trial ended: taken back with this reply, or kept with
+/// what it saved to the shared notes and those of them its app can't see.
+enum Judged {
+    Refused(Reply),
+    Kept(
+        Reply,
+        Vec<crate::mcp::changes::Change>,
+        std::collections::BTreeSet<flumen_model::SpaceId>,
+    ),
+}
+
+/// Runs the call in the open trial, then judges what it did from `before`:
+/// text that isn't plain is refused; a crucial change, or any at "Ask for
+/// every change", waits for the user's yes in the app's chat, unless
+/// `confirm` holds the token for exactly this change. A kept call has its
+/// versions pinned for Undo and the trial kept.
+async fn judged<H: Host>(
+    host: &mut H,
+    call: &Call,
+    name: &str,
+    args: &Value,
+    confirm: Option<&Value>,
+    before: &guard::Before,
+) -> Judged {
+    let tag = call.tag().to_owned();
+    let refused = |why: crate::mcp::changes::Refused| {
+        Judged::Refused(Err(format!(
+            "confirm: {}; nothing was changed. Start over: make the call again without confirm, and ask the user about the change its reply shows",
+            why.why()
+        )))
+    };
+    // A token that can't confirm anything says so before the call runs.
+    if let Some(token) = confirm.and_then(Value::as_str) {
+        let connection = call.client.caller_key();
+        let now = host.now();
+        let took = host
+            .changes(|changes| changes.check(token, &connection, now))
+            .unwrap_or(Err(crate::mcp::changes::Refused::Unknown));
+        if let Err(why) = took {
+            return refused(why);
+        }
+    }
+    let reply = run_tool(host, call, name, args).await;
+    // Whatever the call did, even one that failed half way, counts.
+    host.load_shared(&tag).await;
+    let effect = host.lib(|lib| guard::Effect::of(lib, &tag, before, &call.scope));
+    if effect.is_empty() {
+        host.lib_mut(|lib| lib.keep_trial());
+        return Judged::Kept(reply, Vec::new(), Default::default());
+    }
+    if let Err(why) = effect.plain(args) {
+        return Judged::Refused(Err(why));
+    }
+    let crucial = effect.crucial();
+    let asks = match call.settings.ask_level {
+        crate::mcp::AskLevel::Tell => false,
+        crate::mcp::AskLevel::Crucial => !crucial.is_empty(),
+        crate::mcp::AskLevel::Every => true,
+    };
+    let mut confirmed = false;
+    if asks {
+        let connection = call.client.caller_key();
+        let hash = effect.hash(&connection);
+        let now = host.now();
+        match confirm.and_then(Value::as_str) {
+            Some(token) => {
+                let took = host
+                    .changes(|changes| changes.confirm(token, &hash, &connection, now))
+                    .unwrap_or(Err(crate::mcp::changes::Refused::Unknown));
+                if let Err(why) = took {
+                    return refused(why);
+                }
+                confirmed = true;
+            }
+            None => {
+                let token = host
+                    .changes(|changes| changes.ask(hash, connection, now))
+                    .unwrap_or_default();
+                let drafts: Vec<_> =
+                    host.lib(|lib| effect.notes.iter().map(|t| t.draft(lib)).collect());
+                return Judged::Refused(Ok(asking(&crucial, &effect, &drafts, &token)));
+            }
+        }
+    }
+    // A version of each note it changed, from before it, for Undo: the
+    // store hasn't seen the trial yet, so what it pins is the note as it
+    // was. No version, no change.
+    let ids = effect.to_pin();
+    let dir = host.changes(|changes| changes.pins_dir());
+    let pins = match dir {
+        Some(dir) if !ids.is_empty() => {
+            let pinned = host.store().pin_versions(&dir, ids);
+            match host.wait(pinned) {
+                Ok(pins) => pins,
+                Err(why) => {
+                    return Judged::Refused(Err(format!(
+                        "Flumen couldn't keep a version of the notes for Undo ({why}); nothing was changed"
+                    )));
+                }
+            }
+        }
+        _ => Vec::new(),
+    };
+    host.lib_mut(|lib| lib.keep_trial());
+    let drafts: Vec<_> = host.lib(|lib| effect.notes.iter().map(|t| t.draft(lib)).collect());
+    let now = host.now();
+    let app = call.client.proven_name();
+    let saved = host
+        .changes(|changes| changes.record(&drafts, &pins, &app, confirmed, now))
+        .unwrap_or_default();
+    Judged::Kept(reply, saved, effect.unseen())
+}
+
+/// The reply to a call that waits for the user's yes: what it would do,
+/// the change itself, note by note, the token, and what the app does next.
+fn asking(
+    crucial: &[String],
+    effect: &guard::Effect,
+    drafts: &[crate::mcp::changes::Draft],
+    token: &str,
+) -> Vec<Value> {
+    let summary = match crucial.is_empty() {
+        false => format!("This call {}.", crucial.join(", and ")),
+        true => format!("This call changes {}.", guard::paths(effect).join(", ")),
+    };
+    let unseen = effect.unseen();
+    let change: Vec<Value> = drafts
+        .iter()
+        .map(|draft| {
+            if unseen.contains(&draft.note) {
+                return json!({ "change": format!("{} changes", guard::OUTSIDE) });
+            }
+            let (what, summary, lines) = draft.describe();
+            let lines: Vec<String> = lines
+                .iter()
+                .map(|(side, line)| {
+                    let mark = match side {
+                        crate::mcp::shared::Side::Same => " ",
+                        crate::mcp::shared::Side::Removed => "-",
+                        crate::mcp::shared::Side::Added => "+",
+                    };
+                    format!("{mark}{line}")
+                })
+                .collect();
+            json!({
+                "path": draft.path(),
+                "change": what,
+                "summary": summary,
+                "lines": lines,
+            })
+        })
+        .collect();
+    let ask = format!(
+        "Ask the user in the chat, showing this change. Only if they say yes, call again with confirm: {token}"
+    );
+    vec![json!({
+        "type": "text",
+        "text": json!({
+            "needs_confirmation": true,
+            "summary": summary,
+            "change": change,
+            "confirm": token,
+            "ask_user": ask,
+        })
+        .to_string(),
+    })]
+}
+
+/// A reply that says what the call saved to the shared notes (`saved`),
+/// and asks the app to tell the user, in its JSON. A note the app can't
+/// see (`unseen`) is said only to change, with no path or lines; Flumen's
+/// own list keeps it whole.
+fn with_receipts(
+    mut parts: Vec<Value>,
+    saved: &[crate::mcp::changes::Change],
+    unseen: &std::collections::BTreeSet<flumen_model::SpaceId>,
+) -> Vec<Value> {
+    let outside = format!("{} changes", guard::OUTSIDE);
+    let mut receipts: Vec<Value> = Vec::new();
+    let mut told: Vec<String> = Vec::new();
+    for change in saved {
+        match unseen.contains(&change.note) {
+            // Said once, however many there are.
+            true if told.contains(&outside) => {}
+            true => {
+                receipts.push(json!({ "change": outside }));
+                told.push(outside.clone());
+            }
+            false => {
+                receipts.push(change.receipt());
+                told.push(format!("{}: {}", change.path, change.summary));
+            }
+        }
+    }
+    let tell = format!("Tell the user what you saved: {}", told.join("; "));
+    let first = parts
+        .first_mut()
+        .filter(|part| part["type"] == "text")
+        .and_then(|part| {
+            let mut value: Value = serde_json::from_str(part["text"].as_str()?).ok()?;
+            let fields = value.as_object_mut()?;
+            fields.insert("saved".into(), json!(receipts));
+            fields.insert("tell_user".into(), json!(tell));
+            part["text"] = json!(value.to_string());
+            Some(())
+        });
+    if first.is_none() {
+        parts.push(json!({ "type": "text", "text": json!({ "saved": receipts, "tell_user": tell }).to_string() }));
+    }
+    parts
+}
+
+/// The tools that only read notes.
+const READS_ONLY: &[&str] = &["browse", "search", "read", "view", "context", "tasks"];
+
+/// Whether `name` called with `args` may change a note: any tool but those
+/// that only read, and `timer` asking only how it stands.
+fn writes(name: &str, args: &Value) -> bool {
+    let status = name == "timer"
+        && ["action", "mode", "minutes", "task"]
+            .iter()
+            .all(|key| args.get(*key).is_none_or(Value::is_null));
+    !READS_ONLY.contains(&name) && !status
+}
+
+/// Runs tool `name` for `call`.
+async fn run_tool<H: Host>(host: &mut H, call: &Call, name: &str, args: &Value) -> Reply {
     match name {
-        "browse" => browse::browse(host, &call, &args).await,
-        "search" => search::search(host, &call, &args).await,
-        "read" => read::read(host, &call, &args).await,
-        "view" => view::view(host, &call, &args).await,
-        "context" => context::context(host, &call, &args).await,
-        "create_page" => create::create_page(host, &call, &args).await,
-        "create_canvas" => create::create_canvas(host, &call, &args).await,
-        "edit_page" => edit_page::edit_page(host, &call, &args).await,
-        "edit_canvas" => edit_canvas::edit_canvas(host, &call, &args).await,
-        "organize" => organize::organize(host, &call, &args).await,
-        "trash" => organize::trash(host, &call, &args),
-        "restore" => organize::restore(host, &call, &args),
-        "tasks" => tasks::tasks(host, &call, &args),
-        "create_task" => tasks::create_task(host, &call, &args),
-        "update_task" => tasks::update_task(host, &call, &args).await,
-        "timer" => timer::timer(host, &call, &args),
-        "note" => jobs::note(host, &call, &args).await,
-        "log" => jobs::log(host, &call, &args).await,
-        "decide" => jobs::decide(host, &call, &args).await,
-        "tick" => jobs::tick(host, &call, &args).await,
-        "setup" => setup::setup(host, &call, &args).await,
+        "browse" => browse::browse(host, call, args).await,
+        "search" => search::search(host, call, args).await,
+        "read" => read::read(host, call, args).await,
+        "view" => view::view(host, call, args).await,
+        "context" => context::context(host, call, args).await,
+        "create_page" => create::create_page(host, call, args).await,
+        "create_canvas" => create::create_canvas(host, call, args).await,
+        "edit_page" => edit_page::edit_page(host, call, args).await,
+        "edit_canvas" => edit_canvas::edit_canvas(host, call, args).await,
+        "organize" => organize::organize(host, call, args).await,
+        "trash" => organize::trash(host, call, args),
+        "restore" => organize::restore(host, call, args),
+        "tasks" => tasks::tasks(host, call, args),
+        "create_task" => tasks::create_task(host, call, args),
+        "update_task" => tasks::update_task(host, call, args).await,
+        "timer" => timer::timer(host, call, args),
+        "note" => jobs::note(host, call, args).await,
+        "log" => jobs::log(host, call, args).await,
+        "decide" => jobs::decide(host, call, args).await,
+        "tick" => jobs::tick(host, call, args).await,
+        "setup" => setup::setup(host, call, args).await,
         other => Err(schema::not_a_tool(&call.settings, other)),
+    }
+}
+
+/// Whether `model` is the placeholder the instructions show, as
+/// `<your model>`, rather than a model's name.
+fn is_placeholder(model: &str) -> bool {
+    let lower = model.trim().to_lowercase();
+    lower.contains(['<', '>'])
+        || matches!(
+            lower.as_str(),
+            "your model" | "your-model" | "model" | "<model>" | "your model name"
+        )
+}
+
+/// Waker for [`block_on`]: wakes the parked thread.
+struct Unpark(std::thread::Thread);
+
+impl std::task::Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Runs `future` to its end on this thread. The storage thread answers
+/// what it waits for, so it never waits on the UI.
+pub(super) fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    let waker = Arc::new(Unpark(std::thread::current())).into();
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+        std::thread::park_timeout(std::time::Duration::from_millis(5));
     }
 }
 
@@ -396,17 +754,32 @@ pub(super) fn tag_names(args: &Value, key: &str) -> Result<Vec<TagName>, String>
 /// Each tag a call wrote otherwise than the note carries it, as
 /// `{from, to}`: without its leading `#`, and in the spelling of the tag it
 /// matched, since tags match ignoring case and keep their first spelling.
-pub(super) fn tags_normalized(lib: &AppLibrary, args: &Value, keys: &[&str]) -> Vec<Value> {
+/// Only a tag a note AI apps see already carries is named, so the spelling
+/// of a tag only private notes carry isn't told here.
+pub(super) fn tags_normalized(
+    lib: &AppLibrary,
+    scope: &AiScope,
+    args: &Value,
+    keys: &[&str],
+) -> Vec<Value> {
+    let seen: std::collections::HashSet<flumen_model::TagId> = lib
+        .ai_visible_notes(scope)
+        .into_iter()
+        .flat_map(|note| note.tags().iter().copied())
+        .collect();
     keys.iter()
         .filter_map(|key| args.get(*key).and_then(Value::as_array))
         .flatten()
         .filter_map(Value::as_str)
         .filter_map(|raw| {
             let name = parse_allowlist_tag(raw)?;
-            let stored = lib.tags().find(|tag| tag.key() == name.key()).map_or_else(
-                || name.as_str().to_owned(),
-                |tag| tag.name().as_str().to_owned(),
-            );
+            let stored = lib
+                .tags()
+                .find(|tag| tag.key() == name.key() && seen.contains(&tag.id()))
+                .map_or_else(
+                    || name.as_str().to_owned(),
+                    |tag| tag.name().as_str().to_owned(),
+                );
             (stored != raw).then(|| json!({ "from": raw, "to": stored }))
         })
         .collect()
@@ -426,7 +799,9 @@ pub(super) fn resolve_note(
         Ok(id) => return Ok(id),
         Err(err) => err,
     };
-    if let Ok(trashed) = lib.ai_resolve_trashed(raw, &call.scope)
+    // With the Trash off for AI apps, a note in it is as gone as any.
+    if call.settings.can_trash()
+        && let Ok(trashed) = lib.ai_resolve_trashed(raw, &call.scope)
         && let Some(at) = lib.ai_visible_trashed(trashed, &call.scope)
     {
         let path = lib.ai_note_path(trashed, &call.scope).unwrap_or_default();
@@ -668,13 +1043,13 @@ pub(super) fn gone() -> String {
 
 /// Keeps the note as it is before an AI app's change, so the version after
 /// it never holds the user's own edit.
-pub(super) fn keep_before<H: Host>(host: &H, space: SpaceId) {
-    host.store().keep_version(space);
+pub(super) fn keep_before<H: Host>(host: &mut H, space: SpaceId) {
+    host.lib_mut(|lib| lib.ask_version(space, None));
 }
 
 /// Keeps the note as the call left it, as a version by the calling app.
-pub(super) fn keep_after<H: Host>(host: &H, call: &Call, space: SpaceId) {
-    host.store().keep_version_by(space, Some(call.author()));
+pub(super) fn keep_after<H: Host>(host: &mut H, call: &Call, space: SpaceId) {
+    host.lib_mut(|lib| lib.ask_version(space, Some(call.author())));
 }
 
 pub(super) fn require_read(settings: &McpSettings) -> Result<(), String> {
@@ -742,6 +1117,9 @@ fn saved_filters_from(tabs: &Value) -> Vec<SavedFilter> {
     let list = tabs.get("saved_filters").and_then(Value::as_array);
     list.into_iter()
         .flatten()
+        // One kept with **Changed by AI** narrows by note history, which
+        // the tools don't read, so AI apps aren't offered it.
+        .filter(|item| item.get("changed_by_ai").and_then(Value::as_bool) != Some(true))
         .filter_map(|item| {
             let name = item.get("name")?.as_str()?.trim().to_owned();
             let kind = match item.get("kind").and_then(Value::as_str) {

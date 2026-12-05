@@ -78,6 +78,12 @@ pub struct OpenLine {
 #[action(namespace = flumen, no_json)]
 pub struct OpenNote(pub SpaceId);
 
+/// Opens a note with its History beside it, as its menu's History does:
+/// from Recent AI changes, when Undo can't put a change back.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = flumen, no_json)]
+pub struct OpenHistory(pub SpaceId);
+
 /// Studies every due and new flashcard in every note, from the notes bar or
 /// the Focus page.
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -533,6 +539,21 @@ impl Shell {
         let opening = spaces.downgrade();
         App::on_action(cx, move |OpenNote(note): &OpenNote, cx| {
             let _ = opening.update(cx, |page, cx| page.open_at(*note, Landing::Open, cx));
+        });
+        let (opening, shell, main) = (spaces.downgrade(), cx.weak_entity(), window.window_handle());
+        App::on_action(cx, move |OpenHistory(note): &OpenHistory, cx| {
+            let (note, opening, shell) = (*note, opening.clone(), shell.clone());
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| {
+                    let _ = opening.update(cx, |page, cx| page.open_at(note, Landing::Open, cx));
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.close_settings(window, cx);
+                        shell
+                            .workspace
+                            .update(cx, |workspace, cx| workspace.open_history(note, window, cx));
+                    });
+                });
+            });
         });
         let float = cx.new(|cx| Float::new(library.clone(), ticker.clone(), launch, window, cx));
         // App-level, so it works wherever the keys are in this window, and

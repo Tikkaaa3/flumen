@@ -359,7 +359,7 @@ fn loading_closes_an_open_session_the_timer_doesnt_name() {
     let lib = loaded(vec![stray.clone()], vec![], Timer::default(), 600 * MIN);
 
     assert_eq!(
-        lib.sink,
+        *lib.sink,
         vec![vec![Change::Session(stored_session(
             1,
             10 * MIN,

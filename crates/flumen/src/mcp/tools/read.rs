@@ -184,9 +184,14 @@ async fn read_one<H: Host>(host: &mut H, call: &Call, args: &Value, raw: &str) -
             return Err(super::gone());
         }
         let meta = lib.space(note).ok_or_else(super::gone)?;
-        let doc = lib
+        let real = lib
             .document(note)
             .ok_or_else(|| "note: its text couldn't be read; try again".to_owned())?;
+        // What it gives out names no note this agent can't see, not even
+        // by a link's words.
+        let hidden = |id| lib.ai_hidden_title(id, scope);
+        let shown_doc = real.hiding_links(&hidden);
+        let doc = shown_doc.as_ref().unwrap_or(real);
         let title = flumen_model::link_title(meta);
         // A note card names its note only when this agent sees that note.
         let card_path = |target: SpaceId| {
@@ -255,7 +260,7 @@ async fn read_one<H: Host>(host: &mut H, call: &Call, args: &Value, raw: &str) -
             // The JSON with every place and size with `detail: "full"`, and
             // with `blocks`, whose ids it holds.
             Layout::Canvas if detail || blocks => {
-                let check = check_canvas(doc, &wts);
+                let check = check_canvas(real, &wts);
                 let mut canvas = document_to_canvas_value(doc, Some(&check.heights), blocks);
                 name_card_notes(&mut canvas, &card_notes(doc, &card_path));
                 if blocks {
@@ -266,7 +271,7 @@ async fn read_one<H: Host>(host: &mut H, call: &Call, args: &Value, raw: &str) -
                 note_images::images_in(doc)
             }
             Layout::Canvas => {
-                let check = check_canvas(doc, &wts);
+                let check = check_canvas(real, &wts);
                 keys_made = keys.make_all(doc);
                 obj.extend(diagram::read_text(&keys, doc, &card_notes(doc, &card_path)));
                 obj.extend(diagram::problems(
@@ -402,10 +407,11 @@ pub(super) fn window_page(
 /// A linked note's title and the path the tools name it by, only for a
 /// note the call may see: a link to any other note shows its words alone.
 fn note_path(lib: &AppLibrary, scope: &AiScope, id: SpaceId) -> Option<(String, String)> {
-    if !lib.ai_visible(id, scope) {
-        return None;
-    }
     let title = flumen_model::link_title(lib.space(id)?);
+    if !lib.ai_visible(id, scope) {
+        // No path: the export shows the link without this title.
+        return Some((title, String::new()));
+    }
     Some((title, lib.ai_note_path(id, scope)?))
 }
 
@@ -554,7 +560,8 @@ fn links_in(lib: &AppLibrary, note: SpaceId, scope: &AiScope) -> Vec<Value> {
         .take(LINKS)
         .map(|from| {
             let mut entry = note_ref(lib, scope, from.space);
-            let line = from.line.replace('\n', " / ");
+            let hidden = |id| lib.ai_hidden_title(id, scope);
+            let line = lib.linked_line(&from, &hidden).replace('\n', " / ");
             let mut cut: String = line.chars().take(LINE_CHARS).collect();
             if line.chars().count() > LINE_CHARS {
                 cut.push('…');

@@ -36,7 +36,8 @@ mod versions;
 mod versions_tests;
 mod writer;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -414,10 +415,72 @@ impl Writer {
         if self.send(Msg::UsedImages(reply)).is_err() {
             return (0, 0);
         }
-        let Ok(Ok(used)) = result.recv() else {
+        let Ok(Ok(mut used)) = result.recv() else {
             return (0, 0);
         };
+        // A pinned version keeps the images it shows, as history does.
+        let Ok(pinned) = pinned_images(&data_dir.join(PINNED_DIR)) else {
+            return (0, 0);
+        };
+        used.extend(pinned);
         images::clean_unused_images(&data_dir.join("images"), &used)
+    }
+
+    /// Pins a version of each of `spaces` into `dir` once what was sent
+    /// before is committed: a file each, holding the note's document and
+    /// card as they are now, which nothing changes or thins, unlike note
+    /// history. Gives each note's file name, for `read_pinned`; a note that
+    /// holds nothing has none. Never blocks the caller.
+    pub fn pin_versions(
+        &self,
+        dir: &Path,
+        spaces: Vec<SpaceId>,
+    ) -> impl Future<Output = Result<Vec<(SpaceId, String)>, String>> + 'static {
+        let (reply, result) = async_channel::bounded(1);
+        let sent = self
+            .send(Msg::PinVersions {
+                dir: dir.to_path_buf(),
+                spaces,
+                reply,
+            })
+            .is_ok();
+        async move {
+            if !sent {
+                return Err("the storage thread stopped".into());
+            }
+            result
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("the storage thread stopped".into()))
+        }
+    }
+
+    /// The version of `space` pinned in the file at `path`, read back as
+    /// `read_version_card` reads a version. Never blocks the caller.
+    pub fn read_pinned(
+        &self,
+        path: &Path,
+        space: SpaceId,
+        layout: Layout,
+    ) -> impl Future<Output = Result<(Document, Option<VersionCard>), String>> + 'static {
+        let (reply, result) = async_channel::bounded(1);
+        let sent = self
+            .send(Msg::ReadPinned {
+                path: path.to_path_buf(),
+                space,
+                layout,
+                reply,
+            })
+            .is_ok();
+        async move {
+            if !sent {
+                return Err("the storage thread stopped".into());
+            }
+            result
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("the storage thread stopped".into()))
+        }
     }
 
     /// Keeps a version of `space` once what was sent before is committed,
@@ -530,6 +593,32 @@ impl Writer {
             .expect("the inbox lives until Inner drops")
             .send(msg)
     }
+}
+
+/// The folder in the data folder that holds pinned versions
+/// (`Writer::pin_versions`), whose images image cleanup keeps.
+pub const PINNED_DIR: &str = "pinned-versions";
+
+/// The images the pinned versions in `dir` show. An error when the folder
+/// is there but a file in it can't be read, so cleanup keeps everything.
+fn pinned_images(dir: &Path) -> io::Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(out),
+        Err(err) => return Err(err),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("version") {
+            continue;
+        }
+        let bytes = std::fs::read(&path)?;
+        let images = versions::pin_images(&bytes)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a pinned version"))?;
+        out.extend(images);
+    }
+    Ok(out)
 }
 
 impl Persist for Writer {

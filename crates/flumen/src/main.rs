@@ -320,6 +320,13 @@ fn restore_still_waiting(pending_before: bool, pending_after: bool) -> bool {
 }
 
 fn main() {
+    // An AI app's connection code reaches Flumen only in a request. One a
+    // Flumen started from that app's shell inherits (the command starts
+    // Flumen in the tray when it is closed) must not reach what Flumen
+    // starts in turn.
+    // SAFETY: nothing else runs yet, so no other thread reads the
+    // environment.
+    unsafe { std::env::remove_var(mcp::CODE_ENV) };
     // `flumen.exe --mcp` is the MCP bridge an AI app starts once the user
     // connects it in Settings. It speaks MCP on stdin and stdout and never
     // opens a window, takes the single-instance claim, or opens the store.
@@ -331,6 +338,7 @@ fn main() {
         let hooks = flumen_mcp::Hooks {
             skill_files: Box::new(mcp::mcp_skill_files),
             jobs: Box::new(mcp::mcp_jobs),
+            user_skills: Box::new(mcp::mcp_user_skills),
         };
         std::process::exit(flumen_mcp::run_with(
             rest,

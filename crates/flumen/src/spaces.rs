@@ -316,6 +316,9 @@ pub struct SpacesPage {
     pressed_open: bool,
     /// What the line under the bar's top row says.
     notice: Option<Notice>,
+    /// Notices from AI changes waiting for an Undo notice of the user's own
+    /// to run out, so neither takes the other's Undo away.
+    queued: Vec<Notice>,
     /// The note a tag just came off from its head row, and its page's
     /// revision then: `Ctrl+Z` puts the tag back while the notice shows
     /// and the page hasn't changed since.
@@ -445,10 +448,30 @@ impl SpacesPage {
         .detach();
         cx.subscribe(&title, |page, _, Edited(text), cx| {
             if let Some(id) = page.title_shows {
-                page.edit(cx, |library, now| library.rename_space(id, text, now));
+                page.edit(cx, |library, now| library.rename_space_typed(id, text, now));
             }
         })
         .detach();
+        // An AI app saved to Preferences, Skills, or a project's Index: the
+        // page says so, with Undo. The pane without the keys stays quiet.
+        if let Some(bridge) = crate::mcp::get(cx) {
+            cx.subscribe(&bridge, |page, _, saved: &crate::mcp::AiSaved, cx| {
+                if !page.passive {
+                    let undo = bar_tree::TreeUndo::AiChanges(saved.ids.clone());
+                    page.ai_notice(saved.text.clone(), Some(undo), cx);
+                }
+            })
+            .detach();
+            cx.subscribe(
+                &bridge,
+                |page, _, cleaned: &crate::mcp::SharedCleaned, cx| {
+                    if !page.passive {
+                        page.ai_notice(cleaned.text.clone(), None, cx);
+                    }
+                },
+            )
+            .detach();
+        }
         cx.observe_in(&library, window, |page, _, window, cx| {
             page.sync(window, cx);
             if page.changed_by_ai.is_some() {
@@ -545,6 +568,7 @@ impl SpacesPage {
             auto: None,
             pressed_open: false,
             notice: None,
+            queued: Vec::new(),
             untagged: None,
             share_ask: None,
             changed_by_ai: None,
@@ -682,7 +706,7 @@ impl SpacesPage {
                 self.popover = None;
             }
             if let Some(Notice::Brief(_)) = self.notice {
-                self.notice = None;
+                self.clear_notice(cx);
             }
             if self
                 .reviewing
@@ -1467,7 +1491,7 @@ impl SpacesPage {
             return;
         }
         self.popover = Some(which);
-        self.notice = None;
+        self.clear_notice(cx);
         self.controls.focus(Control::MenuItem(0), window, cx);
         cx.notify();
     }
@@ -1606,8 +1630,7 @@ impl SpacesPage {
                 cx.background_executor().timer(BRIEF_FOR).await;
                 let _ = page.update(cx, |page, cx| {
                     if page.toast_token == token && matches!(page.notice, Some(Notice::Brief(_))) {
-                        page.notice = None;
-                        cx.notify();
+                        page.clear_notice(cx);
                     }
                 });
             })
@@ -1649,7 +1672,7 @@ impl SpacesPage {
                     if page.controls.focused(window) == Some(Control::Undo) {
                         window.focus(&page.list_focus, cx);
                     }
-                    cx.notify();
+                    page.show_next(cx);
                 }))
         });
         let close = div()
@@ -1675,11 +1698,10 @@ impl SpacesPage {
             .child(GLYPH_CLOSE)
             .child(probe("notice-dismiss", 0))
             .on_click(cx.listener(|page, _, window, cx| {
-                page.notice = None;
                 if page.controls.focused(window) == Some(Control::NoticeDismiss) {
                     window.focus(&page.list_focus, cx);
                 }
-                cx.notify();
+                page.clear_notice(cx);
             }));
         let card = div()
             .id("notes-toast")
@@ -1979,7 +2001,7 @@ impl SpacesPage {
                     page.filter.trash = !page.filter.trash;
                     page.delete_armed = None;
                     page.empty_trash_armed = false;
-                    page.notice = None;
+                    page.clear_notice(cx);
                     page.popover = None;
                     cx.notify();
                 }))
@@ -3398,7 +3420,7 @@ impl SpacesPage {
                         page.filter.scratch = false;
                         page.filter.tags.clear();
                         page.filter.tags.insert(tag_id);
-                        page.notice = None;
+                        page.clear_notice(cx);
                         cx.notify();
                     }))
                     .into_any_element()
@@ -3552,7 +3574,7 @@ impl SpacesPage {
         if let Some(Notice::Undo { undo, .. }) = self.notice.take() {
             self.undo_tree(undo, window, cx);
         }
-        cx.notify();
+        self.show_next(cx);
         true
     }
 

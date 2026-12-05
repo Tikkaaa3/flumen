@@ -9,7 +9,6 @@
 
 mod args;
 mod cli;
-mod detect;
 mod help;
 
 use std::ffi::OsString;
@@ -19,8 +18,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine;
+use flumen_mcp::detect;
 use flumen_mcp::pipe::{
-    MAX_FRAME_BYTES, PipeClient, local_ai_enabled, mcp_pipe_name, spawn_flumen_in_tray,
+    ANSWER_WAIT, MAX_FRAME_BYTES, PipeClient, local_ai_enabled, mcp_pipe_name, spawn_flumen_in_tray,
 };
 use serde_json::{Value, json};
 
@@ -34,6 +34,10 @@ const EXIT_OK: i32 = 0;
 const EXIT_TOOL_ERROR: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 const EXIT_UNREACHABLE: i32 = 3;
+
+/// The variable an app's config sets to give this command its connection
+/// code, as Flumen's `CODE_ENV`.
+const CONNECTION_ENV: &str = "FLUMEN_CONNECTION";
 
 /// How long to wait for Flumen's pipe after starting it in the tray.
 const LAUNCH_WAIT: Duration = Duration::from_secs(15);
@@ -65,6 +69,8 @@ fn run(args: Vec<OsString>) -> i32 {
     ) else {
         return usage_error(&mut err, "APPDATA is not set, so pass --data-dir");
     };
+    let env = |name: &str| std::env::var(name).ok();
+    let parents = detect::parent_process_names();
     let app = match inv.app.as_deref() {
         Some(key) if detect::app_name(key).is_some() => key.to_owned(),
         Some(key) => {
@@ -77,13 +83,18 @@ fn run(args: Vec<OsString>) -> i32 {
                 ),
             );
         }
-        None => detect::detect(
-            &|name| std::env::var(name).ok(),
-            &detect::parent_process_names(),
-        )
-        .to_owned(),
+        None => detect::detect(&env, &parents).to_owned(),
     };
-    let client = client_envelope(&app, std::env::current_dir().ok().as_deref());
+    // Every app the markers and parents name: an app run inside another
+    // gets the strictest of their connections. The code the app's own
+    // config gives its commands proves the app; `--app` only names it.
+    let code = std::env::var(CONNECTION_ENV).ok();
+    let client = detect::command_client(
+        &app,
+        &detect::found(&env, &parents),
+        std::env::current_dir().ok().as_deref(),
+        code.as_deref(),
+    );
     let flumen_exe = std::env::current_exe()
         .ok()
         .as_deref()
@@ -126,16 +137,6 @@ fn resolve_data_dir(
                 .map(|a| flumen_mcp::data_dir::default_dir(Path::new(&a)))
         })?;
     Some(std::path::absolute(&dir).unwrap_or(dir))
-}
-
-/// Who is calling, sent with every request (see the M31 contract, section 2).
-fn client_envelope(app: &str, cwd: Option<&Path>) -> Value {
-    json!({
-        "app": app,
-        "app_name": detect::app_name(app).unwrap_or("AI app"),
-        "via": "command",
-        "cwd": cwd.map(|p| p.to_string_lossy().into_owned()),
-    })
 }
 
 /// The Flumen app to start in the tray: `..\flumen.exe` from an installed
@@ -248,10 +249,15 @@ impl Flumen for PipeFlumen {
         if payload.len() > MAX_FRAME_BYTES {
             return Err(Reach::TooBig);
         }
-        let mut client = self.connect()?;
+        let client = self.connect()?;
         let reply = client
-            .round_trip(&payload)
-            .map_err(|e| Reach::Unreachable(format!("the pipe to Flumen broke: {e}")))?;
+            .round_trip_within(payload, ANSWER_WAIT)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::TimedOut => Reach::Unreachable(format!(
+                    "{e}; it may be stuck. Quit Flumen from its tray icon, then try again"
+                )),
+                _ => Reach::Unreachable(format!("the pipe to Flumen broke: {e}")),
+            })?;
         serde_json::from_slice(&reply)
             .map_err(|e| Reach::Unreachable(format!("Flumen sent a reply that isn't JSON: {e}")))
     }
@@ -370,18 +376,44 @@ impl Pictures {
             _ => "bin",
         };
         if let Some(out) = &self.out {
-            let path = if index == 0 {
-                out.clone()
-            } else {
-                let stem = out.file_stem().unwrap_or_default().to_string_lossy();
-                let out_ext = out
-                    .extension()
-                    .map_or_else(|| ext.to_owned(), |e| e.to_string_lossy().into_owned());
-                out.with_file_name(format!("{stem}-{}.{out_ext}", index + 1))
-            };
-            std::fs::write(&path, bytes)
-                .map_err(|e| format!("couldn't save the picture to {}: {e}", path.display()))?;
-            return Ok(path);
+            if index == 0 {
+                // The file asked for, by name.
+                std::fs::write(out, bytes)
+                    .map_err(|e| format!("couldn't save the picture to {}: {e}", out.display()))?;
+                return Ok(out.clone());
+            }
+            // The others beside it, each in a new file: `<name>-2.png`, or
+            // `<name>-2-1.png` when that is there already.
+            let stem = out.file_stem().unwrap_or_default().to_string_lossy();
+            let out_ext = out
+                .extension()
+                .map_or_else(|| ext.to_owned(), |e| e.to_string_lossy().into_owned());
+            for again in 0..100 {
+                let name = match again {
+                    0 => format!("{stem}-{}.{out_ext}", index + 1),
+                    n => format!("{stem}-{}-{n}.{out_ext}", index + 1),
+                };
+                let path = out.with_file_name(name);
+                match OpenOptions::new().write(true).create_new(true).open(&path) {
+                    Ok(mut file) => {
+                        file.write_all(bytes).map_err(|e| {
+                            format!("couldn't save the picture to {}: {e}", path.display())
+                        })?;
+                        return Ok(path);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => {
+                        return Err(format!(
+                            "couldn't save the picture to {}: {e}",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+            return Err(format!(
+                "couldn't find a free name for a picture beside {}",
+                out.display()
+            ));
         }
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -739,6 +771,25 @@ mod tests {
         err: String,
     }
 
+    #[test]
+    fn a_second_picture_never_overwrites_a_file_that_is_there() {
+        let dir = scratch("pictures");
+        let out = dir.join("shot.png");
+        let pictures = Pictures {
+            out: Some(out.clone()),
+            temp_dir: dir.clone(),
+        };
+        std::fs::write(dir.join("shot-2.png"), b"mine").unwrap();
+        assert_eq!(pictures.save(0, "image/png", b"one").unwrap(), out);
+        let second = pictures.save(1, "image/png", b"two").unwrap();
+        assert_eq!(second, dir.join("shot-2-1.png"));
+        assert_eq!(std::fs::read(dir.join("shot-2.png")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        let third = pictures.save(2, "image/png", b"three").unwrap();
+        assert_eq!(third, dir.join("shot-3.png"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "flumen-cli-test-{tag}-{}-{}",
@@ -754,7 +805,7 @@ mod tests {
 
     fn run_with(flumen: &mut FakeFlumen, words: &[&str], temp_dir: &Path) -> Ran {
         let inv = cli::parse(words.iter().map(OsString::from).collect()).unwrap();
-        let client = client_envelope("codex", Some(Path::new(r"C:\Work\Flumen")));
+        let client = detect::command_client("codex", &[], Some(Path::new(r"C:\Work\Flumen")), None);
         let mut files = FakeFiles::default();
         files.0.insert("plan.md".into(), "# Plan".into());
         let mut pictures = Pictures {
@@ -1066,7 +1117,7 @@ mod tests {
         let own = tmp.join("plan.md");
         let run = |flumen: &mut FakeFlumen, words: &[String]| {
             let inv = cli::parse(words.iter().map(OsString::from).collect()).unwrap();
-            let client = client_envelope("codex", None);
+            let client = detect::command_client("codex", &[], None, None);
             let mut pictures = Pictures {
                 out: None,
                 temp_dir: tmp.clone(),

@@ -87,7 +87,7 @@ pub(super) async fn note<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
         // A strict connection keeps its quick notes in its project.
         let folder = match (&places.quick, scope.strict) {
             (_, true) => Some(project.ok_or_else(|| {
-                "text: this connection is strict and has no project folder; the user picks one in Flumen Settings".to_owned()
+                "text: this connection is strict and has no project folder yet; ask the user to allow the project it asks for, or pick one, in Flumen Settings, Local AI, under this app".to_owned()
             })?),
             (Quick::Scratch, false) => None,
             (Quick::Folder(path), false) => lib
@@ -289,7 +289,7 @@ pub(super) async fn preferred_form<H: Host>(host: &mut H, call: &Call) -> DateFo
     for note in needed {
         let _ = host.load(note).await;
     }
-    let always = host.lib(|lib| lib.ai_context(&call.scope).always);
+    let always = host.lib(|lib| call.ai_context(lib).always);
     form_in_preferences(always.iter().map(String::as_str)).unwrap_or_default()
 }
 
@@ -803,7 +803,12 @@ pub(super) async fn tick<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
     };
     let (block, depth, was, item_text) = host.lib(|lib| -> Result<_, String> {
         let path = lib.ai_note_path(note, scope).ok_or_else(super::gone)?;
-        let doc = lib.document(note).ok_or_else(super::gone)?;
+        let real = lib.document(note).ok_or_else(super::gone)?;
+        // Its steps as this agent reads them: a link's words never name a
+        // note it can't see, in a refusal or in the Log.
+        let hidden = |id| lib.ai_hidden_title(id, scope);
+        let shown = real.hiding_links(&hidden);
+        let doc = shown.as_ref().unwrap_or(real);
         if doc.layout() != Layout::Pages {
             return Err(format!(
                 "note: \"{path}\" is a note space; tick changes a page's checklist"
@@ -853,7 +858,11 @@ pub(super) async fn tick<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
             .ai_apply_page_ops(note, scope, None, ops, now)
             .map_err(|err| note_error(err, "step"))?;
         let doc = lib.document(note).ok_or_else(super::gone)?;
-        let text_of = |id: BlockId| doc.block(id).map(|b| b.text().to_owned());
+        let hidden = |id| lib.ai_hidden_title(id, scope);
+        let text_of = |id: BlockId| {
+            doc.block(id)
+                .map(|b| flumen_model::hide_links(b.text(), b.marks(), &hidden).into_owned())
+        };
         let mut more = Map::new();
         more.insert(
             "item".into(),

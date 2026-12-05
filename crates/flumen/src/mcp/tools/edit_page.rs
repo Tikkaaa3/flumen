@@ -123,7 +123,12 @@ pub(super) async fn edit_page<H: Host>(host: &mut H, call: &Call, args: &Value) 
             }
             .into());
         }
-        let doc = lib.document(note).ok_or_else(super::gone)?;
+        let real = lib.document(note).ok_or_else(super::gone)?;
+        // Found, and quoted in a refusal, as this agent reads the note: a
+        // link's words never give away a note it can't see.
+        let hidden = |id| lib.ai_hidden_title(id, scope);
+        let shown = real.hiding_links(&hidden);
+        let doc = shown.as_ref().unwrap_or(real);
         let targets = ops
             .iter()
             .map(|op| target_of(doc, op))
@@ -315,9 +320,11 @@ pub(super) async fn edit_page<H: Host>(host: &mut H, call: &Call, args: &Value) 
                 .filter_map(|id| doc.index_of(*id))
                 .collect();
             places.sort_unstable();
+            let hidden = |id| lib.ai_hidden_title(id, scope);
             let end = |ix: &usize| {
                 doc.get(*ix).map(|block| {
-                    json!({ "id": block.id().to_string(), "preview": preview(block.text()) })
+                    let text = flumen_model::hide_links(block.text(), block.marks(), &hidden);
+                    json!({ "id": block.id().to_string(), "preview": preview(&text) })
                 })
             };
             if let Some(first) = places.first().and_then(end) {

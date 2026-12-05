@@ -296,7 +296,7 @@ pub struct Library<P: Persist> {
     ui: UiState,
     /// Loaded at most once per session and never evicted, so a document's
     /// rows are never pending in the store while it loads.
-    documents: HashMap<SpaceId, Loaded>,
+    documents: trial::Docs,
     /// The earlier version each note shows in its place, read-only, while
     /// its history is open on one.
     previews: HashMap<SpaceId, Document>,
@@ -340,7 +340,13 @@ pub struct Library<P: Persist> {
     ai_tag: crate::tag::TagName,
     /// What the last folder or sharing verb did to the AI tag, for Undo.
     ai_tagging: ai_tagging::AiTagging,
-    sink: P,
+    /// The notes Connect copies into AI apps, which the app names
+    /// (`set_plain_notes`): what the user types into one lands as plain
+    /// text. Not saved.
+    plain_notes: std::collections::BTreeSet<SpaceId>,
+    sink: trial::Sink<P>,
+    /// The state from before the open trial, if one is open.
+    before: Option<Box<trial::Before>>,
 }
 
 /// What a verb that changes a tracked line returns when the line's
@@ -350,6 +356,7 @@ pub struct Library<P: Persist> {
 pub struct NeedsDocument(pub SpaceId);
 
 /// A document with its undo history, which is shared by every view of it.
+#[derive(Clone)]
 struct Loaded {
     document: Document,
     history: History,
@@ -378,7 +385,7 @@ impl<P: Persist> Library<P> {
                 .collect(),
             tags: Tags::new(snapshot.tags),
             ui: snapshot.ui,
-            documents: HashMap::new(),
+            documents: trial::Docs::default(),
             previews: HashMap::new(),
             preview_revs: 0,
             tasks: Tasks::new(snapshot.tasks),
@@ -435,7 +442,9 @@ impl<P: Persist> Library<P> {
             note_links: note_links::NoteLinks::default(),
             ai_tag: parse_allowlist_tag(DEFAULT_AI_TAG).expect("the default AI tag is a tag name"),
             ai_tagging: ai_tagging::AiTagging::default(),
-            sink,
+            plain_notes: std::collections::BTreeSet::new(),
+            sink: trial::Sink::new(sink),
+            before: None,
         };
         library.note_links =
             note_links::NoteLinks::new(snapshot.note_links, library.spaces.values());
@@ -476,6 +485,16 @@ impl<P: Persist> Library<P> {
         self.set_ui(self.ui.showing(Page::Spaces, Some(id)), &mut batch);
         self.commit(batch);
         id
+    }
+
+    /// The user names a note: as [`Library::rename_space`], and in a note
+    /// Connect copies into AI apps (`set_plain_notes`) the name lands as
+    /// plain text, as typing there does.
+    pub fn rename_space_typed(&mut self, id: SpaceId, text: &str, now: Timestamp) {
+        match self.plain_notes.contains(&id) {
+            true => self.rename_space(id, &crate::plain::plain_only(text), now),
+            false => self.rename_space(id, text, now),
+        }
     }
 
     /// Naming a note fixes its name, so it no longer follows the first
@@ -689,6 +708,13 @@ impl<P: Persist> Library<P> {
         if self.previewing(space) {
             return None;
         }
+        // What the user types or pastes into a note Connect copies into AI
+        // apps lands as plain text. Undo and redo are other verbs, so they
+        // bring back what was there.
+        let edit = match self.plain_notes.contains(&space) {
+            true => edit.into_plain(),
+            false => edit,
+        };
         self.edit_shown_or_not(space, at, edit, now)
     }
 
@@ -1162,6 +1188,7 @@ mod repeats;
 mod study;
 mod tags;
 mod tasks;
+mod trial;
 mod vault;
 mod versions;
 pub use versions::VersionCard;
@@ -1175,8 +1202,9 @@ pub use ai::{
     UpdatedCanvas, label_shape, parse_allowlist_tag, shape_label, shape_labels,
 };
 pub use ai_scope::{
-    AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiScope, AiTopic, INDEX_LINE_MAX,
-    INDEX_TITLE, PREFERENCES_FOLDER, PROJECT_INDEX_MAX, PathError, SKILLS_FOLDER,
+    AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiPreference, AiScope, AiTopic,
+    INDEX_LINE_MAX, INDEX_TITLE, PREFERENCES_FOLDER, PROJECT_INDEX_MAX, PROJECTS_FOLDER, PathError,
+    SKILLS_FOLDER,
 };
 pub use ai_tagging::AiTagging;
 
@@ -1269,6 +1297,8 @@ mod notes_tests;
 #[cfg(test)]
 mod pdfs_tests;
 #[cfg(test)]
+mod plain_tests;
+#[cfg(test)]
 mod quick_tests;
 #[cfg(test)]
 mod review_tests;
@@ -1355,7 +1385,7 @@ mod tests {
     }
 
     fn recorded(library: &mut Library<Vec<Vec<Change>>>) -> Vec<Vec<Change>> {
-        std::mem::take(&mut library.sink)
+        std::mem::take(&mut *library.sink)
     }
 
     fn ids<'a>(spaces: impl Iterator<Item = &'a Space>) -> Vec<SpaceId> {
@@ -1630,7 +1660,7 @@ mod tests {
                 "open Space cleared and page kept"
             );
             assert_eq!(
-                lib.sink,
+                *lib.sink,
                 vec![vec![Change::Ui(UiState::new(Page::Tasks, None))]],
                 "the repair is recorded"
             );
@@ -1663,7 +1693,7 @@ mod tests {
             UiState::new(Page::Focus, Some(id)),
             "session restored"
         );
-        assert_eq!(lib.sink, Vec::<Vec<Change>>::new(), "nothing recorded");
+        assert_eq!(*lib.sink, Vec::<Vec<Change>>::new(), "nothing recorded");
     }
 
     #[test]

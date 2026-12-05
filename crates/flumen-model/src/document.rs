@@ -242,6 +242,7 @@ pub(crate) fn clean_aside(kind: BlockKind, aside: &str) -> String {
 
 /// Alt text as it is kept: one line, trimmed, at most `ALT_MAX` characters.
 pub fn clean_alt(text: &str) -> String {
+    let text = crate::space::without_hiding(text);
     let line: String = text
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -792,6 +793,17 @@ fn roman(n: u32) -> String {
         }
     }
     out
+}
+
+/// A link `Document::masked_block` hides from a reader.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct HiddenLink {
+    /// Where its words sit in the block's text.
+    pub real: Range<usize>,
+    /// Where the reader's copy shows what stands for them.
+    pub shown: Range<usize>,
+    /// The note it goes to.
+    pub note: SpaceId,
 }
 
 /// The blocks of one Space, sorted by `(order, id)`, its text boxes on a
@@ -1403,6 +1415,145 @@ impl Document {
 
     pub fn block(&self, id: BlockId) -> Option<&Block> {
         self.index_of(id).map(|ix| &self.slots[ix].block)
+    }
+
+    /// Block `ix`'s text as `hiding_links` gives it to a reader who may not
+    /// see the notes `hidden` names, with each link to one it hides: where
+    /// its words sit, and where the reader's copy shows what stands for
+    /// them (the words themselves when someone wrote others than the
+    /// note's title). For an edit an AI app writes against what it read.
+    pub fn masked_block(
+        &self,
+        ix: usize,
+        hidden: crate::export::HiddenNotes<'_>,
+    ) -> (String, Vec<HiddenLink>) {
+        let block = &self.slots[ix].block;
+        let anchored = self
+            .anchored
+            .get(&block.id)
+            .is_some_and(|a| !a.ids.is_empty());
+        let mut links: Vec<(usize, usize, SpaceId, String)> = block
+            .marks
+            .links()
+            .iter()
+            .filter_map(|link| {
+                let note = link.target.note()?;
+                Some((link.start as usize, link.end as usize, note, hidden(note)?))
+            })
+            .collect();
+        links.sort_by_key(|(start, end, _, _)| (*start, *end));
+        let text = &block.text;
+        let mut out = String::new();
+        let mut spans = Vec::new();
+        let mut at = 0;
+        for (start, end, note, title) in links {
+            if start < at
+                || end > text.len()
+                || !text.is_char_boundary(start)
+                || !text.is_char_boundary(end)
+            {
+                continue;
+            }
+            out.push_str(&text[at..start]);
+            let shown = out.len();
+            let words = &text[start..end];
+            if !words.trim().is_empty() && words.trim() == title.trim() {
+                let s = start + (words.len() - words.trim_start().len());
+                let e = end - (words.len() - words.trim_end().len());
+                let private = crate::export::PRIVATE_LINK;
+                out.push_str(&text[start..s]);
+                match anchored {
+                    true => out.extend(private.chars().chain(std::iter::repeat(' ')).take(e - s)),
+                    false => out.push_str(private),
+                }
+                out.push_str(&text[e..end]);
+            } else {
+                out.push_str(words);
+            }
+            spans.push(HiddenLink {
+                real: start..end,
+                shown: shown..out.len(),
+                note,
+            });
+            at = end;
+        }
+        out.push_str(&text[at..]);
+        (out, spans)
+    }
+
+    /// A copy for a reader who may not see the notes `hidden` names: each
+    /// link to one is no link, and its words read as
+    /// [`crate::export::PRIVATE_LINK`] where they are that note's title,
+    /// which a link takes again on every rename, so they would give the
+    /// title away. A note card to one shows no title. Text with ink, a
+    /// shape, or a line anchored in it keeps its length, the title masked
+    /// in place, so every anchor stays where it was. `None` when nothing
+    /// in it names such a note.
+    pub fn hiding_links(&self, hidden: crate::export::HiddenNotes<'_>) -> Option<Document> {
+        let mut out: Option<Document> = None;
+        for ix in 0..self.slots.len() {
+            let block = &self.slots[ix].block;
+            let card = block
+                .kind
+                .card_target()
+                .is_some_and(|target| hidden(target).is_some());
+            let mut links: Vec<(Range<u32>, String)> = block
+                .marks
+                .links()
+                .iter()
+                .filter_map(|link| Some((link.start..link.end, hidden(link.target.note()?)?)))
+                .collect();
+            if links.is_empty() && !card {
+                continue;
+            }
+            links.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+            let anchored = self
+                .anchored
+                .get(&block.id)
+                .is_some_and(|a| !a.ids.is_empty());
+            let doc = out.get_or_insert_with(|| self.clone());
+            let block = &mut doc.slots[ix].block;
+            if card {
+                block.aside.clear();
+            }
+            for (range, title) in links {
+                block.marks.set_link(range.clone(), None);
+                let (start, end) = (range.start as usize, range.end as usize);
+                let Some(words) = block.text.get(start..end) else {
+                    continue;
+                };
+                if words.trim().is_empty() || words.trim() != title.trim() {
+                    continue;
+                }
+                let s = start + (words.len() - words.trim_start().len());
+                let e = end - (words.len() - words.trim_end().len());
+                let private = crate::export::PRIVATE_LINK;
+                match anchored {
+                    // Same length, all ASCII, so every offset in it is a
+                    // character boundary still.
+                    true => {
+                        let mask: String = private
+                            .chars()
+                            .chain(std::iter::repeat(' '))
+                            .take(e - s)
+                            .collect();
+                        block.text.replace_range(s..e, &mask);
+                    }
+                    false => {
+                        let set = block
+                            .marks
+                            .runs()
+                            .find(|(run, _)| run.contains(&(s as u32)))
+                            .map_or(MarkSet::EMPTY, |(_, set)| set);
+                        block.text.replace_range(s..e, private);
+                        block.marks.remove(s as u32..e as u32);
+                        block.marks.insert(s as u32, private.len() as u32, set);
+                    }
+                }
+            }
+            doc.bump(ix);
+        }
+        out
     }
 
     /// What a capture is, for everything that acts on one: the run of block

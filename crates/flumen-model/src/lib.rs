@@ -27,6 +27,7 @@ mod markdown_import;
 mod marks;
 mod order;
 mod pdf;
+pub mod plain;
 mod prefs;
 mod repeat;
 mod review;
@@ -76,7 +77,7 @@ pub use connection::{
 pub use day::{Day, Weekday};
 pub use document::{
     ALT_MAX, Block, BlockError, BlockKind, CardParts, Document, DocumentError, HeadingLevel,
-    MAX_DEPTH, Marker, Point, Rev, Selected, Selection, TextRange, clean_alt,
+    HiddenLink, MAX_DEPTH, Marker, Point, Rev, Selected, Selection, TextRange, clean_alt,
 };
 pub use edit::{
     BoxPlacement, DeleteBy, Edit, Fragment, ImageAt, InsertBy, LayerItem, LinePlacement,
@@ -85,10 +86,11 @@ pub use edit::{
 };
 pub use estimate::Estimate;
 pub use export::{
-    Asset, AssetSource, Cards, Drawing, NotePaths, NoteTitles, ai_markdown, box_markdown,
-    canvas_file_name, canvas_files_dir_name, file_name, file_stem, files_dir_name, is_asset_name,
-    json_canvas, markdown, markdown_with, png_file_name, sanitize_file_stem, sniff_ext,
-    svg_file_name, vault_canvas, vault_markdown,
+    Asset, AssetSource, Cards, Drawing, HiddenNotes, NotePaths, NoteTitles, PRIVATE_LINK,
+    ai_markdown, box_markdown, canvas_file_name, canvas_files_dir_name, file_name, file_stem,
+    files_dir_name, hide_links, is_asset_name, json_canvas, markdown, markdown_hiding,
+    markdown_with, png_file_name, sanitize_file_stem, sniff_ext, svg_file_name, vault_canvas,
+    vault_markdown,
 };
 pub use folder::{FOLDER_NAME_MAX, Folder, FolderError, folder_name};
 pub use fsrs::{CardSchedule, format_interval, format_minutes};
@@ -108,18 +110,18 @@ pub use layout::{
 pub use library::TrashedFolder;
 pub use library::{
     AI_FOLDER, AI_PATH_DEPTH_MAX, ALWAYS_MAX, Added, AddedCards, AiAuthor, AiContext, AiNoteError,
-    AiScope, AiTagging, AiTopic, Blocked, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasEdgeUpdate,
-    CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps, CanvasShapeSpec,
-    CanvasShapeUpdate, CanvasSpec, CaptureFrom, Captured, CardStatus, Change, Chime, CopiedBlocks,
-    CreatedCanvas, DEFAULT_AI_TAG, FIRST_LINE_MAX, GradeStep, INDEX_LINE_MAX, INDEX_TITLE,
-    InsertAt, KnownTitles, LINK_CARD_WIDTH, LabelAt, Library, LinkedFrom, MeasureBox, MoveError,
-    NOTE_CARD_SIZE, NeedsDocument, NodeCard, NoteFilter, NoteLinkState, NoteSort,
-    PREFERENCES_FOLDER, PROJECT_INDEX_MAX, PageEdits, PageOp, PathError, Persist, Purged, Quick,
-    QuickRefused, QuickTo, RECENT_WINDOW_MS, Refused, Removed, Renamed, SCRATCH_TAG, SKILLS_FOLDER,
-    ShapeLabel, Snapshot, SpaceFilter, SpacesView, StoredNoteLink, TRASH_RETENTION_DAYS,
-    TRASH_RETENTION_MS, TagMatch, ToTask, UpdatedCanvas, VaultBody, VaultBuild, VaultFile,
-    VaultImported, VersionCard, code_text, file_title, first_line, label_shape, link_title,
-    parse_allowlist_tag, shape_label, shape_labels,
+    AiPreference, AiScope, AiTagging, AiTopic, Blocked, CanvasEdgeEndSpec, CanvasEdgeSpec,
+    CanvasEdgeUpdate, CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps,
+    CanvasShapeSpec, CanvasShapeUpdate, CanvasSpec, CaptureFrom, Captured, CardStatus, Change,
+    Chime, CopiedBlocks, CreatedCanvas, DEFAULT_AI_TAG, FIRST_LINE_MAX, GradeStep, INDEX_LINE_MAX,
+    INDEX_TITLE, InsertAt, KnownTitles, LINK_CARD_WIDTH, LabelAt, Library, LinkedFrom, MeasureBox,
+    MoveError, NOTE_CARD_SIZE, NeedsDocument, NodeCard, NoteFilter, NoteLinkState, NoteSort,
+    PREFERENCES_FOLDER, PROJECT_INDEX_MAX, PROJECTS_FOLDER, PageEdits, PageOp, PathError, Persist,
+    Purged, Quick, QuickRefused, QuickTo, RECENT_WINDOW_MS, Refused, Removed, Renamed, SCRATCH_TAG,
+    SKILLS_FOLDER, ShapeLabel, Snapshot, SpaceFilter, SpacesView, StoredNoteLink,
+    TRASH_RETENTION_DAYS, TRASH_RETENTION_MS, TagMatch, ToTask, UpdatedCanvas, VaultBody,
+    VaultBuild, VaultFile, VaultImported, VersionCard, code_text, file_title, first_line,
+    label_shape, link_title, parse_allowlist_tag, shape_label, shape_labels,
 };
 pub use link::{Link, LinkFrom};
 pub use markdown_import::{

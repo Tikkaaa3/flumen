@@ -16,13 +16,20 @@ use crate::theme::Theme;
 pub(super) fn live_tag_counts(
     library: &AppLibrary,
     filter: &NoteFilter,
+    changed_by_ai: Option<&std::collections::HashSet<flumen_model::SpaceId>>,
 ) -> (Vec<flumen_model::SpaceId>, HashMap<TagId, usize>) {
     let base_filter = NoteFilter {
         tags: BTreeSet::new(),
         ..filter.clone()
     };
-    let base = library.notes(&base_filter);
-    let matched = library.notes(filter);
+    // **Changed by AI** narrows the list, so it narrows the counts too.
+    let kept = |space: &&Space| changed_by_ai.is_none_or(|ids| ids.contains(&space.id()));
+    let base: Vec<&Space> = library
+        .notes(&base_filter)
+        .into_iter()
+        .filter(kept)
+        .collect();
+    let matched: Vec<&Space> = library.notes(filter).into_iter().filter(kept).collect();
     let source: &[&Space] = match filter.tag_match {
         TagMatch::All => &matched,
         TagMatch::Any => &base,

@@ -46,13 +46,16 @@ pub struct SavedFilter {
     pub name: String,
     pub kind: Option<Layout>,
     pub tags: BTreeSet<TagId>,
+    /// Only the notes an AI app changed (**Changed by AI**).
+    pub changed_by_ai: bool,
 }
 
 impl SavedFilter {
     /// Whether the bar lists what this filter does: its kind and its tags
     /// and nothing else picked, whatever the search or the order.
-    pub fn applies(&self, filter: &NoteFilter) -> bool {
-        filter.kind == self.kind
+    pub fn applies(&self, filter: &NoteFilter, changed_by_ai: bool) -> bool {
+        self.changed_by_ai == changed_by_ai
+            && filter.kind == self.kind
             && filter.tags == self.tags
             && (filter.tag_match == TagMatch::All || self.tags.len() <= 1)
             && !filter.favorites
@@ -60,21 +63,35 @@ impl SavedFilter {
             && !filter.trash
     }
 
-    /// How many active notes currently match this saved filter.
-    pub fn match_count(&self, library: &AppLibrary) -> usize {
-        library
-            .active()
-            .filter(|space| {
-                !space.is_inbox()
-                    && self.kind.is_none_or(|kind| space.layout() == kind)
-                    && self.tags.is_subset(space.tags())
-            })
-            .count()
+    /// How many active notes currently match this saved filter; for one
+    /// with **Changed by AI**, only while `changed_by_ai` holds the notes
+    /// an AI app changed, as the store last said.
+    pub fn match_count(
+        &self,
+        library: &AppLibrary,
+        changed_by_ai: Option<&std::collections::HashSet<flumen_model::SpaceId>>,
+    ) -> Option<usize> {
+        let changed = match (self.changed_by_ai, changed_by_ai) {
+            (true, None) => return None,
+            (true, Some(ids)) => Some(ids),
+            (false, _) => None,
+        };
+        Some(
+            library
+                .active()
+                .filter(|space| {
+                    !space.is_inbox()
+                        && self.kind.is_none_or(|kind| space.layout() == kind)
+                        && self.tags.is_subset(space.tags())
+                        && changed.is_none_or(|ids| ids.contains(&space.id()))
+                })
+                .count(),
+        )
     }
 
     /// Whether it narrows the list at all.
     fn narrows(&self) -> bool {
-        self.kind.is_some() || !self.tags.is_empty()
+        self.kind.is_some() || !self.tags.is_empty() || self.changed_by_ai
     }
 
     fn to_json(&self) -> Value {
@@ -82,6 +99,7 @@ impl SavedFilter {
             "name": self.name,
             "kind": self.kind.map(kind_key),
             "tags": self.tags.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "changed_by_ai": self.changed_by_ai,
         })
     }
 
@@ -103,7 +121,16 @@ impl SavedFilter {
                     .collect()
             })
             .unwrap_or_default();
-        let saved = SavedFilter { name, kind, tags };
+        let changed_by_ai = value
+            .get("changed_by_ai")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let saved = SavedFilter {
+            name,
+            kind,
+            tags,
+            changed_by_ai,
+        };
         saved.narrows().then_some(saved)
     }
 }
@@ -194,7 +221,7 @@ impl SpacesPage {
             .read(cx)
             .saved_filters()
             .iter()
-            .find(|saved| saved.applies(&self.filter))
+            .find(|saved| saved.applies(&self.filter, self.changed_by_ai.is_some()))
             .cloned()
     }
 
@@ -231,7 +258,7 @@ impl SpacesPage {
                         .child(probe("saved-filter-field", 0))
                         .into_any_element();
                 }
-                let on = saved.applies(&self.filter);
+                let on = saved.applies(&self.filter, self.changed_by_ai.is_some());
                 let handle = self.controls.handle(Control::Saved(k), cx);
                 let hovered = self.saved_hover == Some(k);
                 let (dots_colors, match_count) = {
@@ -243,7 +270,10 @@ impl SpacesPage {
                         .take(4)
                         .map(|tag| theme.tag_dot(tag.color()))
                         .collect();
-                    (dots, saved.match_count(library))
+                    (
+                        dots,
+                        saved.match_count(library, self.changed_by_ai.as_ref()),
+                    )
                 };
                 let dots = if dots_colors.is_empty() {
                     div()
@@ -322,7 +352,7 @@ impl SpacesPage {
                             .flex_none()
                             .text_size(px(10.5))
                             .text_color(theme.faint)
-                            .child(match_count.to_string()),
+                            .children(match_count.map(|n| n.to_string())),
                     )
                     .children(remove)
                     .child(probe("saved-filter", k))
@@ -454,12 +484,13 @@ impl SpacesPage {
             );
         }
         let filter = &self.filter;
-        let saveable = (filter.kind.is_some() || !filter.tags.is_empty())
+        let ai = self.changed_by_ai.is_some();
+        let saveable = (filter.kind.is_some() || !filter.tags.is_empty() || ai)
             && !filter.favorites
             && !filter.scratch
             && !filter.trash;
         let saved = self.workspace.read(cx).saved_filters();
-        if !saveable || saved.len() >= MOST || saved.iter().any(|s| s.applies(filter)) {
+        if !saveable || saved.len() >= MOST || saved.iter().any(|s| s.applies(filter, ai)) {
             return None;
         }
         let handle = self.controls.handle(Control::SaveFilter, cx);
@@ -540,7 +571,7 @@ impl SpacesPage {
             }
         });
         window.focus(&field.focus_handle(cx), cx);
-        self.notice = None;
+        self.clear_notice(cx);
         self.popover = Some(Popover::SaveFilter { at, field, _blur });
         cx.notify();
     }
@@ -554,7 +585,14 @@ impl SpacesPage {
     ) {
         self.popover = None;
         let (kind, tags) = (self.filter.kind, self.filter.tags.clone());
-        let fallback = default_name(kind, &tags, self.library.read(cx));
+        let changed_by_ai = self.changed_by_ai.is_some();
+        let mut fallback = default_name(kind, &tags, self.library.read(cx));
+        if changed_by_ai {
+            fallback = match kind.is_none() && tags.is_empty() {
+                true => "Changed by AI".to_owned(),
+                false => format!("{fallback}, changed by AI"),
+            };
+        }
         let name = clean_name(text).unwrap_or(fallback);
         let mut landed = at;
         self.workspace.update(cx, |workspace, cx| {
@@ -569,6 +607,7 @@ impl SpacesPage {
                         name: name.clone(),
                         kind,
                         tags,
+                        changed_by_ai,
                     });
                     landed = Some(filters.len() - 1);
                 }
@@ -593,9 +632,16 @@ impl SpacesPage {
         let Some(saved) = self.workspace.read(cx).saved_filters().get(k).cloned() else {
             return;
         };
+        let ai_on = self.changed_by_ai.is_some();
+        let applies = saved.applies(&self.filter, ai_on);
+        // **Changed by AI** is the bar's own state, kept with the filter.
+        let want_ai = !applies && saved.changed_by_ai;
+        if want_ai != ai_on {
+            self.set_changed_by_ai(want_ai, cx);
+        }
         let library = self.library.read(cx);
         let filter = &mut self.filter;
-        if saved.applies(filter) {
+        if applies {
             filter.kind = None;
             filter.tags.clear();
         } else {
@@ -613,7 +659,7 @@ impl SpacesPage {
         }
         self.delete_armed = None;
         self.empty_trash_armed = false;
-        self.notice = None;
+        self.clear_notice(cx);
         self.popover = None;
         cx.notify();
     }
@@ -668,11 +714,13 @@ mod tests {
                 name: "Work API".into(),
                 kind: Some(Layout::Pages),
                 tags: [tag(1), tag(2)].into(),
+                changed_by_ai: false,
             },
             SavedFilter {
                 name: "Only gone".into(),
                 kind: None,
                 tags: [tag(3)].into(),
+                changed_by_ai: false,
             },
         ];
         let text = to_json(&saved).to_string();
@@ -684,6 +732,7 @@ mod tests {
                 name: "Work API".into(),
                 kind: Some(Layout::Pages),
                 tags: [tag(1)].into(),
+                changed_by_ai: false,
             }],
             "a gone tag leaves, and a filter left with nothing goes"
         );
@@ -703,18 +752,36 @@ mod tests {
             name: "Work".into(),
             kind: None,
             tags: [tag(1), tag(2)].into(),
+            changed_by_ai: false,
         };
         let mut filter = NoteFilter {
             tags: [tag(1), tag(2)].into(),
             query: "plan".into(),
             ..NoteFilter::default()
         };
-        assert!(saved.applies(&filter), "the search doesn't count");
+        assert!(saved.applies(&filter, false), "the search doesn't count");
         filter.favorites = true;
-        assert!(!saved.applies(&filter));
+        assert!(!saved.applies(&filter, false));
         filter.favorites = false;
         filter.tags.remove(&tag(2));
-        assert!(!saved.applies(&filter));
+        assert!(!saved.applies(&filter, false));
+        // One kept with **Changed by AI** applies only with it on.
+        filter.tags.insert(tag(2));
+        let ai = SavedFilter {
+            changed_by_ai: true,
+            ..saved.clone()
+        };
+        assert!(ai.applies(&filter, true) && !ai.applies(&filter, false));
+        assert!(!saved.applies(&filter, true));
+        // Changed by AI alone is a filter worth keeping, and reads back.
+        let only = SavedFilter {
+            name: "AI".into(),
+            kind: None,
+            tags: BTreeSet::new(),
+            changed_by_ai: true,
+        };
+        let back = from_json(Some(&to_json(std::slice::from_ref(&only))), |_| true);
+        assert_eq!(back, vec![only]);
     }
 
     #[test]
@@ -724,11 +791,13 @@ mod tests {
                 name: "A".into(),
                 kind: None,
                 tags: [tag(1), tag(2)].into(),
+                changed_by_ai: false,
             },
             SavedFilter {
                 name: "B".into(),
                 kind: None,
                 tags: [tag(1)].into(),
+                changed_by_ai: false,
             },
         ];
         replace_tag(&mut filters, tag(1), Some(tag(3)));

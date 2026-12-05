@@ -1,6 +1,9 @@
-//! Which AI app started this command, for note history: the markers each
-//! app sets in its shell commands' environment first, then the names of
-//! this command's parent processes, else a plain terminal.
+//! Which AI app started the `flumen` command, for note history: the
+//! markers each app sets in its shell commands' environment first, then the
+//! names of the command's parent processes, else a plain terminal. And
+//! every app either names ([`found`]): a command one app runs inside another
+//! (Claude Code's shell running `codex exec`) carries both apps' markers,
+//! and Flumen holds it to the strictest of their connections.
 //!
 //! The markers, as each app's docs or source showed on 2026-11-26:
 //! - `AI_AGENT`: the shared convention (std-env, Vercel's detect-agent);
@@ -39,25 +42,58 @@ pub fn app_name(key: &str) -> Option<&'static str> {
 /// The app key for this run: `env` reads one environment variable and
 /// `parents` holds the parent processes' file names, nearest first.
 pub fn detect(env: &dyn Fn(&str) -> Option<String>, parents: &[String]) -> &'static str {
-    from_env(env)
+    env_apps(env)
+        .first()
+        .copied()
         .or_else(|| parents.iter().find_map(|name| from_process(name)))
         .unwrap_or("terminal")
 }
 
-fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+/// Every app this run's environment markers name, then every app among its
+/// parent processes, each once, in that order. An app run from another
+/// app's shell inherits that app's markers and has it among its parents,
+/// so both are here.
+pub fn found(env: &dyn Fn(&str) -> Option<String>, parents: &[String]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let from_parents = parents.iter().filter_map(|name| from_process(name));
+    for app in env_apps(env).into_iter().chain(from_parents) {
+        if !out.contains(&app) {
+            out.push(app);
+        }
+    }
+    out
+}
+
+/// The `client` the command sends with every request: the app it runs as
+/// (`app`), every app it found (`found`), the folder it works in, and the
+/// connection code its app's config gave it, which alone proves the app.
+pub fn command_client(
+    app: &str,
+    found: &[&str],
+    cwd: Option<&std::path::Path>,
+    code: Option<&str>,
+) -> serde_json::Value {
+    let mut client = serde_json::json!({
+        "app": app,
+        "app_name": app_name(app).unwrap_or("AI app"),
+        "via": "command",
+        "cwd": cwd.map(|p| p.to_string_lossy().into_owned()),
+        "apps": found,
+    });
+    if let Some(code) = code.map(str::trim).filter(|code| !code.is_empty()) {
+        client["connection"] = serde_json::json!(code);
+    }
+    client
+}
+
+/// The apps whose markers the environment holds, the shared convention
+/// first.
+fn env_apps(env: &dyn Fn(&str) -> Option<String>) -> Vec<&'static str> {
     let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
     let is_one = |name: &str| env(name).is_some_and(|v| v.trim() == "1");
+    let mut out = Vec::new();
     if let Some(app) = env("AI_AGENT").and_then(|v| from_ai_agent(&v)) {
-        return Some(app);
-    }
-    if set("CLAUDECODE") || set("CLAUDE_CODE") {
-        return Some("claude");
-    }
-    if set("ANTIGRAVITY_AGENT") {
-        return Some("antigravity");
-    }
-    if set("GEMINI_CLI") {
-        return Some("gemini-cli");
+        out.push(app);
     }
     let codex = [
         "CODEX_SANDBOX",
@@ -65,26 +101,29 @@ fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
         "CODEX_THREAD_ID",
         "CODEX_CI",
     ];
-    if codex.iter().any(|name| set(name)) {
-        return Some("codex");
-    }
-    if is_one("OPENCODE") || set("OPENCODE_CLIENT") {
-        return Some("opencode");
-    }
-    if set("CURSOR_AGENT") || set("CURSOR_TRACE_ID") {
-        return Some("cursor");
-    }
-    if set("COPILOT_AGENT") || set("COPILOT_CLI") || set("COPILOT_MODEL") {
-        return Some("copilot");
-    }
     let pi_on_path = env("PATH").is_some_and(|path| {
         let path = path.to_lowercase();
         path.contains(r".pi\agent") || path.contains(".pi/agent")
     });
-    if pi_on_path {
-        return Some("pi");
+    let markers = [
+        ("claude", set("CLAUDECODE") || set("CLAUDE_CODE")),
+        ("antigravity", set("ANTIGRAVITY_AGENT")),
+        ("gemini-cli", set("GEMINI_CLI")),
+        ("codex", codex.iter().any(|name| set(name))),
+        ("opencode", is_one("OPENCODE") || set("OPENCODE_CLIENT")),
+        ("cursor", set("CURSOR_AGENT") || set("CURSOR_TRACE_ID")),
+        (
+            "copilot",
+            set("COPILOT_AGENT") || set("COPILOT_CLI") || set("COPILOT_MODEL"),
+        ),
+        ("pi", pi_on_path),
+    ];
+    for (app, on) in markers {
+        if on && !out.contains(&app) {
+            out.push(app);
+        }
     }
-    None
+    out
 }
 
 /// `AI_AGENT` names the agent in its own words, such as
@@ -242,6 +281,39 @@ mod tests {
         assert_eq!(detect(&env, &[]), "codex");
         assert_eq!(from_ai_agent("pi"), Some("pi"));
         assert_eq!(from_ai_agent("pipeline"), None);
+    }
+
+    #[test]
+    fn an_app_run_inside_another_finds_both() {
+        // Claude Code's shell runs `codex exec`, whose shell runs the
+        // command: Claude Code's markers and code come down to it.
+        let env = env_of(&[
+            ("AI_AGENT", "claude-code_2-1-332_agent"),
+            ("CLAUDECODE", "1"),
+            ("CODEX_THREAD_ID", "abc"),
+        ]);
+        let parents = names(&["pwsh.exe", "codex.exe", "pwsh.exe", "claude.exe"]);
+        assert_eq!(detect(&env, &parents), "claude");
+        assert_eq!(found(&env, &parents), ["claude", "codex"]);
+        // Only a parent names the other one.
+        let env = env_of(&[("CLAUDECODE", "1")]);
+        assert_eq!(found(&env, &parents), ["claude", "codex"]);
+        assert_eq!(found(&env_of(&[]), &[]), Vec::<&str>::new());
+        let client = command_client(
+            "claude",
+            &["claude", "codex"],
+            Some(std::path::Path::new(r"C:\Work\x")),
+            Some(" code "),
+        );
+        assert_eq!(client["apps"], serde_json::json!(["claude", "codex"]));
+        assert_eq!(client["connection"], "code");
+        assert_eq!(client["app_name"], "Claude Code");
+        assert_eq!(client["via"], "command");
+        assert!(
+            command_client("terminal", &[], None, Some("  "))
+                .get("connection")
+                .is_none()
+        );
     }
 
     #[test]

@@ -530,25 +530,124 @@ pub(crate) fn read(
     if of != space.to_bytes() {
         return Err(format!("version {} is not of note {space}", id.0));
     }
+    read_body(
+        conn,
+        scratch,
+        space,
+        schema,
+        &body,
+        layout,
+        &format!("version {}", id.0),
+    )
+}
+
+/// A version's deflated `body`, kept at `schema`, read back as `read`
+/// does. `what` names it in an error.
+fn read_body(
+    conn: &Connection,
+    scratch: &mut Option<Connection>,
+    space: SpaceId,
+    schema: u32,
+    body: &[u8],
+    layout: Layout,
+    what: &str,
+) -> Result<(Document, Option<VersionCard>), String> {
+    let sql = |e: rusqlite::Error| format!("note_version: {e}");
     let current: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(sql)?;
     if schema > current {
-        return Err(format!("version {} was kept by a newer Flumen", id.0));
+        return Err(format!("{what} was kept by a newer Flumen"));
     }
     let mut bytes = vec![];
-    DeflateDecoder::new(&body[..])
+    DeflateDecoder::new(body)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("version {}: {e}", id.0))?;
-    let tables = decode(&bytes).ok_or_else(|| format!("version {} does not parse", id.0))?;
+        .map_err(|e| format!("{what}: {e}"))?;
+    let tables = decode(&bytes).ok_or_else(|| format!("{what} does not parse"))?;
     if scratch.is_none() {
         *scratch = Some(scratch_tables(conn).map_err(sql)?);
     }
     let mem = scratch.as_mut().expect("made above");
-    fill(mem, &tables).map_err(|e| format!("version {}: {e}", id.0))?;
-    let card =
-        card_of(&tables).ok_or_else(|| format!("version {}: its card does not parse", id.0))?;
+    fill(mem, &tables).map_err(|e| format!("{what}: {e}"))?;
+    let card = card_of(&tables).ok_or_else(|| format!("{what}: its card does not parse"))?;
     Ok((load_document(mem, space, layout)?, card))
+}
+
+/// Starts every pinned version, so a file that isn't one is never read as
+/// one.
+const PIN_MAGIC: &[u8; 4] = b"FPV1";
+
+/// A pinned version of `space`: what the file holds of its document and
+/// card now, as a file of its own that no thinning or burst of edits ever
+/// changes, with the schema it was kept at and the images it shows. Its
+/// name comes from what it holds, so pinning the same note twice gives
+/// the same file. `None` when the note holds nothing.
+pub(crate) fn pin(
+    conn: &Connection,
+    space: SpaceId,
+) -> rusqlite::Result<Option<(String, Vec<u8>)>> {
+    let dump = dump(conn, space)?;
+    if dump.is_empty() {
+        return Ok(None);
+    }
+    let schema: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(&dump.bytes)
+        .and_then(|()| encoder.flush())
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let body = encoder
+        .finish()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let mut out = PIN_MAGIC.to_vec();
+    put_u32(&mut out, schema);
+    put_u32(&mut out, dump.images.len() as u32);
+    for image in &dump.images {
+        put_str(&mut out, image);
+    }
+    out.extend(body);
+    let hash: String = dump.hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    Ok(Some((format!("{space}-{hash}.version"), out)))
+}
+
+/// A pinned version's schema, images, and deflated body.
+fn pin_parts(bytes: &[u8]) -> Option<(u32, Vec<String>, &[u8])> {
+    let mut reader = Reader(bytes);
+    if reader.take(4)? != PIN_MAGIC {
+        return None;
+    }
+    let schema = reader.u32()?;
+    let count = reader.u32()?;
+    let images = (0..count)
+        .map(|_| reader.str())
+        .collect::<Option<Vec<_>>>()?;
+    Some((schema, images, reader.0))
+}
+
+/// The images a pinned version shows, so cleaning up images keeps them.
+pub(crate) fn pin_images(bytes: &[u8]) -> Option<Vec<String>> {
+    pin_parts(bytes).map(|(_, images, _)| images)
+}
+
+/// A pinned version of `space` read back as `read` reads a version.
+pub(crate) fn read_pin(
+    conn: &Connection,
+    scratch: &mut Option<Connection>,
+    space: SpaceId,
+    bytes: &[u8],
+    layout: Layout,
+) -> Result<(Document, Option<VersionCard>), String> {
+    let (schema, _, body) =
+        pin_parts(bytes).ok_or_else(|| "the pinned version does not parse".to_owned())?;
+    read_body(
+        conn,
+        scratch,
+        space,
+        schema,
+        body,
+        layout,
+        "the pinned version",
+    )
 }
 
 /// The card the decoded `tables` hold: `Some(None)` when they hold none,

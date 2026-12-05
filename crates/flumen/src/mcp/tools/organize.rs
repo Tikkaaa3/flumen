@@ -122,7 +122,7 @@ pub(super) async fn organize<H: Host>(host: &mut H, call: &Call, args: &Value) -
     for id in &ids {
         keep_before(host, *id);
     }
-    let taken_off = host.lib(|lib| tags_normalized(lib, args, &["remove_tags"]));
+    let taken_off = host.lib(|lib| tags_normalized(lib, &call.scope, args, &["remove_tags"]));
     let out = host.lib_mut(|lib| -> Result<Value, String> {
         // The folder is made once, before any note moves into it.
         let folder = match move_to {
@@ -157,7 +157,7 @@ pub(super) async fn organize<H: Host>(host: &mut H, call: &Call, args: &Value) -
             })
             .collect();
         let mut out = json!({ "notes": notes });
-        let mut renamed = tags_normalized(lib, args, &["add_tags"]);
+        let mut renamed = tags_normalized(lib, &call.scope, args, &["add_tags"]);
         renamed.extend(taken_off);
         if !renamed.is_empty() {
             out["tags_normalized"] = Value::Array(renamed);

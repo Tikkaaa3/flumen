@@ -37,11 +37,20 @@ fn set_up() -> Bench {
 }
 
 /// A tool's reply text, and how long it is.
+/// A tool's reply, without what it saved to the shared notes, which
+/// `shared_notes` checks: the receipts and the line for the user.
 fn reply_text(bench: &mut Bench, tool: &str, args: Value) -> String {
     let (parts, failed) = bench.call_parts(tool, args);
     let text = parts[0]["text"].as_str().unwrap_or_default().to_owned();
     assert!(!failed, "{tool}: {text}");
-    text
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(mut fields)) if fields.contains_key("saved") => {
+            fields.remove("saved");
+            fields.remove("tell_user");
+            Value::Object(fields).to_string()
+        }
+        _ => text,
+    }
 }
 
 fn markdown(bench: &mut Bench, note: &str) -> String {

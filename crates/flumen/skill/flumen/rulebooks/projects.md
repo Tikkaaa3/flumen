@@ -14,7 +14,7 @@ A project is one folder, such as `Projects/Flumen`: its `Index` (its rules for A
 
 ## The project's Index
 
-- Its first line says what the project is; `browse` shows it. Then only what is special here, under headings such as `## Save here`, `## Read first`, and `## Preferences` (`rulebooks/preferences.md`). It lists no notes, and you change it only when the user asks.
+- Its first line says what the project is; `browse` shows it. Then only what is special here, under headings such as `## Save here`, `## Read first`, and `## Preferences` (`rulebooks/preferences.md`). It lists no notes, and you change it only when the user asks; then tell the user in one line what you saved.
 
 ## A plan
 

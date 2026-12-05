@@ -207,6 +207,11 @@ fn a_fresh_folder_gets_the_notes_the_rulebook_makes_in_one_call() {
             ]
         } }),
     );
+    // What it saved to Preferences and the project's Index is said too.
+    let mut out = out;
+    let saved = out.as_object_mut().unwrap().remove("saved").unwrap();
+    assert_eq!(saved.as_array().unwrap().len(), 3, "{saved}");
+    out.as_object_mut().unwrap().remove("tell_user").unwrap();
     let reply = out.to_string();
     eprintln!("setup answers reply: {} chars: {reply}", reply.len());
     assert!(reply.len() <= 600, "{reply}");

@@ -3,16 +3,21 @@
 //! the topic names, and the user's `Skills/`), and the bridge's
 //! `instructions` request.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use flumen_model::export::{Cards, markdown_with};
-use flumen_model::{AiScope, Layout, SKILLS_FOLDER, SpaceId};
+use flumen_model::ALWAYS_MAX;
+use flumen_model::export::Cards;
+use flumen_model::{
+    AiPreference, AiScope, AiTopic, FolderId, INDEX_TITLE, Layout, SKILLS_FOLDER, SpaceId,
+};
 use flumen_store::Writer;
 use gpui::{AsyncApp, Entity};
 use serde_json::{Value, json};
 
 use super::publish::{Snapshot, UserSkill};
 use super::settings::McpSettings;
+use super::shared::{Body, Entry, Place, Shared};
 use super::tools::Client;
 use crate::loads;
 use crate::shell::AppLibrary;
@@ -230,95 +235,275 @@ async fn load_all(
     }
 }
 
-fn page_markdown(lib: &AppLibrary, id: SpaceId) -> Option<String> {
+/// The projects whose `Index` notes Connect copies, as `context`
+/// and the instructions give them: every folder that can be a
+/// connection's project, by the one rule Settings offers them with
+/// (`Library::ai_project_folders`), by its path, with its `Index`. Never
+/// cut: an Index left out would change with no word to the user. The
+/// instructions carry only
+/// the caller's own project's.
+fn project_indexes(lib: &AppLibrary, scope: &AiScope) -> Vec<(FolderId, String, SpaceId)> {
+    lib.ai_project_folders(scope)
+        .into_iter()
+        .filter_map(|f| {
+            let index = lib.ai_folder_index(Some(f), scope)?;
+            Some((f, lib.folder_path(f), index))
+        })
+        .collect()
+}
+
+/// The notes [`shared`] reads with the AI tag `tag`.
+pub fn shared_ids(lib: &AppLibrary, tag: &str) -> Vec<SpaceId> {
+    let scope = AiScope::new(tag.to_owned());
+    let mut ids = lib.ai_context_notes(&scope);
+    for skill in skill_ids(lib, &scope) {
+        ids.push(skill.index);
+        ids.extend(skill.notes);
+    }
+    ids.extend(
+        project_indexes(lib, &scope)
+            .into_iter()
+            .map(|(_, _, id)| id),
+    );
+    ids
+}
+
+/// Loads every note Connect copies, with the AI tag `tag`, so
+/// [`shared`] knows what each holds. The library never lets a document
+/// go, so after the first time this only checks.
+pub async fn load_shared(
+    library: &Entity<AppLibrary>,
+    store: &Writer,
+    tag: &str,
+    cx: &mut AsyncApp,
+) {
+    let ids = cx.update(|cx| shared_ids(library.read(cx), tag));
+    load_all(&ids, library, store, cx).await;
+}
+
+/// A page's text as Connect copies it, a link to a note AI apps don't see
+/// showing neither link nor title.
+fn page_markdown(lib: &AppLibrary, id: SpaceId, scope: &AiScope) -> Option<String> {
     let doc = lib.document(id)?;
     if doc.layout() != Layout::Pages {
         return None;
     }
-    let (markdown, _) = markdown_with(doc, "note", vec![], |_| None::<&str>, Cards::Shorthand);
+    let hidden = |note| lib.ai_hidden_title(note, scope);
+    let (markdown, _) =
+        flumen_model::markdown_hiding(doc, "note", &hidden, |_| None::<&str>, Cards::Shorthand);
     Some(markdown.trim_end().to_owned())
 }
 
-/// What Flumen shares that Connect writes into the apps: only notes AI
-/// apps see, with no project, so nothing private.
-pub async fn gather_snapshot(
-    library: Entity<AppLibrary>,
-    store: Writer,
-    tag: String,
-    cx: &mut AsyncApp,
-) -> Snapshot {
-    let scope = AiScope::new(tag);
-    let (context_ids, skills) = cx.update(|cx| {
-        let lib = library.read(cx);
-        (lib.ai_context_notes(&scope), skill_ids(lib, &scope))
-    });
-    let mut ids = context_ids;
-    for skill in &skills {
-        ids.push(skill.index);
-        ids.extend(&skill.notes);
+/// A page's own text as Markdown, every link as it is, each naming its
+/// note's title: part of what tells two copies of a shared note apart, so a
+/// change to a link AI apps can't see counts too.
+fn own_markdown(lib: &AppLibrary, id: SpaceId) -> Option<String> {
+    let doc = lib.document(id)?;
+    if doc.layout() != Layout::Pages {
+        return None;
     }
-    load_all(&ids, &library, &store, cx).await;
-    cx.update(|cx| {
-        let lib = library.read(cx);
-        let context = lib.ai_context(&scope);
-        let skills = skills
-            .iter()
-            .filter(|s| lib.ai_visible(s.index, &scope))
-            .filter_map(|s| {
-                Some(UserSkill {
-                    folder: s.folder.clone(),
-                    index: page_markdown(lib, s.index)?,
-                    notes: s
-                        .notes
-                        .iter()
-                        .filter(|id| lib.ai_visible(**id, &scope))
-                        .filter_map(|id| {
-                            let title = flumen_model::link_title(lib.space(*id)?);
-                            Some((title.trim().to_owned(), page_markdown(lib, *id)?))
-                        })
-                        .collect(),
-                })
-            })
-            .collect();
-        Snapshot {
-            always: context.always,
-            always_truncated: context.always_truncated,
-            topics: context.topic_lines,
-            skills,
-            setup_done: context.setup_done,
+    let titles = |note| lib.space(note).map(flumen_model::link_title);
+    let (markdown, _) = flumen_model::vault_markdown(doc, "files", &titles, |_| None::<&str>);
+    Some(markdown.trim_end().to_owned())
+}
+
+/// What Connect copies now, of the notes AI apps see with no project
+/// (so nothing private): `Preferences/Index`, the Preferences topics, each
+/// skill's pages, and each project's `Index`, each whole. The top-level
+/// `Index` is no instruction the apps get. A note whose document isn't in
+/// memory is there as not loaded, so a note that comes in before it is
+/// loaded still counts.
+pub fn shared(lib: &AppLibrary, tag: &str) -> Shared {
+    let scope = AiScope::new(tag.to_owned());
+    let mut out = Shared::new();
+    for pref in lib.ai_preferences(tag) {
+        let body = match (lib.document(pref.id), lib.ai_page_lines(pref.id, tag)) {
+            (Some(_), Some(lines)) => Body::Lines {
+                markdown: page_markdown(lib, pref.id, &scope).unwrap_or_else(|| lines.join("\n")),
+                lines,
+            },
+            _ => Body::NotLoaded,
+        };
+        out.insert(
+            pref.id,
+            Entry {
+                place: match pref.index {
+                    true => Place::Always,
+                    false => Place::Topic,
+                },
+                title: pref.topic.title.trim().to_owned(),
+                body,
+                own: own_markdown(lib, pref.id),
+            },
+        );
+    }
+    for skill in skill_ids(lib, &scope) {
+        let pages = std::iter::once((skill.index, Place::SkillIndex(skill.folder.clone()))).chain(
+            skill
+                .notes
+                .iter()
+                .map(|id| (*id, Place::SkillNote(skill.folder.clone()))),
+        );
+        for (id, place) in pages {
+            let Some(note) = lib.space(id) else {
+                continue;
+            };
+            let body = match lib.document(id) {
+                Some(_) => page_markdown(lib, id, &scope).map_or(Body::Unknown, Body::Markdown),
+                None => Body::NotLoaded,
+            };
+            out.insert(
+                id,
+                Entry {
+                    place,
+                    title: flumen_model::link_title(note).trim().to_owned(),
+                    body,
+                    own: own_markdown(lib, id),
+                },
+            );
         }
-    })
+    }
+    for (_, path, id) in project_indexes(lib, &scope) {
+        let Some(note) = lib.space(id) else {
+            continue;
+        };
+        let body = match lib.document(id) {
+            Some(_) => index_markdown(lib, id, &scope).map_or(Body::Unknown, Body::Markdown),
+            None => Body::NotLoaded,
+        };
+        out.entry(id).or_insert(Entry {
+            place: Place::ProjectIndex(path),
+            title: flumen_model::link_title(note).trim().to_owned(),
+            body,
+            own: own_markdown(lib, id),
+        });
+    }
+    out
+}
+
+/// An `Index` page's text as `context` and the instructions give a
+/// project's, whole, a link to a note AI apps don't see showing neither
+/// link nor title.
+fn index_markdown(lib: &AppLibrary, id: SpaceId, scope: &AiScope) -> Option<String> {
+    let doc = lib.document(id)?;
+    if doc.layout() != Layout::Pages {
+        return None;
+    }
+    let hidden = |note| lib.ai_hidden_title(note, scope);
+    let (markdown, _) = flumen_model::markdown_hiding(
+        doc,
+        INDEX_TITLE,
+        &hidden,
+        |_| None::<&str>,
+        Cards::Shorthand,
+    );
+    Some(markdown.trim_end().to_owned())
+}
+
+/// The Preferences of `copied`, for `Library::ai_context_with`.
+pub fn preferences_of(copied: &[(SpaceId, Entry)]) -> Vec<AiPreference> {
+    copied
+        .iter()
+        .filter_map(|(id, entry)| {
+            let index = match entry.place {
+                Place::Always => true,
+                Place::Topic => false,
+                _ => return None,
+            };
+            let Body::Lines { lines, .. } = &entry.body else {
+                return None;
+            };
+            Some(AiPreference {
+                id: *id,
+                index,
+                topic: AiTopic {
+                    title: entry.title.clone(),
+                    lines: lines.iter().take(ALWAYS_MAX).cloned().collect(),
+                    truncated: lines.len() > ALWAYS_MAX,
+                },
+            })
+        })
+        .collect()
+}
+
+/// The user skills of `copied`: each skill folder with an `Index`, by
+/// name, its other pages by title. Where two entries give the same place
+/// the first wins.
+fn skills_of(copied: &[(SpaceId, Entry)]) -> Vec<UserSkill> {
+    let mut indexes: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut notes: BTreeMap<String, BTreeMap<String, (String, String)>> = BTreeMap::new();
+    for (_, entry) in copied {
+        let Body::Markdown(markdown) = &entry.body else {
+            continue;
+        };
+        match &entry.place {
+            Place::SkillIndex(folder) => {
+                indexes
+                    .entry(folder.to_lowercase())
+                    .or_insert_with(|| (folder.clone(), markdown.clone()));
+            }
+            Place::SkillNote(folder) => {
+                notes
+                    .entry(folder.to_lowercase())
+                    .or_default()
+                    .entry(entry.title.to_lowercase())
+                    .or_insert_with(|| (entry.title.clone(), markdown.clone()));
+            }
+            _ => {}
+        }
+    }
+    indexes
+        .into_iter()
+        .take(SKILLS_READ_MAX)
+        .map(|(key, (folder, index))| UserSkill {
+            folder,
+            index,
+            notes: notes
+                .remove(&key)
+                .unwrap_or_default()
+                .into_values()
+                .take(SKILL_NOTES_MAX)
+                .collect(),
+        })
+        .collect()
+}
+
+/// What Connect writes into the apps now, with the AI tag `tag`. Load the
+/// shared notes first ([`load_shared`]).
+pub fn snapshot(lib: &AppLibrary, tag: &str) -> Snapshot {
+    let copied: Vec<(SpaceId, Entry)> = shared(lib, tag).into_iter().collect();
+    snapshot_of(lib, tag, &copied)
+}
+
+/// What Connect writes into the apps, from what it copies (`copied`).
+fn snapshot_of(lib: &AppLibrary, tag: &str, copied: &[(SpaceId, Entry)]) -> Snapshot {
+    let scope = AiScope::new(tag.to_owned());
+    let context = lib.ai_context_with(&scope, &preferences_of(copied));
+    Snapshot {
+        always: context.always,
+        always_truncated: context.always_truncated,
+        topics: context.topic_lines,
+        skills: skills_of(copied),
+        setup_done: context.setup_done,
+    }
 }
 
 // ---------------------------------------------------------------------------
 // The bridge's `instructions`
 // ---------------------------------------------------------------------------
 
-/// Answers the bridge's `instructions` request: what its instructions
-/// carry of the user, for the app the request's `client` names.
-pub async fn instructions_reply(
-    req: &Value,
-    library: Entity<AppLibrary>,
-    store: Writer,
-    settings: &McpSettings,
-    cx: &mut AsyncApp,
-) -> Value {
+/// Answers the bridge's `instructions` request once the notes it reads are
+/// loaded: what its instructions carry of the user, for the app the
+/// request's `client` proves.
+pub fn instructions_result(lib: &AppLibrary, req: &Value, settings: &McpSettings) -> Value {
     if !settings.enabled {
         return json!({ "ok": false, "error": "Local AI (MCP) is disabled in Flumen Settings." });
     }
     if !settings.notes_access.can_read() {
         return json!({ "ok": true, "result": { "setup_done": true, "notes": "off" } });
     }
-    // The same scope a tool call from this app gets.
-    let client = Client::from_request(req.get("client"));
-    let (scope, ids) = cx.update(|cx| {
-        let lib = library.read(cx);
-        let scope = client.scope(lib, settings);
-        let ids = lib.ai_context_notes(&scope);
-        (scope, ids)
-    });
-    load_all(&ids, &library, &store, cx).await;
-    let context = cx.update(|cx| library.read(cx).ai_context(&scope));
+    let client = Client::from_request(req.get("client"), settings);
+    let context = lib.ai_context(&client.scope(lib, settings));
     json!({ "ok": true, "result": {
         "setup_done": context.setup_done,
         "always": context.always,

@@ -109,7 +109,7 @@ fn an_unnamed_note_takes_its_first_line_and_keeps_it_in_step() {
         Some("Buy milk"),
         "the name follows each change"
     );
-    let batches = std::mem::take(&mut lib.sink);
+    let batches = std::mem::take(&mut *lib.sink);
     assert!(
         saved_spaces(&batches)
             .iter()
@@ -220,7 +220,7 @@ fn scratch_notes_carry_the_tag_until_named_or_tagged() {
     lib.rename_space(c, "Done", t(8));
     assert_eq!(lib.scratch_tag(), None, "the tag goes with its last note");
     assert!(
-        std::mem::take(&mut lib.sink)
+        std::mem::take(&mut *lib.sink)
             .iter()
             .flatten()
             .any(|change| matches!(change, Change::TagRemoved { .. }))
@@ -262,7 +262,7 @@ fn an_empty_scratch_note_is_removed_and_never_one_with_anything_in_it() {
         "emptied again counts as empty"
     );
     assert!(lib.space(empty_one).is_none() && lib.document(empty_one).is_none());
-    let batches = std::mem::take(&mut lib.sink);
+    let batches = std::mem::take(&mut *lib.sink);
     let removed: Vec<SpaceId> = batches
         .iter()
         .flatten()
@@ -388,7 +388,7 @@ fn a_picked_tag_colour_is_saved_and_can_go_back_to_the_name() {
     let other = TagColor::ALL.into_iter().find(|c| *c != auto).unwrap();
     lib.set_tag_color(tag, Some(other)).unwrap();
     assert_eq!(lib.tag(tag).unwrap().color(), other);
-    let saved = std::mem::take(&mut lib.sink);
+    let saved = std::mem::take(&mut *lib.sink);
     assert!(matches!(
         saved.as_slice(),
         [batch] if matches!(batch.as_slice(), [Change::Tag(t)] if t.picked_color() == Some(other))

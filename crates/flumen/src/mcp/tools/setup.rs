@@ -321,7 +321,7 @@ async fn rounds<H: Host>(host: &mut H, call: &Call) -> Reply {
         .offload(move || find_preferences(home.as_deref(), repo.as_deref()))
         .await;
     let (done, always) = host.lib(|lib| {
-        let context = lib.ai_context(&call.scope);
+        let context = call.ai_context(lib);
         let done = context
             .setup_done
             .then(|| root_last_line(lib, &call.scope))
@@ -603,9 +603,16 @@ pub(super) fn candidate_lines(text: &str) -> Vec<String> {
         }
     }
     flush(&mut current, &mut entries);
+    // A picked line goes into Preferences, which take plain text only:
+    // an emoji or a character that doesn't show comes out of it here.
     entries
         .into_iter()
-        .map(|entry| entry.trim().to_owned())
+        .map(|entry| {
+            flumen_model::plain::plain_only(&entry)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .filter(|entry| keeps(entry))
         .collect()
 }
@@ -1526,8 +1533,8 @@ struct Saved {
     more: bool,
 }
 
-fn saved_always(lib: &AppLibrary, scope: &AiScope) -> Saved {
-    let context = lib.ai_context(scope);
+fn saved_always(lib: &AppLibrary, call: &Call) -> Saved {
+    let context = call.ai_context(lib);
     Saved {
         keys: context.always.iter().map(|line| same_key(line)).collect(),
         more: context.always_truncated,
@@ -1722,7 +1729,7 @@ async fn make<H: Host>(host: &mut H, call: &Call, raw: &Value) -> Reply {
         ));
     }
     let plan = plan(&answers, &here)?;
-    let saved = host.lib(|lib| saved_always(lib, scope));
+    let saved = host.lib(|lib| saved_always(lib, call));
     let notes = notes(&answers, &plan, &here.today, &saved)?;
     // Every folder is checked before anything is made.
     let refused = host.lib(|lib| {

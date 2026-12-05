@@ -78,7 +78,7 @@ impl Kept {
 }
 
 /// Every card's study state.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct CardStudy {
     schedules: BTreeMap<(BlockId, u16), CardSchedule>,
     suspended: BTreeMap<BlockId, SpaceId>,

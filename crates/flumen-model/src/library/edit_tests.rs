@@ -926,7 +926,7 @@ fn documents_attach_once_and_only_to_a_space_of_their_layout() {
         "the loaded text"
     );
     assert_eq!(
-        unloaded.sink,
+        *unloaded.sink,
         Vec::<Vec<Change>>::new(),
         "attaching persists nothing"
     );

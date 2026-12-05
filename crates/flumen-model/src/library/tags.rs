@@ -47,6 +47,7 @@ pub struct Refused;
 
 /// Every tag, findable by id and by key. Keyed by key as well as by id, so
 /// two tags with one key can't both be held.
+#[derive(Clone)]
 pub(super) struct Tags {
     by_id: BTreeMap<TagId, Tag>,
     by_key: BTreeMap<TagKey, TagId>,

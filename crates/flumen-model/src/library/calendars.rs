@@ -13,6 +13,7 @@ use crate::id::{CalendarId, TaskId};
 use crate::space::Title;
 use crate::time::Timestamp;
 
+#[derive(Clone)]
 pub(super) struct Calendars {
     all: BTreeMap<CalendarId, Calendar>,
     entries: BTreeMap<(CalendarId, String), String>,

@@ -199,7 +199,7 @@ pub(super) fn times(lib: &Lib) -> Vec<Option<i64>> {
 }
 
 pub(super) fn recorded(lib: &mut Lib) -> Vec<Vec<Change>> {
-    std::mem::take(&mut lib.sink)
+    std::mem::take(&mut *lib.sink)
 }
 
 pub(super) fn apply_at(lib: &mut Lib, at: impl Into<Selected>, edit: Edit) -> Option<Selected> {

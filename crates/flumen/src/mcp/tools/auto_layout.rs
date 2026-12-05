@@ -18,10 +18,10 @@
 use std::collections::{HashMap, HashSet};
 
 use flumen_model::{
-    Beside, BoxId, BoxSide, CHECKED_LINES, CanvasEdgeEndSpec, CanvasEdgeUpdate, CanvasNodeUpdate,
-    CanvasOps, CanvasShapeUpdate, CanvasSpec, Change, ConnectionId, Direction, Document, EndAt,
-    InkAnchor, LayoutEdge, LayoutNode, LayoutRequest, LayoutResult, Library, Relative, ShapeId,
-    Snapshot, SpaceId, Timestamp, lay_out, parse_allowlist_tag,
+    AiScope, Beside, BoxId, BoxSide, CHECKED_LINES, CanvasEdgeEndSpec, CanvasEdgeUpdate,
+    CanvasNodeUpdate, CanvasOps, CanvasShapeUpdate, CanvasSpec, Change, ConnectionId, Direction,
+    Document, EndAt, InkAnchor, LayoutEdge, LayoutNode, LayoutRequest, LayoutResult, Library,
+    Relative, ShapeId, Snapshot, SpaceId, Timestamp, lay_out, parse_allowlist_tag,
 };
 use gpui::WindowTextSystem;
 use serde_json::{Value, json};
@@ -382,6 +382,7 @@ fn dry_create_unchecked(
 pub(super) fn dry_edit(
     lib: &AppLibrary,
     note: SpaceId,
+    scope: &AiScope,
     ops: &CanvasOps,
     wts: &WindowTextSystem,
     now: Timestamp,
@@ -393,18 +394,23 @@ pub(super) fn dry_edit(
         doc.boxes().len() + doc.shapes().len() + ops.add_nodes.len() + ops.add_shapes.len(),
         doc.connections().len() + ops.add_edges.len(),
     )?;
-    Ok(dry_edit_unchecked(lib, note, ops, wts, now))
+    Ok(dry_edit_unchecked(lib, note, scope, ops, wts, now))
 }
 
+/// The dry run works on the note as the caller read it, a link to a note
+/// it can't see masked, so nothing it measures or says names that note.
 fn dry_edit_unchecked(
     lib: &AppLibrary,
     note: SpaceId,
+    scope: &AiScope,
     ops: &CanvasOps,
     wts: &WindowTextSystem,
     now: Timestamp,
 ) -> Option<DryRun> {
     let space = lib.space(note)?.clone();
-    let doc = lib.document(note)?.clone();
+    let real = lib.document(note)?;
+    let hidden = |id| lib.ai_hidden_title(id, scope);
+    let doc = real.hiding_links(&hidden).unwrap_or_else(|| real.clone());
     let snapshot = Snapshot {
         spaces: vec![space],
         ..Snapshot::default()

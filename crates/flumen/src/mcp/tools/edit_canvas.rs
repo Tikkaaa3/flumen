@@ -43,7 +43,10 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
     let mut keys = keys::of_note(host, note);
     let (args, inserted) = host.lib(|lib| -> Result<(Value, Vec<(String, String)>), String> {
         canvas_only(lib, scope, note)?;
-        let doc = lib.document(note).ok_or_else(super::gone)?;
+        let real = lib.document(note).ok_or_else(super::gone)?;
+        let hidden = |id| lib.ai_hidden_title(id, scope);
+        let masked = real.hiding_links(&hidden);
+        let doc = masked.as_ref().unwrap_or(real);
         let mut args = args.clone();
         let inserted = diagram::expand_insert(&keys, doc, &mut args)?;
         keys::resolve(&keys, doc, &mut args)?;
@@ -68,7 +71,10 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
     // up in the note as it is.
     let removals = host.lib(|lib| -> Result<Removals, String> {
         canvas_only(lib, scope, note)?;
-        let doc = lib.document(note).ok_or_else(super::gone)?;
+        let real = lib.document(note).ok_or_else(super::gone)?;
+        let hidden = |id| lib.ai_hidden_title(id, scope);
+        let masked = real.hiding_links(&hidden);
+        let doc = masked.as_ref().unwrap_or(real);
         removals_of(doc, args.get("remove"))
     })?;
     let mut ops = parse_canvas_ops(&ops_json)?;
@@ -77,7 +83,11 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
     ops.remove_edges = removals.edges;
     let mut kept = host.lib(|lib| {
         lib.document(note)
-            .map(|doc| keep_what_stays(doc, &mut ops, &ops_json))
+            .map(|real| {
+                let hidden = |id| lib.ai_hidden_title(id, scope);
+                let masked = real.hiding_links(&hidden);
+                keep_what_stays(masked.as_ref().unwrap_or(real), &mut ops, &ops_json)
+            })
             .unwrap_or_default()
     });
 
@@ -86,7 +96,7 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
     // Laid out from the sizes a dry run on a copy measures, then applied
     // once, as one undo step.
     if wanted.runs() {
-        let dry = host.lib(|lib| auto_layout::dry_edit(lib, note, &ops, &wts, now))?;
+        let dry = host.lib(|lib| auto_layout::dry_edit(lib, note, scope, &ops, &wts, now))?;
         kept.extend(auto_layout::lay_out_ops(host, &wanted, dry, &mut ops).await?);
     }
     let out = host.lib_mut(|lib| -> Result<Value, String> {
@@ -95,21 +105,28 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
         // Names from before, for what the call removes; what had lines, to
         // say what a removal leaves without one; and each line's route,
         // to say which lines a moved box or shape took along.
+        // What the reply says of the note names no note this agent can't
+        // see: its words come from a copy with such links hidden.
         let (names, linked, routes_before) = match lib.document(note) {
-            Some(doc) => (
-                match asked.removes {
-                    true => names_of(doc),
-                    false => HashMap::new(),
-                },
-                match asked.removes {
-                    true => Linked::of(doc),
-                    false => Linked::default(),
-                },
-                match asked.moves {
-                    true => check_canvas(doc, &wts).routes,
-                    false => HashMap::new(),
-                },
-            ),
+            Some(real) => {
+                let hidden = |id| lib.ai_hidden_title(id, scope);
+                let masked = real.hiding_links(&hidden);
+                let doc = masked.as_ref().unwrap_or(real);
+                (
+                    match asked.removes {
+                        true => names_of(doc),
+                        false => HashMap::new(),
+                    },
+                    match asked.removes {
+                        true => Linked::of(doc),
+                        false => Linked::default(),
+                    },
+                    match asked.moves {
+                        true => check_canvas(real, &wts).routes,
+                        false => HashMap::new(),
+                    },
+                )
+            }
             None => (HashMap::new(), Linked::default(), HashMap::new()),
         };
         let updated = lib
@@ -118,10 +135,13 @@ pub(super) async fn edit_canvas<H: Host>(host: &mut H, call: &Call, args: &Value
                 AiNoteError::InvalidOp(why) => format!("{why}; nothing in this call was applied"),
                 other => note_error(other, "note"),
             })?;
-        let doc = lib
+        let real = lib
             .document(note)
             .ok_or_else(|| "note: it couldn't be read back; read it".to_owned())?;
-        let check = check_canvas(doc, &wts);
+        let check = check_canvas(real, &wts);
+        let hidden = |id| lib.ai_hidden_title(id, scope);
+        let masked = real.hiding_links(&hidden);
+        let doc = masked.as_ref().unwrap_or(real);
         let heights = &check.heights;
         let mut requested = asked.widths.clone();
         requested.extend(

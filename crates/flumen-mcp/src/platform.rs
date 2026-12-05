@@ -95,6 +95,51 @@ impl PipeClient {
     }
 }
 
+/// How long a call waits for Flumen's answer before it says Flumen seems
+/// stuck: long, as laying out a big diagram or drawing a picture takes
+/// seconds, never minutes.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(300);
+
+impl PipeClient {
+    /// `round_trip`, giving up after `timeout` with `ErrorKind::TimedOut`
+    /// when Flumen took the request and never answers. The read is
+    /// cancelled, so nothing is left waiting on the pipe.
+    pub fn round_trip_within(self, request: Vec<u8>, timeout: Duration) -> io::Result<Vec<u8>> {
+        use std::os::windows::io::AsRawHandle;
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::IO::CancelSynchronousIo;
+        let (tx, rx) = channel();
+        let worker = std::thread::spawn(move || {
+            let mut client = self;
+            let _ = tx.send(client.round_trip(&request));
+        });
+        match rx.recv_timeout(timeout) {
+            Ok(reply) => {
+                let _ = worker.join();
+                reply
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                // SAFETY: the thread handle is valid while `worker` lives,
+                // and cancelling a read it has pending only ends that read.
+                unsafe {
+                    let _ = CancelSynchronousIo(HANDLE(worker.as_raw_handle()));
+                }
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "Flumen took the call and didn't answer within {} seconds",
+                        timeout.as_secs()
+                    ),
+                ))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(io::Error::other("the pipe to Flumen closed mid-call"))
+            }
+        }
+    }
+}
+
 /// Spawns `flumen.exe --tray --data-dir <data_dir>` detached, so Flumen
 /// starts silently in the system tray without popping up a window or
 /// stealing focus.

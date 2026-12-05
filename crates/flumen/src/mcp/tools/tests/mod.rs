@@ -11,6 +11,7 @@ mod notes;
 mod privacy;
 mod rest;
 mod setup;
+mod shared_notes;
 mod written;
 
 use std::future::Future;
@@ -111,11 +112,49 @@ struct TestHost {
     store: Option<Writer>,
     images: Arc<ImageStore>,
     filters: Vec<SavedFilter>,
+    /// What AI apps saved to the shared notes, as the bridge keeps it.
+    changes: Option<crate::mcp::changes::Changes>,
+    /// Each change the bridge was told of, for its notice.
+    told: Vec<crate::mcp::changes::Change>,
     now: Timestamp,
     dir: TempDir,
+    /// What the app's observers do, run after each change the library
+    /// tells them of, as the app runs them.
+    pub(super) observer: Observer,
+}
+
+/// The app's observers of the library, as the tools' tests see them: the
+/// bridge keeps the shared notes plain (`clean_shared`), and the tabs let
+/// a note gone to the Trash go.
+#[derive(Default)]
+struct Observer {
+    /// The shared notes cleaned once, as the bridge keeps them.
+    cleaned: std::collections::BTreeSet<SpaceId>,
+    /// How many characters the bridge took out, all told.
+    took: usize,
+    /// The user's tabs.
+    tabs: crate::tabs::Tabs,
+    /// How many times the observers ran.
+    runs: usize,
 }
 
 impl TestHost {
+    /// Runs the observers when a change to the library tells them, as GPUI
+    /// does after `cx.notify()`.
+    fn observe(&mut self) {
+        let lib = self.lib.as_mut().unwrap();
+        if !super::host::notifies(lib) {
+            return;
+        }
+        let observer = &mut self.observer;
+        observer.runs += 1;
+        observer.took +=
+            crate::mcp::keep_shared_plain(lib, "ai", &mut observer.cleaned, &self.dir.0, self.now);
+        observer
+            .tabs
+            .retain(|id| lib.space(id).is_some_and(|space| space.is_active()));
+    }
+
     fn in_dir(dir: TempDir) -> TestHost {
         let (store, snapshot) = flumen_store::start(dir.0.join("flumen.db")).wait().unwrap();
         let now = Timestamp::from_millis(NOON);
@@ -124,8 +163,11 @@ impl TestHost {
             store: Some(store),
             images: Arc::new(ImageStore::new(dir.0.join("images"))),
             filters: vec![],
+            changes: Some(crate::mcp::changes::Changes::load(&dir.0)),
+            told: vec![],
             now,
             dir,
+            observer: Observer::default(),
         }
     }
 
@@ -134,10 +176,17 @@ impl TestHost {
     }
 
     /// Closes the database and opens it again, so no note's text is in
-    /// memory, as after Flumen starts.
+    /// memory, as after Flumen starts; the list of AI changes loads again
+    /// from its file, and the observers start over.
     fn reopen(&mut self) {
         self.lib = None;
         self.store = None;
+        self.changes = None;
+        self.changes = Some(crate::mcp::changes::Changes::load(&self.dir.0));
+        self.observer = Observer {
+            cleaned: crate::mcp::load_cleaned(&self.dir.0),
+            ..Observer::default()
+        };
         let (store, snapshot) = flumen_store::start(self.dir.0.join("flumen.db"))
             .wait()
             .unwrap();
@@ -160,7 +209,9 @@ impl Host for TestHost {
     }
 
     fn lib_mut<R>(&mut self, change: impl FnOnce(&mut AppLibrary) -> R) -> R {
-        change(self.lib.as_mut().unwrap())
+        let out = change(self.lib.as_mut().unwrap());
+        self.observe();
+        out
     }
 
     fn store(&self) -> &Writer {
@@ -188,6 +239,17 @@ impl Host for TestHost {
         Some(self.dir.0.join(super::keys::FILE))
     }
 
+    fn changes<R>(
+        &mut self,
+        step: impl FnOnce(&mut crate::mcp::changes::Changes) -> R,
+    ) -> Option<R> {
+        self.changes.as_mut().map(step)
+    }
+
+    fn saved(&mut self, saved: &[crate::mcp::changes::Change]) {
+        self.told.extend(saved.iter().cloned());
+    }
+
     async fn load(&mut self, space: SpaceId) -> Result<(), String> {
         let layout = self
             .library()
@@ -196,7 +258,9 @@ impl Host for TestHost {
             .ok_or_else(|| "the Space is gone".to_owned())?;
         let loaded = self.store().load_document(space, layout).await;
         let now = self.now;
-        loads::attach(self.library(), space, loaded, now)
+        let out = loads::attach(self.library(), space, loaded, now);
+        self.observe();
+        out
     }
 
     async fn offload<R: Send + 'static>(&mut self, work: impl FnOnce() -> R + Send + 'static) -> R {
@@ -252,6 +316,8 @@ fn all_on() -> McpSettings {
         allow_timer: true,
         allow_trash: true,
         allowlist_tag: "ai".into(),
+        // Each change lands and is told; `shared_notes` checks asking.
+        ask_level: crate::mcp::AskLevel::Tell,
         ..McpSettings::default()
     }
 }
@@ -259,6 +325,16 @@ fn all_on() -> McpSettings {
 impl Bench {
     fn new() -> Bench {
         Bench::in_dir(TempDir::new())
+    }
+
+    /// A bench whose calls prove their app with its code (`true`), as
+    /// Connect sets an app up, or prove nothing (`false`).
+    fn caller(proven: bool) -> Bench {
+        let mut bench = Bench::new();
+        if !proven {
+            bench.client["connection"] = Value::Null;
+        }
+        bench
     }
 
     fn in_dir(dir: TempDir) -> Bench {
@@ -355,7 +431,32 @@ impl Bench {
 
     /// One request as the pipe gives it, answered whole.
     fn request(&mut self, method: &str, params: Value) -> Value {
-        let req = json!({ "method": method, "params": params, "client": self.client });
+        // A named app carries its connection code, as Connect sets it up;
+        // a test of a caller that proves nothing gives `connection: null`.
+        let mut client = self.client.clone();
+        if let Some(app) = client.get("app").and_then(Value::as_str).map(str::to_owned)
+            && app != "unknown"
+            && client.get("connection").is_none()
+            && client.is_object()
+        {
+            let code = self
+                .settings
+                .codes
+                .entry(app.clone())
+                .or_insert_with(|| {
+                    format!(
+                        "{:0>64}",
+                        app.bytes().map(|b| format!("{b:02x}")).collect::<String>()
+                    )
+                })
+                .clone();
+            client["connection"] = json!(code);
+        }
+        // As the bridge does before every request: a strict app set to the
+        // repo folder's name asks for its first call's project.
+        let lib = self.host.lib.as_ref().unwrap();
+        super::ask_project(&mut self.settings, lib, Some(&client));
+        let req = json!({ "method": method, "params": params, "client": client });
         let reply = block_on(handle_request(
             &mut self.host,
             req,
@@ -425,6 +526,7 @@ impl Bench {
                 way: None,
                 project: project.map(str::to_owned),
                 strict,
+                asks: None,
             },
         );
     }

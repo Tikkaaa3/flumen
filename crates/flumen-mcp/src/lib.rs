@@ -24,6 +24,7 @@
 //! Flumen and returns a clear error immediately.
 
 pub mod data_dir;
+pub mod detect;
 mod platform;
 
 use std::ffi::OsString;
@@ -46,7 +47,9 @@ const LEGACY_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2
 /// bridge does: the same pipe, the same tray launcher, and the same check of
 /// `mcp.json` before it starts Flumen.
 pub mod pipe {
-    pub use crate::platform::{MAX_FRAME_BYTES, PipeClient, mcp_pipe_name, spawn_flumen_in_tray};
+    pub use crate::platform::{
+        ANSWER_WAIT, MAX_FRAME_BYTES, PipeClient, mcp_pipe_name, spawn_flumen_in_tray,
+    };
 
     /// Whether Local AI is on in `<data_dir>/mcp.json`. A missing or broken
     /// file is off, so nothing starts Flumen for a folder that never turned it on.
@@ -128,6 +131,10 @@ struct Config {
     flumen_exe: PathBuf,
     /// The app this connection is for, from `--app`.
     app: Option<&'static str>,
+    /// The connection code Connect wrote into this app's config, from
+    /// `--connection`: it proves the app to Flumen, where `--app` only
+    /// names it.
+    connection: Option<String>,
 }
 
 /// What a `--mcp` command line asked for.
@@ -149,6 +156,7 @@ impl Config {
         let mut data_dir = data_dir;
         let mut flumen_exe = flumen_exe;
         let mut app = None;
+        let mut connection = None;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -173,6 +181,10 @@ impl Config {
                 Some("--project") => {
                     args.next().ok_or("--project requires a tag")?;
                 }
+                Some("--connection") => {
+                    let code = args.next().ok_or("--connection requires a code")?;
+                    connection = Some(code.to_string_lossy().trim().to_owned());
+                }
                 Some("--version") | Some("-V") => return Ok(Parsed::Version),
                 other => {
                     return Err(format!(
@@ -187,6 +199,7 @@ impl Config {
             data_dir,
             flumen_exe,
             app,
+            connection,
         }))
     }
 }
@@ -234,6 +247,11 @@ pub type SkillFiles = Box<dyn Fn(&Path) -> Vec<(String, String)>>;
 /// MCP form, as the instructions list them.
 pub type Jobs = Box<dyn Fn(&Path) -> String>;
 
+/// The user's own skills a connection gets over MCP, for a data folder and
+/// the connection code the bridge was given (`--connection`), which alone
+/// says which app it is for: each skill's name and its files.
+pub type UserSkills = Box<dyn Fn(&Path, Option<&str>) -> Vec<(String, Vec<(String, String)>)>>;
+
 /// What Flumen serves the bridge from outside this crate.
 pub struct Hooks {
     /// The `flumen` skill's files for an MCP connection, rendered for the
@@ -245,6 +263,9 @@ pub struct Hooks {
     /// folder: Flumen renders them from the same list as the instructions
     /// Connect writes, with only the tools that are on.
     pub jobs: Jobs,
+    /// The user's `Skills/`, for an app with no skills folder of its own
+    /// (the Claude app's Chat tab), served beside the `flumen` skill.
+    pub user_skills: UserSkills,
 }
 
 impl Hooks {
@@ -252,6 +273,7 @@ impl Hooks {
         Hooks {
             skill_files: Box::new(|_| Vec::new()),
             jobs: Box::new(|_| String::new()),
+            user_skills: Box::new(|_, _| Vec::new()),
         }
     }
 }
@@ -271,12 +293,17 @@ struct Pipe {
     flumen_exe: PathBuf,
 }
 
-fn round_trip(client: &mut PipeClient, request: &Value) -> Result<Value, String> {
+fn round_trip(client: PipeClient, request: &Value) -> Result<Value, String> {
     let payload =
         serde_json::to_vec(request).map_err(|e| format!("failed to encode request: {e}"))?;
     let reply = client
-        .round_trip(&payload)
-        .map_err(|e| format!("IPC error with Flumen: {e}"))?;
+        .round_trip_within(payload, platform::ANSWER_WAIT)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::TimedOut => {
+                format!("{e}; it may be stuck. Quit Flumen from its tray icon and try again.")
+            }
+            _ => format!("IPC error with Flumen: {e}"),
+        })?;
     serde_json::from_slice(&reply).map_err(|e| format!("invalid JSON from Flumen: {e}"))
 }
 
@@ -285,8 +312,8 @@ const INSTRUCTIONS_WAIT: Duration = Duration::from_secs(3);
 
 impl Pipe {
     fn try_running(&self, request: &Value) -> Option<Result<Value, String>> {
-        let mut client = PipeClient::try_connect(&self.pipe_name, 500).ok()?;
-        Some(round_trip(&mut client, request))
+        let client = PipeClient::try_connect(&self.pipe_name, 500).ok()?;
+        Some(round_trip(client, request))
     }
 }
 
@@ -330,11 +357,11 @@ impl Transport for Pipe {
         }
         spawn_flumen_in_tray(&self.flumen_exe, &self.data_dir)
             .map_err(|e| format!("Failed to launch Flumen silently in tray: {e}"))?;
-        let mut client = PipeClient::wait_and_connect(&self.pipe_name, LAUNCH_WAIT_TIMEOUT)
-            .map_err(|e| {
+        let client =
+            PipeClient::wait_and_connect(&self.pipe_name, LAUNCH_WAIT_TIMEOUT).map_err(|e| {
                 format!("Timed out waiting for Flumen Local AI (MCP) pipe after tray launch: {e}")
             })?;
-        round_trip(&mut client, request)
+        round_trip(client, request)
     }
 }
 
@@ -348,6 +375,10 @@ struct Bridge {
     client_name: Option<String>,
     /// The folder the app started the bridge in.
     cwd: Option<String>,
+    /// Every app the bridge's environment markers and parent processes
+    /// name, as the command finds them: a bridge one app starts inside
+    /// another gets the strictest of their connections.
+    apps: Vec<&'static str>,
     /// What the last instructions this connection got held whole; empty
     /// until they are written, and when Flumen was closed then.
     carries: Carries,
@@ -629,6 +660,24 @@ fn frontmatter(text: &str) -> Value {
     Value::Object(map)
 }
 
+/// A skill's `skills/list` entry, with its files' sizes and digests.
+fn skill_entry_of(name: &str, files: &[(String, String)]) -> Option<Value> {
+    let main = files.iter().find(|(path, _)| path == "SKILL.md")?;
+    let resources: Vec<Value> = files
+        .iter()
+        .map(|(path, text)| {
+            let digest = Sha256::digest(text.as_bytes());
+            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            json!({ "uri": format!("skill://{name}/{path}"), "digest": format!("sha256:{hex}"), "size": text.len() })
+        })
+        .collect();
+    Some(json!({
+        "uri": format!("skill://{name}/SKILL.md"),
+        "frontmatter": frontmatter(&main.1),
+        "resources": resources,
+    }))
+}
+
 fn skill_uri(path: &str) -> String {
     format!("skill://flumen/{path}")
 }
@@ -640,7 +689,11 @@ impl Bridge {
             data_dir: config.data_dir.clone(),
             flumen_exe: config.flumen_exe.clone(),
         };
-        Bridge::with_transport(config, hooks, Box::new(transport))
+        let env = |name: &str| std::env::var(name).ok();
+        let apps = crate::detect::found(&env, &crate::detect::parent_process_names());
+        let mut bridge = Bridge::with_transport(config, hooks, Box::new(transport));
+        bridge.apps = apps;
+        bridge
     }
 
     fn with_transport(config: Config, hooks: Hooks, transport: Box<dyn Transport>) -> Bridge {
@@ -653,6 +706,7 @@ impl Bridge {
             hooks,
             client_name: None,
             cwd,
+            apps: vec![],
             carries: vec![],
         }
     }
@@ -665,13 +719,18 @@ impl Bridge {
                 .map(app_from_client_name)
                 .unwrap_or("unknown")
         });
-        json!({
+        let mut client = json!({
             "app": app,
             "app_name": app_name(app),
             "via": "mcp",
             "cwd": self.cwd,
             "carries": self.carries,
-        })
+            "apps": self.apps,
+        });
+        if let Some(code) = &self.config.connection {
+            client["connection"] = json!(code);
+        }
+        client
     }
 
     /// A request to Flumen with the `client` object.
@@ -725,21 +784,24 @@ impl Bridge {
     /// The `skills/list` entry of the `flumen` skill, with its files'
     /// sizes and digests.
     fn skill_entry(&self) -> Option<Value> {
-        let files = self.skill_files();
-        let main = files.iter().find(|(path, _)| path == "SKILL.md")?;
-        let resources: Vec<Value> = files
-            .iter()
-            .map(|(path, text)| {
-                let digest = Sha256::digest(text.as_bytes());
-                let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-                json!({ "uri": skill_uri(path), "digest": format!("sha256:{hex}"), "size": text.len() })
-            })
-            .collect();
-        Some(json!({
-            "uri": skill_uri("SKILL.md"),
-            "frontmatter": frontmatter(&main.1),
-            "resources": resources,
-        }))
+        skill_entry_of("flumen", &self.skill_files())
+    }
+
+    /// Every skill this connection gets: `flumen` first (when notes can be
+    /// read), then the user's own, each by name with its files.
+    fn all_skills(&self) -> Vec<(String, Vec<(String, String)>)> {
+        let own = self.skill_files();
+        if own.is_empty() {
+            return Vec::new();
+        }
+        let mut all = vec![("flumen".to_owned(), own)];
+        let code = self.config.connection.as_deref();
+        for (name, files) in (self.hooks.user_skills)(&self.config.data_dir, code) {
+            if name != "flumen" && !all.iter().any(|(n, _)| *n == name) {
+                all.push((name, files));
+            }
+        }
+        all
     }
 
     fn forward(&mut self, id: Value, method: &str, params: Option<Value>, empty: Value) -> Value {
@@ -903,27 +965,26 @@ impl Bridge {
             "prompts/list" => jsonrpc_result(id, json!({ "prompts": [] })),
             "prompts/get" => jsonrpc_error(id, -32602, "Flumen has no prompts"),
             "resources/list" => {
-                let resources: Vec<Value> = self
-                    .skill_files()
-                    .iter()
-                    .map(|(path, text)| {
+                let mut resources: Vec<Value> = vec![];
+                for (skill, files) in self.all_skills() {
+                    for (path, text) in &files {
                         let name = match path.as_str() {
-                            "SKILL.md" => "flumen skill".to_owned(),
+                            "SKILL.md" => format!("{skill} skill"),
                             other => format!(
-                                "flumen skill: {}",
+                                "{skill} skill: {}",
                                 other
                                     .trim_start_matches("rulebooks/")
                                     .trim_end_matches(".md")
                             ),
                         };
-                        json!({
-                            "uri": skill_uri(path),
+                        resources.push(json!({
+                            "uri": format!("skill://{skill}/{path}"),
                             "name": name,
                             "mimeType": "text/markdown",
                             "size": text.len(),
-                        })
-                    })
-                    .collect();
+                        }));
+                    }
+                }
                 jsonrpc_result(id, json!({ "resources": resources }))
             }
             "resources/read" => {
@@ -933,12 +994,18 @@ impl Bridge {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                let found = uri.strip_prefix("skill://flumen/").and_then(|path| {
-                    self.skill_files()
-                        .into_iter()
-                        .find(|(p, _)| p == path)
-                        .map(|(_, text)| text)
-                });
+                let found = uri
+                    .strip_prefix("skill://")
+                    .and_then(|rest| rest.split_once('/'))
+                    .and_then(|(skill, path)| {
+                        self.all_skills()
+                            .into_iter()
+                            .find(|(name, _)| name == skill)?
+                            .1
+                            .into_iter()
+                            .find(|(p, _)| p == path)
+                            .map(|(_, text)| text)
+                    });
                 match found {
                     Some(text) => jsonrpc_result(
                         id,
@@ -953,7 +1020,11 @@ impl Bridge {
             }
             "resources/templates/list" => jsonrpc_result(id, json!({ "resourceTemplates": [] })),
             "skills/list" => {
-                let skills: Vec<Value> = self.skill_entry().into_iter().collect();
+                let skills: Vec<Value> = self
+                    .all_skills()
+                    .iter()
+                    .filter_map(|(name, files)| skill_entry_of(name, files))
+                    .collect();
                 jsonrpc_result(id, json!({ "skills": skills }))
             }
             "skills/get" => {
@@ -962,10 +1033,18 @@ impl Bridge {
                     .and_then(|p| p.get("uri"))
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                match self.skill_entry() {
-                    Some(skill) if uri == skill_uri("SKILL.md") || uri == "skill://flumen" => {
-                        jsonrpc_result(id, json!({ "skill": skill }))
-                    }
+                let named = uri
+                    .strip_prefix("skill://")
+                    .map(|rest| rest.trim_end_matches("/SKILL.md").to_owned());
+                let found = named.and_then(|name| {
+                    self.all_skills()
+                        .into_iter()
+                        .find(|(n, _)| *n == name)
+                        .and_then(|(n, files)| skill_entry_of(&n, &files))
+                });
+                match found.or_else(|| self.skill_entry().filter(|_| uri == skill_uri("SKILL.md")))
+                {
+                    Some(skill) => jsonrpc_result(id, json!({ "skill": skill })),
                     _ => jsonrpc_error(id, -32602, &format!("Skill not found: {uri}")),
                 }
             }
@@ -1116,16 +1195,30 @@ mod tests {
     /// The jobs list as Flumen renders it for MCP, in part.
     const JOBS: &str = "- A quick note: `note {\"text\": \"Ask about conflict colours\"}`\n- A search: `search {\"query\": \"sync plan\"}`";
 
+    /// The connection code the Claude app's entry carries in these tests.
+    const CHAT_CODE: &str = "0000000000000000000000000000000000000000000000000000000000c4a7";
+
     fn bridge(dir: &Path, app: Option<&'static str>, fake: Fake) -> Bridge {
         let hooks = Hooks {
             skill_files: Box::new(|_| skill()),
             jobs: Box::new(|_| JOBS.to_owned()),
+            user_skills: Box::new(|_, code| match code {
+                Some(CHAT_CODE) => vec![(
+                    "weekly-review".into(),
+                    vec![(
+                        "SKILL.md".into(),
+                        "---\nname: weekly-review\ndescription: Look back.\n---\n".into(),
+                    )],
+                )],
+                _ => vec![],
+            }),
         };
         Bridge::with_transport(
             Config {
                 data_dir: dir.to_path_buf(),
                 flumen_exe: dir.join("nonexistent-flumen.exe"),
                 app,
+                connection: None,
             },
             hooks,
             Box::new(fake),
@@ -1262,6 +1355,52 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(missing["error"]["code"], -32602);
+        // Naming the Claude app proves nothing: without its code, only the
+        // `flumen` skill.
+        let mut named = self::bridge(&dir, Some("claude-desktop"), Fake::default());
+        let list = named
+            .handle_jsonrpc(modern("skills/list", json!({})))
+            .unwrap();
+        assert_eq!(list["result"]["skills"].as_array().unwrap().len(), 1);
+        let read = named
+            .handle_jsonrpc(modern(
+                "resources/read",
+                json!({ "uri": "skill://weekly-review/SKILL.md" }),
+            ))
+            .unwrap();
+        assert!(read.get("error").is_some(), "{read}");
+        // The Claude app's Chat tab, with its code, gets the user's own
+        // skills too.
+        let mut chat = self::bridge(&dir, Some("claude-desktop"), Fake::default());
+        chat.config.connection = Some(CHAT_CODE.to_owned());
+        let list = chat
+            .handle_jsonrpc(modern("skills/list", json!({})))
+            .unwrap();
+        let skills = list["result"]["skills"].as_array().unwrap();
+        assert_eq!(skills.len(), 2);
+        assert_eq!(skills[1]["uri"], "skill://weekly-review/SKILL.md");
+        let read = chat
+            .handle_jsonrpc(modern(
+                "resources/read",
+                json!({ "uri": "skill://weekly-review/SKILL.md" }),
+            ))
+            .unwrap();
+        assert!(
+            read["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Look back")
+        );
+        let got = chat
+            .handle_jsonrpc(modern(
+                "skills/get",
+                json!({ "uri": "skill://weekly-review/SKILL.md" }),
+            ))
+            .unwrap();
+        assert_eq!(
+            got["result"]["skill"]["frontmatter"]["name"],
+            "weekly-review"
+        );
         let resources = bridge
             .handle_jsonrpc(modern("resources/list", json!({})))
             .unwrap();
@@ -1309,8 +1448,18 @@ mod tests {
         assert_eq!(sent["client"]["app"], "claude");
         assert_eq!(sent["client"]["app_name"], "Claude Code");
         assert_eq!(sent["client"]["via"], "mcp");
+        assert_eq!(sent["client"].get("connection"), None, "no code given");
         let cwd = std::env::current_dir().unwrap();
         assert_eq!(sent["client"]["cwd"], cwd.to_string_lossy().as_ref());
+        // The apps it found among its markers and parents go along, as
+        // the command's do, so Flumen applies the strictest connection.
+        assert_eq!(sent["client"]["apps"], json!([]));
+        named.apps = vec!["codex"];
+        named
+            .handle_jsonrpc(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
+            .unwrap();
+        let sent = fake.sent.borrow().last().cloned().unwrap();
+        assert_eq!(sent["client"]["apps"], json!(["codex"]));
 
         // Without `--app`, the name the client gives decides.
         let mut unnamed = bridge(&dir, None, fake.clone());
@@ -1406,6 +1555,28 @@ mod tests {
         };
         assert_eq!(config.app, Some("unknown"));
         assert!(Config::from_args(args(&["--stray"]), Some(dir.clone()), PathBuf::new()).is_err());
+        // The connection code Connect writes goes with every request.
+        let code = "c".repeat(64);
+        let Ok(Parsed::Run(config)) = Config::from_args(
+            args(&["--app", "codex", "--connection", &code]),
+            Some(dir.clone()),
+            PathBuf::new(),
+        ) else {
+            panic!("--connection parses");
+        };
+        assert_eq!(config.connection.as_deref(), Some(code.as_str()));
+        let fake = Fake {
+            running: true,
+            ..Fake::default()
+        };
+        let mut coded = Bridge::with_transport(config, Hooks::none(), Box::new(fake.clone()));
+        assert_eq!(coded.client()["connection"], json!(code));
+        coded
+            .handle_jsonrpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+            .unwrap();
+        assert!(
+            Config::from_args(args(&["--connection"]), Some(dir.clone()), PathBuf::new()).is_err()
+        );
         assert!(Config::from_args(args(&["--app"]), Some(dir), PathBuf::new()).is_err());
     }
 
@@ -1574,6 +1745,7 @@ mod tests {
                 data_dir: dir.clone(),
                 flumen_exe: dir.join("nonexistent-flumen.exe"),
                 app: None,
+                connection: None,
             },
             Hooks::none(),
         );

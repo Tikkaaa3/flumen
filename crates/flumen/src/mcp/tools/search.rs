@@ -97,8 +97,15 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
     }
 
     // The words and the tags go to the index; a `#tag` typed in the query
-    // is only a word here.
-    let narrowing: String = narrow.tags.iter().map(tag_term).collect();
+    // is only a word here. Every note AI apps see carries the AI tag, so the
+    // index is asked for those alone: how many private notes match never
+    // shapes the answer.
+    let mut narrowing: String = narrow.tags.iter().map(tag_term).collect();
+    if let Some(ai) = flumen_model::parse_allowlist_tag(call.tag())
+        && !narrow.tags.iter().any(|tag| tag.key() == ai.key())
+    {
+        narrowing.push_str(&tag_term(&ai));
+    }
     let asked = format!("{narrowing}{}", words.join(" "));
     let hits = match host.store().search(&asked, INDEX_HITS).await {
         Ok(hits) => hits,
@@ -106,10 +113,10 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
         Err(SearchError::Stopped) => return Err("Flumen's storage stopped; try again".into()),
         Err(SearchError::Failed { reason }) => return Err(format!("the search failed: {reason}")),
     };
-    let cut_short = hits.len() >= INDEX_HITS;
+    let full_list = hits.len() >= INDEX_HITS;
 
     // Each visible note once, best first, the project's before the rest.
-    let (total, found) = host.lib(|lib| {
+    let (every_hit_seen, found) = host.lib(|lib| {
         let project = lib.ai_project(scope);
         // What the scope sees, worked out once for all the hits.
         let visible: HashSet<SpaceId> = lib
@@ -119,6 +126,7 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
             .collect();
         let mut seen = HashSet::new();
         let mut found: Vec<(SpaceId, Option<String>)> = vec![];
+        let mut every_hit_seen = true;
         for note in lib.notes_called(&words.join(" ")) {
             let space = note.id();
             if visible.contains(&space) && narrow.keeps(lib, note) && seen.insert(space) {
@@ -130,6 +138,7 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
                 continue;
             };
             let Some(note) = lib.space(space).filter(|_| visible.contains(&space)) else {
+                every_hit_seen = false;
                 continue;
             };
             if !narrow.keeps(lib, note) || !seen.insert(space) {
@@ -148,13 +157,26 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
             };
             found.sort_by_key(|(space, _)| !inside(space));
         }
-        let total = found.len();
-        found.truncate(limit);
-        (total, found)
+        (every_hit_seen, found)
     });
+    // A full list from the index says more may match, but only when every
+    // note in it is one this caller sees: under strict, or with notes held
+    // from it, notes it can't see fill the list too, and how many there are
+    // mustn't shape the answer.
+    let cut_short = full_list && every_hit_seen && !scope.strict;
 
-    let mut out = Vec::with_capacity(found.len());
+    // The hits are counted after every filter, a hit only the words of a
+    // link to a note this caller can't see found among them: a note that
+    // links to such a note is looked at, loaded if need be, whether or not
+    // it is shown, and the others are counted as the index found them.
+    let mut out = Vec::with_capacity(limit.min(found.len()));
+    let mut total = 0;
     for (space, page) in found {
+        let risky = host.lib(|lib| lib.links_to_any(space, &|id| !lib.ai_visible(id, scope)));
+        if out.len() >= limit && !risky {
+            total += 1;
+            continue;
+        }
         // A note that can't load, or stopped being visible, has no lines.
         let loaded = super::load_visible(host, call, space).await.is_ok();
         let hit = host.lib(|lib| {
@@ -169,7 +191,21 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
             }
             let (lines, blocks) = match (lib.document(space).filter(|_| loaded), &page) {
                 (_, Some(page)) => (vec![page.clone()], vec![]),
-                (Some(doc), None) => matching_lines(doc, &words),
+                (Some(doc), None) => {
+                    // Its lines name no note this agent can't see, and the
+                    // words of a link to one find nothing.
+                    let hidden = |id| lib.ai_hidden_title(id, scope);
+                    let shown = doc.hiding_links(&hidden);
+                    if let Some(shown) = &shown
+                        && words.iter().any(|w| only_in_hidden(w, note, doc, shown))
+                    {
+                        return None;
+                    }
+                    matching_lines(shown.as_ref().unwrap_or(doc), &words)
+                }
+                // Unread, a note linking to one this caller can't see may
+                // match by that note's title alone: it isn't a hit.
+                (None, None) if risky => return None,
                 (None, None) => (vec![], vec![]),
             };
             hit["lines"] = json!(lines);
@@ -180,7 +216,12 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
             }
             Some(hit)
         });
-        out.extend(hit);
+        if let Some(hit) = hit {
+            total += 1;
+            if out.len() < limit {
+                out.push(hit);
+            }
+        }
     }
     Ok(text(json!({
         "hits": out,
@@ -213,6 +254,14 @@ async fn search_trash<H: Host>(
             Layout::Pdf => None,
             _ => host.store().load_document(id, layout).await.ok(),
         };
+        // Its text as this agent may read it: the words of a link to a note
+        // it can't see find nothing.
+        let doc = doc.map(|doc| {
+            host.lib(|lib| {
+                let hidden = |id| lib.ai_hidden_title(id, &call.scope);
+                doc.hiding_links(&hidden).unwrap_or(doc)
+            })
+        });
         let every = words.iter().all(|word| {
             holds_word(&title, word)
                 || doc
@@ -246,6 +295,27 @@ async fn search_trash<H: Host>(
         "total": total,
         "truncated": total > limit,
     })))
+}
+
+/// Whether the index can have found `word` in `note` only through the words
+/// of a link to a note this agent can't see: `doc` holds it, but neither
+/// `shown` (the same text with such links hidden), the title, nor another
+/// name of the note does. Such a hit would tell the agent what the private
+/// note is called.
+fn only_in_hidden(
+    word: &str,
+    note: &flumen_model::Space,
+    doc: &Document,
+    shown: &Document,
+) -> bool {
+    let in_text = |doc: &Document| doc.iter().any(|(block, _)| holds_word(block.text(), word));
+    in_text(doc)
+        && !in_text(shown)
+        && !holds_word(&flumen_model::link_title(note), word)
+        && !note
+            .names()
+            .iter()
+            .any(|name| holds_word(name.as_str(), word))
 }
 
 /// The words of a query, lowercased, as the index splits them.

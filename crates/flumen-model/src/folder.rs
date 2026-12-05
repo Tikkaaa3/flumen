@@ -33,6 +33,7 @@ pub enum FolderError {
 /// `/`, which writes a path, and at most [`FOLDER_NAME_MAX`] characters.
 /// `None` when nothing is left.
 pub fn folder_name(raw: &str) -> Option<String> {
+    let raw = crate::space::without_hiding(raw);
     let name: String = raw
         .split_whitespace()
         .collect::<Vec<_>>()

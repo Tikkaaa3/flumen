@@ -105,7 +105,7 @@ fn open(spaces: Vec<Space>, tags: Vec<Tag>) -> Lib {
 }
 
 fn recorded(lib: &mut Lib) -> Vec<Vec<Change>> {
-    std::mem::take(&mut lib.sink)
+    std::mem::take(&mut *lib.sink)
 }
 
 fn tag_names(lib: &Lib) -> Vec<&str> {
@@ -397,7 +397,7 @@ fn opening_drops_a_tag_no_space_carries() {
 
     assert_eq!(tag_names(&lib), vec!["Used"]);
     assert_eq!(
-        lib.sink,
+        *lib.sink,
         vec![vec![Change::TagRemoved { id: tid(2) }]],
         "the repair is written"
     );

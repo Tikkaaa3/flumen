@@ -335,7 +335,74 @@ fn no_image_at(path: &Path) -> String {
     )
 }
 
+/// Whether `path` stays on this PC: its drive isn't a mapped network drive,
+/// and no folder on the way to it (nor the file) is a link that leads to a
+/// network path or such a drive. Checked without following any link, so
+/// nothing here makes Windows sign in to another host.
+pub fn stays_local(path: &Path) -> Result<(), String> {
+    use std::path::{Component, Prefix};
+    let mut current = path.to_path_buf();
+    // A link may lead to another link: follow a few, never round forever.
+    for _ in 0..8 {
+        match current.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                    if remote_drive(letter) {
+                        return Err(NETWORK_PATH.into());
+                    }
+                }
+                _ => return Err(NETWORK_PATH.into()),
+            },
+            _ => return Err(NETWORK_PATH.into()),
+        }
+        let mut at = PathBuf::new();
+        let mut next = None;
+        for part in current.components() {
+            at.push(part);
+            if matches!(part, Component::Prefix(_) | Component::RootDir) {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&at) else {
+                // Missing: reading it fails later, with the same words.
+                return Ok(());
+            };
+            if meta.file_type().is_symlink() {
+                let Ok(target) = std::fs::read_link(&at) else {
+                    return Err(NETWORK_PATH.into());
+                };
+                let target = match target.is_absolute() {
+                    true => target,
+                    false => at.parent().map(|p| p.join(&target)).unwrap_or(target),
+                };
+                let rest = current
+                    .strip_prefix(&at)
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default();
+                next = Some(target.join(rest));
+                break;
+            }
+        }
+        match next {
+            Some(path) => current = path,
+            None => return Ok(()),
+        }
+    }
+    Err(NETWORK_PATH.into())
+}
+
+/// Whether drive `letter` is a network drive, as Windows' own table of
+/// mapped drives says (no host is contacted).
+fn remote_drive(letter: u8) -> bool {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows::core::HSTRING;
+    const DRIVE_REMOTE: u32 = 4;
+    let root = HSTRING::from(format!("{}:\\", char::from(letter)));
+    // SAFETY: `root` is a NUL-terminated wide string that lives across the call.
+    unsafe { GetDriveTypeW(&root) == DRIVE_REMOTE }
+}
+
 fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+    stays_local(path)?;
     let named_as_image = path
         .extension()
         .and_then(|e| e.to_str())
@@ -530,6 +597,33 @@ pub fn resolve_canvas_images(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_that_leads_off_this_pc_is_refused() {
+        let dir = std::env::temp_dir().join(format!("flumen-stays-local-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(stays_local(&file), Ok(()));
+        assert_eq!(stays_local(&dir.join("missing").join("b.png")), Ok(()));
+        // A folder link to a network share: refused before it is followed.
+        // Making one needs no admin rights only in developer mode, so the
+        // check is skipped when Windows refuses it.
+        let link = dir.join("share");
+        if std::os::windows::fs::symlink_dir(r"\\host.invalid\share", &link).is_ok() {
+            assert_eq!(
+                stays_local(&link.join("c.png")),
+                Err(NETWORK_PATH.to_owned())
+            );
+        }
+        let local = dir.join("local");
+        if std::os::windows::fs::symlink_dir(&dir, &local).is_ok() {
+            assert_eq!(stays_local(&local.join("a.png")), Ok(()));
+        }
+        assert!(!remote_drive(b'C'));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn image_lines_split_markdown_and_keep_web_images_as_text() {

@@ -10,6 +10,7 @@ Preferences are how the user works, for all their AI apps: tools, shell, languag
 - Flumen writes the line as `- Use anyhow for errors in binaries. (2026-11-26, Claude Code)`, in the user's date form with your app, and puts it in `Preferences/Rust`, made if missing. Give only the rule, one sentence, in the user's words.
 - No `topic`: the line goes in `Preferences/Index`, Always, for every task.
 - `rules=["...", "..."]` saves several in one call.
+- Every time you save to Preferences, tell the user in one line what you saved; the reply's `Tell the user` line has it.
 - A line already there isn't added twice; the reply says `already`. No read first.
 - Always holds 10 lines. When it is full, the reply gives the call with a `topic`: make it, and say "Always is full (10 lines), so I saved it to Preferences/Shell. Want me to move one out?"
 - Then say in one line where it went: "Saved to Preferences/Rust: Use anyhow for errors in binaries."

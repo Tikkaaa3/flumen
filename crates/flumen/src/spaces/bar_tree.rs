@@ -196,6 +196,9 @@ pub(super) enum TreeUndo {
     /// Not an undo: a move of the picks that waits on "Share ... with AI
     /// apps?", which does it once answered.
     MoveAll { picks: Vec<Pick>, target: Target },
+    /// What one AI app's call saved to the notes Connect copies, by its
+    /// ids in Recent AI changes, which the Local AI bridge undoes.
+    AiChanges(Vec<u64>),
 }
 
 /// Where a drop lands: in a folder, or at the top level.
@@ -453,7 +456,7 @@ impl SpacesPage {
             });
         if let Some(into) = target
             && movable
-            && !ai_share::folder_move_shares(library, id, target, &scope).is_empty()
+            && ai_share::folder_move_shares(library, id, target, &scope)
         {
             let name = folder.name().to_owned();
             let into = library
@@ -527,6 +530,81 @@ impl SpacesPage {
         self.offer_undo(text, TreeUndo::Restore { space: id }, cx);
     }
 
+    /// Undo on an AI app's notice: the bridge puts its changes back, and
+    /// says here why when it can't.
+    fn undo_ai_changes(&mut self, ids: Vec<u64>, cx: &mut Context<Self>) {
+        let Some(bridge) = crate::mcp::get(cx) else {
+            return;
+        };
+        let page = cx.weak_entity();
+        bridge.update(cx, |bridge, cx| {
+            bridge.undo_changes(
+                ids,
+                move |done, cx| {
+                    if let Err(why) = done {
+                        let _ = page.update(cx, |page, cx| {
+                            page.notice = Some(Notice::Brief(why.said()));
+                            cx.notify();
+                        });
+                    }
+                },
+                cx,
+            );
+        });
+    }
+
+    /// A notice about AI changes, with Undo when `undo` says what it
+    /// undoes. It waits ([`waits`]) behind an Undo notice it would
+    /// otherwise take away, and shows when that one ends.
+    pub(super) fn ai_notice(
+        &mut self,
+        text: String,
+        undo: Option<TreeUndo>,
+        cx: &mut Context<Self>,
+    ) {
+        let notice = match undo {
+            Some(undo) => Notice::Undo {
+                text,
+                undo,
+                token: 0,
+            },
+            None => Notice::Brief(text),
+        };
+        match waits(self.notice.as_ref(), &notice) {
+            true => self.queued.push(notice),
+            false => self.show_queued(notice, cx),
+        }
+    }
+
+    /// The notice line is done with what it showed: it clears, and the
+    /// next notice that waited shows. Every way a notice ends comes here:
+    /// its time running out, its Undo, `Ctrl+Z`, and its close button.
+    pub(super) fn clear_notice(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.show_next(cx);
+    }
+
+    /// Shows the next notice that waited, unless one shows: its Undo may
+    /// have said something of its own.
+    pub(super) fn show_next(&mut self, cx: &mut Context<Self>) {
+        if self.notice.is_none()
+            && let Some(notice) = next_waiting(&mut self.queued)
+        {
+            self.show_queued(notice, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_queued(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        match notice {
+            Notice::Undo { text, undo, .. } => self.offer_undo(text, undo, cx),
+            other => {
+                self.notice = Some(other);
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn offer_undo(&mut self, text: String, undo: TreeUndo, cx: &mut Context<Self>) {
         self.undo_token += 1;
         let token = self.undo_token;
@@ -535,8 +613,7 @@ impl SpacesPage {
             cx.background_executor().timer(UNDO_FOR).await;
             let _ = page.update(cx, |page, cx| {
                 if matches!(page.notice, Some(Notice::Undo { token: at, .. }) if at == token) {
-                    page.notice = None;
-                    cx.notify();
+                    page.clear_notice(cx);
                 }
             });
         })
@@ -566,7 +643,7 @@ impl SpacesPage {
                     .map(|title| (title.to_string(), *before, true))
             }
             TreeUndo::Folder { folder, before, .. }
-                if !ai_share::folder_move_shares(library, *folder, *before, &scope).is_empty() =>
+                if ai_share::folder_move_shares(library, *folder, *before, &scope) =>
             {
                 library
                     .folder(*folder)
@@ -588,8 +665,7 @@ impl SpacesPage {
                             Some(*before)
                         }
                         TreeUndo::Folder { folder, before, .. }
-                            if !ai_share::folder_move_shares(library, *folder, *before, &scope)
-                                .is_empty() =>
+                            if ai_share::folder_move_shares(library, *folder, *before, &scope) =>
                         {
                             Some(*before)
                         }
@@ -674,6 +750,7 @@ impl SpacesPage {
                 });
             }
             TreeUndo::MoveAll { picks, target } => self.move_picks_now(picks, target, cx),
+            TreeUndo::AiChanges(ids) => self.undo_ai_changes(ids, cx),
         }
         cx.notify();
     }
@@ -709,6 +786,22 @@ impl SpacesPage {
                 let _ = library.set_space_folder(id, Some(folder));
             }
         });
+        // A note made in a shared folder is shared from the start; the line
+        // says so, as nothing else would.
+        let shared = match ai_share::folder_mark(self.library.read(cx), folder) {
+            Some(ai_share::Shared::Own) => self
+                .library
+                .read(cx)
+                .folder(folder)
+                .map(|f| f.name().to_owned()),
+            Some(ai_share::Shared::Through(name)) => Some(name),
+            _ => None,
+        };
+        if let Some(name) = shared {
+            self.notice = Some(Notice::Brief(format!(
+                "Connected AI apps see the new note, as \u{201c}{name}\u{201d} is shared."
+            )));
+        }
         self.open_down_to(Some(folder), cx);
     }
 
@@ -739,7 +832,7 @@ impl SpacesPage {
                 let text = field.read(cx).text().to_owned();
                 let mut done = Ok(());
                 page.edit(cx, |library, now| {
-                    done = library.rename_folder(id, &text, now)
+                    done = library.rename_folder_typed(id, &text, now)
                 });
                 if done.is_err() && !text.trim().is_empty() {
                     page.notice = Some(Notice::Brief(format!(
@@ -1002,7 +1095,13 @@ impl SpacesPage {
                 favorites: true,
                 ..self.filter.clone()
             };
-            self.library.read(cx).notes(&filter).len()
+            let changed = self.changed_by_ai.as_ref();
+            self.library
+                .read(cx)
+                .notes(&filter)
+                .into_iter()
+                .filter(|space| changed.is_none_or(|ids| ids.contains(&space.id())))
+                .count()
         };
         let handle = self.controls.handle(Control::Toggle(2), cx);
         let (hover, accent) = (theme.hover, theme.accent);
@@ -1058,7 +1157,7 @@ impl SpacesPage {
             )
             .on_click(cx.listener(|page, _, _, cx| {
                 page.filter.favorites = !page.filter.favorites;
-                page.notice = None;
+                page.clear_notice(cx);
                 page.popover = None;
                 cx.notify();
             }));
@@ -1621,5 +1720,125 @@ impl SpacesPage {
             .child(line)
             .children(pick_popup)
             .into_any_element()
+    }
+}
+
+/// Whether notice `incoming` waits behind the one that shows: anything
+/// waits behind an Undo notice of the user's own, and a line without Undo
+/// (the shared notes' cleanup) behind an AI app's Undo notice too, which it
+/// would take away. A newer AI app's notice takes the place of an older
+/// one's: Recent AI changes keeps each.
+fn waits(showing: Option<&Notice>, incoming: &Notice) -> bool {
+    match showing {
+        Some(Notice::Undo {
+            undo: TreeUndo::AiChanges(_),
+            ..
+        }) => !matches!(incoming, Notice::Undo { .. }),
+        Some(Notice::Undo { .. }) => true,
+        _ => false,
+    }
+}
+
+/// The notice that waited longest, taken from `queued`.
+fn next_waiting(queued: &mut Vec<Notice>) -> Option<Notice> {
+    (!queued.is_empty()).then(|| queued.remove(0))
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    fn ai(id: u64) -> Notice {
+        Notice::Undo {
+            text: format!("Claude Code saved {id}"),
+            undo: TreeUndo::AiChanges(vec![id]),
+            token: 0,
+        }
+    }
+
+    /// Arrives as the page's subscriptions bring it, to `showing` and
+    /// `queued`, as `ai_notice` does.
+    fn arrive(showing: &mut Option<Notice>, queued: &mut Vec<Notice>, notice: Notice) {
+        match waits(showing.as_ref(), &notice) {
+            true => queued.push(notice),
+            false => *showing = Some(notice),
+        }
+    }
+
+    /// The notice ends (time, Undo, Ctrl+Z, close), as `clear_notice` does.
+    fn end(showing: &mut Option<Notice>, queued: &mut Vec<Notice>) {
+        *showing = None;
+        if let Some(next) = next_waiting(queued) {
+            *showing = Some(next);
+        }
+    }
+
+    #[test]
+    fn ai_notices_wait_behind_the_users_undo_and_show_in_order() {
+        let (mut showing, mut queued) = (None, Vec::new());
+        let mine = Notice::Undo {
+            text: "Moved the note.".into(),
+            undo: TreeUndo::Restore {
+                space: flumen_model::SpaceId::INBOX,
+            },
+            token: 1,
+        };
+        arrive(&mut showing, &mut queued, mine);
+        arrive(&mut showing, &mut queued, ai(1));
+        let cleaned = Notice::Brief("Removed 1 emoji or hidden character".into());
+        arrive(&mut showing, &mut queued, cleaned);
+        assert_eq!(queued.len(), 2, "both wait behind the user's Undo");
+        // The user's Undo is clicked: the AI app's notice shows next.
+        end(&mut showing, &mut queued);
+        assert_eq!(
+            showing.as_ref().map(Notice::text),
+            Some("Claude Code saved 1")
+        );
+        // The cleanup line waits behind it rather than taking its Undo.
+        arrive(&mut showing, &mut queued, Notice::Brief("Removed 2".into()));
+        assert_eq!(
+            showing.as_ref().map(Notice::text),
+            Some("Claude Code saved 1")
+        );
+        // A newer AI change takes its place.
+        arrive(&mut showing, &mut queued, ai(2));
+        assert_eq!(
+            showing.as_ref().map(Notice::text),
+            Some("Claude Code saved 2")
+        );
+        // Dismissed, then each line in turn.
+        end(&mut showing, &mut queued);
+        assert_eq!(
+            showing.as_ref().map(Notice::text),
+            Some("Removed 1 emoji or hidden character")
+        );
+        end(&mut showing, &mut queued);
+        assert_eq!(showing.as_ref().map(Notice::text), Some("Removed 2"));
+        end(&mut showing, &mut queued);
+        assert!(showing.is_none() && queued.is_empty());
+    }
+
+    /// Every way the notes page drops its notice, a menu or a filter too,
+    /// goes through `clear_notice`, so the notice that waited shows.
+    #[test]
+    fn every_path_that_drops_a_notice_shows_the_next() {
+        let needle = concat!("notice", " = None");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src.join("spaces.rs")];
+        for entry in std::fs::read_dir(src.join("spaces")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let found = text
+                .lines()
+                .filter(|l| l.contains(needle) && !l.contains("client_"))
+                .count();
+            let allowed = usize::from(file.ends_with("bar_tree.rs"));
+            assert_eq!(found, allowed, "{}", file.display());
+        }
     }
 }

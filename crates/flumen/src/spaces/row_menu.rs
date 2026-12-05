@@ -333,7 +333,7 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) {
         self.popover = Some(Popover::RowMenu(id));
-        self.notice = None;
+        self.clear_notice(cx);
         self.controls
             .focus(Control::RowItem(NoteItem::Rename), window, cx);
         cx.notify();
@@ -643,7 +643,9 @@ impl SpacesPage {
             window,
             move |page, field, _: &Submitted, window, cx| {
                 let text = field.read(cx).text().to_owned();
-                page.edit(cx, |library, now| library.rename_space(space, &text, now));
+                page.edit(cx, |library, now| {
+                    library.rename_space_typed(space, &text, now)
+                });
                 page.close_popover(true, window, cx);
             },
         )
@@ -662,7 +664,7 @@ impl SpacesPage {
             }
         });
         window.focus(&field.focus_handle(cx), cx);
-        self.notice = None;
+        self.clear_notice(cx);
         self.popover = Some(Popover::RowRename {
             space,
             field,

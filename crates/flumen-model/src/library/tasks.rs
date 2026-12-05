@@ -14,6 +14,7 @@ use crate::time::Timestamp;
 use crate::ui::TasksView;
 
 /// Every task, and the live owner of each line.
+#[derive(Clone)]
 pub(super) struct Tasks {
     all: BTreeMap<TaskId, Task>,
     /// The one live task whose `Line` names each block, joined or not.
@@ -520,7 +521,9 @@ impl<P: Persist> Library<P> {
     }
 
     /// Edits a joined task's line, as checking it in the Space would. A
-    /// trashed Space can't be edited, so nothing changes there.
+    /// trashed Space can't be edited, so nothing changes there. In a note
+    /// Connect copies into AI apps, the text it brings is plain, as the
+    /// user's typing there is.
     fn edit_line(
         &mut self,
         line: Line,
@@ -538,6 +541,10 @@ impl<P: Persist> Library<P> {
             .block(line.block())
             .and_then(|block| make(document, block))
         {
+            let edit = match self.plain_notes.contains(&line.space()) {
+                true => edit.into_plain(),
+                false => edit,
+            };
             self.edit_shown_or_not(line.space(), at, edit, now);
         }
         Ok(())

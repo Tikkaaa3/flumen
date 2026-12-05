@@ -170,7 +170,7 @@ fn snapshot(lib: &AppLibrary, call: &Call, now: Timestamp) -> Value {
             .iter()
             .filter_map(|id| lib.task(*id))
             .filter(|task| super::tasks::task_shows(lib, call, task))
-            .map(|task| task.display_title().to_owned())
+            .map(|task| super::tasks::task_title(lib, call, task))
             .collect();
         if !tasks.is_empty() {
             out["tasks"] = json!(tasks);

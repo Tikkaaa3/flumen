@@ -198,6 +198,15 @@ pub struct AppFiles {
     pub skills_dir: Option<PathBuf>,
     /// The app's global instructions, for the command way in.
     pub instructions: Option<Instructions>,
+    /// The settings file whose `env` the app gives the commands it runs,
+    /// where the command way's connection code goes (Claude Code's
+    /// `settings.json`). `None`: the app has none Flumen knows, so its
+    /// command calls can't prove which app they are.
+    pub code_env: Option<PathBuf>,
+    /// Where another layout of the app keeps its skills and instructions
+    /// (Windsurf's beside Devin for Desktop's): Connect writes nothing
+    /// there, and takes out what it wrote there before.
+    pub other_layout: Option<(Option<PathBuf>, Option<Instructions>)>,
 }
 
 /// Connection state of one detected app.
@@ -232,6 +241,10 @@ pub struct DetectedClient {
 impl DetectedClient {
     /// What was found, as "CLI, desktop app, and T3 Code".
     pub fn detail(&self) -> String {
+        if self.surfaces.is_empty() {
+            // Still connected, so Disconnect can take Flumen's files out.
+            return "Not found on this PC any more".to_owned();
+        }
         let names: Vec<&str> = self.surfaces.iter().map(|s| s.name(self.kind)).collect();
         let joined = match names.as_slice() {
             [] => String::new(),
@@ -272,6 +285,7 @@ impl DetectedClient {
                         .as_ref()
                         .map(|i| self.short(i.path())),
                 );
+                shown.extend(self.files.code_env.as_ref().map(|p| self.short(p)));
             }
             WayIn::Mcp => shown.extend(self.files.mcp_configs.iter().map(|p| self.short(p))),
         }
@@ -490,8 +504,9 @@ pub fn detect_clients_in(
             continue;
         };
         // An app shows only when one of its own programs is installed: a
-        // config folder left behind, or T3 Code alone, isn't one.
-        if surfaces.is_empty() {
+        // config folder left behind, or T3 Code alone, isn't one. One that
+        // is connected still shows, so Settings can disconnect it.
+        if surfaces.is_empty() && !settings.connected.contains_key(kind.key()) {
             continue;
         }
         if kind
@@ -532,7 +547,12 @@ fn status_of(
     command: &McpCommand,
     settings: &McpSettings,
 ) -> ClientStatus {
-    let mcp = inspect_statuses(kind.format(), &files.mcp_configs, &entry_of(command, kind));
+    let code = settings.codes.get(kind.key()).map(String::as_str);
+    let mcp = inspect_statuses(
+        kind.format(),
+        &files.mcp_configs,
+        &entry_of(command, kind, code),
+    );
     if let ClientStatus::ConfigError(err) = mcp {
         return ClientStatus::ConfigError(err);
     }
@@ -549,6 +569,14 @@ fn status_of(
         };
     };
     if legacy {
+        return ClientStatus::NeedsUpdate;
+    }
+    // Another Flumen program set the apps up, so this one writes nothing
+    // into them until Update moves them over: a command app's files look
+    // right still, but they don't change.
+    if let Ok(exe) = std::env::current_exe()
+        && !super::publish::exe_matches(settings, &exe)
+    {
         return ClientStatus::NeedsUpdate;
     }
     if way != wanted_way(kind, settings) {
@@ -579,6 +607,10 @@ fn status_of(
                     .instructions
                     .as_ref()
                     .is_none_or(|i| super::block::file_has_block(i.path()))
+                && match (&files.code_env, code) {
+                    (Some(path), Some(code)) => env_holds_code(path, code),
+                    _ => true,
+                }
         }
     };
     match ok {
@@ -611,6 +643,9 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 mcp_configs: vec![home(&[".claude.json"])?],
                 skills_dir: home(&[".claude", "skills"]),
                 instructions: home(&[".claude", "CLAUDE.md"]).map(Instructions::Block),
+                // Its `env` reaches every command Claude Code runs.
+                code_env: home(&[".claude", "settings.json"]),
+                other_layout: None,
             }
         }
         ClientKind::ClaudeDesktop => {
@@ -621,6 +656,8 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 mcp_configs: claude_desktop_config(dirs).into_iter().collect(),
                 skills_dir: None,
                 instructions: None,
+                code_env: None,
+                other_layout: None,
             }
         }
         ClientKind::Codex => {
@@ -643,6 +680,8 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 mcp_configs: vec![home(&[".codex", "config.toml"])?],
                 skills_dir: home(&[".agents", "skills"]),
                 instructions: home(&[".codex", "AGENTS.md"]).map(Instructions::Block),
+                code_env: None,
+                other_layout: None,
             }
         }
         ClientKind::Antigravity => {
@@ -670,6 +709,8 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 mcp_configs: mcp,
                 skills_dir: home(&[".gemini", "config", "skills"]),
                 instructions: home(&[".gemini", "GEMINI.md"]).map(Instructions::Block),
+                code_env: None,
+                other_layout: None,
             }
         }
         ClientKind::GeminiCli => {
@@ -678,6 +719,8 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 mcp_configs: vec![home(&[".gemini", "settings.json"])?],
                 skills_dir: home(&[".gemini", "skills"]),
                 instructions: home(&[".gemini", "GEMINI.md"]).map(Instructions::Block),
+                code_env: None,
+                other_layout: None,
             }
         }
         ClientKind::OpenCode => {
@@ -686,6 +729,8 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 mcp_configs: vec![home(&[".config", "opencode", "opencode.json"])?],
                 skills_dir: home(&[".config", "opencode", "skills"]),
                 instructions: home(&[".config", "opencode", "AGENTS.md"]).map(Instructions::Block),
+                code_env: None,
+                other_layout: None,
             }
         }
         ClientKind::Pi => {
@@ -696,6 +741,8 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 mcp_configs: vec![home(&[".pi", "agent", "mcp.json"])?],
                 skills_dir: home(&[".pi", "agent", "skills"]),
                 instructions: home(&[".pi", "agent", "AGENTS.md"]).map(Instructions::Block),
+                code_env: None,
+                other_layout: None,
             }
         }
         ClientKind::Cursor => {
@@ -709,19 +756,45 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 mcp_configs: vec![home(&[".cursor", "mcp.json"])?],
                 skills_dir: home(&[".cursor", "skills"]),
                 instructions: None,
+                code_env: None,
+                other_layout: None,
             }
         }
         ClientKind::Windsurf => {
+            // Windsurf became Devin for Desktop, which keeps its own files
+            // under `~/.config/devin` and `~/.devin`, and still reads the
+            // MCP config under `~/.codeium/windsurf` (docs.devin.ai,
+            // 2026-11-29). Its layout wins once it is there.
+            let devin = EnvDirs::is_file(dirs.local_join(&["Programs", "Devin", "Devin.exe"]))
+                || EnvDirs::is_dir(home(&[".config", "devin"]))
+                || EnvDirs::is_dir(home(&[".devin"]));
             found(
                 Surface::Desktop,
                 EnvDirs::is_file(dirs.local_join(&["Programs", "Windsurf", "Windsurf.exe"]))
-                    || dirs.on_path("windsurf"),
+                    || EnvDirs::is_file(dirs.local_join(&["Programs", "Devin", "Devin.exe"]))
+                    || dirs.on_path("windsurf")
+                    || dirs.on_path("devin"),
             );
+            let devin_layout = (
+                home(&[".config", "devin", "skills"]),
+                home(&[".devin", "global_rules.md"]),
+            );
+            let windsurf_layout = (
+                home(&[".codeium", "windsurf", "skills"]),
+                home(&[".codeium", "windsurf", "memories", "global_rules.md"]),
+            );
+            // What Connect wrote under the layout not in use goes, so a
+            // switch to Devin leaves no Windsurf copies behind.
+            let ((skills_dir, rules), (old_skills, old_rules)) = match devin {
+                true => (devin_layout, windsurf_layout),
+                false => (windsurf_layout, devin_layout),
+            };
             AppFiles {
                 mcp_configs: vec![home(&[".codeium", "windsurf", "mcp_config.json"])?],
-                skills_dir: home(&[".codeium", "windsurf", "skills"]),
-                instructions: home(&[".codeium", "windsurf", "memories", "global_rules.md"])
-                    .map(Instructions::Block),
+                skills_dir,
+                instructions: rules.map(Instructions::Block),
+                code_env: None,
+                other_layout: Some((old_skills, old_rules.map(Instructions::Block))),
             }
         }
         ClientKind::Copilot => {
@@ -734,16 +807,22 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 skills_dir: home(&[".copilot", "skills"]),
                 instructions: home(&[".copilot", "instructions", "flumen.instructions.md"])
                     .map(Instructions::OwnFile),
+                code_env: None,
+                other_layout: None,
             }
         }
     };
     Some((surfaces, files))
 }
 
-/// Merges Flumen's `flumen.exe --mcp --app <key>` entry into every MCP config
-/// of `client` atomically.
-pub fn write_mcp_entries(client: &DetectedClient, command: &McpCommand) -> Result<(), String> {
-    let entry = entry_of(command, client.kind);
+/// Merges Flumen's `flumen.exe --mcp --app <key> --connection <code>` entry
+/// into every MCP config of `client` atomically.
+pub fn write_mcp_entries(
+    client: &DetectedClient,
+    command: &McpCommand,
+    code: Option<&str>,
+) -> Result<(), String> {
+    let entry = entry_of(command, client.kind, code);
     for path in &client.files.mcp_configs {
         match client.kind.format() {
             ConfigFormat::McpServersJson => merge_json_file(path, &entry)?,
@@ -756,11 +835,15 @@ pub fn write_mcp_entries(client: &DetectedClient, command: &McpCommand) -> Resul
 }
 
 /// The entry an app's MCP config gets: this `flumen.exe --mcp`, naming the
-/// app so Flumen knows who calls.
-fn entry_of(command: &McpCommand, kind: ClientKind) -> Entry {
+/// app, and with its connection code, which proves the app to Flumen.
+fn entry_of(command: &McpCommand, kind: ClientKind, code: Option<&str>) -> Entry {
     let mut args = command.args.clone();
     args.push("--app".to_owned());
     args.push(kind.key().to_owned());
+    if let Some(code) = code {
+        args.push("--connection".to_owned());
+        args.push(code.to_owned());
+    }
     Entry {
         command: command.exe.to_string_lossy().into_owned(),
         args,
@@ -871,8 +954,8 @@ fn read_entry_at(format: ConfigFormat, path: &Path, key: &str) -> Result<Option<
 }
 
 /// Whether `found` is this Flumen's own bridge: this `flumen.exe --mcp`,
-/// with nothing after it but `--app <key>` or the `--project <tag>` that
-/// Connect wrote before M31.
+/// with nothing after it but `--app <key>`, `--connection <code>`, or the
+/// `--project <tag>` that Connect wrote before M31.
 fn is_own_entry(found: &Entry, command: &McpCommand) -> bool {
     if !same_command_path(&found.command, &command.exe.to_string_lossy()) {
         return false;
@@ -881,7 +964,7 @@ fn is_own_entry(found: &Entry, command: &McpCommand) -> bool {
         return false;
     };
     rest.chunks(2)
-        .all(|pair| matches!(pair, [flag, _] if flag == "--app" || flag == "--project"))
+        .all(|pair| matches!(pair, [flag, _] if flag == "--app" || flag == "--project" || flag == "--connection"))
 }
 
 /// Whether `kind`'s MCP configs hold this Flumen's own entry: at least one
@@ -925,11 +1008,21 @@ pub fn adopt_old_connections(
         let Some((surfaces, files)) = probe_client(kind, dirs) else {
             continue;
         };
-        if surfaces.is_empty() || !holds_own_entry(kind, &files, command) {
+        if surfaces.is_empty() {
+            continue;
+        }
+        // What a Focus before the rename wrote runs a `focus.exe` or a
+        // `focus-mcp.exe` the upgrade took away, so the app has lost Flumen:
+        // it is connected by MCP and not adopted, so the first publish
+        // takes the old entry out and writes Flumen's, with no Update.
+        let legacy = has_legacy_entry_in(kind, &files);
+        if !legacy && !holds_own_entry(kind, &files, command) {
             continue;
         }
         settings.connected.insert(kind.key().to_owned(), WayIn::Mcp);
-        settings.adopted.insert(kind.key().to_owned());
+        if !legacy {
+            settings.adopted.insert(kind.key().to_owned());
+        }
         if kind.default_way() != WayIn::Mcp {
             settings
                 .connections
@@ -1634,26 +1727,41 @@ fn remove_toml_str(key: &str, raw: &str) -> Option<String> {
     let nl = if clean.contains("\r\n") { "\r\n" } else { "\n" };
     let mut section = TomlSection::Other;
     let mut kept: Vec<&str> = Vec::new();
+    // The lines of Flumen's table since its last key: comments and blanks
+    // there may be the user's, above the table that follows.
+    let mut tail: Vec<&str> = Vec::new();
     let mut removed_any = false;
 
     for line in clean.lines() {
         if let Some(next) = classify_toml_header(key, line) {
+            let leaving = matches!(section, TomlSection::Main | TomlSection::Sub);
             section = next;
             if matches!(section, TomlSection::Main | TomlSection::Sub) {
                 removed_any = true;
+                tail.clear();
                 // Trim one preceding blank separator line if we just left one.
                 if kept.last().is_some_and(|l| l.trim().is_empty()) {
                     kept.pop();
                 }
                 continue;
             }
+            if leaving {
+                keep_comments(&mut kept, &mut tail);
+            }
         }
         if matches!(section, TomlSection::Main | TomlSection::Sub) {
             removed_any = true;
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                tail.push(line);
+            } else {
+                tail.clear();
+            }
             continue;
         }
         kept.push(line);
     }
+    keep_comments(&mut kept, &mut tail);
 
     if !removed_any {
         return None;
@@ -1667,6 +1775,22 @@ fn remove_toml_str(key: &str, raw: &str) -> Option<String> {
     let mut out = kept.join(nl);
     out.push_str(nl);
     Some(out)
+}
+
+/// The comment lines at the end of Flumen's removed table, kept: Flumen
+/// writes no comments, so they are the user's, written above the table
+/// that follows (or at the end of the file). A blank line keeps them
+/// apart from what is kept above.
+fn keep_comments<'a>(kept: &mut Vec<&'a str>, tail: &mut Vec<&'a str>) {
+    let Some(first) = tail.iter().position(|l| l.trim().starts_with('#')) else {
+        tail.clear();
+        return;
+    };
+    if kept.last().is_some_and(|l| !l.trim().is_empty()) {
+        kept.push("");
+    }
+    kept.extend(tail.drain(first..));
+    tail.clear();
 }
 
 fn merge_toml_file(path: &Path, entry: &Entry) -> Result<(), String> {
@@ -1694,12 +1818,185 @@ fn remove_toml_file(path: &Path, key: &str) -> Result<(), String> {
     write_config_atomic(path, updated.as_bytes())
 }
 
+// ---------------------------------------------------------------------------
+// The command way's connection code (`settings.json` -> `env.FLUMEN_CONNECTION`)
+// ---------------------------------------------------------------------------
+
+/// Whether the settings file at `path` gives the app's commands `code`.
+/// A link to a network path is never opened.
+pub fn env_holds_code(path: &Path, code: &str) -> bool {
+    let Ok(Some(raw)) = read_through_link(path) else {
+        return false;
+    };
+    serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
+        .ok()
+        .and_then(|root| {
+            root.get("env")?
+                .get(super::settings::CODE_ENV)?
+                .as_str()
+                .map(|found| found == code)
+        })
+        .unwrap_or(false)
+}
+
+/// The variable beside Flumen's that says what Flumen added to make room
+/// for it: `file` (the settings file, which wasn't there), `empty` (all
+/// of a file that was there but empty), or `env` (its `env`), so taking
+/// the code out again leaves the file exactly as the user had it. A file
+/// whose `env` the user had holds none.
+const MADE_ENV: &str = "FLUMEN_CONNECTION_MADE";
+
+/// `raw` (the file's text; `existed`: the file was there) with Flumen's
+/// variable in its `env`.
+fn merge_env_str(raw: &str, code: &str, existed: bool) -> Result<String, String> {
+    let clean = raw.trim_start_matches('\u{feff}').trim();
+    let mut made = None;
+    let mut root = if clean.is_empty() {
+        made = Some(match existed {
+            true => "empty",
+            false => "file",
+        });
+        Value::Object(Map::new())
+    } else {
+        serde_json::from_str::<Value>(clean)
+            .map_err(|e| format!("Invalid JSON in settings ({e})"))?
+    };
+    let obj = root
+        .as_object_mut()
+        .ok_or_else(|| "Settings root must be a JSON object".to_owned())?;
+    if made.is_none() && !obj.contains_key("env") {
+        made = Some("env");
+    }
+    let env = obj
+        .entry("env".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| "\"env\" must be a JSON object".to_owned())?;
+    // A new code for an app already set up keeps what the first one said.
+    if !env.contains_key(super::settings::CODE_ENV)
+        && let Some(made) = made
+    {
+        env.insert(MADE_ENV.to_owned(), json!(made));
+    }
+    env.insert(super::settings::CODE_ENV.to_owned(), json!(code));
+    let mut out = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+    out.push('\n');
+    Ok(out)
+}
+
+/// `raw` without Flumen's variable, and without the `env`, or the whole
+/// file, when Flumen added it and nothing else is in it now (a file that
+/// was there but empty is empty again); `None` when it holds none of
+/// Flumen's. The `bool` says the file goes.
+fn remove_env_str(raw: &str) -> Result<Option<(String, bool)>, String> {
+    let clean = raw.trim_start_matches('\u{feff}').trim();
+    if clean.is_empty() {
+        return Ok(None);
+    }
+    let mut root: Value =
+        serde_json::from_str(clean).map_err(|e| format!("Invalid JSON in settings ({e})"))?;
+    let Some(obj) = root.as_object_mut() else {
+        return Ok(None);
+    };
+    let Some(env) = obj.get_mut("env").and_then(Value::as_object_mut) else {
+        return Ok(None);
+    };
+    let made = env
+        .remove(MADE_ENV)
+        .and_then(|made| made.as_str().map(str::to_owned));
+    if env.remove(super::settings::CODE_ENV).is_none() && made.is_none() {
+        return Ok(None);
+    }
+    if made.is_some() && env.is_empty() {
+        obj.remove("env");
+    }
+    let all_made = matches!(made.as_deref(), Some("file" | "empty")) && obj.is_empty();
+    if all_made && made.as_deref() == Some("empty") {
+        return Ok(Some((String::new(), false)));
+    }
+    let mut out = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+    out.push('\n');
+    Ok(Some((out, all_made)))
+}
+
+/// Gives the app's commands `code` in the settings file at `path`, leaving
+/// everything else in it as it was.
+pub fn write_code_env(path: &Path, code: &str) -> Result<(), String> {
+    let raw = read_through_link(path)?;
+    let existed = raw.is_some();
+    let raw = raw.unwrap_or_default();
+    if env_holds_code(path, code) {
+        return Ok(());
+    }
+    let updated =
+        merge_env_str(&raw, code, existed).map_err(|e| format!("{}: {e}", file_label(path)))?;
+    write_config_atomic(path, updated.as_bytes())
+}
+
+/// Takes Flumen's variable out of the settings file at `path`, and what
+/// Flumen added with it: the file is as it was before Flumen wrote it,
+/// gone if Flumen made it.
+pub fn remove_code_env(path: &Path) -> Result<(), String> {
+    let Some(raw) = read_through_link(path)? else {
+        return Ok(());
+    };
+    let Some((updated, goes)) =
+        remove_env_str(&raw).map_err(|e| format!("{}: {e}", file_label(path)))?
+    else {
+        return Ok(());
+    };
+    if goes {
+        let target = through_link(path)?;
+        return std::fs::remove_file(&target)
+            .map_err(|e| format!("Couldn't remove {}: {e}", file_label(path)));
+    }
+    write_config_atomic(path, updated.as_bytes())
+}
+
+/// Where a write of `path` lands: the file a symbolic link there names,
+/// followed a few links deep, so a config a dotfiles folder links in stays
+/// a link. A link to a network path is refused, so Windows never signs in
+/// to another computer for it. (PR #118's
+/// `flumen_store::write_atomic_through_link` does this in the store.)
+fn through_link(path: &Path) -> Result<PathBuf, String> {
+    let mut at = path.to_path_buf();
+    for _ in 0..8 {
+        let is_link = std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink());
+        if !is_link {
+            break;
+        }
+        let target = std::fs::read_link(&at)
+            .map_err(|e| format!("Couldn't follow the link {}: {e}", file_label(path)))?;
+        at = match target.is_absolute() {
+            true => target,
+            false => at.parent().map_or(target.clone(), |dir| dir.join(&target)),
+        };
+        let text = at.to_string_lossy();
+        if text.starts_with(r"\\") && !text.starts_with(r"\\?\") || text.starts_with(r"\\?\UNC") {
+            return Err(format!(
+                "{} is a link to a network path, so Flumen left it alone",
+                file_label(path)
+            ));
+        }
+    }
+    Ok(at)
+}
+
+/// `read_config` of the file a link at `path` names, refused before
+/// anything opens it when that is a network path.
+fn read_through_link(path: &Path) -> Result<Option<String>, String> {
+    read_config(&through_link(path)?)
+}
+
 fn write_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
+    let target = through_link(path)?;
+    if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Couldn't create {}: {e}", parent.display()))?;
     }
-    flumen_store::write_atomic_through_link(path, bytes)
+    flumen_store::write_atomic_through_link(&target, bytes)
         .map_err(|e| format!("Couldn't save {}: {e}", file_label(path)))
 }
 
@@ -1791,6 +2088,107 @@ mod tests {
         assert!(removed.contains("# User Codex config"));
         assert!(removed.contains("[mcp_servers.github]"));
         assert!(!removed.contains("startup_timeout_sec = 20"));
+    }
+
+    #[test]
+    fn a_comment_above_the_table_after_flumens_stays() {
+        let raw = "model = \"gpt-5\"\n\n[mcp_servers.flumen]\ncommand = \"C:\\\\F\\\\flumen.exe\"\nargs = [\"--mcp\"]\n\n# My GitHub server, keep it\n# second line\n[mcp_servers.github]\ncommand = \"gh-mcp\"\n# the end\n";
+        let removed = remove_toml_str(SERVER_KEY, raw).unwrap();
+        assert_eq!(
+            removed,
+            "model = \"gpt-5\"\n\n# My GitHub server, keep it\n# second line\n[mcp_servers.github]\ncommand = \"gh-mcp\"\n# the end\n"
+        );
+        // At the end of the file, a comment after Flumen's keys stays too.
+        let last = "[mcp_servers.flumen]\ncommand = \"x\"\n# mine\n";
+        assert_eq!(remove_toml_str(SERVER_KEY, last).unwrap(), "# mine\n");
+        // A key between a comment and the next table takes the comment.
+        let inner = "[mcp_servers.flumen]\n# about command\ncommand = \"x\"\n[a]\nb = 1\n";
+        assert_eq!(remove_toml_str(SERVER_KEY, inner).unwrap(), "[a]\nb = 1\n");
+    }
+
+    #[test]
+    fn the_connection_code_goes_into_the_settings_env_and_out_again() {
+        let dir = temp_root("code-env");
+        let path = dir.join("settings.json");
+        let code = "a".repeat(64);
+        // A new file holds only Flumen's variable, and goes on removal.
+        write_code_env(&path, &code).unwrap();
+        assert!(env_holds_code(&path, &code));
+        assert!(!env_holds_code(&path, &"b".repeat(64)));
+        remove_code_env(&path).unwrap();
+        assert!(!path.exists());
+        // A file that was there but empty is empty again, not gone.
+        std::fs::write(&path, "").unwrap();
+        write_code_env(&path, &code).unwrap();
+        assert!(env_holds_code(&path, &code));
+        remove_code_env(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        // A file that held nothing, or an empty `env`, is left as it was.
+        for before in ["{}", "{\"env\": {}}", "{\"model\": \"opus\"}"] {
+            std::fs::write(&path, before).unwrap();
+            write_code_env(&path, &code).unwrap();
+            assert!(env_holds_code(&path, &code));
+            // A second code (Update) keeps what the first said.
+            write_code_env(&path, &"c".repeat(64)).unwrap();
+            remove_code_env(&path).unwrap();
+            let back: Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(
+                back,
+                serde_json::from_str::<Value>(before).unwrap(),
+                "{before}"
+            );
+        }
+        // The user's own settings and variables stay, in their order.
+        let mine = "{\n  \"permissions\": {\"allow\": [\"Bash(flumen:*)\"]},\n  \"env\": {\"MY_VAR\": \"1\"},\n  \"model\": \"opus\"\n}\n";
+        std::fs::write(&path, mine).unwrap();
+        write_code_env(&path, &code).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.find("permissions").unwrap() < written.find("model").unwrap());
+        assert!(written.contains("MY_VAR") && env_holds_code(&path, &code));
+        remove_code_env(&path).unwrap();
+        let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back, serde_json::from_str::<Value>(mine).unwrap());
+        // Broken JSON is refused and left as it is.
+        std::fs::write(&path, "{ nope").unwrap();
+        assert!(write_code_env(&path, &code).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ nope");
+        // A settings file that is a link (a dotfiles folder) stays one, and
+        // the file it names takes the code.
+        let real = dir.join("dotfiles-settings.json");
+        std::fs::write(&real, "{}").unwrap();
+        let link = dir.join("linked.json");
+        if std::os::windows::fs::symlink_file(&real, &link).is_ok() {
+            write_code_env(&link, &code).unwrap();
+            assert!(
+                std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert!(env_holds_code(&real, &code));
+            remove_code_env(&link).unwrap();
+            assert!(
+                std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(std::fs::read_to_string(&real).unwrap().trim(), "{}");
+            // A link to a network path is refused before anything reads it,
+            // so Windows never signs in to another computer.
+            let far = dir.join("far.json");
+            std::os::windows::fs::symlink_file(r"\\flumen-test-host.invalid\share\s.json", &far)
+                .unwrap();
+            let refused = write_code_env(&far, &code).unwrap_err();
+            assert!(refused.contains("network path"), "{refused}");
+            assert!(remove_code_env(&far).unwrap_err().contains("network path"));
+            assert!(!env_holds_code(&far, &code));
+        } else {
+            // Windows makes links only with Developer Mode or as admin.
+            eprintln!("skipped the link case: this account can't make symbolic links");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

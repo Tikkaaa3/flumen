@@ -370,7 +370,7 @@ pub(super) fn undo_on<P: Persist>(library: &mut Library<P>, undo: &TreeUndo, now
                 undo_on(library, step, now);
             }
         }
-        TreeUndo::MoveAll { .. } => {}
+        TreeUndo::MoveAll { .. } | TreeUndo::AiChanges(_) => {}
     }
 }
 
@@ -684,9 +684,7 @@ impl SpacesPage {
         }
         let shares = picks.iter().any(|pick| match pick {
             Pick::Note(id) => ai_share::note_move_shares(library, *id, target, &scope),
-            Pick::Folder(id) => {
-                !ai_share::folder_move_shares(library, *id, target, &scope).is_empty()
-            }
+            Pick::Folder(id) => ai_share::folder_move_shares(library, *id, target, &scope),
         });
         if let Some(into) = target
             && shares
@@ -777,7 +775,7 @@ impl SpacesPage {
     ) -> bool {
         if self.acts_on_picks(pick) {
             self.popover = Some(Popover::PickMenu(pick));
-            self.notice = None;
+            self.clear_notice(cx);
             self.controls.focus(Control::PickItem(0), window, cx);
             cx.notify();
             return true;

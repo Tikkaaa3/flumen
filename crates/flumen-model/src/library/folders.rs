@@ -135,6 +135,27 @@ impl<P: Persist> Library<P> {
         Ok(id)
     }
 
+    /// The user names a folder: as [`Library::rename_folder`], and a
+    /// folder that holds a note Connect copies into AI apps
+    /// (`set_plain_notes`) takes the name's plain text only, as renaming
+    /// that note does, since its name is in the note's path there.
+    pub fn rename_folder_typed(
+        &mut self,
+        id: FolderId,
+        name: &str,
+        now: Timestamp,
+    ) -> Result<(), Refused> {
+        let shared = self.plain_notes.iter().any(|note| {
+            self.spaces
+                .get(note)
+                .is_some_and(|note| self.stored_within(note, id))
+        });
+        match shared {
+            true => self.rename_folder(id, &crate::plain::plain_only(name), now),
+            false => self.rename_folder(id, name, now),
+        }
+    }
+
     /// Renames a folder. Refused for an empty name or one a folder beside
     /// it has.
     pub fn rename_folder(

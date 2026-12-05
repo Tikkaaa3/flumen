@@ -8,6 +8,7 @@ The top-level `Skills/` folder holds the user's own skills. Flumen copies each o
 - The folder's `Index` is the skill's main file. Its first line is the skill's description: what it does and when to use it. An app reads that line to decide when to load the skill.
 - The folder's other notes are the skill's rulebooks, read only when the `Index` points to them: `Skills/Release/Installer`.
 - A folder without an `Index` is not a skill yet.
+- Every time you save to a skill, tell the user in one line what you saved.
 - `Skills/Index` itself only says what the folder is for. It is not a skill.
 
 ## Writing a new skill

@@ -13,7 +13,7 @@ const MAX_STEPS: usize = 500;
 /// captures the states it overwrites, which become the step for the other
 /// direction, so one path serves undo and redo and redo brings back the
 /// original block ids. In memory only.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -33,6 +33,7 @@ pub(crate) struct History {
 /// a long macro can't push the steps before it out of undo.
 const HELD_MOST: usize = 100;
 
+#[derive(Clone)]
 pub(crate) struct Step {
     pub(crate) records: Records,
     /// What to select when this step is applied.
@@ -42,6 +43,7 @@ pub(crate) struct Step {
 }
 
 /// The step the next typing, composition, or character delete may join.
+#[derive(Clone)]
 struct Open {
     class: Class,
     caret: Point,

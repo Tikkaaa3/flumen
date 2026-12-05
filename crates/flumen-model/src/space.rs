@@ -34,12 +34,70 @@ pub struct Title(String);
 
 /// Typed text as one line: every run of white space or control characters
 /// (line and paragraph separators, tabs, NUL) becomes one space, and the
-/// ends are trimmed, so "Deep  Work" and "Deep Work" are one name.
+/// ends are trimmed, so "Deep  Work" and "Deep Work" are one name. A
+/// character that hides text ([`hides_text`]) goes.
 pub(crate) fn one_line(raw: &str) -> String {
+    let raw = without_hiding(raw);
     raw.split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A character that carries text no one sees, or turns the text around it
+/// so it reads otherwise than it is: a Unicode tag (U+E0000 to U+E007F),
+/// or a text-direction embedding, override, or isolate. Names (titles,
+/// folder names, image descriptions) never keep one, and AI writes to
+/// note text lose them.
+pub fn hides_text(c: char) -> bool {
+    matches!(c as u32, 0xE0000..=0xE007F | 0x202A..=0x202E | 0x2066..=0x2069)
+}
+
+/// The byte ranges of `text` that hide text ([`hides_text`]), but not an
+/// emoji flag of a region, as Scotland's: a black flag, two to five tag
+/// letters or digits (the region's code), and the cancel tag. Those show
+/// as the flag, and carry no more than its code.
+pub fn hiding_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    const BLACK_FLAG: char = '\u{1F3F4}';
+    const CANCEL_TAG: char = '\u{E007F}';
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let tag_code = |c: char| matches!(c as u32, 0xE0030..=0xE0039 | 0xE0061..=0xE007A);
+    let mut out = Vec::new();
+    let mut ix = 0;
+    while ix < chars.len() {
+        let (at, c) = chars[ix];
+        if c == BLACK_FLAG {
+            let code = chars[ix + 1..]
+                .iter()
+                .take_while(|(_, c)| tag_code(*c))
+                .count();
+            if (2..=5).contains(&code)
+                && chars
+                    .get(ix + 1 + code)
+                    .is_some_and(|(_, c)| *c == CANCEL_TAG)
+            {
+                ix += code + 2;
+                continue;
+            }
+        }
+        if hides_text(c) {
+            out.push(at..at + c.len_utf8());
+        }
+        ix += 1;
+    }
+    out
+}
+
+/// `text` without what [`hiding_spans`] finds.
+pub fn without_hiding(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for span in hiding_spans(text) {
+        out.push_str(&text[from..span.start]);
+        from = span.end;
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// Text a file may hold as a title or a tag name: non-empty, trimmed, and

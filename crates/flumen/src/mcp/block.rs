@@ -36,6 +36,11 @@ const LEGACY: Marks = Marks {
 
 const BOM: char = '\u{feff}';
 
+/// The block's first line when Flumen made the file for it, so taking the
+/// block out deletes only a file Flumen made: one the user had, left empty
+/// but for the block, stays, empty, as it was.
+pub const MADE: &str = "<!-- flumen:made-this-file -->";
+
 /// Why a file's block can't be changed safely.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum BlockError {
@@ -233,7 +238,14 @@ pub fn read(text: &str) -> Result<Option<String>, BlockError> {
         .lines()
         .map(|line| line.trim_end_matches('\r'))
         .collect();
-    Ok(Some(inner[1..inner.len() - 1].join("\n")))
+    // The line that says Flumen made the file is no part of the body.
+    let first = match inner.get(1) {
+        Some(line) if line.trim() == MADE => 2,
+        _ => 1,
+    };
+    Ok(Some(
+        inner[first.min(inner.len() - 1)..inner.len() - 1].join("\n"),
+    ))
 }
 
 fn read_file(path: &Path) -> Result<Option<String>, BlockError> {
@@ -273,7 +285,16 @@ fn save(path: &Path, text: &str) -> Result<(), BlockError> {
 pub fn upsert_file(path: &Path, body: &str) -> Result<bool, BlockError> {
     let old = read_file(path)?;
     let text = old.as_deref().unwrap_or("");
-    let new = upsert(text, body)?;
+    // A file Flumen makes keeps saying so in its block.
+    let made = match &old {
+        None => true,
+        Some(text) => block_made_file(text)?,
+    };
+    let body = match made {
+        true => format!("{MADE}\n{body}"),
+        false => body.to_owned(),
+    };
+    let new = upsert(text, &body)?;
     if old.as_deref() == Some(new.as_str()) {
         return Ok(false);
     }
@@ -294,14 +315,28 @@ pub fn remove_legacy_file(path: &Path) -> Result<bool, BlockError> {
     remove_file_with(path, LEGACY)
 }
 
+/// Whether the block in `text` says Flumen made its file.
+fn block_made_file(text: &str) -> Result<bool, BlockError> {
+    let rest = text.strip_prefix(BOM).unwrap_or(text);
+    let Some(span) = find(rest, OURS)? else {
+        return Ok(false);
+    };
+    Ok(rest[span.start..span.end]
+        .lines()
+        .nth(1)
+        .is_some_and(|line| line.trim() == MADE))
+}
+
 fn remove_file_with(path: &Path, marks: Marks) -> Result<bool, BlockError> {
     let Some(text) = read_file(path)? else {
         return Ok(false);
     };
+    // An older Focus's block can't say; its files went when left empty.
+    let made = marks != OURS || block_made_file(&text)?;
     let Some(new) = remove_with(&text, marks)? else {
         return Ok(false);
     };
-    if new.trim_start_matches(BOM).is_empty() {
+    if new.trim_start_matches(BOM).is_empty() && made {
         return std::fs::remove_file(path)
             .map(|()| true)
             .map_err(|e| BlockError::Io(format!("Couldn't remove {}: {e}", label(path))));
@@ -499,6 +534,21 @@ mod tests {
         assert!(upsert_file(&made, BODY).unwrap());
         assert!(remove_file(&made).unwrap());
         assert!(!made.exists(), "a file holding only the block is removed");
+
+        // A file the user had, left empty, stays as it was.
+        let empty = dir.join("GEMINI-empty.md");
+        std::fs::write(&empty, "").unwrap();
+        assert!(upsert_file(&empty, BODY).unwrap());
+        assert!(file_holds(&empty, BODY));
+        assert!(remove_file(&empty).unwrap());
+        assert_eq!(std::fs::read_to_string(&empty).unwrap(), "");
+        // One Flumen made keeps saying so through every rewrite.
+        let kept = dir.join("kept.md");
+        assert!(upsert_file(&kept, BODY).unwrap());
+        assert!(upsert_file(&kept, "other").unwrap());
+        assert!(file_holds(&kept, "other"));
+        assert!(remove_file(&kept).unwrap());
+        assert!(!kept.exists());
 
         let damaged = dir.join("GEMINI.md");
         let text = "mine\n<!-- flumen:start -->\n";

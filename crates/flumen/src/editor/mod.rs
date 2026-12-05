@@ -940,8 +940,9 @@ impl DocumentEditor {
             vim_swallow: None,
             _vim_blur: cx.on_blur(&focus_for_vim, window, |editor, _, cx| {
                 // The IME commits into whatever takes the focus, so the
-                // composition here is over and its text stays as it is.
-                editor.marked = None;
+                // composition here is over and its text stays as it is,
+                // plain in a note Connect copies into AI apps.
+                editor.end_composition(cx);
                 editor.vim_blur(cx)
             }),
             _vim_off: cx.observe_global::<draw_prefs::DrawPrefs>(|editor, cx| {
@@ -1236,7 +1237,7 @@ impl DocumentEditor {
                     // "no text" frame was painted. A composition still
                     // marked now is one the IME already ended elsewhere,
                     // as in a field focused meanwhile, and stays as text.
-                    editor.marked = None;
+                    editor.end_composition(cx);
                     cx.notify();
                 })
             });
@@ -2136,8 +2137,21 @@ impl DocumentEditor {
 
     /// Moves the head, and the anchor too unless `select`. Every caret move
     /// ends here.
-    fn move_head(&mut self, head: Caret, select: bool, affinity: Affinity, cx: &mut Context<Self>) {
+    fn move_head(
+        &mut self,
+        mut head: Caret,
+        select: bool,
+        affinity: Affinity,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_camera_tween();
+        // A composition the move leaves is over, as it stands.
+        if let Some(shift) = self.end_composition(cx) {
+            head = shift(head);
+            if let Some(selection) = self.selection.as_mut() {
+                selection.anchor = shift(selection.anchor);
+            }
+        }
         let selection = match self.selection.filter(|_| select) {
             Some(selection) => Selection {
                 anchor: selection.anchor,
@@ -2155,6 +2169,37 @@ impl DocumentEditor {
         self.jump_tween = false;
         self.leave_end_line(cx);
         cx.notify();
+    }
+
+    /// Ends a composition the IME didn't commit, as when the focus or the
+    /// caret leaves it: its text stays as it stands, and in a note Connect
+    /// copies into AI apps it lands plain, as a commit does there. Gives
+    /// how a caret after it moves, when its text changed.
+    fn end_composition(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl Fn(Caret) -> Caret + use<>> {
+        let (start, end) = self.marked.take()?;
+        let space = self.space;
+        let now = Clock::now(cx);
+        let gone = self.library.update(cx, |library, _| {
+            library.end_composition(space, start, end, now)
+        })?;
+        cx.notify();
+        // Within one line, a caret after it moves back by what went.
+        let gone = match start.block == end.block {
+            true => gone,
+            false => 0,
+        };
+        Some(
+            move |c: Caret| match c.block == end.block && c.offset >= end.offset {
+                true => Caret {
+                    block: c.block,
+                    offset: c.offset - gone,
+                },
+                false => c,
+            },
+        )
     }
 
     /// Below a note page's last block, when it is a card, an image, code,

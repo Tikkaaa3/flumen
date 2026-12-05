@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
@@ -85,6 +85,20 @@ pub(crate) enum Msg {
     Versions {
         space: SpaceId,
         reply: async_channel::Sender<Result<Vec<VersionInfo>, String>>,
+    },
+    /// Commit what is pending, then pin a version of each note into the
+    /// folder `dir`: the file names, by note, of those that hold anything.
+    PinVersions {
+        dir: PathBuf,
+        spaces: Vec<SpaceId>,
+        reply: async_channel::Sender<Result<Vec<(SpaceId, String)>, String>>,
+    },
+    /// A pinned version's file, read back as a document built for `layout`.
+    ReadPinned {
+        path: PathBuf,
+        space: SpaceId,
+        layout: Layout,
+        reply: async_channel::Sender<Result<(Document, Option<VersionCard>), String>>,
     },
     /// One version of a note, read back as a document built for `layout`.
     ReadVersion {
@@ -622,6 +636,22 @@ impl Storage {
                 let listed = versions::list(&self.conn, space).map_err(|e| e.to_string());
                 let _ = reply.try_send(listed);
             }
+            Msg::PinVersions { dir, spaces, reply } => {
+                let _ = reply.try_send(self.pin_versions(&dir, &spaces));
+            }
+            Msg::ReadPinned {
+                path,
+                space,
+                layout,
+                reply,
+            } => {
+                let read = std::fs::read(&path)
+                    .map_err(|e| format!("the pinned version couldn't be read ({e})"))
+                    .and_then(|bytes| {
+                        versions::read_pin(&self.conn, &mut self.scratch, space, &bytes, layout)
+                    });
+                let _ = reply.try_send(read);
+            }
             Msg::ReadVersion {
                 space,
                 version,
@@ -713,6 +743,37 @@ impl Storage {
         for space in due {
             self.keep_version(space, None);
         }
+    }
+
+    /// Commits what is pending, then pins a version of each of `spaces`
+    /// into `dir`, a file each, written only when no file holds it yet.
+    /// While saves fail nothing is pinned, since the file may not hold what
+    /// the notes show.
+    fn pin_versions(
+        &mut self,
+        dir: &Path,
+        spaces: &[SpaceId],
+    ) -> Result<Vec<(SpaceId, String)>, String> {
+        if !matches!(self.health, Health::Saving) {
+            return Err("saves are failing".into());
+        }
+        self.commit()?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut out = Vec::with_capacity(spaces.len());
+        for &space in spaces {
+            let Some((name, bytes)) =
+                versions::pin(&self.conn, space).map_err(|e| e.to_string())?
+            else {
+                continue;
+            };
+            let path = dir.join(&name);
+            if !path.is_file() {
+                crate::export::write_atomic(&path, &bytes)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            out.push((space, name));
+        }
+        Ok(out)
     }
 
     fn keep_all_versions(&mut self) {

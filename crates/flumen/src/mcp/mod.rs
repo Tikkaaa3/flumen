@@ -7,12 +7,14 @@
 
 mod block;
 mod canvas_json;
+pub(crate) mod changes;
 mod clients;
 mod connect;
 mod images;
 mod publish;
 mod settings;
 mod settings_ui;
+mod shared;
 // The skill's template checks are for its tests.
 #[allow(dead_code)]
 mod skill;
@@ -28,11 +30,95 @@ use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
 use serde_json::{Value, json};
 
 pub(crate) use canvas_json::{parse_canvas_spec, parse_tint};
-pub use settings::{McpCommand, McpSettings, NotesAccess, mcp_command};
+pub use settings::{AskLevel, CODE_ENV, McpCommand, McpSettings, NotesAccess, mcp_command};
 pub use settings_ui::LocalAiSettings;
 
 use crate::platform::PipeServer;
 use crate::shell::AppLibrary;
+
+/// An AI app saved to the notes Connect copies: the notes page shows
+/// `text` with Undo, which undoes each of `ids` in Recent AI changes.
+pub struct AiSaved {
+    pub text: String,
+    pub ids: Vec<u64>,
+}
+
+impl gpui::EventEmitter<AiSaved> for McpBridge {}
+
+/// Flumen took what isn't plain text out of notes that came into the
+/// shared ones: the notes page says so once.
+pub struct SharedCleaned {
+    pub text: String,
+}
+
+impl gpui::EventEmitter<SharedCleaned> for McpBridge {}
+
+/// The file in the data folder that records which shared notes were
+/// cleaned once: a History restore of the old text isn't cleaned again at
+/// the next start.
+const CLEANED_FILE: &str = "shared-cleaned.json";
+
+/// The shared notes cleaned once, as recorded in `data_dir`; none when the
+/// record is missing or can't be read, so each is cleaned once again.
+pub(crate) fn load_cleaned(
+    data_dir: &std::path::Path,
+) -> std::collections::BTreeSet<flumen_model::SpaceId> {
+    std::fs::read(data_dir.join(CLEANED_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| flumen_model::SpaceId::parse_str(id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// [`clean_shared`], with `cleaned` kept in `data_dir` for good.
+pub(crate) fn keep_shared_plain(
+    lib: &mut AppLibrary,
+    tag: &str,
+    cleaned: &mut std::collections::BTreeSet<flumen_model::SpaceId>,
+    data_dir: &std::path::Path,
+    now: flumen_model::Timestamp,
+) -> usize {
+    let was = cleaned.clone();
+    let took = clean_shared(lib, tag, cleaned, now);
+    if *cleaned != was {
+        let ids: Vec<String> = cleaned.iter().map(ToString::to_string).collect();
+        let bytes = serde_json::to_vec(&ids).unwrap_or_default();
+        let _ = flumen_store::write_atomic(&data_dir.join(CLEANED_FILE), &bytes);
+    }
+    took
+}
+
+/// Names the notes Connect copies (with the AI tag `tag`) to the library,
+/// so the user's typing into one lands as plain text, and cleans each one
+/// that came in since (`cleaned` holds those done) once, with a version
+/// first. Gives how many characters it took out. Only a note whose text is
+/// in memory is cleaned; the rest wait for their load.
+pub(crate) fn clean_shared(
+    lib: &mut AppLibrary,
+    tag: &str,
+    cleaned: &mut std::collections::BTreeSet<flumen_model::SpaceId>,
+    now: flumen_model::Timestamp,
+) -> usize {
+    let ids: std::collections::BTreeSet<flumen_model::SpaceId> =
+        connect::shared_ids(lib, tag).into_iter().collect();
+    cleaned.retain(|id| ids.contains(id));
+    let fresh: Vec<flumen_model::SpaceId> = ids
+        .iter()
+        .filter(|id| !cleaned.contains(id) && lib.document(**id).is_some())
+        .copied()
+        .collect();
+    lib.set_plain_notes(ids);
+    let mut took = 0;
+    for id in fresh {
+        took += lib.clean_unplain(id, now);
+        cleaned.insert(id);
+    }
+    took
+}
 
 /// Global handle to the running `McpBridge` entity so Settings can read and
 /// update MCP preferences live.
@@ -70,6 +156,15 @@ pub struct McpBridge {
     publishing: Option<Task<()>>,
     /// The notes changed while a publish ran, so another one follows it.
     again: bool,
+    /// What AI apps saved to the notes Connect copies, for the receipts,
+    /// the notices, and Recent AI changes.
+    pub(crate) changes: changes::Changes,
+    /// Why the last Undo in Recent AI changes didn't put a change back,
+    /// and the note whose History would.
+    pub(crate) undo_said: Option<(String, Option<flumen_model::SpaceId>)>,
+    /// The shared notes cleaned of what isn't plain text once, kept in
+    /// the data folder.
+    cleaned: std::collections::BTreeSet<flumen_model::SpaceId>,
     _watch: Option<Subscription>,
 }
 
@@ -168,12 +263,41 @@ impl McpBridge {
         {
             let _ = settings.save(&data_dir);
         }
+        // Every connected app gets its connection code, which the first
+        // publish writes into its config; apps connected before M32 had
+        // none. Connect is taken to be this Flumen's when none is recorded.
+        if start_server && McpSettings::safe_to_save_loaded(&data_dir) {
+            let mut changed = settings.ensure_codes(&mut settings::new_code);
+            // A Strict left on an app that isn't set up (an older Flumen
+            // kept it on Disconnect) has no switch in Settings to turn off.
+            let left: Vec<String> = settings
+                .connections
+                .iter()
+                .filter(|(key, c)| c.strict && !settings.connected.contains_key(*key))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in &left {
+                settings::clear_strict(&mut settings, key);
+                changed = true;
+            }
+            if settings.connected_exe.is_none() && !settings.connected.is_empty() {
+                settings.connected_exe = this_exe();
+                changed = true;
+            }
+            if changed {
+                let _ = settings.save(&data_dir);
+            }
+        }
         tag_shared_notes_once(&library, &store, &mut settings, &data_dir, cx);
         let memory = Arc::new(tools::ModelMemory::in_folder(&data_dir));
+        forget_held_file(&data_dir);
+        let changes = changes::Changes::load(&data_dir);
+        let cleaned = load_cleaned(&data_dir);
         let entity = cx.new(|cx| {
             // A change to the notes may change Preferences or `Skills/`.
             let watch = start_server.then(|| {
                 cx.observe(&library, |bridge: &mut McpBridge, _, cx| {
+                    bridge.keep_shared_plain(cx);
                     // A publish under way loads notes, which changes the
                     // library too: let it finish, then look again.
                     match bridge.publishing.is_some() {
@@ -197,6 +321,9 @@ impl McpBridge {
                 published: None,
                 publishing: None,
                 again: false,
+                changes,
+                undo_said: None,
+                cleaned,
                 _watch: watch,
             };
             if bridge.server_allowed && bridge.settings.enabled {
@@ -245,7 +372,8 @@ impl McpBridge {
             || self.settings.allow_trash != next.allow_trash
             || self.settings.allowlist_tag != next.allowlist_tag
             || self.settings.connections != next.connections
-            || self.settings.connected != next.connected;
+            || self.settings.connected != next.connected
+            || self.settings.codes != next.codes;
         if self.settings.allowlist_tag != next.allowlist_tag {
             // The AI tag moves: every note that carried the old one carries
             // the new one instead, and the old one is gone, so no note
@@ -279,9 +407,117 @@ impl McpBridge {
         cx.notify();
     }
 
+    /// An AI call saved `saved` to the notes Connect copies: the notes page
+    /// says so, with Undo. The library's change brings the apps' copies up
+    /// to date.
+    pub(crate) fn saved(&mut self, saved: &[changes::Change], cx: &mut Context<Self>) {
+        let text = match saved {
+            [] => return,
+            [one] => one.notice(),
+            [first, rest @ ..] => format!("{} and {} more", first.notice(), rest.len()),
+        };
+        let ids = saved.iter().map(|change| change.id).collect();
+        cx.emit(AiSaved { text, ids });
+        cx.notify();
+    }
+
+    /// Undo of the changes `ids` (Recent AI changes, or a notice), the
+    /// newest first. `done` hears whether each went back, and why not.
+    pub fn undo_changes(
+        &mut self,
+        ids: Vec<u64>,
+        done: impl FnOnce(Result<(), changes::NotUndone>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let tag = self.settings.allowlist_tag.clone();
+        let (library, store, data_dir) = (
+            self.library.clone(),
+            self.store.clone(),
+            self.data_dir.clone(),
+        );
+        cx.spawn(async move |bridge, cx| {
+            let mut result = Ok(());
+            {
+                let mut host = tools::AppHost::new(library, store, data_dir, bridge.clone(), cx);
+                for id in ids.into_iter().rev() {
+                    if let Err(why) = changes::undo(&mut host, &tag, id).await {
+                        result = Err(why);
+                        break;
+                    }
+                }
+            }
+            let _ = bridge.update(cx, |b, cx| {
+                b.undo_said = result.as_ref().err().map(|why| {
+                    (
+                        why.said(),
+                        match why {
+                            changes::NotUndone::Changed { note, .. } => Some(*note),
+                            changes::NotUndone::Failed(_) => None,
+                        },
+                    )
+                });
+                cx.notify();
+            });
+            cx.update(|cx| done(result, cx));
+        })
+        .detach();
+    }
+
+    /// Keeps the notes Connect copies into the apps plain text:
+    /// Preferences, Skills, and each project's `Index`. The library strips
+    /// what the user types or pastes into one as it lands; a note that
+    /// comes in holding emoji or hidden characters is cleaned once, with a
+    /// version first, and the notes page says so. An AI app's write of
+    /// them is refused.
+    fn keep_shared_plain(&mut self, cx: &mut Context<Self>) {
+        let tag = self.settings.allowlist_tag.clone();
+        let enabled = self.settings.enabled;
+        let now = crate::clock::Clock::now(cx);
+        let mut cleaned = std::mem::take(&mut self.cleaned);
+        let data_dir = self.data_dir.clone();
+        let took = self.library.update(cx, |lib, cx| {
+            // A call's open trial is judged first; its end tells again.
+            if lib.in_trial() {
+                return 0;
+            }
+            if !enabled {
+                lib.set_plain_notes(Default::default());
+                return 0;
+            }
+            let took = keep_shared_plain(lib, &tag, &mut cleaned, &data_dir, now);
+            if took > 0 {
+                cx.notify();
+            }
+            took
+        });
+        self.cleaned = cleaned;
+        if took > 0 {
+            let text = match took {
+                1 => "Removed 1 emoji or hidden character from shared notes; History has the old text".to_owned(),
+                n => format!("Removed {n} emoji or hidden characters from shared notes; History has the old text"),
+            };
+            cx.emit(SharedCleaned { text });
+        }
+    }
+
     /// What the last publish into the connected apps reported.
     pub fn report(&self) -> &publish::Report {
         &self.report
+    }
+
+    /// The settings a request gets. A strict app set to take its project
+    /// from the repo folder's name asks for the project its first call
+    /// works in, which Settings shows for the user to allow; it sees
+    /// nothing until then, and can't move to another one by changing
+    /// folders.
+    fn settings_for(&mut self, req: Option<&Value>, cx: &mut Context<Self>) -> McpSettings {
+        if let Some(req) = req {
+            let mut next = self.settings.clone();
+            if tools::ask_project(&mut next, self.library.read(cx), req.get("client")) {
+                self.update_settings(next, cx);
+            }
+        }
+        self.settings.clone()
     }
 
     /// Rewrites what every connected app holds, after `delay`, when what
@@ -303,19 +539,39 @@ impl McpBridge {
             };
             return;
         }
+        if let Some(exe) = std::env::current_exe().ok()
+            && !publish::exe_matches(&self.settings, &exe)
+        {
+            // Another Flumen set them up: leave them on it until the user
+            // connects or updates one here.
+            self.report = publish::Report {
+                problems: vec![format!(
+                    "The connected apps run the Flumen at {}, so this one left them alone. Click Update on an app to move it to this Flumen.",
+                    self.settings.connected_exe.as_deref().unwrap_or_default()
+                )],
+                notes: vec![],
+            };
+            return;
+        }
         if force {
             self.published = None;
         }
         let library = self.library.clone();
         let store = self.store.clone();
         let settings = self.settings.clone();
+        let data_dir = self.data_dir.clone();
         let disconnects = publish::disconnects();
         self.publishing = Some(cx.spawn(async move |bridge, cx| {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let snapshot =
-                connect::gather_snapshot(library, store, settings.allowlist_tag.clone(), cx).await;
+            let tag = settings.allowlist_tag.clone();
+            connect::load_shared(&library, &store, &tag, cx).await;
+            let Ok(snapshot) =
+                bridge.update(cx, |b, cx| connect::snapshot(b.library.read(cx), &tag))
+            else {
+                return;
+            };
             let key = (snapshot, settings);
             let same = bridge
                 .update(cx, |b, _| b.published.as_ref() == Some(&key))
@@ -338,6 +594,7 @@ impl McpBridge {
                     }
                     let all = clients::detect_clients(&mcp_command(), &settings);
                     let command = connect::flumen_command();
+                    let mcp_skills = data_dir.join(publish::MCP_SKILLS_DIR);
                     let report = publish::publish_all(
                         &all,
                         &publish::Publish {
@@ -345,6 +602,7 @@ impl McpBridge {
                             snapshot: &snapshot,
                             command: command.as_deref(),
                             mcp: &mcp_command(),
+                            mcp_skills: Some(&mcp_skills),
                         },
                     );
                     (report, snapshot, settings)
@@ -391,6 +649,9 @@ impl McpBridge {
         next.connected.insert(kind.key().to_owned(), way);
         // Set up by Flumen now, so its files are Flumen's to keep current.
         next.adopted.remove(kind.key());
+        next.ensure_codes(&mut settings::new_code);
+        // Connecting here moves every app to this Flumen.
+        next.connected_exe = this_exe();
         self.report = publish::Report::default();
         self.update_settings(next, cx);
         self.republish(true, Duration::ZERO, cx);
@@ -404,10 +665,18 @@ impl McpBridge {
         for kind in kinds {
             next.connected.remove(kind.key());
             next.adopted.remove(kind.key());
+            // Settings shows no Strict switch for an app that isn't set up,
+            // so one left on would hold every unproven call to nothing
+            // with no way to turn it off.
+            settings::clear_strict(&mut next, kind.key());
         }
         if next.connected.is_empty() {
             next.connected_home = None;
+            next.connected_exe = None;
         }
+        // A disconnected app's code goes, so a config left behind proves
+        // nothing.
+        next.ensure_codes(&mut settings::new_code);
         let mut report = publish::Report::default();
         {
             // A publish under way finishes first; one that hasn't written
@@ -418,6 +687,19 @@ impl McpBridge {
                 if let Some(client) = all.iter().find(|c| c.kind == *kind) {
                     report.absorb(publish::disconnect_app(client, &all, &next));
                 }
+            }
+            // The Claude app's skills in the data folder go with it.
+            if kinds.contains(&clients::ClientKind::ClaudeDesktop) {
+                report.absorb(publish::publish_all(
+                    &[],
+                    &publish::Publish {
+                        settings: &next,
+                        snapshot: &publish::Snapshot::default(),
+                        command: None,
+                        mcp: &mcp_command(),
+                        mcp_skills: Some(&self.data_dir.join(publish::MCP_SKILLS_DIR)),
+                    },
+                ));
             }
         }
         // A publish that started before must not write them back.
@@ -472,24 +754,14 @@ impl McpBridge {
                 let memory = self.memory.clone();
                 let task = cx.spawn(async move |bridge, cx| {
                     while let Ok(incoming) = rx.recv().await {
-                        let settings = match bridge.update(cx, |b, _| b.settings.clone()) {
+                        let req = serde_json::from_slice::<Value>(&incoming.payload);
+                        let settings = match bridge
+                            .update(cx, |b, cx| b.settings_for(req.as_ref().ok(), cx))
+                        {
                             Ok(s) => s,
                             Err(_) => break,
                         };
-                        let response = match serde_json::from_slice::<Value>(&incoming.payload) {
-                            Ok(req)
-                                if req.get("method").and_then(Value::as_str)
-                                    == Some("instructions") =>
-                            {
-                                connect::instructions_reply(
-                                    &req,
-                                    library.clone(),
-                                    store.clone(),
-                                    &settings,
-                                    cx,
-                                )
-                                .await
-                            }
+                        let response = match req {
                             Ok(req) => {
                                 tools::handle_ipc_request(
                                     req,
@@ -498,6 +770,7 @@ impl McpBridge {
                                     settings,
                                     data_dir.clone(),
                                     memory.clone(),
+                                    bridge.clone(),
                                     cx,
                                 )
                                 .await
@@ -551,6 +824,29 @@ pub fn mcp_skill_files(data_dir: &std::path::Path) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The user's `Skills/` as the MCP bridge serves them for the data folder
+/// `data_dir` to the connection whose code is `code`: only to the Claude
+/// app's Chat tab, which has no skills folder of its own, when its code
+/// proves it, it isn't strict, and notes can be read. Naming the app with
+/// `--app` proves nothing.
+pub fn mcp_user_skills(
+    data_dir: &std::path::Path,
+    code: Option<&str>,
+) -> Vec<(String, Vec<(String, String)>)> {
+    let settings = McpSettings::load(data_dir);
+    if code.and_then(|code| settings.app_for_code(code)) != Some("claude-desktop") {
+        return Vec::new();
+    }
+    let strict = settings
+        .connections
+        .get("claude-desktop")
+        .is_some_and(|c| c.strict);
+    if !settings.enabled || !settings.notes_access.can_read() || strict {
+        return Vec::new();
+    }
+    publish::read_user_skills(&data_dir.join(publish::MCP_SKILLS_DIR))
+}
+
 /// The one-call jobs the MCP server's instructions list for the data
 /// folder `data_dir`, in MCP form, with only the tools that are on there:
 /// the same list Connect writes into an app's instructions.
@@ -561,6 +857,31 @@ pub fn mcp_jobs(data_dir: &std::path::Path) -> String {
     }
     let flavor = skill::SkillFlavor::for_settings(skill::SkillVia::Mcp, &settings, "flumen");
     skill::one_call_jobs(&flavor, settings.notes_access.can_read())
+}
+
+/// The file in the data folder where Flumen before 2.0 kept AI apps'
+/// changes to Preferences and Skills for the user's review. Nothing in it
+/// needs keeping: the notes hold their text already.
+const HELD_FILE: &str = "ai-held.json";
+
+/// Deletes [`HELD_FILE`] when it is there, saying so once in the log.
+pub(crate) fn forget_held_file(data_dir: &std::path::Path) {
+    let path = data_dir.join(HELD_FILE);
+    if path.exists() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => eprintln!(
+                "flumen: removed {HELD_FILE}: AI apps' changes to Preferences and Skills no longer wait for review"
+            ),
+            Err(err) => eprintln!("flumen: couldn't remove {}: {err}", path.display()),
+        }
+    }
+}
+
+/// This Flumen's program, as `connected_exe` records it.
+fn this_exe() -> Option<String> {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| exe.to_string_lossy().into_owned())
 }
 
 /// Global lookup helper.

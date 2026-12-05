@@ -430,6 +430,66 @@ fn tasks_know_the_board_with_its_columns_descriptions_checklists_and_labels() {
         json!({ "task": id, "tick": "List the changes", "add_checklist": ["Post the notes"] }),
     );
     assert_eq!(ticked["checklist"], "1/3");
+    // A step ticked by mistake comes off again, and one can go.
+    let unticked = bench.ok(
+        "update_task",
+        json!({ "task": id, "untick": "List the changes", "remove_step": "Post the notes" }),
+    );
+    assert_eq!(unticked["checklist"], "0/2");
+    let err = bench.err(
+        "update_task",
+        json!({ "task": id, "remove_step": "Nothing like it" }),
+    );
+    assert!(err.starts_with("remove_step: no one step"), "{err}");
+    bench.ok(
+        "update_task",
+        json!({ "task": id, "tick": "List the changes", "add_checklist": ["Post the notes"] }),
+    );
+    let strict_tasks = {
+        let mut strict = bench.settings.clone();
+        strict.connections.insert(
+            "claude".into(),
+            crate::mcp::settings::ConnectionSettings {
+                project: Some("Projects/Flumen".into()),
+                strict: true,
+                ..Default::default()
+            },
+        );
+        strict
+    };
+    let open = std::mem::replace(&mut bench.settings, strict_tasks);
+    // Strict: tasks sit in no folder, so none of the others shows. One it
+    // makes is tied to a note of its project, so it shows to it.
+    assert_eq!(
+        titles(&bench.ok("tasks", json!({ "view": "board" }))),
+        Vec::<String>::new()
+    );
+    let made = bench.ok("create_task", json!({ "title": "Ship the sync" }));
+    let made_id = flumen_model::TaskId::parse_str(made["id"].as_str().unwrap()).unwrap();
+    let listed = bench.ok("tasks", json!({}));
+    assert!(
+        titles(&listed).contains(&"Ship the sync".to_owned()),
+        "{listed}"
+    );
+    let flumen = bench.world.flumen;
+    let lib = bench.host.library();
+    let tied = lib.task_spaces(made_id);
+    assert_eq!(tied.len(), 1);
+    assert!(
+        lib.space_folder(tied[0])
+            .is_some_and(|folder| lib.folder_within(folder, flumen)),
+        "tied to a note of Projects/Flumen"
+    );
+    // A strict connection with no project has nothing to tie it to.
+    bench
+        .settings
+        .connections
+        .get_mut("claude")
+        .unwrap()
+        .project = Some("Projects/Nowhere".into());
+    let refused = bench.err("create_task", json!({ "title": "Elsewhere" }));
+    assert!(refused.contains("strict"), "{refused}");
+    bench.settings = open;
     let moved = bench.ok("update_task", json!({ "task": "write the release notes", "column": "Doing", "labels": ["Urgent"], "due": null, "estimate": null, "description": "For 2.0." }));
     assert_eq!(moved["column"], "Doing");
     assert_eq!(moved["labels"], json!(["Urgent"]));
