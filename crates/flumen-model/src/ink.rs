@@ -139,7 +139,7 @@ impl PenKind {
     pub fn spread(self) -> f32 {
         match self {
             PenKind::Pen => 1.,
-            PenKind::Highlighter => 3.,
+            PenKind::Highlighter => 2.5,
         }
     }
 }

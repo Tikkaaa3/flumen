@@ -188,7 +188,7 @@ $r = Invoke-Flumen (Save-Replay 'offline' @(
         (Click 'tasks-add'), (Text 'Works offline'), (Key 'enter'), (Wait 'task-row')
     ))
 $settings = $r.settings[-1]
-Check ([bool]($settings | Where-Object { $_ -match 'status="The calendar can.t be reached' })) "7. with the port closed Settings says the calendar can't be reached: $($settings -join ' | ')"
+Check ([bool]($settings | Where-Object { $_ -match 'status="The calendar can.{1,3}t be reached' })) "7. with the port closed Settings says the calendar can't be reached: $($settings -join ' | ')"
 Check (Has $r.tasks[-1] $planDay $planTime 'Planning, final') "8. the events read before still show, and a task can be added"
 $dump = & "$examples\dump.exe" $dir 2>$null
 Check ([bool]($dump | Where-Object { $_ -match 'Works offline' })) '8b. the task added offline is saved'

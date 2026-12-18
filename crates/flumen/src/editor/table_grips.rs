@@ -10,6 +10,7 @@
 //! moves and deletes. The handles are painted over the note, so nothing
 //! stored, exported, or printed has them.
 
+use crate::i18n::tr;
 use flumen_model::{BlockId, ColAlign, Point as Caret, Selection, Table, TableOp, table_cells};
 use gpui::{
     AnyElement, App, Bounds, Context, MouseButton, MouseMoveEvent, Pixels, Point, Role, Window,
@@ -88,17 +89,17 @@ impl Grip {
         let row = Way::Bound(boxed::<super::InsertRowBelow>, key_sheet::PAGE);
         match self {
             Grip::Pick(Part::Col(col)) => (
-                format!("Pick column {}, or drag to move it", col + 1),
+                trf!("Pick column {column}, or drag to move it", column = col + 1),
                 vec![menu],
             ),
             Grip::Pick(Part::Row(at)) => (
-                format!("Pick row {}, or drag to move it", at + 1),
+                trf!("Pick row {row}, or drag to move it", row = at + 1),
                 vec![menu],
             ),
-            Grip::Pick(Part::Whole) => ("Pick the whole table".to_owned(), vec![menu]),
-            Grip::AddCol => ("Add a column".to_owned(), vec![column]),
-            Grip::AddRow => ("Add a row".to_owned(), vec![row]),
-            Grip::AddRowEnd => ("Add a row at the end".to_owned(), vec![row]),
+            Grip::Pick(Part::Whole) => (tr("Pick the whole table").to_owned(), vec![menu]),
+            Grip::AddCol => (tr("Add a column").to_owned(), vec![column]),
+            Grip::AddRow => (tr("Add a row").to_owned(), vec![row]),
+            Grip::AddRowEnd => (tr("Add a row at the end").to_owned(), vec![row]),
         }
     }
 }
@@ -998,8 +999,8 @@ impl DocumentEditor {
         };
         let header = |cell| {
             let name = match shape.table.header {
-                true => "Remove header row",
-                false => "Make first row a header",
+                true => tr("Remove header row"),
+                false => tr("Make first row a header"),
             };
             row("menu-table-header", name, cell, TableOp::ToggleHeader).rule()
         };
@@ -1010,14 +1011,14 @@ impl DocumentEditor {
                     true => vec![
                         row(
                             "menu-table-col-left",
-                            "Insert column left",
+                            tr("Insert column left"),
                             cell,
                             TableOp::ColLeft,
                         )
                         .keys("Ctrl+Alt+Left"),
                         row(
                             "menu-table-col-right",
-                            "Insert column right",
+                            tr("Insert column right"),
                             cell,
                             TableOp::ColRight,
                         )
@@ -1026,7 +1027,7 @@ impl DocumentEditor {
                     false => vec![
                         MenuRow::new(
                             "menu-table-col-full",
-                            "At most 12 columns",
+                            tr("At most 12 columns"),
                             |_: &mut Self, _, _| {},
                         )
                         .enabled(false),
@@ -1035,7 +1036,7 @@ impl DocumentEditor {
                 rows.push(
                     row(
                         "menu-table-remove-col",
-                        "Delete column",
+                        tr("Delete column"),
                         cell,
                         TableOp::RemoveCol,
                     )
@@ -1047,9 +1048,13 @@ impl DocumentEditor {
                     align => align,
                 };
                 for (k, (id, name, align)) in [
-                    ("menu-table-align-left", "Align left", ColAlign::Left),
-                    ("menu-table-align-center", "Align centre", ColAlign::Center),
-                    ("menu-table-align-right", "Align right", ColAlign::Right),
+                    ("menu-table-align-left", tr("Align left"), ColAlign::Left),
+                    (
+                        "menu-table-align-center",
+                        tr("Align centre"),
+                        ColAlign::Center,
+                    ),
+                    ("menu-table-align-right", tr("Align right"), ColAlign::Right),
                 ]
                 .into_iter()
                 .enumerate()
@@ -1067,21 +1072,21 @@ impl DocumentEditor {
                 let mut rows = vec![
                     row(
                         "menu-table-row-above",
-                        "Insert row above",
+                        tr("Insert row above"),
                         cell,
                         TableOp::RowAbove,
                     )
                     .keys("Ctrl+Alt+Up"),
                     row(
                         "menu-table-row-below",
-                        "Insert row below",
+                        tr("Insert row below"),
                         cell,
                         TableOp::RowBelow,
                     )
                     .keys("Ctrl+Alt+Down"),
                     row(
                         "menu-table-remove-row",
-                        "Delete row",
+                        tr("Delete row"),
                         cell,
                         TableOp::RemoveRow,
                     )
@@ -1096,7 +1101,7 @@ impl DocumentEditor {
             Part::Whole => vec![
                 row(
                     "menu-table-delete",
-                    "Delete table",
+                    tr("Delete table"),
                     self.part_cell(block, part, cx),
                     TableOp::RemoveTable,
                 )
@@ -1111,16 +1116,26 @@ impl DocumentEditor {
         let pick = self.live_table_pick(cx)?;
         let shape = self.table_of(pick.block, cx)?;
         let what = match pick.part {
-            Part::Col(col) => format!("Table, column {} of {} picked", col + 1, shape.cols),
-            Part::Row(0) if shape.table.header => "Table, header row picked".to_owned(),
-            Part::Row(row) => format!("Table, row {} of {} picked", row + 1, shape.rows),
-            Part::Whole => format!(
-                "Table of {} columns and {} rows picked",
-                shape.cols, shape.rows
+            Part::Col(col) => trf!(
+                "Table, column {column} of {count} picked",
+                column = col + 1,
+                count = shape.cols
+            ),
+            Part::Row(0) if shape.table.header => tr("Table, header row picked").to_owned(),
+            Part::Row(row) => trf!(
+                "Table, row {row} of {count} picked",
+                row = row + 1,
+                count = shape.rows
+            ),
+            Part::Whole => trf!(
+                "Table picked: {columns}, {rows}",
+                columns = trn!("{count} column", "{count} columns", shape.cols),
+                rows = trn!("{count} row", "{count} rows", shape.rows)
             ),
         };
-        Some(format!(
-            "{what}. Delete removes it; Shift+F10 opens its menu."
+        Some(trf!(
+            "{what}. Delete removes it; Shift+F10 opens its menu.",
+            what = what
         ))
     }
 

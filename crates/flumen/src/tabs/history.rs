@@ -2,6 +2,7 @@
 //! first, and the one picked shown read-only in the note's place, with
 //! **Restore this version** and **Back to now** above it.
 
+use crate::i18n::tr;
 use flumen_model::{Day, Space, SpaceId, Timestamp, VersionCard};
 use flumen_store::{VersionId, VersionInfo};
 use gpui::{
@@ -161,7 +162,7 @@ impl Workspace {
         });
         if !shown && let Some(history) = self.history.as_mut() {
             history.picked = None;
-            history.failed = Some("This version can't be shown.".into());
+            history.failed = Some(tr("This version can’t be shown.").into());
         }
         if let Some(editor) = self.editors.get(&note) {
             editor.update(cx, |editor, cx| editor.reset_for_history(cx));
@@ -254,13 +255,15 @@ impl Workspace {
         });
         let caption: SharedString = match (&history.failed, at) {
             (Some(reason), _) => reason.clone().into(),
-            (None, Some(at)) => format!("{}, read-only", version_label(at, now)).into(),
-            (None, None) => "Pick a version to see it here".into(),
+            (None, Some(at)) => {
+                trf!("{version}, read-only", version = version_label(at, now)).into()
+            }
+            (None, None) => tr("Pick a version to see it here").into(),
         };
         let restore = keys::keep_keys_on_click(keys::tab_stop(
             div().id("history-restore"),
             Role::Button,
-            "Restore this version",
+            tr("Restore this version"),
             theme,
         ))
         .flex_none()
@@ -284,13 +287,13 @@ impl Workspace {
                 .border_color(theme.border)
                 .text_color(theme.faint),
         })
-        .child("Restore this version")
+        .child(tr("Restore this version"))
         .child(probe("history-restore", 0));
         let hover = theme.hover;
         let back = keys::keep_keys_on_click(keys::tab_stop(
             div().id("history-back"),
             Role::Button,
-            "Back to now",
+            tr("Back to now"),
             theme,
         ))
         .flex_none()
@@ -306,12 +309,12 @@ impl Workspace {
             workspace.close_history(cx);
             workspace.focus_keyed_soon(window, cx);
         }))
-        .child("Back to now")
+        .child(tr("Back to now"))
         .child(probe("history-back", 0));
         let bar = div()
             .id("history-bar")
             .role(Role::Toolbar)
-            .aria_label("History")
+            .aria_label(tr("History"))
             .flex()
             .flex_none()
             .items_center()
@@ -385,7 +388,7 @@ impl Workspace {
              cx: &mut Context<Self>| {
                 let hover = theme.hover;
                 let name = match &ai {
-                    Some(tip) => format!("{label}, by {tip}"),
+                    Some(tip) => trf!("{label}, by {tip}", label = label, tip = tip),
                     None => label.clone(),
                 };
                 keys::keep_keys_on_click(keys::tab_stop(
@@ -415,10 +418,11 @@ impl Workspace {
                     row.child(
                         div()
                             .flex_none()
-                            .font_family(platform::CAPTION_FONT)
-                            .text_size(px(10.))
-                            .text_color(theme.muted)
-                            .child(platform::GLYPH_AI),
+                            .text_color(theme.ink_3)
+                            .child(crate::ui::glyph(
+                                crate::editor::icons::menu::AI,
+                                crate::ui::ICON_SM,
+                            )),
                     )
                     .tooltip(move |_, cx| {
                         let tip = tip.clone();
@@ -430,7 +434,7 @@ impl Workspace {
             };
         let mut rows = vec![row(
             "history-now".into(),
-            "Now".into(),
+            tr("Now").into(),
             None,
             picked.is_none(),
             None,
@@ -438,10 +442,10 @@ impl Workspace {
             cx,
         )];
         match &history.versions {
-            None => rows.push(note_line("Loading\u{2026}", theme)),
+            None => rows.push(note_line(tr("Loading\u{2026}"), theme)),
             Some(Err(reason)) => rows.push(note_line(reason, theme)),
             Some(Ok(versions)) if versions.is_empty() => rows.push(note_line(
-                "No earlier versions yet. Flumen keeps one when you stop editing for a few minutes.",
+                tr("No earlier versions yet. Flumen keeps one when you stop editing for a few minutes."),
                 theme,
             )),
             Some(Ok(versions)) => {
@@ -463,7 +467,7 @@ impl Workspace {
                 }
                 // What a version can't put back, and where it is undone.
                 rows.push(note_line(
-                    "Renaming a tag, or moving a note to the Trash, isn\u{2019}t a version: undo it from its notice, or restore the note from the Trash.",
+                    tr("Renaming a tag, or moving a note to the Trash, isn\u{2019}t a version: undo it from its notice, or restore the note from the Trash."),
                     theme,
                 ));
             }
@@ -471,7 +475,7 @@ impl Workspace {
         div()
             .id("history-list")
             .role(Role::ListBox)
-            .aria_label("Versions")
+            .aria_label(tr("Versions"))
             .flex()
             .flex_col()
             .flex_none()
@@ -505,7 +509,17 @@ fn note_line(text: &str, theme: &Theme) -> AnyElement {
 pub fn version_label(at: Timestamp, now: Timestamp) -> String {
     let local = platform::local_time(at);
     let today = platform::local_day(now);
-    label_of(local.day, local.hour, local.minute, today)
+    label_of(local.day, local.hour, local.minute, today, false)
+}
+
+/// `version_label` where it fills a place inside a sentence, as in a row
+/// of Recent AI changes: "today" and "yesterday" take their sentence
+/// entries, which many languages write in lower case. English reads as
+/// `version_label`.
+pub fn version_label_in_sentence(at: Timestamp, now: Timestamp) -> String {
+    let local = platform::local_time(at);
+    let today = platform::local_day(now);
+    label_of(local.day, local.hour, local.minute, today, true)
 }
 
 /// Each version's label, with its seconds where two side by side would
@@ -541,15 +555,27 @@ pub fn ai_version_tip(app: &str, model: Option<&str>, hour: u16, minute: u16) ->
     }
 }
 
-fn label_of(day: Day, hour: u16, minute: u16, today: Day) -> String {
+fn label_of(day: Day, hour: u16, minute: u16, today: Day, in_sentence: bool) -> String {
     let time = format!("{hour:02}:{minute:02}");
     let (year, ..) = day.civil();
-    match today.days() - day.days() {
-        0 => format!("Today {time}"),
-        1 => format!("Yesterday {time}"),
-        2..=6 => format!("{} {time}", dates::short(day)),
+    match (today.days() - day.days(), in_sentence) {
+        (0, false) => trf!("Today {time}", time = time),
+        (1, false) => trf!("Yesterday {time}", time = time),
+        (0, true) => trcf!("inside a sentence", "Today {time}", time = time),
+        (1, true) => trcf!("inside a sentence", "Yesterday {time}", time = time),
+        (2..=6, _) => trcf!(
+            "date: day and time",
+            "{day} {time}",
+            day = dates::short(day),
+            time = time
+        ),
         _ if year == today.civil().0 => dates::short(day),
-        _ => format!("{} {year}", dates::short(day)),
+        _ => trcf!(
+            "date: short date and year",
+            "{date} {year}",
+            date = dates::short(day),
+            year = year
+        ),
     }
 }
 
@@ -577,7 +603,7 @@ mod tests {
     #[test]
     fn a_label_says_the_day_and_the_time_while_it_keeps_more_than_one_a_day() {
         let today = Day::from_days(20_395);
-        let label = |back: i32| label_of(Day::from_days(today.days() - back), 14, 5, today);
+        let label = |back: i32| label_of(Day::from_days(today.days() - back), 14, 5, today, false);
         assert_eq!(label(0), "Today 14:05");
         assert_eq!(label(1), "Yesterday 14:05");
         assert!(label(3).ends_with(" 14:05"), "{}", label(3));

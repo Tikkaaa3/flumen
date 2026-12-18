@@ -15,6 +15,7 @@ pub mod replay;
 mod tests;
 pub mod view;
 
+use crate::i18n::tr;
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -30,17 +31,14 @@ use gpui::{
 };
 
 pub use engine::Engine;
-pub use view::{PdfView, bind_keys};
+pub use view::{HERO, HERO_TITLE, HERO_TITLE_LINE, PdfView, bind_keys};
 
 use crate::clock::Clock;
 use crate::keys;
-use crate::platform::{CAPTION_FONT, GLYPH_CLOSE, PathAnswer};
+use crate::platform::PathAnswer;
 use crate::replay::{probe, probing};
 use crate::shell::AppLibrary;
 use crate::theme::Theme;
-
-/// A PDF note's icon in the notes bar and in search.
-pub const GLYPH_PDF: &str = "\u{EA90}";
 
 /// The copies Flumen keeps, in `<data>/pdfs`, and the keeps under way.
 #[derive(Clone)]
@@ -208,7 +206,7 @@ pub const MAX_PDF_BYTES: u64 = 500 * 1024 * 1024;
 fn too_large() -> io::Error {
     io::Error::new(
         io::ErrorKind::FileTooLarge,
-        "it is larger than 500 MB, the most Flumen opens",
+        tr("it is larger than 500 MB, the most Flumen opens"),
     )
 }
 
@@ -262,7 +260,7 @@ pub fn pick_pdf(_window: &mut Window, cx: &mut App) -> gpui::Task<Option<PathAns
         files: true,
         directories: false,
         multiple: false,
-        prompt: Some("Open".into()),
+        prompt: Some(tr("Open").into()),
     });
     cx.spawn(async move |_| match picked.await {
         Ok(Ok(Some(paths))) => paths.into_iter().next().map(Ok),
@@ -285,8 +283,13 @@ pub fn open_path(path: PathBuf, keep: bool, library: Entity<AppLibrary>, cx: &mu
     let files = cx.global::<PdfFiles>().clone();
     PdfReport::open_asked(cx);
     let opening = cx.background_executor().spawn(async move {
-        let (mut seen, bytes) = read_file(&path)
-            .map_err(|error| format!("{} can't be read: {error}", path.display()))?;
+        let (mut seen, bytes) = read_file(&path).map_err(|error| {
+            trf!(
+                "{file} can’t be read: {error}",
+                file = path.display(),
+                error = error
+            )
+        })?;
         // Only a keep needs the bytes once PDFium has them.
         let to_keep = keep.then(|| bytes.clone());
         let (key, answer) = engine.open(bytes);
@@ -295,10 +298,10 @@ pub fn open_path(path: PathBuf, keep: bool, library: Entity<AppLibrary>, cx: &mu
             Ok(Ok(pages)) => seen.pages = pages.len() as u32,
             Ok(Err(failed)) => {
                 engine.close(key);
-                return Err(format!(
-                    "{} can't be opened. {}",
-                    file_name(&path),
-                    failed.message()
+                return Err(trf!(
+                    "{file} can’t be opened. {why}",
+                    file = file_name(&path),
+                    why = failed.message()
                 ));
             }
             Err(_) => {
@@ -311,7 +314,7 @@ pub fn open_path(path: PathBuf, keep: bool, library: Entity<AppLibrary>, cx: &mu
             claim = Some(files.1.claim(seen.hash));
             if let Err(error) = files.0.put(seen.hash, &bytes) {
                 engine.close(key);
-                return Err(format!("Flumen couldn't keep a copy: {error}"));
+                return Err(trf!("Flumen couldn’t keep a copy: {error}", error = error));
             }
         }
         Ok((seen, key, claim))
@@ -424,7 +427,7 @@ pub fn keep_copy(space: SpaceId, library: Entity<AppLibrary>, cx: &mut App) {
             }
             Err(error) => {
                 say(
-                    Notice::line(format!("Flumen couldn't keep a copy: {error}")),
+                    Notice::line(trf!("Flumen couldn’t keep a copy: {error}", error = error)),
                     cx,
                 );
             }
@@ -485,7 +488,7 @@ pub fn notice_bar(
             .child(probe(id, 0))
     };
     let show = (!notice.details.is_empty()).then(|| {
-        let label = if notice.open { "Hide" } else { "Show" };
+        let label = if notice.open { tr("Hide") } else { tr("Show") };
         button("pdf-app-notice-show", label.into(), theme).on_click(|_, _, cx| {
             if let Some(notice) = &mut cx.global_mut::<PdfNotice>().0 {
                 notice.open = !notice.open;
@@ -519,7 +522,7 @@ pub fn notice_bar(
                     .map(|line| div().child(line.clone())),
             )
             .when(more > 0, |list| {
-                list.child(div().child(format!("and {more} more")))
+                list.child(div().child(trn!("and {count} more", "and {count} more", more)))
             })
             .child(probe("pdf-app-notice-details", 0))
     });
@@ -539,7 +542,7 @@ pub fn notice_bar(
             keys::tab_stop(
                 div().id("pdf-app-notice-close"),
                 Role::Button,
-                "Dismiss",
+                tr("Dismiss"),
                 theme,
             )
             .relative()
@@ -548,15 +551,17 @@ pub fn notice_bar(
             .items_center()
             .justify_center()
             .rounded(px(4.))
-            .font_family(CAPTION_FONT)
-            .text_size(px(9.))
+            .text_color(theme.ink_3)
             .hover(move |s| s.bg(hover))
             .cursor_pointer()
             .on_click(|_, _, cx| {
                 cx.global_mut::<PdfNotice>().0 = None;
                 cx.refresh_windows();
             })
-            .child(GLYPH_CLOSE)
+            .child(crate::ui::glyph(
+                crate::editor::icons::CLOSE,
+                crate::ui::ICON_SM,
+            ))
             .child(probe("pdf-app-notice-close", 0)),
         );
     Some(

@@ -3,6 +3,7 @@
 //! What a capture is stays with `Document::capture_at`. Nothing here keeps
 //! a copy of it.
 
+use crate::i18n::tr;
 use std::time::Duration;
 
 use flumen_model::{
@@ -140,8 +141,8 @@ impl MoveCapture {
     fn why_refused(&self, library: &AppLibrary) -> Option<SharedString> {
         library.shown(SpaceId::INBOX)?.index_of(self.block)?;
         match library.space(self.to) {
-            None => Some("it is gone".into()),
-            Some(space) if !space.is_active() => Some("it is in the Trash".into()),
+            None => Some(tr("the note is gone").into()),
+            Some(space) if !space.is_active() => Some(tr("the note is in the Trash").into()),
             Some(_) => None,
         }
     }
@@ -258,7 +259,7 @@ impl DocumentEditor {
         Some((menu.block, run.start))
     }
 
-    /// Move to a Space: swaps the menu's items for the picker of where to.
+    /// Move to a note: swaps the menu's items for the picker of where to.
     fn pick_move_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.captures.as_ref().and_then(Captures::pinned).is_none() {
             return;
@@ -266,8 +267,8 @@ impl DocumentEditor {
         let library = self.library.clone();
         let picker = cx.new(|cx| {
             Picker::new(
-                "Move to a Space",
-                "No Space matches.",
+                tr("Move to a note"),
+                tr("No note matches."),
                 ("picker-field", "picker-item"),
                 move |query, cx| picker::move_rows(library.read(cx), query, cx),
                 window,
@@ -382,7 +383,7 @@ impl DocumentEditor {
     /// says it. A block stored before blocks had a time says "Earlier".
     fn capture_time(&self, block: BlockId, cx: &App) -> String {
         match self.document(cx).block(block).and_then(Block::created_at) {
-            None => "Earlier".into(),
+            None => tr("Earlier").into(),
             Some(at) => {
                 let at = platform::local_time(at);
                 dates::moment(at.day, at.hour, at.minute, Clock::today(cx))
@@ -397,16 +398,16 @@ impl DocumentEditor {
         match did {
             Did::Moved(space) => {
                 let library = self.library.read(cx);
-                let title = library
-                    .space(*space)
-                    .map_or("a Space".into(), display_title);
-                format!("Moved to {title}")
+                match library.space(*space) {
+                    Some(space) => trf!("Moved to {title}", title = display_title(space)),
+                    None => tr("Moved to another note").into(),
+                }
             }
-            Did::MadeTask(_) => "Made a task".into(),
-            Did::KeptTask(_) => "Kept its task".into(),
-            Did::Deleted => "Deleted".into(),
+            Did::MadeTask(_) => tr("Made a task").into(),
+            Did::KeptTask(_) => tr("Kept its task").into(),
+            Did::Deleted => tr("Deleted").into(),
             Did::Failed(reason) => {
-                format!("The Space couldn\u{2019}t be opened, so nothing moved: {reason}")
+                trf!("Nothing moved: {reason}", reason = reason)
             }
             Did::Skipped(said) => said.to_string(),
         }
@@ -477,7 +478,7 @@ impl DocumentEditor {
         div()
             .id("capture-menu")
             .role(Role::Menu)
-            .aria_label("Capture")
+            .aria_label(tr("Capture"))
             .when_some(self.captures.as_ref(), |items, captures| {
                 items.track_focus(&captures.keys)
             })
@@ -502,20 +503,22 @@ impl DocumentEditor {
             )
             .child(div().h(px(1.)).my(px(4.)).bg(theme.border))
             .child(
-                item("capture-move", "Move to a Space\u{2026}")
+                item("capture-move", tr("Move to a note\u{2026}"))
                     .cursor_pointer()
                     .on_click(
                         cx.listener(|editor, _, window, cx| editor.pick_move_target(window, cx)),
                     ),
             )
-            .child(item("capture-task", "Make it a task").on_click(cx.listener(
-                |editor, _, window, cx| {
-                    window.focus(&editor.focus, cx);
-                    editor.capture_into_task(cx)
-                },
-            )))
             .child(
-                item("capture-delete", "Delete")
+                item("capture-task", tr("Make it a task")).on_click(cx.listener(
+                    |editor, _, window, cx| {
+                        window.focus(&editor.focus, cx);
+                        editor.capture_into_task(cx)
+                    },
+                )),
+            )
+            .child(
+                item("capture-delete", tr("Delete"))
                     .cursor_pointer()
                     .on_click(cx.listener(|editor, _, window, cx| {
                         window.focus(&editor.focus, cx);
@@ -562,7 +565,7 @@ impl DocumentEditor {
         };
         let link = did.link(self.library.read(cx)).map(|to| match to {
             Link::Open(space) => {
-                link("Open")
+                link(tr("Open"))
                     .cursor_pointer()
                     .on_click(cx.listener(move |editor, _, _, cx| {
                         let now = Clock::now(cx);
@@ -572,7 +575,7 @@ impl DocumentEditor {
                         });
                     }))
             }
-            Link::Show(task) => link("Show")
+            Link::Show(task) => link(tr("Show"))
                 .cursor_pointer()
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(ShowTask(task).boxed_clone(), cx)
@@ -687,7 +690,7 @@ mod tests {
         assert_eq!(Did::KeptTask(task).link(&library), Some(Link::Show(task)));
         assert_eq!(Did::Deleted.link(&library), None);
         assert_eq!(
-            Did::Failed("it is in the Trash".into()).link(&library),
+            Did::Failed("the note is in the Trash".into()).link(&library),
             None
         );
     }

@@ -2,6 +2,7 @@
 //! typed turns into, which pasted lines are cards, what `Enter` does in
 //! each type, the `/` menu's filter, and what a capture saves.
 
+use crate::i18n::{tr, trc, tx};
 use flumen_model::{Day, Quick, QuickTo, SpaceId};
 
 /// What the bar is capturing.
@@ -41,12 +42,12 @@ impl Kind {
     /// Its row in the `/` menu.
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Note => "Note",
-            Kind::Card => "Flashcard",
-            Kind::Task => "Task",
-            Kind::Checklist => "Checklist",
-            Kind::List => "List",
-            Kind::Code => "Code",
+            Kind::Note => tr("Note"),
+            Kind::Card => tr("Flashcard"),
+            Kind::Task => tr("Task"),
+            Kind::Checklist => tr("Checklist"),
+            Kind::List => tr("List"),
+            Kind::Code => tr("Code"),
         }
     }
 
@@ -54,11 +55,11 @@ impl Kind {
     pub fn chip(self) -> &'static str {
         match self {
             Kind::Note => "",
-            Kind::Card => "Card",
-            Kind::Task => "Task",
-            Kind::Checklist => "Checklist",
-            Kind::List => "List",
-            Kind::Code => "Code",
+            Kind::Card => trc("flashcard", "Card"),
+            Kind::Task => tr("Task"),
+            Kind::Checklist => tr("Checklist"),
+            Kind::List => tr("List"),
+            Kind::Code => tr("Code"),
         }
     }
 
@@ -77,11 +78,11 @@ impl Kind {
 
     pub fn placeholder(self) -> &'static str {
         match self {
-            Kind::Note => "Capture a thought\u{2026}",
-            Kind::Card => "Question",
-            Kind::Task => "What needs doing?",
-            Kind::Checklist | Kind::List => "First item",
-            Kind::Code => "Paste or type code",
+            Kind::Note => tx("Capture a thought\u{2026}"),
+            Kind::Card => tx("Question"),
+            Kind::Task => tx("What needs doing?"),
+            Kind::Checklist | Kind::List => tx("First item"),
+            Kind::Code => tx("Paste or type code"),
         }
     }
 }
@@ -159,9 +160,13 @@ impl Pasted {
     pub fn label(&self) -> String {
         let n = self.cards.len();
         match self.left_out {
-            0 => format!("{n} cards"),
-            1 => format!("{n} cards \u{b7} 1 line left out"),
-            m => format!("{n} cards \u{b7} {m} lines left out"),
+            0 => trn!("{count} card", "{count} cards", n),
+            m => trn!(
+                "{count} card \u{b7} {lines} left out",
+                "{count} cards \u{b7} {lines} left out",
+                n,
+                lines = trn!("{count} line", "{count} lines", m)
+            ),
         }
     }
 }
@@ -369,9 +374,19 @@ impl Due {
 
     pub fn label(self) -> &'static str {
         match self {
-            Due::Today => "Today",
-            Due::Tomorrow => "Tomorrow",
-            Due::None => "No date",
+            Due::Today => tr("Today"),
+            Due::Tomorrow => tr("Tomorrow"),
+            Due::None => tr("No date"),
+        }
+    }
+
+    /// `label` where it fills a place inside a sentence, as in "Due today.
+    /// Change it".
+    pub fn in_sentence(self) -> &'static str {
+        match self {
+            Due::Today => trc("inside a sentence", "Today"),
+            Due::Tomorrow => trc("inside a sentence", "Tomorrow"),
+            Due::None => tr("No date"),
         }
     }
 
@@ -423,9 +438,65 @@ pub fn quick_of(kind: Kind, text: &str, question: &str, answer: &str, by: Save) 
     }
 }
 
+/// The `#word` tags typed in a capture, once each, first spelling kept. A
+/// tag starts at a `#` at the start of the text or after a space or `(`, and
+/// runs over letters, digits, `-`, `_` and `/`. It needs a letter, so `#1`
+/// and a heading's `# ` are no tag, and one longer than a tag name can be is
+/// left out.
+pub fn hashtags(text: &str) -> Vec<String> {
+    let mut tags: Vec<String> = vec![];
+    let mut before = ' ';
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let starts = c == '#' && (before.is_whitespace() || before == '(');
+        before = c;
+        if !starts {
+            continue;
+        }
+        let from = at + 1;
+        let mut to = from;
+        while let Some(&(i, c)) = chars.peek() {
+            if !(c.is_alphanumeric() || matches!(c, '-' | '_' | '/')) {
+                break;
+            }
+            to = i + c.len_utf8();
+            before = c;
+            chars.next();
+        }
+        let word = text[from..to].trim_end_matches(['-', '_', '/']);
+        let fits = word.chars().count() <= flumen_model::TAG_NAME_MAX;
+        if fits
+            && word.chars().any(char::is_alphabetic)
+            && !tags.iter().any(|t| t.to_lowercase() == word.to_lowercase())
+        {
+            tags.push(word.to_owned());
+        }
+    }
+    tags
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hashtag_typed_in_a_capture_is_a_tag_and_a_heading_or_number_is_not() {
+        assert_eq!(
+            hashtags("Call Ann #work about #Q3-plan."),
+            ["work", "Q3-plan"]
+        );
+        assert_eq!(hashtags("#idea first, then #IDEA again"), ["idea"]);
+        assert_eq!(hashtags("# Heading\n## Sub"), Vec::<String>::new());
+        assert_eq!(
+            hashtags("issue #12 and a#b and x.com/#frag"),
+            Vec::<String>::new()
+        );
+        assert_eq!(hashtags("(#home) and #ödev_1/"), ["home", "ödev_1"]);
+        assert_eq!(
+            hashtags(&format!("#{}", "a".repeat(41))),
+            Vec::<String>::new()
+        );
+    }
 
     #[test]
     fn the_editors_shortcuts_turn_a_plain_note_into_a_type() {

@@ -5,6 +5,7 @@
 //! capture has a button in that slot, on its last line, which opens its
 //! menu, and a checklist line's own control sits one slot further right.
 
+use crate::i18n::{tr, trc};
 use flumen_model::{
     Block, BlockId, BlockKind, CodeLang, Point as Caret, Selected, Selection, TaskId,
 };
@@ -69,17 +70,17 @@ impl Control {
         let on_page = |action| Way::Bound(action, key_sheet::PAGE);
         match self {
             Control::Track => (
-                "Track as a task",
+                tr("Track as a task"),
                 vec![menu, on_page(boxed::<super::TrackLine>)],
             ),
-            Control::Mark(_) => ("Go to its task", vec![menu]),
-            Control::Capture => ("Capture menu", vec![menu]),
-            Control::Lang(_) => ("Language", vec![menu]),
-            Control::CopyCode { .. } => ("Copy code", vec![]),
-            Control::Cloze { .. } => ("Make a cloze", vec![on_page(boxed::<super::MakeCloze>)]),
-            Control::Look(_) => ("Callout look", vec![menu]),
-            Control::Fold { folded: true } => ("Open the callout", vec![]),
-            Control::Fold { folded: false } => ("Fold the callout", vec![]),
+            Control::Mark(_) => (tr("Go to its task"), vec![menu]),
+            Control::Capture => (tr("Capture menu"), vec![menu]),
+            Control::Lang(_) => (trc("programming language", "Language"), vec![menu]),
+            Control::CopyCode { .. } => (tr("Copy code"), vec![]),
+            Control::Cloze { .. } => (tr("Make a cloze"), vec![on_page(boxed::<super::MakeCloze>)]),
+            Control::Look(_) => (tr("Callout look"), vec![menu]),
+            Control::Fold { folded: true } => (tr("Open the callout"), vec![]),
+            Control::Fold { folded: false } => (tr("Fold the callout"), vec![]),
         }
     }
 }
@@ -169,7 +170,7 @@ impl DocumentEditor {
             .map(|(k, bounds)| {
                 div()
                     .id(("handle-tip-node", k))
-                    .tooltip(key_sheet::tooltip("Resize", key_sheet::RESIZE))
+                    .tooltip(key_sheet::tooltip(tr("Resize"), key_sheet::RESIZE))
                     .absolute()
                     .left(bounds.left() - corner.x)
                     .top(bounds.top() - corner.y)
@@ -278,6 +279,18 @@ impl DocumentEditor {
             shown.controls.push(control(kind, line.block, slot, false));
         }
         shown
+    }
+
+    /// The checklist line under the pointer in the last frame, for the
+    /// hover fill behind it. None while drawing.
+    pub(super) fn pointer_check(&self, cx: &App) -> Option<BlockId> {
+        if self.draw.is_some() {
+            return None;
+        }
+        let (block, _) = self.pointer_line()?;
+        let id = self.frame.as_ref()?.id(block);
+        let block = self.document(cx).block(id)?;
+        matches!(block.kind(), BlockKind::Check { .. }).then_some(id)
     }
 
     /// The line under the pointer in the last frame, and which of its

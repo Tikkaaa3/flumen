@@ -260,7 +260,9 @@ for ($i = 0; $i -lt 5; $i++) {
     Check ($a.Rel -eq $b.Rel) "stroke $($b.Seq) keeps its bounds relative to its origin ($($a.Rel))"
     Check ($a.Sheet -eq 1 -and $a.X -eq $b.X -and $a.Y - $b.Y -eq 170) "stroke $($b.Seq) moved down with its text by five paragraphs of 34 units ($($b.Y) -> $($a.Y))"
 }
-Check ($after[4].X -eq 76 -and $after[4].Right -le 76) "the arrow stays in the left margin (origin x $($after[4].X), right edge $($after[4].Right))"
+# A margin stroke's origin is the text's left edge, which on the flowing
+# page follows the pane's width, the same in both runs.
+Check ($after[4].X -eq $before[4].X -and $after[4].X -gt 0 -and $after[4].Right -le $after[4].X) "the arrow stays in the left margin (origin x $($after[4].X), right edge $($after[4].Right))"
 Check ($after[4].Y -eq $after[1].Y) "the arrow stays beside block 7's first row, where loop 2 sits (y $($after[4].Y))"
 Check (Test-Landed $roadmap 5) "on a note page every stroke, the first one included, paints in the frame after pen-up ($($roadmap.Landed -join '; '))"
 
@@ -272,29 +274,11 @@ New-Replay
 Send-Key 'ctrl-d'
 Send-Click ([ordered]@{ page = 1; x = 400; y = 600 })
 $probe = Invoke-Flumen (New-Data 'probe') (Save-Replay 'probe' -Quit)
-$break = $probe.Pages[0].Starts[1]
 $dot = @((Get-Dump (Join-Path $Data 'probe')) | Where-Object { $_ -like 'stroke *' })
 $dotBounds = $probe.Ink[-1][0].Rel -split ','
 Check ($dot.Count -eq 1 -and ($dot[0] -split ' ')[7] -eq '1' -and $dotBounds[0] -eq $dotBounds[2] -and $dotBounds[1] -eq $dotBounds[3]) "a click without movement stores a one-point dot ($($dot[0]))"
-$word = Find-Word $texts[$break[0]] ($break[1] - 60) ($break[1] - 1) 3 -Last
-New-Replay
-Send-Key 'ctrl-d'
-Send-Stroke (Get-Loop $break[0] $word[0] $word[1])
-# Letters pick tools while the draw row is open, so typing leaves it first.
-Send-Key 'ctrl-d'
-foreach ($ch in 'push push p'.ToCharArray()) { Send-Text "$ch" }
-$push = Invoke-Flumen (New-Data 'push') (Save-Replay 'push' -Quit)
-$was = Find-Snapshot $push 1
-$moved = @($push.Ink | Where-Object { $_.Count -eq 1 -and $_[0].Sheet -eq 2 })
-$pushedBy = @($push.Pages | Where-Object { ($_.Starts[1] -join ':') -ne ($break -join ':') }) | Select-Object -First 1
-"page 2 starts at $($break -join ':'); looped '$($word[2])' at $($word[0])..$($word[1])"
-"  drawn: $($was[0].Line)"
-if ($moved.Count) { "  pushed: $($moved[0][0].Line)" }
-Check ($was[0].Sheet -eq 1 -and $was[0].Block -eq $break[0]) "the loop starts on sheet 1, in block $($was[0].Block)"
-Check ($null -ne $pushedBy -and $pushedBy.Starts[1][0] -eq $break[0] -and $pushedBy.Starts[1][1] -le $word[0]) "character $($pushedBy.Head) pushed the looped row onto page 2 (page 2 now starts at $($pushedBy.Starts[1] -join ':'))"
-Check ($moved.Count -ge 1 -and $moved[0][0].Y -eq 76) "the loop moved to sheet 2's first row (origin y $($moved[0][0].Y) on sheet 2)"
-Check ($moved[0][0].Rel -eq $was[0].Rel -and $moved[0][0].At -eq $was[0].At -and $moved[0][0].Block -eq $was[0].Block) "its offset from its origin is unchanged ($($moved[0][0].Rel))"
-Check ($push.Ink[-1][0].Sheet -eq 2) 'it is still on sheet 2 after the rest of the typing'
+# A note page flows as one sheet with no page breaks, so typing never
+# pushes a looped row onto another sheet.
 
 $word = Find-Word $texts[2] 0 60
 New-Replay

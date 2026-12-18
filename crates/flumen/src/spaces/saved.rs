@@ -3,6 +3,7 @@
 //! tags work as folders: a note can be in any number of them, and nothing
 //! has to be filed. They are kept in the tabs file with the bar's width.
 
+use crate::i18n::{tr, trc, tx};
 use std::collections::BTreeSet;
 
 use flumen_model::{Layout, NoteFilter, TagId, TagMatch};
@@ -14,7 +15,6 @@ use serde_json::{Value, json};
 
 use super::tags::{Control, Popover};
 use super::{BAR_WIDTH, Notice, SpacesPage};
-use crate::platform::{CAPTION_FONT, GLYPH_CLOSE};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Submitted, TextField};
@@ -172,12 +172,13 @@ fn kind_key(kind: Layout) -> &'static str {
     }
 }
 
-/// A kind of note as the filter panel's toggles name it.
+/// A kind of note as the filter panel's toggles name it, in the language in
+/// use: the name a filter gets until it is named is the person's from then on.
 fn kind_label(kind: Layout) -> &'static str {
     match kind {
-        Layout::Pages => "Note pages",
-        Layout::Canvas => "Note spaces",
-        Layout::Pdf => "PDFs",
+        Layout::Pages => tr("Note pages"),
+        Layout::Canvas => tr("Note spaces"),
+        Layout::Pdf => tr("PDFs"),
     }
 }
 
@@ -211,7 +212,7 @@ pub fn default_name(kind: Option<Layout>, tags: &BTreeSet<TagId>, library: &AppL
         (Some(kind), false) => format!("{kind}, {tags}"),
         (None, _) => tags,
     };
-    clean_name(&name).unwrap_or_else(|| "Filter".to_owned())
+    clean_name(&name).unwrap_or_else(|| trc("saved filter", "Filter").to_owned())
 }
 
 impl SpacesPage {
@@ -307,12 +308,10 @@ impl SpacesPage {
                         .items_center()
                         .justify_center()
                         .size(px(18.))
-                        .rounded(px(4.))
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(8.))
-                        .text_color(theme.muted)
+                        .rounded(px(crate::ui::R1))
+                        .text_color(theme.ink_3)
                         .hover(move |s| s.bg(hover))
-                        .child(GLYPH_CLOSE)
+                        .child(crate::ui::glyph(crate::editor::icons::CLOSE, 12.))
                         .child(probe("saved-filter-remove", k))
                         .cursor_pointer()
                         .on_click(cx.listener(move |page, _, window, cx| {
@@ -324,7 +323,10 @@ impl SpacesPage {
                     .id(("saved-filter", k))
                     .track_focus(&handle)
                     .role(Role::Button)
-                    .aria_label(SharedString::from(format!("Saved filter {}", saved.name)))
+                    .aria_label(SharedString::from(trf!(
+                        "Saved filter {name}",
+                        name = saved.name
+                    )))
                     .aria_selected(on)
                     .relative()
                     .flex()
@@ -333,11 +335,11 @@ impl SpacesPage {
                     .h(px(28.))
                     .pl(px(8.))
                     .pr(px(6.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::ui::R2))
                     .border_1()
                     .border_color(if on { theme.accent } else { theme.edge })
                     .bg(if on { theme.selected } else { theme.surface })
-                    .text_size(px(11.5))
+                    .text_size(px(crate::ui::TEXT_SM))
                     .when(on, |row| row.font_weight(gpui::FontWeight::SEMIBOLD))
                     .text_color(theme.text)
                     .cursor_pointer()
@@ -386,7 +388,7 @@ impl SpacesPage {
             div()
                 .id("saved-filters")
                 .role(Role::Group)
-                .aria_label("Saved filters")
+                .aria_label(tr("Saved filters"))
                 .relative()
                 .flex()
                 .flex_col()
@@ -413,39 +415,31 @@ impl SpacesPage {
             // the suggested name picked, a Save button, and what the keys
             // do, so it reads as a question and not an empty box.
             let field = field.clone();
-            let accent = theme.accent;
-            let save = div()
-                .id("save-filter-confirm")
-                .role(Role::Button)
-                .aria_label("Save this filter")
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(28.))
-                .px(px(10.))
-                .rounded(px(7.))
-                .bg(accent)
-                .text_size(px(12.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(gpui::white())
-                .cursor_pointer()
-                .hover(move |s| s.opacity(0.9))
-                .child("Save")
-                .child(probe("save-filter-confirm", 0))
-                // The field keeps the keys, so its blur doesn't close it
-                // before the click lands.
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                    window.prevent_default();
-                })
-                .cursor_pointer()
-                .on_click(cx.listener({
-                    let field = field.clone();
-                    move |page, _, window, cx| {
-                        let text = field.read(cx).text().to_owned();
-                        page.finish_saved_name(None, &text, window, cx);
-                    }
-                }));
+            let save = crate::ui::button_frame(
+                div()
+                    .id("save-filter-confirm")
+                    .role(Role::Button)
+                    .aria_label(tr("Save this filter")),
+                crate::ui::Kind::Primary,
+                crate::ui::Size::Small,
+                true,
+                theme,
+            )
+            .child(tr("Save"))
+            .child(probe("save-filter-confirm", 0))
+            // The field keeps the keys, so its blur doesn't close it
+            // before the click lands.
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default();
+            })
+            .cursor_pointer()
+            .on_click(cx.listener({
+                let field = field.clone();
+                move |page, _, window, cx| {
+                    let text = field.read(cx).text().to_owned();
+                    page.finish_saved_name(None, &text, window, cx);
+                }
+            }));
             return Some(
                 div()
                     .w_full()
@@ -457,7 +451,7 @@ impl SpacesPage {
                             .text_size(px(10.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.muted)
-                            .child("Name this filter"),
+                            .child(tr("Name this filter")),
                     )
                     .child(
                         div()
@@ -478,7 +472,7 @@ impl SpacesPage {
                         div()
                             .text_size(px(10.))
                             .text_color(theme.faint)
-                            .child("Enter saves \u{b7} Esc cancels"),
+                            .child(tr("Enter saves \u{b7} Esc cancels")),
                     )
                     .into_any_element(),
             );
@@ -500,23 +494,29 @@ impl SpacesPage {
                 .id("filter-save")
                 .track_focus(&handle)
                 .role(Role::Button)
-                .aria_label("Save filter")
+                .aria_label(tr("Save filter"))
                 .relative()
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(px(26.))
-                .px(px(10.))
-                .rounded(px(7.))
+                // The design's + Save filter.
+                .gap(px(7.))
+                .h(px(36.))
+                .px(px(9.))
+                .rounded(px(crate::ui::R2))
                 .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .text_size(px(12.))
+                .border_color(gpui::transparent_black())
+                .text_size(px(13.))
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .focus_visible(move |s| s.border_color(accent))
-                .child("Save filter")
+                .child(crate::context_menu::menu_icon(
+                    crate::editor::icons::menu::PLUS,
+                    theme.text,
+                ))
+                .child(tr("Save filter"))
                 .child(probe("filter-save", 0))
                 .on_click(
                     cx.listener(|page, _, window, cx| page.start_saved_name(None, window, cx)),
@@ -541,9 +541,9 @@ impl SpacesPage {
             None => default_name(self.filter.kind, &self.filter.tags, self.library.read(cx)),
         };
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Filter name", cx)
+            let mut field = TextField::new(tx("Filter name"), cx)
                 .compact()
-                .named("Filter name");
+                .named(tx("Filter name"));
             field.set_text(&name, cx);
             field.select_whole(cx);
             field
@@ -615,8 +615,9 @@ impl SpacesPage {
             });
         });
         if at.is_none() && landed.is_some() {
-            self.notice = Some(Notice::Brief(format!(
-                "Saved the filter \u{201c}{name}\u{201d}."
+            self.notice = Some(Notice::Brief(trf!(
+                "Saved the filter \u{201c}{name}\u{201d}.",
+                name = name
             )));
         }
         match landed {
@@ -653,9 +654,10 @@ impl SpacesPage {
                 .filter(|tag| library.tag(*tag).is_some())
                 .collect();
             filter.tag_match = TagMatch::All;
-            filter.favorites = false;
-            filter.scratch = false;
-            filter.trash = false;
+            // A saved filter shows no place but the AI view, which stays.
+            if !self.ai_only() {
+                self.set_place(None);
+            }
         }
         self.delete_armed = None;
         self.empty_trash_armed = false;

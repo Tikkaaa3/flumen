@@ -11,6 +11,7 @@
 #[path = "annotate.rs"]
 pub(crate) mod annotate;
 
+use crate::i18n::{tr, tx};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,7 +33,6 @@ use super::{PdfFiles, PdfReport, read_file};
 use crate::clock::Clock;
 use crate::editor::DocumentEditor;
 use crate::keys;
-use crate::platform::{CAPTION_FONT, GLYPH_CLOSE};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Edited, Submitted, TextField};
@@ -111,10 +111,18 @@ pub const PX_PER_PT: f32 = 96. / 72.;
 /// Around the pages, in logical pixels. Between two of them is
 /// `marks::GAP`, which zooms with them.
 const MARGIN: f32 = 24.;
+/// The room over the first page for the note's hero, as a note page has:
+/// its name, then its tags, `+` and `v`.
+pub const HERO: f32 = 124.;
+/// The hero's name: its text size, and its line.
+pub const HERO_TITLE: f32 = 26.;
+pub const HERO_TITLE_LINE: f32 = 32.;
 const ZOOM_MIN: f32 = 0.25;
 const ZOOM_MAX: f32 = 5.;
 const ZOOM_STEP: f32 = 1.25;
 const WHEEL_LINE: f32 = 26.;
+/// About how wide Save to file is beside undo and redo, with its gap.
+const SAVE_WIDTH: f32 = 118.;
 /// What rendered pages may hold in memory. Past it the pages used longest
 /// ago go, never one in view.
 pub(super) const CACHE_BYTES: usize = 192 * 1024 * 1024;
@@ -185,6 +193,17 @@ struct Rendering {
 }
 
 pub struct PdfView {
+    /// How wide the note's own corner (Study, Find, `...`) is, as the page
+    /// last measured it, so the undo and zoom pill sits left of it.
+    corner_width: f32,
+    /// How far the page bar has slid away as the pages scroll down.
+    bar_slide: crate::motion::BarSlide,
+    /// Whether the pane last held the page bar shown: a menu, panel or
+    /// picker from it is open.
+    bar_held: bool,
+    /// Hold the bar's undo, redo and Save to file, and its zoom, so a key
+    /// on one keeps the bar shown.
+    bar_keys: [FocusHandle; 2],
     library: Entity<AppLibrary>,
     space: SpaceId,
     focus: FocusHandle,
@@ -257,6 +276,8 @@ pub struct PdfView {
     pub in_history: bool,
     /// Where the right-click menu opened, while it is open.
     menu: Option<Point<Pixels>>,
+    /// Whether the Zoom dialog, from the zoom's percent, is open.
+    zoom_menu: bool,
     /// Middle-click autoscroll, while it runs.
     auto: Option<crate::autoscroll::Autoscroll>,
 }
@@ -282,6 +303,10 @@ impl PdfView {
             zoom: 1.,
             own: None,
             fit: true,
+            corner_width: 0.,
+            bar_slide: Default::default(),
+            bar_held: false,
+            bar_keys: [cx.focus_handle(), cx.focus_handle()],
             scroll: point(0., 0.),
             bounds: None,
             cache: HashMap::new(),
@@ -314,6 +339,7 @@ impl PdfView {
             pane_mark: None,
             in_history: false,
             menu: None,
+            zoom_menu: false,
             auto: None,
         };
         view.load(window, cx);
@@ -328,7 +354,7 @@ impl PdfView {
     /// Reads the file, linked or kept, and opens it on the PDFium thread.
     fn load(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = self.file(cx) else {
-            self.state = State::Failed("This PDF note has no file.".into());
+            self.state = State::Failed(tr("This PDF note has no file.").into());
             return;
         };
         self.close_doc(cx);
@@ -358,13 +384,13 @@ impl PdfView {
         let (mut seen, bytes) = match read {
             Ok(read) => read,
             Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
-                self.state = State::Failed(format!("This PDF can't open: {error}."));
+                self.state = State::Failed(trf!("This PDF can’t open: {error}.", error = error));
                 cx.notify();
                 return;
             }
             Err(_) if file.is_kept() => {
                 self.state = State::Failed(
-                    "Flumen's copy of this PDF is missing from its data folder.".into(),
+                    tr("Flumen’s copy of this PDF is missing from its data folder.").into(),
                 );
                 cx.notify();
                 return;
@@ -385,15 +411,15 @@ impl PdfView {
             seen.path = file.path().to_owned();
             if seen.hash != file.hash() {
                 self.notice = Some(
-                    "Flumen's copy of this PDF is damaged: its bytes are not the ones Flumen kept. \
-                     It shows what is left of it."
+                    tr("Flumen’s copy of this PDF is damaged: its bytes are not the ones Flumen kept. \
+                     It shows what is left of it.")
                         .into(),
                 );
             }
         }
         let changed = !file.is_kept() && seen.hash != file.hash();
         if changed {
-            self.notice = Some("This file changed since Flumen last saw it.".into());
+            self.notice = Some(tr("This file changed since Flumen last saw it.").into());
         }
         self.open_bytes(seen, bytes, changed, cx);
     }
@@ -584,21 +610,41 @@ impl PdfView {
     /// Each page's top in the stacked pages, and the whole height.
     fn tops(&self) -> (Vec<f32>, f32) {
         let Some(doc) = self.doc() else {
-            return (vec![], 2. * MARGIN);
+            return (vec![], 2. * MARGIN + HERO);
         };
         let zoom = self.zoom;
         let tops = (0..doc.layout.len())
             .filter_map(|ix| doc.layout.rect(ix))
-            .map(|(at, _)| MARGIN + at[1] * zoom)
+            .map(|(at, _)| MARGIN + HERO + at[1] * zoom)
             .collect();
-        (tops, doc.layout.extent()[1] * zoom + 2. * MARGIN)
+        (tops, doc.layout.extent()[1] * zoom + 2. * MARGIN + HERO)
     }
 
     /// Where canvas place 0, 0 is in the stacked pages.
     fn content_origin(&self) -> (f32, f32) {
         let (view_w, _) = self.view_size();
         let width = self.widest() * self.scale();
-        ((self.content_width().max(view_w) - width) / 2., MARGIN)
+        (
+            (self.content_width().max(view_w) - width) / 2.,
+            MARGIN + HERO,
+        )
+    }
+
+    /// Where the note's hero goes, in the window: over the first page, as
+    /// wide as the widest page, with the scroll read now so it moves with
+    /// the pages. `None` before the first layout.
+    pub fn hero(&self) -> Option<(Point<Pixels>, Pixels)> {
+        let bounds = self.bounds?;
+        self.doc()?;
+        let (x, _) = self.content_origin();
+        let width = self.widest() * self.scale();
+        Some((
+            point(
+                bounds.origin.x + px(x - self.scroll.x),
+                bounds.origin.y + px(MARGIN - self.scroll.y),
+            ),
+            px(width.max(280.)),
+        ))
     }
 
     fn content_width(&self) -> f32 {
@@ -721,14 +767,70 @@ impl PdfView {
             page: None,
             zoom: self.zoom_label().into(),
             undo: self.editor.is_some(),
-            pdf: true,
-            canvas: false,
         }
+    }
+
+    /// How far up the page bar sits this frame, slid away as the pages
+    /// scroll down: 0 while it shows in full.
+    pub fn bar_shift(&self) -> f32 {
+        crate::editor::PAGE_BAR * self.bar_slide.away()
+    }
+
+    /// Settles where the page bar is this frame, before the pane draws
+    /// it: away while the pages scroll down, back as they scroll up or
+    /// reach the top, and shown while the pointer is in its strip, a key is
+    /// on one of its controls, the Zoom dialog is open, or the page holds
+    /// it (`held`: a menu, panel or picker from the bar). With the Ribbon,
+    /// and in History, it stays.
+    pub fn settle_bar(&mut self, held: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_history || crate::theme::ribbon() {
+            self.bar_slide.show();
+            return;
+        }
+        self.bar_held = held;
+        let was = self.bar_slide.away();
+        self.bar_slide.scrolled(self.scroll.y, self.zoom);
+        let held = held
+            || self.zoom_menu
+            || self
+                .bar_keys
+                .iter()
+                .any(|keys| keys.contains_focused(window, cx));
+        let moving = self.bar_slide.settle(held, Instant::now());
+        crate::motion::redraw_bar(moving || self.bar_slide.away() != was, window);
+    }
+
+    /// Tells the bar whether the pointer at `y` in the window is in its
+    /// strip at the pane's top.
+    fn point_bar(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        let Some(bounds) = self.bounds else { return };
+        let inside = y >= bounds.top() && y < bounds.top() + px(crate::editor::PAGE_BAR);
+        if self.bar_slide.point(inside) {
+            cx.notify();
+        }
+    }
+
+    /// Tells the view how wide the note's own corner is. Whether it
+    /// changed.
+    pub fn set_corner_width(&mut self, width: f32) -> bool {
+        let changed = (width - self.corner_width).abs() > 0.5;
+        if changed {
+            self.corner_width = width;
+        }
+        changed
+    }
+
+    /// How wide the note's own corner was, as the page last measured it.
+    pub fn corner_width(&self) -> f32 {
+        self.corner_width
     }
 
     fn zoom_label(&self) -> String {
         match self.fitted() {
-            true => format!("Fit {} {:.0}%", '\u{b7}', self.zoom * 100.),
+            true => trf!(
+                "Fit \u{b7} {percent}%",
+                percent = format!("{:.0}", self.zoom * 100.)
+            ),
             false => format!("{:.0}%", self.zoom * 100.),
         }
     }
@@ -743,9 +845,10 @@ impl PdfView {
     ) {
         use crate::editor::PaneDoes;
         match does {
-            PaneDoes::ZoomIn => self.zoom_by(ZOOM_STEP, cx),
-            PaneDoes::ZoomOut => self.zoom_by(1. / ZOOM_STEP, cx),
-            PaneDoes::Fit => self.fit_width(cx),
+            PaneDoes::ZoomMenu => {
+                self.zoom_menu = true;
+                cx.notify();
+            }
             PaneDoes::Undo | PaneDoes::Redo => {
                 if let Some(editor) = self.editor.clone() {
                     editor.update(cx, |editor, cx| editor.press_pane(does, window, cx));
@@ -803,6 +906,45 @@ impl PdfView {
             .editor
             .as_ref()
             .is_some_and(|editor| editor.read(cx).dock_two());
+        // As in the design, in one row on the page bar: undo, redo and
+        // Save to file at its left end, the zoom left of the note's own
+        // corner, unless the pane is too narrow for both.
+        let row = crate::editor::history_width(&corner)
+            + if save.is_some() { SAVE_WIDTH } else { 0. }
+            + crate::editor::zoom_width(&corner, self.pane_mark.is_some());
+        let one_row = !lift && width > 0. && row + self.corner_width + 40. <= width;
+        if one_row {
+            let top = px(crate::editor::CLUSTER_TOP - self.bar_shift());
+            let [history_keys, zoom_keys] = &self.bar_keys;
+            let history = crate::editor::history_at(
+                &corner,
+                save,
+                (top, px(8.)),
+                history_keys,
+                press.clone(),
+                theme,
+                cx,
+            );
+            let zoom = crate::editor::cluster_at(
+                corner,
+                self.pane_mark,
+                None,
+                (top, px(10. + self.corner_width + 4.)),
+                true,
+                Some(zoom_keys),
+                press,
+                theme,
+                cx,
+            );
+            return div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .children(history)
+                .child(zoom)
+                .into_any_element();
+        }
         let lift = lift.then_some(dock_two);
         crate::editor::cluster(corner, self.pane_mark, save, lift, press, theme, cx)
     }
@@ -1195,14 +1337,14 @@ impl PdfView {
         let at = self.menu?;
         let any = self.selection.is_some_and(|(a, b)| a != b);
         let rows = vec![
-            MenuRow::new("pdf-menu-copy", "Copy", |view: &mut Self, _, cx| {
+            MenuRow::new("pdf-menu-copy", tr("Copy"), |view: &mut Self, _, cx| {
                 view.copy(cx)
             })
             .bound(crate::key_sheet::boxed::<PdfCopy>, crate::key_sheet::PDF)
             .enabled(any),
             MenuRow::new(
                 "pdf-menu-select-all",
-                "Select all",
+                tr("Select all"),
                 |view: &mut Self, _, cx| view.select_all(cx),
             )
             .bound(
@@ -1212,7 +1354,7 @@ impl PdfView {
         ];
         Some(menu(
             "pdf-menu",
-            "Edit",
+            tr("Edit"),
             at,
             rows,
             theme,
@@ -1317,11 +1459,11 @@ impl PdfView {
 
     // ---- Find ---------------------------------------------------------
 
-    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.is_none() {
             let field = cx.new(|cx| {
-                TextField::new("Find in the PDF", cx)
-                    .named("Find")
+                TextField::new(tx("Find in the PDF"), cx)
+                    .named(tx("Find"))
                     .compact()
             });
             cx.subscribe(&field, |view, _, Edited(text), cx| {
@@ -1535,9 +1677,9 @@ impl PdfView {
                     Err(error) => {
                         view.notice = Some(match error.kind() {
                             std::io::ErrorKind::FileTooLarge => {
-                                format!("That file can't open: {error}.").into()
+                                trf!("That file can’t open: {error}.", error = error).into()
                             }
-                            _ => "That file can't be read.".into(),
+                            _ => tr("That file can’t be read.").into(),
                         });
                         cx.notify();
                         return;
@@ -1581,7 +1723,7 @@ impl PdfView {
             library.locate_pdf(space, seen.clone(), true)
         });
         PdfReport::located(cx, taken.ok());
-        self.notice = Some("Flumen now opens the file you picked.".into());
+        self.notice = Some(tr("Flumen now opens the file you picked.").into());
         self.open_bytes(seen, bytes, true, cx);
     }
 
@@ -1630,7 +1772,8 @@ impl PdfView {
         }
         let path = std::path::PathBuf::from(file.path());
         if !path.is_file() {
-            self.notice = Some("The file isn't where Flumen last saw it. Locate it first.".into());
+            self.notice =
+                Some(tr("The file isn’t where Flumen last saw it. Locate it first.").into());
             cx.notify();
             return;
         }
@@ -1653,7 +1796,7 @@ impl PdfView {
         let space = self.space;
         let library = self.library.clone();
         super::keep_copy(space, library, cx);
-        self.notice = Some("Flumen keeps a copy of this PDF now.".into());
+        self.notice = Some(tr("Flumen keeps a copy of this PDF now.").into());
         cx.notify();
     }
 
@@ -1776,12 +1919,14 @@ struct Frame {
 impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let started = Instant::now();
+        // Scrolling redraws only the pages, so the bar settles here too.
+        self.settle_bar(self.bar_held, window, cx);
         let theme = *cx.global::<Theme>();
         let body = match &self.state {
             State::Ready(_) => self.pages(window, cx),
-            State::Reading => message("Opening the PDF.", None, &theme),
+            State::Reading => message(tr("Opening the PDF."), None, &theme),
             State::Failed(reason) => message(
-                "This PDF can't be opened",
+                tr("This PDF can’t be opened"),
                 Some(reason.clone().into()),
                 &theme,
             ),
@@ -1789,6 +1934,27 @@ impl Render for PdfView {
             State::Confirm { seen, .. } => self.confirm(seen.path.clone(), &theme, cx),
         };
         let bar = self.bar(&theme, window, cx);
+        let zoom_menu = self.zoom_menu.then(|| {
+            crate::editor::zoom_dialog(
+                self.zoom,
+                false,
+                &theme,
+                window,
+                cx,
+                |view, zoom, window, cx| {
+                    view.zoom_menu = false;
+                    match zoom {
+                        Some(zoom) => view.set_zoom(zoom, false, cx),
+                        None => view.fit_width(cx),
+                    }
+                    window.focus(&view.focus, cx);
+                },
+                |view, _, cx| {
+                    view.zoom_menu = false;
+                    cx.notify();
+                },
+            )
+        });
         let element = div()
             .id("pdf-view")
             .key_context(CONTEXT)
@@ -1801,7 +1967,7 @@ impl Render for PdfView {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(theme.desk)
+            .bg(theme.well_2)
             .on_action(cx.listener(|v, _: &PdfZoomIn, _, cx| v.zoom_by(ZOOM_STEP, cx)))
             .on_action(cx.listener(|v, _: &PdfZoomOut, _, cx| v.zoom_by(1. / ZOOM_STEP, cx)))
             .on_action(cx.listener(|v, _: &PdfFitWidth, _, cx| v.fit_width(cx)))
@@ -1829,7 +1995,8 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &PdfNextMatch, _, cx| v.step_match(true, cx)))
             .on_action(cx.listener(|v, _: &PdfPrevMatch, _, cx| v.step_match(false, cx)))
             .on_action(cx.listener(|v, _: &PdfEscape, _, cx| {
-                let took = v.auto.take().is_some()
+                let took = std::mem::take(&mut v.zoom_menu)
+                    || v.auto.take().is_some()
                     || v.menu.take().is_some()
                     || v.find.take().is_some()
                     || v.picked.take().is_some()
@@ -1850,7 +2017,8 @@ impl Render for PdfView {
             )
             .on_action(cx.listener(|v, _: &crate::editor::ZoomReset, _, cx| v.fit_width(cx)))
             .child(body)
-            .children(bar);
+            .children(bar)
+            .children(zoom_menu);
         PdfReport::frame_work(cx, started.elapsed());
         element
     }
@@ -1921,6 +2089,9 @@ impl PdfView {
             },
             move |bounds, frame, window, cx| {
                 let started = Instant::now();
+                // The design's page: paper on the fainter well, lifted by
+                // the small shadow.
+                let lift = theme.shadow(1);
                 for image in frame.drops {
                     let _ = window.drop_image(image);
                 }
@@ -1935,10 +2106,7 @@ impl PdfView {
                 window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                     for (rect, image) in frame.pages {
                         let rect = at(rect);
-                        window.paint_quad(fill(
-                            rect.dilate(px(1.)),
-                            gpui::Hsla::black().opacity(0.18),
-                        ));
+                        window.paint_drop_shadows(rect, Corners::default(), &lift);
                         window.paint_quad(fill(rect, gpui::white()));
                         if let Some(image) = image {
                             let _ =
@@ -1988,6 +2156,10 @@ impl PdfView {
                 view.scroll_by(-f32::from(dy), cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            // The pointer at the pane's top brings the page bar back.
+            .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
+                view.point_bar(event.position.y, cx)
+            }))
             // While autoscroll runs, any press only stops it.
             .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
                 if view.auto.take().is_some() {
@@ -2005,61 +2177,85 @@ impl PdfView {
             .children(self.context_menu(&theme, cx))
             .children(self.auto.as_ref().map(|auto| auto.mark(&theme)))
             .children(ready.then(|| probe("pdf-ready", 0)))
+            .children(self.bar_strip(&theme, cx))
             .child(self.foot(&theme, cx))
             .into_any_element()
     }
 
-    /// **Save to file**, in the bottom-right corner only while the file is
-    /// behind what Flumen holds. `Ctrl+S` and the `...` menu save too.
+    /// The page bar's ground over the pages' top in the Dock style: the
+    /// sheet with a hairline under it, which the pages scroll beneath and
+    /// the bar's controls sit on. It slides up out of the pane as the pages
+    /// scroll down.
+    fn bar_strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        (!self.in_history && !crate::theme::ribbon()).then(|| {
+            div()
+                .id("pdf-bar-strip")
+                .occlude()
+                .absolute()
+                .top(px(-self.bar_shift()))
+                // Under the bar the pointer keeps it shown.
+                .on_mouse_move(cx.listener(|view, _: &gpui::MouseMoveEvent, _, cx| {
+                    if view.bar_slide.point(true) {
+                        cx.notify();
+                    }
+                }))
+                .left_0()
+                .right_0()
+                .h(px(crate::editor::PAGE_BAR))
+                .bg(theme.sheet)
+                .border_b_1()
+                .border_color(theme.line)
+                .into_any_element()
+        })
+    }
+
+    /// **Save to file**, at the left of the page bar's history only while
+    /// the file is behind what Flumen holds. `Ctrl+S` and the `...` menu
+    /// save too.
     fn save_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let behind = self.library.read(cx).pdf_behind(self.space);
         if !behind || self.saving == annotate::Saving::Changed {
             return None;
         }
         let busy = self.saving == annotate::Saving::Busy;
-        let hover = theme.hover;
+        // The design's small default button with the save icon.
         Some(
-            keys::tab_stop(
-                div().id("pdf-save").occlude(),
-                Role::Button,
-                crate::key_sheet::tip(
-                    "Save to file",
-                    &[crate::key_sheet::Way::Bound(
-                        crate::key_sheet::boxed::<PdfSave>,
-                        crate::key_sheet::PDF,
-                    )],
-                    cx,
+            crate::ui::button_frame(
+                keys::tab_stop(
+                    div().id("pdf-save").occlude(),
+                    Role::Button,
+                    crate::key_sheet::tip(
+                        tr("Save to file"),
+                        &[crate::key_sheet::Way::Bound(
+                            crate::key_sheet::boxed::<PdfSave>,
+                            crate::key_sheet::PDF,
+                        )],
+                        cx,
+                    ),
+                    theme,
                 ),
+                crate::ui::Kind::Default,
+                crate::ui::Size::Small,
+                true,
                 theme,
             )
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(px(24.))
-            .px(px(10.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.raised)
-            .text_size(px(12.))
-            .text_color(theme.text)
-            .hover(move |s| s.bg(hover))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .cursor_pointer()
             .on_click(cx.listener(|view, _, window, cx| view.save(false, window, cx)))
             .child(
                 div()
                     .relative()
-                    .size(px(7.))
-                    .rounded(px(4.))
-                    .bg(theme.accent)
+                    .flex_none()
+                    .text_color(theme.ink_3)
+                    .child(crate::ui::glyph(
+                        crate::editor::icons::menu::SAVE,
+                        crate::ui::ICON_SM,
+                    ))
                     .child(probe("pdf-behind", 0)),
             )
             .child(if busy {
-                "Saving\u{2026}"
+                tr("Saving\u{2026}")
             } else {
-                "Save to file"
+                tr("Save to file")
             })
             .child(probe("pdf-save", 0))
             .into_any_element(),
@@ -2081,11 +2277,11 @@ impl PdfView {
         let hover = theme.hover;
         let find = self.find.as_ref().map(|find| {
             let count = match (find.texts.is_some(), find.matches.len(), find.current) {
-                (false, _, _) => "Reading the text".to_owned(),
+                (false, _, _) => tr("Reading the text").to_owned(),
                 (true, 0, _) if find.query.trim().is_empty() => String::new(),
-                (true, 0, _) => "No matches".to_owned(),
-                (true, n, Some(at)) => format!("{} of {n}", at + 1),
-                (true, n, None) => format!("{n} matches"),
+                (true, 0, _) => tr("No matches").to_owned(),
+                (true, n, Some(at)) => trf!("{at} of {count}", at = at + 1, count = n),
+                (true, n, None) => trn!("{count} match", "{count} matches", n),
             };
             div()
                 .flex()
@@ -2105,7 +2301,7 @@ impl PdfView {
                     keys::tab_stop(
                         div().id("pdf-find-close"),
                         Role::Button,
-                        "Close find",
+                        tr("Close find"),
                         theme,
                     )
                     .relative()
@@ -2114,8 +2310,7 @@ impl PdfView {
                     .items_center()
                     .justify_center()
                     .rounded(px(4.))
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(9.))
+                    .text_color(theme.ink_3)
                     .hover(move |s| s.bg(hover))
                     .cursor_pointer()
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -2123,7 +2318,10 @@ impl PdfView {
                         window.focus(&view.focus, cx);
                         cx.notify();
                     }))
-                    .child(GLYPH_CLOSE)
+                    .child(crate::ui::glyph(
+                        crate::editor::icons::CLOSE,
+                        crate::ui::ICON_SM,
+                    ))
                     .child(probe("pdf-find-close", 0)),
                 )
         });
@@ -2138,32 +2336,45 @@ impl PdfView {
                 .child(text)
                 .child(probe("pdf-notice", 0))
                 .child(
-                    keys::tab_stop(div().id("pdf-notice-close"), Role::Button, "Dismiss", theme)
-                        .relative()
-                        .size(px(18.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(8.))
-                        .hover(move |s| s.bg(hover))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.notice = None;
-                            cx.notify();
-                        }))
-                        .child(GLYPH_CLOSE),
+                    keys::tab_stop(
+                        div().id("pdf-notice-close"),
+                        Role::Button,
+                        tr("Dismiss"),
+                        theme,
+                    )
+                    .relative()
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .text_color(theme.ink_3)
+                    .hover(move |s| s.bg(hover))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.notice = None;
+                        cx.notify();
+                    }))
+                    .child(crate::ui::glyph(
+                        crate::editor::icons::CLOSE,
+                        crate::ui::ICON_SM,
+                    )),
                 )
         });
         let marking = ready.then(|| self.marking_row(theme, cx)).flatten();
         if find.is_none() && notice.is_none() && marking.is_none() {
             return None;
         }
+        // Over the Dock, which sits 16 px up and is 52 px tall, so the
+        // find field shows above it.
+        let bottom = match crate::theme::ribbon() || self.in_history {
+            true => 40.,
+            false => 80.,
+        };
         Some(
             div()
                 .absolute()
-                .bottom(px(40.))
+                .bottom(px(bottom))
                 .left_0()
                 .right_0()
                 .flex()
@@ -2219,15 +2430,16 @@ impl PdfView {
             .justify_center()
             .gap(px(8.))
             .child(probe("pdf-missing", 0))
-            .child(div().text_size(px(18.)).child("File not found"))
+            .child(div().text_size(px(18.)).child(tr("File not found")))
             .child(
                 div()
                     .max_w(px(480.))
                     .text_size(px(13.))
                     .text_color(theme.muted)
-                    .child(format!(
+                    .child(trf!(
                         "Flumen links to {path}, and nothing is there now. Locate finds it again; \
-                         its tags and links stay."
+                         its tags and links stay.",
+                        path = path
                     )),
             )
             .child(
@@ -2235,12 +2447,12 @@ impl PdfView {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        button("pdf-locate", "Locate…")
+                        button("pdf-locate", tr("Locate…"))
                             .cursor_pointer()
                             .on_click(cx.listener(|view, _, w, cx| view.pick_locate(w, cx))),
                     )
                     .child(
-                        button("pdf-remove", "Remove")
+                        button("pdf-remove", tr("Remove"))
                             .cursor_pointer()
                             .on_click(cx.listener(|view, _, _, cx| view.remove(cx))),
                     ),
@@ -2273,15 +2485,20 @@ impl PdfView {
             .justify_center()
             .gap(px(8.))
             .child(probe("pdf-confirm", 0))
-            .child(div().text_size(px(18.)).child("This isn't the same file"))
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .child(tr("This isn’t the same file")),
+            )
             .child(
                 div()
                     .max_w(px(480.))
                     .text_size(px(13.))
                     .text_color(theme.muted)
-                    .child(format!(
+                    .child(trf!(
                         "{path} holds other pages than the PDF Flumen last saw. Use it for this \
-                         note anyway?"
+                         note anyway?",
+                        path = path
                     )),
             )
             .child(
@@ -2289,12 +2506,12 @@ impl PdfView {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        button("pdf-confirm-use", "Use this file")
+                        button("pdf-confirm-use", tr("Use this file"))
                             .cursor_pointer()
                             .on_click(cx.listener(|view, _, _, cx| view.confirm_locate(true, cx))),
                     )
                     .child(
-                        button("pdf-confirm-cancel", "Cancel")
+                        button("pdf-confirm-cancel", tr("Cancel"))
                             .cursor_pointer()
                             .on_click(cx.listener(|view, _, _, cx| view.confirm_locate(false, cx))),
                     ),

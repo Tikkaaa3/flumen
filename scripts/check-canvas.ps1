@@ -54,6 +54,7 @@ function Near([double]$a, [double]$b, [double]$by = 0.011) { [Math]::Abs($a - $b
 $styles = @{
     p = @(26, 8, 0); h1 = @(38, 20, 0); h2 = @(32, 16, 0); h3 = @(28, 12, 0)
     bullet = @(26, 4, 0); number = @(26, 4, 0); check = @(26, 4, 0); done = @(26, 4, 0); code = @(22, 8, 22); card = @(30, 12, 10)
+    title = @(24, 8, 0); body = @(21, 4, 0)
 }
 
 function Get-Dump([string]$dir) {
@@ -253,7 +254,12 @@ $runs = for ($i = 0; $i -lt $boxes.Count; $i++) { $boxes[$i].From -eq $(if ($i) 
 Check (-not ($runs -contains $false) -and $boxes[-1].To -eq 500) 'the boxes hold blocks 0 to 500 in contiguous runs'
 $wrongHeight = @(foreach ($b in $boxes) {
         $h = 0; $i = 0
-        foreach ($r in $b.Rows) { $s = $styles[($r.Kind -split ':')[0]]; $h += $r.Rows * $s[0] + 2 * $s[2] + $(if ($i) { $s[1] } else { 0 }); $i++ }
+        foreach ($r in $b.Rows) {
+            $s = $styles[($r.Kind -split ':')[0]]
+            # In a card box a first paragraph is its title and the rest its body.
+            if ($r.Kind -eq 'p') { $s = $(if ($i) { $styles['body'] } else { $styles['title'] }) }
+            $h += $r.Rows * $s[0] + 2 * $s[2] + $(if ($i) { $s[1] } else { 0 }); $i++
+        }
         if (-not (Near $b.Height $h)) { "seq $($b.Seq): $($b.Height), not $h" }
     })
 Check ($wrongHeight.Count -eq 0) "each box is as tall as its rows, the space between its blocks, and its code padding ($($wrongHeight -join '; '))"
@@ -427,7 +433,7 @@ Check ($at18.Count -ge 1 -and @($at18 | Where-Object { $_.Ink -ne 'coarse:2.26' 
 $at10 = Paint-At ([Math]::Pow(2, -26 / 8))
 Check ($at10.Count -ge 1 -and @($at10 | Where-Object { $_.InView -ne 5000 -or $_.Dots -ne 5000 -or $_.Vertices -ne 0 -or $_.Text -ne 'bars' -or -not $_.Filled }).Count -eq 0) "at 10.5% all 5,000 strokes are in view, each under 4 screen pixels, and paint as dots while their paths would pass the budget, over bars ($(Show-Paints $at10))"
 $fill = @($farLines | Where-Object { $_ -like 'canvas-fill *' })[0]
-Check ($fill -match 'views=(\d+) filled=(\d+)' -and [int]$Matches[1] -ge 4 -and $Matches[1] -eq $Matches[2]) "every view that settled filled in ($fill)"
+Check ($fill -match 'views=(\d+) filled=(\d+)' -and [int]$Matches[1] -ge 4 -and $Matches[1] -eq $Matches[2]) "every view that settled filled in ($fill$(@($farLines | Where-Object { $_ -like 'canvas-unfilled *' }) -join ' '))"
 
 # Placing and editing text. Each run starts from a canvas with no boxes,
 # never viewed, so it opens at 100% with the canvas point (-40, -40) at the
@@ -477,13 +483,15 @@ $pending = @($s | Where-Object { $_.Pointer -eq 'pending' })
 Check ($pending.Count -ge 1 -and $pending[0].Count -eq 0 -and $pending[0].Caret -eq '-' -and $pending[0].ImeLen -eq 0 -and $pending[0].ImeSelected -eq '0..0') "a click on empty canvas waits with no box and no caret, and the IME sees an empty string with its caret at 0 ($($pending[0].Line))"
 $first = @($s | Where-Object { $_.Pointer -eq 'editing' })[0]
 $box = $first.Boxes[0]
-# Since M31e a box typed into starts as narrow as what it holds and grows
-# with its text, up to the 320 a new box takes: its row's width, with 2 for
-# the caret, rounded up (fit.rs).
-$fitted = [Math]::Max(8, [Math]::Ceiling($box.Rows[0].Widest + 2))
-Check ($first.Count -eq 1 -and $first.Caret -eq '0:1-0:1' -and (Near $box.X 260) -and (Near $box.Y 147) -and $box.Rows[0].Widest -gt 0 -and (Near $box.Width $fitted 1)) "the first character makes a box as wide as it at the click, its first row centred on canvas 260,160, with the caret after the character ($(Box-Line $box), fitted $fitted, caret $($first.Caret))"
+# Since the Orbit overhaul a new box starts at a fixed width taken once from
+# the pane, clamp(146, 0.405 x pane width, 228) (fit.rs), and its text wraps
+# inside it; Fit to text makes it as narrow as what it holds again. The
+# design's width is the card frame's, so the text inside is 2 x 16 less.
+$size = if ($first.Line -match 'size=([\d.]+),') { [double]$Matches[1] } else { 0 }
+$fitted = [Math]::Min(228, [Math]::Max(146, 0.405 * $size)) - 32
+Check ($first.Count -eq 1 -and $first.Caret -eq '0:1-0:1' -and (Near $box.X 260) -and (Near $box.Y 147) -and $box.Rows[0].Widest -gt 0 -and (Near $box.Width $fitted 1)) "the first character makes a box at the default width at the click, its first row centred on canvas 260,160, with the caret after the character ($(Box-Line $box), default $fitted, caret $($first.Caret))"
 $listed = @($s | Where-Object { $_.Pointer -eq 'editing' })[-1].Boxes[0]
-Check ((($listed.Rows | ForEach-Object { $_.Kind }) -join ',') -eq 'p,bullet,bullet' -and (Near $listed.Height (3 * 26 + 2 * 4))) "Enter and '- ' make a list in the same box ($(Box-Line $listed))"
+Check ((($listed.Rows | ForEach-Object { $_.Kind }) -join ',') -eq 'p,bullet,bullet' -and (Near $listed.Height (24 + 2 * 26 + 2 * 4))) "Enter and '- ' make a list in the same box ($(Box-Line $listed))"
 $typedBlocks = Canvas-Blocks (Get-Dump (Join-Path $Data 'type'))
 $typedWidth = if ($typedBlocks[0] -match '^box 0 \S+ (\S+)$') { Read-Number $Matches[1] } else { 0 }
 Check ($typedBlocks[0] -like 'box 0 260,147 *' -and $typedWidth -gt $listed.Rows[0].Widest -and $typedWidth -lt 320 -and (($typedBlocks | Select-Object -Skip 1) -join '; ') -eq 'p [] "Plan"; bullet [] "one"; bullet [] "two"') "the dump holds that one box and its list ($($typedBlocks -join '; '))"
@@ -493,6 +501,88 @@ Check ($tail -eq 'pressed:1,pending:1,idle:1,pressed:1,pending:1' -and @($typedB
 $undone = Invoke-Text 'undo-box' @(Click 300 200; Text 'word'; Key 'ctrl-z'; Key 'ctrl-y')
 $u = $undone.Snapshots
 Check ("$($u[-2].Pointer) $($u[-2].Count) $($u[-2].Caret)" -eq 'idle 0 -' -and "$($u[-1].Pointer) $($u[-1].Count) $($u[-1].Caret)" -eq 'editing 1 0:4-0:4') "a box and its first word undo as one step, back to no caret, and redo brings both back ($($u[-2].Line); $($u[-1].Line))"
+
+# Fit to text is a switch: on, the box narrows to its word; off, it goes back
+# to the width it had; each is one undo step.
+$fitPress = @{ click = 'box-fit-text'; nth = 0; clicks = 1 }
+$fitSteps = @(Click 300 200; Text 'word'; $fitPress.Clone(); $fitPress.Clone(); $fitPress.Clone(); Key 'ctrl-z'; Key 'ctrl-y')
+$fitRun = Invoke-Text 'fit' $fitSteps
+$fitWidths = @($fitRun.Snapshots | Where-Object { $_.Boxes.Count -eq 1 } | ForEach-Object { [Math]::Round($_.Boxes[0].Width, 1) })
+$fitRuns = @(for ($i = 0; $i -lt $fitWidths.Count; $i++) { if ($i -eq 0 -or $fitWidths[$i] -ne $fitWidths[$i - 1]) { $fitWidths[$i] } })
+Check ($fitRuns.Count -eq 6 -and $fitRuns[1] -lt $fitRuns[0] - 50 -and $fitRuns[2] -eq $fitRuns[0] -and $fitRuns[3] -eq $fitRuns[1] -and $fitRuns[4] -eq $fitRuns[0] -and $fitRuns[5] -eq $fitRuns[1]) "Fit to text narrows the box to its word, a second press puts its width back, and Ctrl+Z and Ctrl+Y undo and redo the third press (widths $($fitRuns -join ','))"
+
+# Ink and boxes share one paint order: a new stroke paints over the boxes
+# there, a new box over the strokes there, and Send to back and Bring to
+# front move strokes, those on a box's text too, as they move boxes. Each
+# run shoots the window and counts the pixels that differ from a run with
+# the box alone.
+. "$PSScriptRoot\win.ps1"
+Add-Type -ReferencedAssemblies System.Drawing.Common, System.Drawing.Primitives, System.Runtime.InteropServices, System.Private.Windows.GdiPlus, System.Private.Windows.Core, System.ComponentModel.Primitives -TypeDefinition @'
+public static class FlumenPixels {
+    // How many pixels of two shots of one size differ by more than 40 in a channel.
+    public static int Differ(string a, string b) {
+        using var x = new System.Drawing.Bitmap(a);
+        using var y = new System.Drawing.Bitmap(b);
+        if (x.Width != y.Width || x.Height != y.Height) return -1;
+        var all = new System.Drawing.Rectangle(0, 0, x.Width, x.Height);
+        var format = System.Drawing.Imaging.PixelFormat.Format32bppArgb;
+        var lx = x.LockBits(all, System.Drawing.Imaging.ImageLockMode.ReadOnly, format);
+        var ly = y.LockBits(all, System.Drawing.Imaging.ImageLockMode.ReadOnly, format);
+        var bx = new byte[lx.Stride * x.Height];
+        var by = new byte[ly.Stride * y.Height];
+        System.Runtime.InteropServices.Marshal.Copy(lx.Scan0, bx, 0, bx.Length);
+        System.Runtime.InteropServices.Marshal.Copy(ly.Scan0, by, 0, by.Length);
+        x.UnlockBits(lx);
+        y.UnlockBits(ly);
+        int n = 0;
+        for (int i = 0; i < bx.Length; i += 4) {
+            if (System.Math.Abs(bx[i] - by[i]) > 40 || System.Math.Abs(bx[i + 1] - by[i + 1]) > 40 || System.Math.Abs(bx[i + 2] - by[i + 2]) > 40) n++;
+        }
+        return n;
+    }
+}
+'@
+function Invoke-Shot([string]$name, [object[]]$steps) {
+    $dir = New-Data $name 'blank'
+    # The pointer rests on empty canvas, so no hover shows.
+    $all = @($steps) + @(@{ move = @{ x = 700; y = 520 } })
+    $replay = Save-Replay $name $all -quitAfter 6000
+    $p = Start-Flumen $dir $replay -Report
+    $stdout = $p.StandardOutput.ReadToEndAsync(); $null = $p.StandardError.ReadToEndAsync()
+    $png = Join-Path $Data "$name.png"
+    try {
+        $h = Wait-Window -ProcessId $p.Id
+        Start-Sleep -Milliseconds (3000 + 150 * $all.Count)
+        Save-WindowShot $h $png
+        if (-not $p.WaitForExit(30000)) { throw "flumen did not quit after $name" }
+    } finally {
+        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+    }
+    $run = Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+    [pscustomobject]@{ Png = $png; Last = $run.Snapshots[-1] }
+}
+function Pen-Line([double]$from, [double]$to, [double]$y) { Key 'ctrl-d'; Drag @($from, $y) @($to, $y) 4; Key 'ctrl-d' }
+$zBox = @(Click 300 200; Text 'Alfama box words'; Key 'escape'; Key 'escape')
+$zBase = Invoke-Shot 'z-base' $zBox
+$zOver = Invoke-Shot 'z-over' ($zBox + @(Pen-Line 200 640 215))
+$zBack = Invoke-Shot 'z-back' ($zBox + @(Pen-Line 200 640 215; Click 625 215; Key 'ctrl-shift-['; Key 'escape'))
+$zText = Invoke-Shot 'z-text' ($zBox + @(Pen-Line 330 640 200))
+$zTextBack = Invoke-Shot 'z-text-back' ($zBox + @(Pen-Line 330 640 200; Click 625 200; Key 'ctrl-shift-['; Key 'escape'))
+$zBoxFront = Invoke-Shot 'z-box-front' ($zBox + @(Pen-Line 330 640 200; Click 400 228; Key 'ctrl-shift-]'; Key 'escape'; Key 'escape'))
+$zUnder = Invoke-Shot 'z-under' ($zBox + @(Pen-Line 200 640 228))
+$zNewBox = Invoke-Shot 'z-new-box' (@(Pen-Line 200 640 228) + $zBox)
+$over = [FlumenPixels]::Differ($zOver.Png, $zBase.Png)
+$back = [FlumenPixels]::Differ($zBack.Png, $zBase.Png)
+Check ($over -gt 300 -and $back -gt 50 -and $back -lt 0.75 * $over) "a stroke drawn across a box paints over it, and Send to back puts it under the box, which hides the part over it ($over pixels over the box alone, $back after)"
+$onText = @($zText.Last.Strokes)[0]
+$text = [FlumenPixels]::Differ($zText.Png, $zBase.Png)
+$textBack = [FlumenPixels]::Differ($zTextBack.Png, $zBase.Png)
+Check ($onText.Block -eq 0 -and $text -gt 300 -and $textBack -gt 50 -and $textBack -lt 0.75 * $text) "a stroke drawn over a box's text rides its text and paints over the box, and Send to back puts it under the box too (block $($onText.Block) at $($onText.At); $text pixels, $textBack after)"
+$fronted = [FlumenPixels]::Differ($zBoxFront.Png, $zText.Png)
+Check ($fronted -ge 0 -and $fronted -lt 0.1 * $text) "Bring to front on the box takes the ink on its text along, so it still shows over the box ($fronted pixels differ)"
+$under = [FlumenPixels]::Differ($zUnder.Png, $zBase.Png)
+$newBox = [FlumenPixels]::Differ($zNewBox.Png, $zBase.Png)
+Check ($under -gt 300 -and $newBox -gt 50 -and $newBox -lt 0.75 * $under) "a box made over a stroke paints over it ($under pixels with the stroke drawn last, $newBox with the box made last)"
 
 $double = Invoke-Text 'double' @(Click 300 200 1; Click 300 200 2; Text 'x')
 $d = $double.Snapshots[-1]

@@ -14,7 +14,7 @@ use gpui::{
     Window, WindowTextSystem, WrapBoundary, black, font, px, size, underline_y_offset,
 };
 
-use crate::platform::{MONO_FONT, UI_FONT};
+use crate::platform::MONO_FONT;
 use crate::rows::{self, wrapped_rows};
 pub use crate::rows::{Affinity, Row};
 
@@ -71,6 +71,9 @@ pub const TABLE_PAD_Y: Pixels = px(6.);
 /// narrow for every column to have it, so an empty cell is easy to click.
 const TABLE_MIN_COL: Pixels = px(40.);
 
+/// A heading's weight: the design's 650, between semibold and bold.
+const HEADING_WEIGHT: FontWeight = FontWeight(650.);
+
 impl BlockStyle {
     pub fn of(kind: BlockKind) -> BlockStyle {
         let text = BlockStyle {
@@ -111,7 +114,9 @@ impl BlockStyle {
                 below: px(CARD_BELOW),
                 ..text
             },
+            // Its text a little heavier, as a card's is in the design.
             BlockKind::Card => BlockStyle {
+                weight: FontWeight::SEMIBOLD,
                 line_height: px(30.),
                 inset: px(30.),
                 right: px(16.),
@@ -120,9 +125,11 @@ impl BlockStyle {
                 whole: true,
                 ..text
             },
-            BlockKind::Heading(HeadingLevel::One) => heading(28., 38., 20., FontWeight::BOLD),
-            BlockKind::Heading(HeadingLevel::Two) => heading(22., 32., 16., FontWeight::BOLD),
-            BlockKind::Heading(HeadingLevel::Three) => heading(18., 28., 12., FontWeight::SEMIBOLD),
+            // The design's two heading sizes, 22 and 17, in the titles'
+            // face at 650, and a third at the body's size for the last level.
+            BlockKind::Heading(HeadingLevel::One) => heading(22., 28., 22., HEADING_WEIGHT),
+            BlockKind::Heading(HeadingLevel::Two) => heading(17., 24., 18., HEADING_WEIGHT),
+            BlockKind::Heading(HeadingLevel::Three) => heading(16., 24., 14., FontWeight::SEMIBOLD),
             BlockKind::Bulleted | BlockKind::Numbered | BlockKind::Check { .. } => BlockStyle {
                 inset: px(28.),
                 before: px(4.),
@@ -265,6 +272,34 @@ pub struct BlockLayout {
     shifts: Vec<Pixels>,
     /// Set only for a table: where its columns and its rows sit.
     table: Option<Box<TableRows>>,
+    /// Set only for a card on a page in its editable form, which wears the
+    /// design's strip, labels, fields, and Done button round its rows.
+    pub dress: Option<CardDress>,
+}
+
+/// The room a page card's editable form keeps round its text, as the
+/// design's: above the question for the strip, the Question label, and its
+/// field's border; between the question and the answer for the two fields'
+/// borders and the Answer label; and under the answer for its field's
+/// border and the Done button. A card with no answer yet shows the Answer
+/// field empty under its question, in the room under its last row.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CardDress {
+    pub head: Pixels,
+    pub mid: Pixels,
+    pub foot: Pixels,
+}
+
+impl CardDress {
+    /// At Pages' text size: the strip is as tall as a face's, 34 px, the
+    /// label sits 10 px under it in a 19 px line, and each field is its rows
+    /// and a 1 px border, 24 px apart, with Done 5 px under the last one,
+    /// 27 px tall, and 15 px under that.
+    pub const PAGE: CardDress = CardDress {
+        head: px(54.),
+        mid: px(26.),
+        foot: px(38.),
+    };
 }
 
 /// A table laid out: one row of the table is a band as tall as its tallest
@@ -335,9 +370,6 @@ impl TableRows {
 /// line it shows under.
 type Imaged = (BlockLayout, Vec<(usize, ImageHash)>);
 
-/// The fewest rows a card's face takes, so a short question still reads as
-/// a card.
-const FACE_ROWS: usize = 3;
 /// The rows an image on a card's face takes.
 pub const FACE_IMAGE_ROWS: usize = 5;
 
@@ -352,10 +384,9 @@ struct SideRows {
     end: u32,
 }
 
-/// What a card's face shows. In a box on a note space: one side's rows,
-/// centred in as many rows as the longer side needs, so a flip moves
-/// nothing. On a page: the question, then the band that shows the answer,
-/// then the answer once it is shown, so the card grows below.
+/// What a card's face shows: a header row for its strip, the side showing,
+/// then the band that turns it. In a box on a note space both sides take
+/// as many rows as the longer one needs, so a flip moves nothing.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct FaceRows {
     pub side: Side,
@@ -370,6 +401,13 @@ pub struct FaceRows {
     pub answer: Option<(usize, bool)>,
 }
 
+/// A card face's text inset on a page, which has no Q or A letter.
+pub const PAGE_FACE_INSET: Pixels = px(16.);
+
+/// A page card's text inset in its editable form, on both sides: its
+/// field's, 16 px in from the frame, then the field's border and padding.
+pub const PAGE_CARD_INSET: Pixels = px(24.);
+
 /// What a block is laid out in: its column's width, and on Pages the
 /// height of a sheet's text, so an image fits one sheet and moves to the
 /// next whole. Only `surface.rs` knows these numbers. On a canvas it also
@@ -380,16 +418,54 @@ pub struct Room {
     pub height: Option<Pixels>,
     pub size: TextSize,
     pub align: TextAlign,
+    /// Where a paragraph sits in a card box on a note space, as the
+    /// design's boxes have a title and a body.
+    pub lead: Lead,
+}
+
+/// A paragraph's part in a card box on a note space: its first line is
+/// the box's bold title, and the lines under it its quieter body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Lead {
+    #[default]
+    None,
+    Title,
+    Body,
 }
 
 impl Room {
     /// How a block of `kind` looks at this room's text size.
     pub fn style(self, kind: BlockKind) -> BlockStyle {
-        let style = BlockStyle::of(kind);
+        let mut style = BlockStyle::of(kind);
+        if kind == BlockKind::Paragraph {
+            match self.lead {
+                Lead::None => {}
+                Lead::Title => {
+                    style.weight = FontWeight::SEMIBOLD;
+                    style.line_height = px(24.);
+                }
+                Lead::Body => {
+                    style.font_size = px(14.);
+                    style.line_height = px(21.);
+                    style.before = px(4.);
+                }
+            }
+        }
+        // On a page a card's text sits in the design's fields, 24 px in from
+        // its frame on both sides, with no Q or A letter on its left.
+        if kind == BlockKind::Card && self.height.is_some() {
+            style.inset = PAGE_CARD_INSET;
+            style.right = PAGE_CARD_INSET;
+        }
         match self.size {
             TextSize::Medium => style,
             size => style.scaled(size.scale()),
         }
+    }
+
+    /// The same room with `lead`.
+    pub fn with_lead(self, lead: Lead) -> Room {
+        Room { lead, ..self }
     }
 
     /// How `block` looks at this room's text size, at its depth.
@@ -477,59 +553,25 @@ impl BlockLayout {
             face_images: vec![],
             shifts: vec![],
             table: None,
+            dress: None,
         }
-    }
-
-    /// The layout of this card's face showing `side`, or `None` when this
-    /// is not a card in its editable form. Its rows keep their byte offsets
-    /// in the card's text, so a click on a face lands where it points.
-    pub fn face(&self, side: Side) -> Option<BlockLayout> {
-        let card = self.card?;
-        // A cloze card shows its sentence with the clozes blanked, then
-        // filled in, each shaped on its own.
-        if let Some(faces) = &self.cloze {
-            let [question, answer] = &**faces;
-            let count = question.rows.len().max(answer.rows.len()).max(FACE_ROWS);
-            let shown = if side == Side::Question {
-                question
-            } else {
-                answer
-            };
-            let rows = shown.side_rows(0..shown.rows.len(), &[]);
-            return Some(shown.face_rows(rows, count, side, false));
-        }
-        // A card with images shows its text without their tokens, with
-        // room for each image under the line it is in.
-        let (from, card, images) = match &self.imaged {
-            Some(imaged) => (&imaged.0, imaged.0.card?, imaged.1.as_slice()),
-            None => (self, card, &[][..]),
-        };
-        let split = card.answer.map_or(from.rows.len(), |answer| answer.first);
-        let question = from.side_rows(0..split, images);
-        let answer = from.side_rows(split..from.rows.len(), images);
-        let count = question
-            .rows
-            .len()
-            .max(answer.rows.len().max(1))
-            .max(FACE_ROWS);
-        let (shown, blank) = match side {
-            Side::Question => {
-                let blank = card.blank_question && question.images.is_empty();
-                (question, blank)
-            }
-            Side::Answer => {
-                let blank =
-                    card.answer.is_none_or(|answer| answer.blank) && answer.images.is_empty();
-                (answer, blank)
-            }
-        };
-        Some(from.face_rows(shown, count, side, blank))
     }
 
     /// The layout of this card's face on a page: its question, then a band
     /// row, then on the `Answer` side its answer. `None` when this is not a
     /// card in its editable form.
     pub fn page_face(&self, side: Side) -> Option<BlockLayout> {
+        self.paper_face(side, false)
+    }
+
+    /// The layout of this card's face in a box on a note space: as on a
+    /// page, with the shorter side's rows padded to the longer's before
+    /// the band, so a flip turns it over in place and its box stays put.
+    pub fn box_face(&self, side: Side) -> Option<BlockLayout> {
+        self.paper_face(side, true)
+    }
+
+    fn paper_face(&self, side: Side, even: bool) -> Option<BlockLayout> {
         let card = self.card?;
         let (question, answer, blank_question, blank_answer) = match &self.cloze {
             // A cloze card shows its sentence blanked, and the sentence
@@ -561,41 +603,52 @@ impl BlockLayout {
             line: 0,
             bytes: at..at,
             stops: vec![(at, px(0.))],
+            cells: vec![],
         };
-        let mut rows = question.rows;
-        let mut ink = question.ink;
-        if rows.is_empty() {
-            rows.push(empty(question.start));
+        // A header row first, where the card's strip shows its name and
+        // its `×`, then the side showing, as the design turns a card over:
+        // the question, or after a flip the answer in its place, then the
+        // band that turns it.
+        let tallest = question.rows.len().max(answer.rows.len()).max(1);
+        let (shown, blank) = match side {
+            Side::Question => (question, blank_question),
+            Side::Answer => (answer, blank_answer),
+        };
+        let mut rows = vec![empty(shown.start)];
+        let mut ink = vec![RowInk::default()];
+        let images: Vec<(usize, ImageHash)> = shown
+            .images
+            .iter()
+            .map(|(row, hash)| (row + 1, *hash))
+            .collect();
+        if shown.rows.is_empty() {
+            rows.push(empty(shown.start));
             ink.push(RowInk::default());
         }
-        let mut images = question.images;
-        let band = rows.len();
-        rows.push(empty(question.end));
-        ink.push(RowInk::default());
-        let mut shown = None;
-        if side == Side::Answer {
-            let first = rows.len();
-            shown = Some((first, blank_answer));
-            images.extend(answer.images.iter().map(|(row, hash)| (row + first, *hash)));
-            if answer.rows.is_empty() {
-                rows.push(empty(answer.start));
-                ink.push(RowInk::default());
-            }
-            rows.extend(answer.rows);
-            ink.extend(answer.ink);
+        rows.extend(shown.rows);
+        ink.extend(shown.ink);
+        while even && rows.len() < tallest + 1 {
+            rows.push(empty(shown.end));
+            ink.push(RowInk::default());
         }
+        let band = rows.len();
+        rows.push(empty(shown.end));
+        ink.push(RowInk::default());
         Some(BlockLayout {
             rows,
             ink,
             muted: false,
-            style: self.style,
+            style: BlockStyle {
+                inset: PAGE_FACE_INSET,
+                ..self.style
+            },
             card: None,
             face: Some(FaceRows {
                 side,
-                first: 0,
-                blank: blank_question,
+                first: 1,
+                blank,
                 band: Some(band),
-                answer: shown,
+                answer: None,
             }),
             image: None,
             cloze: None,
@@ -603,6 +656,7 @@ impl BlockLayout {
             face_images: images,
             shifts: vec![],
             table: None,
+            dress: None,
         })
     }
 
@@ -644,61 +698,13 @@ impl BlockLayout {
                         line: row.line,
                         bytes: row.bytes.end..row.bytes.end,
                         stops: vec![(row.bytes.end, px(0.))],
+                        cells: vec![],
                     });
                     side.ink.push(RowInk::default());
                 }
             }
         }
         side
-    }
-
-    /// One side's rows centred in `count`, as its face.
-    fn face_rows(&self, shown: SideRows, count: usize, side: Side, blank: bool) -> BlockLayout {
-        let first = (count - shown.rows.len().max(1)) / 2;
-        let empty = |at: u32| Row {
-            line: 0,
-            bytes: at..at,
-            stops: vec![(at, px(0.))],
-        };
-        let mut rows = Vec::with_capacity(count);
-        let mut ink = Vec::with_capacity(count);
-        let mut text = shown.rows.into_iter().zip(shown.ink);
-        for row in 0..count {
-            match (row >= first).then(|| text.next()).flatten() {
-                Some((r, i)) => {
-                    rows.push(r);
-                    ink.push(i);
-                }
-                None => {
-                    rows.push(empty(if row < first { shown.start } else { shown.end }));
-                    ink.push(RowInk::default());
-                }
-            }
-        }
-        BlockLayout {
-            rows,
-            ink,
-            muted: false,
-            style: self.style,
-            card: None,
-            face: Some(FaceRows {
-                side,
-                first,
-                blank,
-                band: None,
-                answer: None,
-            }),
-            image: None,
-            cloze: None,
-            imaged: None,
-            face_images: shown
-                .images
-                .into_iter()
-                .map(|(row, hash)| (row + first, hash))
-                .collect(),
-            shifts: vec![],
-            table: None,
-        }
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -751,16 +757,65 @@ impl BlockLayout {
     pub fn row_top(&self, row: usize) -> Pixels {
         match &self.table {
             Some(table) => table.tops.get(row).copied().unwrap_or_default(),
-            None => self.style.line_height * row as f32,
+            None => self.style.line_height * row as f32 + self.dressed_above(row),
         }
     }
 
+    /// The first row of a card's answer, when it has one.
+    pub fn answer_first(&self) -> Option<usize> {
+        Some(self.card?.answer?.first)
+    }
+
+    /// The room a dressed card keeps right above `row`: the head above its
+    /// first row, the room between its fields above its answer's.
+    fn dress_above(&self, row: usize) -> Pixels {
+        let Some(dress) = self.dress else {
+            return px(0.);
+        };
+        match row {
+            0 => dress.head,
+            row if self.answer_first() == Some(row) => dress.mid,
+            _ => px(0.),
+        }
+    }
+
+    /// The room a dressed card keeps right under `row`: under its last row
+    /// the foot, and before it the empty Answer field while there is no
+    /// answer yet.
+    fn dress_below(&self, row: usize) -> Pixels {
+        match self.dress {
+            Some(dress) if row + 1 == self.rows.len() => match self.answer_first() {
+                Some(_) => dress.foot,
+                None => dress.mid + self.style.line_height + dress.foot,
+            },
+            _ => px(0.),
+        }
+    }
+
+    /// All the room a dressed card keeps above `row`.
+    fn dressed_above(&self, row: usize) -> Pixels {
+        let Some(dress) = self.dress else {
+            return px(0.);
+        };
+        let mid = match self.answer_first() {
+            Some(first) if first <= row => dress.mid,
+            _ => px(0.),
+        };
+        dress.head + mid
+    }
+
+    /// How tall the unit of `row` stands, outside a table: its line and
+    /// the room a dressed card keeps round it.
+    fn unit_height(&self, row: usize) -> Pixels {
+        self.dress_above(row) + self.style.line_height + self.dress_below(row)
+    }
+
     /// The top of what a page break keeps `row` with: its table row's band,
-    /// or the row itself.
+    /// or the row itself with the room a dressed card keeps above it.
     fn unit_top(&self, row: usize) -> Pixels {
         match &self.table {
             Some(table) => table.bands[table.cell(row).0].top,
-            None => self.row_top(row),
+            None => self.row_top(row) - self.dress_above(row),
         }
     }
 
@@ -780,6 +835,10 @@ impl BlockLayout {
                 let last = &table.bands[table.cell(rows.end - 1).0];
                 last.top + last.height - self.unit_top(rows.start)
             }
+            None if self.dress.is_some() => {
+                let last = rows.end - 1;
+                self.unit_top(last) + self.unit_height(last) - self.unit_top(rows.start)
+            }
             None => self.style.line_height * rows.len() as f32,
         }
     }
@@ -794,7 +853,7 @@ impl BlockLayout {
                 .map(|band| (band.rows.clone(), band.height))
                 .collect(),
             None => (0..self.rows.len())
-                .map(|row| (row..row + 1, self.style.line_height))
+                .map(|row| (row..row + 1, self.unit_height(row)))
                 .collect(),
         }
     }
@@ -806,6 +865,12 @@ impl BlockLayout {
     pub fn row_near(&self, rows: Range<usize>, dy: Pixels, x: Pixels) -> usize {
         let last = rows.end.max(rows.start + 1) - 1;
         let Some(table) = &self.table else {
+            if self.dress.is_some() {
+                let y = dy + self.unit_top(rows.start);
+                return (rows.start..last)
+                    .find(|row| y < self.unit_top(*row) + self.unit_height(*row))
+                    .unwrap_or(last);
+            }
             let ix = (dy / self.style.line_height).floor().max(0.) as usize;
             return (rows.start + ix).min(last);
         };
@@ -961,7 +1026,9 @@ fn shape_text(block: &Block, room: Room, text_system: &WindowTextSystem) -> Bloc
     let text = SharedString::from(block.text().to_owned());
     let runs = text_runs(block, &style);
     let wrap = wrap_width(&style, room.width);
-    let muted = matches!(block.kind(), BlockKind::Check { done: true });
+    let done = matches!(block.kind(), BlockKind::Check { done: true });
+    // A card box's body is quieter than its title, as in the design.
+    let muted = done || (room.lead == Lead::Body && block.kind() == BlockKind::Paragraph);
     let code = code_spans(block);
     let glyph_width = |font| text_system.bounding_box(font, style.font_size).size.width;
     let mut rows = vec![];
@@ -979,7 +1046,7 @@ fn shape_text(block: &Block, room: Room, text_system: &WindowTextSystem) -> Bloc
                     start,
                     style.line_height,
                     &code,
-                    muted,
+                    done,
                     &glyph_width,
                 ));
                 start += layout.len as u32 + 1;
@@ -992,6 +1059,7 @@ fn shape_text(block: &Block, room: Room, text_system: &WindowTextSystem) -> Bloc
             line: 0,
             bytes: 0..0,
             stops: vec![(0, px(0.))],
+            cells: vec![],
         });
         ink.push(RowInk::default());
     }
@@ -1003,6 +1071,11 @@ fn shape_text(block: &Block, room: Room, text_system: &WindowTextSystem) -> Bloc
         ink.truncate(title);
     }
     let card = (block.kind() == BlockKind::Card).then(|| CardRows::of(block.text(), &rows));
+    let dress = (block.kind() == BlockKind::Card && room.height.is_some()).then_some(CardDress {
+        head: CardDress::PAGE.head * style.scale,
+        mid: CardDress::PAGE.mid * style.scale,
+        foot: CardDress::PAGE.foot * style.scale,
+    });
     // A card, a code block, and a callout are panels, and their rows stay
     // on the left.
     let aligns = !matches!(
@@ -1027,6 +1100,7 @@ fn shape_text(block: &Block, room: Room, text_system: &WindowTextSystem) -> Bloc
         face_images: vec![],
         shifts,
         table: None,
+        dress,
     }
 }
 
@@ -1121,6 +1195,7 @@ fn shape_table(
                         line: line_id,
                         bytes: range.start..range.start,
                         stops: vec![(range.start, px(0.))],
+                        cells: vec![],
                     }],
                     vec![RowInk::default()],
                 ),
@@ -1170,6 +1245,7 @@ fn shape_table(
             cells: cell_of,
             pad: pad_y,
         })),
+        dress: None,
     }
 }
 
@@ -1268,6 +1344,7 @@ fn image_sized(block: &Block, image: Image, size: Size<Pixels>) -> BlockLayout {
             line: 0,
             bytes: 0..0,
             stops: vec![(0, px(0.))],
+            cells: vec![],
         }],
         ink: vec![RowInk {
             width: size.width,
@@ -1289,6 +1366,7 @@ fn image_sized(block: &Block, image: Image, size: Size<Pixels>) -> BlockLayout {
         face_images: vec![],
         shifts: vec![],
         table: None,
+        dress: None,
     }
 }
 
@@ -1504,7 +1582,11 @@ fn code_spans(block: &Block) -> Vec<Range<u32>> {
 fn text_runs(block: &Block, style: &BlockStyle) -> Vec<TextRun> {
     let base = TextRun {
         len: 0,
-        font: font(if style.mono { MONO_FONT } else { UI_FONT }),
+        font: font(match (style.mono, block.kind()) {
+            (true, _) => MONO_FONT,
+            (false, BlockKind::Heading(_)) => crate::ui::display_face(),
+            (false, _) => crate::ui::text_face(),
+        }),
         color: black(),
         background_color: None,
         underline: None,
@@ -1520,7 +1602,7 @@ fn text_runs(block: &Block, style: &BlockStyle) -> Vec<TextRun> {
         _ => 0,
     };
     let title_weight = match block.kind() {
-        BlockKind::Table(_) => FontWeight::BOLD,
+        BlockKind::Table(_) => FontWeight::SEMIBOLD,
         _ => FontWeight::SEMIBOLD,
     };
     let runs = block.marks().runs().flat_map(|(range, set)| {
@@ -1676,6 +1758,7 @@ pub(crate) fn test_table(rows: usize, header: bool, band: Pixels) -> BlockLayout
                 line: ix,
                 bytes: at..at + 1,
                 stops: vec![(at, px(0.)), (at + 1, px(10.))],
+                cells: vec![],
             }
         })
         .collect();
@@ -1771,6 +1854,7 @@ pub(crate) mod tests {
         height: Some(px(971.)),
         size: TextSize::Medium,
         align: TextAlign::Left,
+        lead: Lead::None,
     };
 
     /// A box's room as wide as `width`, with Pages' text.
@@ -1867,7 +1951,8 @@ pub(crate) mod tests {
         let code = BlockKind::Code(flumen_model::CodeLang::Plain);
         assert_eq!(room(TextSize::Medium).style(code), BlockStyle::of(code));
         let huge = room(TextSize::Huge).style(BlockKind::Card);
-        let card = BlockStyle::of(BlockKind::Card);
+        // A page card's fields set its inset, which the size scales too.
+        let card = room(TextSize::Medium).style(BlockKind::Card);
         assert_eq!(huge.font_size, card.font_size * 2.25);
         assert_eq!(huge.line_height, card.line_height * 2.25);
         assert_eq!(
@@ -1927,6 +2012,7 @@ pub(crate) mod tests {
             line,
             bytes: stops[0].0..stops[stops.len() - 1].0,
             stops: stops.iter().map(|(b, x)| (*b, px(*x))).collect(),
+            cells: vec![],
         }
     }
 
@@ -2002,17 +2088,17 @@ pub(crate) mod tests {
             BlockStyle::of(BlockKind::Card),
         );
         full.cloze = Some(Box::new([question, answer]));
-        let question = full.face(Side::Question).unwrap();
-        let answer = full.face(Side::Answer).unwrap();
-        assert_eq!(question.rows().len(), 4, "as tall as the longer side");
-        assert_eq!(answer.rows().len(), 4, "so a flip moves nothing");
+        let question = full.box_face(Side::Question).unwrap();
+        let answer = full.box_face(Side::Answer).unwrap();
+        assert_eq!(question.rows().len(), 6, "as tall as the longer side");
+        assert_eq!(answer.rows().len(), 6, "so a flip moves nothing");
         let face = question.face.unwrap();
         assert!(!face.blank && face.side == Side::Question);
         assert_eq!(question.rows()[face.first].bytes, 6..13);
     }
 
     #[test]
-    fn a_face_shows_one_side_and_flipping_keeps_its_height() {
+    fn a_box_face_shows_one_side_and_flipping_keeps_its_height() {
         let full = card_layout(
             "ab cd\nx",
             vec![
@@ -2021,36 +2107,34 @@ pub(crate) mod tests {
                 row(1, &[(6, 0.), (7, 10.)]),
             ],
         );
-        let question = full.face(Side::Question).unwrap();
-        let answer = full.face(Side::Answer).unwrap();
-        assert_eq!(question.rows().len(), 3, "at least three rows");
-        assert_eq!(answer.rows().len(), 3, "the same height after a flip");
+        let question = full.box_face(Side::Question).unwrap();
+        let answer = full.box_face(Side::Answer).unwrap();
         assert_eq!(
             bytes(&question),
-            vec![0..3, 3..5, 5..5],
-            "the question's rows keep their offsets, with an empty row after"
+            vec![0..0, 0..3, 3..5, 5..5],
+            "the header's row, the question's rows, then the band's"
         );
         assert_eq!(
             bytes(&answer),
-            vec![6..6, 6..7, 7..7],
-            "one row of answer, centred"
+            vec![6..6, 6..7, 7..7, 7..7],
+            "the answer's row padded to the question's, then the band's"
         );
         assert_eq!(
             question.face,
             Some(FaceRows {
                 side: Side::Question,
-                first: 0,
+                first: 1,
                 blank: false,
-                band: None,
+                band: Some(3),
                 answer: None,
             })
         );
-        assert_eq!(answer.face.unwrap().first, 1);
+        assert_eq!(answer.face.unwrap().band, Some(3));
         assert!(question.card.is_none(), "a face is not the editable form");
     }
 
     #[test]
-    fn a_page_face_shows_the_question_then_its_band_and_opens_the_answer_below() {
+    fn a_page_face_shows_its_header_the_question_and_its_band_and_turns_to_the_answer() {
         let full = card_layout(
             "ab cd\nx",
             vec![
@@ -2063,29 +2147,38 @@ pub(crate) mod tests {
         let open = full.page_face(Side::Answer).unwrap();
         assert_eq!(
             bytes(&shut),
-            vec![0..3, 3..5, 5..5],
-            "the question's rows, then the band's"
+            vec![0..0, 0..3, 3..5, 5..5],
+            "the header's row, the question's rows, then the band's"
         );
         assert_eq!(
             shut.face,
             Some(FaceRows {
                 side: Side::Question,
-                first: 0,
+                first: 1,
                 blank: false,
-                band: Some(2),
+                band: Some(3),
                 answer: None,
             })
         );
         assert_eq!(
             bytes(&open),
-            vec![0..3, 3..5, 5..5, 6..7],
-            "the answer opens below the band, so the card grows"
+            vec![6..6, 6..7, 7..7],
+            "turned over, the answer takes the question's place"
         );
-        assert_eq!(open.face.unwrap().answer, Some((3, false)));
+        assert_eq!(
+            open.face,
+            Some(FaceRows {
+                side: Side::Answer,
+                first: 1,
+                blank: false,
+                band: Some(2),
+                answer: None,
+            })
+        );
         let empty = card_layout("q", vec![row(0, &[(0, 0.), (1, 10.)])]);
         let open = empty.page_face(Side::Answer).unwrap();
         assert_eq!(open.rows().len(), 3, "an empty answer still takes its row");
-        assert_eq!(open.face.unwrap().answer, Some((2, true)));
+        assert!(open.face.unwrap().blank, "and says it has none yet");
     }
 
     #[test]
@@ -2094,14 +2187,14 @@ pub(crate) mod tests {
             .map(|k| row(k, &[(k as u32 * 2, 0.), (k as u32 * 2 + 1, 10.)]))
             .collect();
         let full = card_layout("a\nb\nc\nd\ne", rows);
-        assert_eq!(full.face(Side::Question).unwrap().rows().len(), 4);
-        assert_eq!(full.face(Side::Answer).unwrap().rows().len(), 4);
+        assert_eq!(full.box_face(Side::Question).unwrap().rows().len(), 6);
+        assert_eq!(full.box_face(Side::Answer).unwrap().rows().len(), 6);
     }
 
     #[test]
     fn a_face_with_no_answer_yet_is_blank_on_its_answer_side() {
         let full = card_layout("q", vec![row(0, &[(0, 0.), (1, 10.)])]);
-        let answer = full.face(Side::Answer).unwrap();
+        let answer = full.box_face(Side::Answer).unwrap();
         assert!(answer.face.unwrap().blank);
         assert_eq!(answer.rows().len(), 3);
         assert!(
@@ -2112,16 +2205,16 @@ pub(crate) mod tests {
             "q\n",
             vec![row(0, &[(0, 0.), (1, 10.)]), row(1, &[(2, 0.)])],
         );
-        assert!(typed.face(Side::Answer).unwrap().face.unwrap().blank);
-        assert!(!typed.face(Side::Question).unwrap().face.unwrap().blank);
+        assert!(typed.box_face(Side::Answer).unwrap().face.unwrap().blank);
+        assert!(!typed.box_face(Side::Question).unwrap().face.unwrap().blank);
     }
 
     #[test]
     fn only_a_card_in_its_editable_form_has_a_face() {
-        assert!(layout().face(Side::Question).is_none());
+        assert!(layout().box_face(Side::Question).is_none());
         let full = card_layout("q", vec![row(0, &[(0, 0.), (1, 10.)])]);
-        let face = full.face(Side::Question).unwrap();
-        assert!(face.face(Side::Answer).is_none(), "a face of a face");
+        let face = full.box_face(Side::Question).unwrap();
+        assert!(face.box_face(Side::Answer).is_none(), "a face of a face");
     }
 
     #[test]
@@ -2324,6 +2417,7 @@ pub(crate) mod tests {
             line,
             stops: vec![(bytes.start, px(x)), (bytes.end, px(x + 20.))],
             bytes,
+            cells: vec![],
         };
         let style = BlockStyle::of(BlockKind::Paragraph);
         let mut layout = BlockLayout::from_rows(

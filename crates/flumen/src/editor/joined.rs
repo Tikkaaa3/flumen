@@ -4,6 +4,7 @@
 //! makes nothing. While `Ctrl+L` aims, `N` makes a joined box beside the box
 //! the line starts from, and `F` a joined flashcard.
 
+use crate::i18n::tx;
 use flumen_model::{BlockKind, BoxHolds, BoxSide, Edit, EndAt, Selected, TextBox, box_pad};
 use gpui::{Context, Pixels, Point, Window};
 
@@ -43,9 +44,9 @@ impl Joins {
 
 /// The menu's rows: each one's probe, its name, and what it makes.
 const JOINS: [(&str, &str, Joins); 3] = [
-    ("menu-join-box", "Box", Joins::Box),
-    ("menu-join-card", "Flashcard", Joins::Card),
-    ("menu-join-note", "Note card", Joins::Note),
+    ("menu-join-box", tx("Box"), Joins::Box),
+    ("menu-join-card", tx("Flashcard"), Joins::Card),
+    ("menu-join-note", tx("Note card"), Joins::Note),
 ];
 
 /// Where a line let go on empty canvas ends: what it was pulled from, by

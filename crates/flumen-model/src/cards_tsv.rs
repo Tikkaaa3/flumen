@@ -134,8 +134,172 @@ pub fn parse_cards_tsv(input: &str) -> Vec<(String, Marks)> {
         break;
     }
 
+    cards_from_records(parse_delimited_records(rest, sep), html_mode)
+}
+
+/// Why a `.csv` file gave no flashcards.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CsvCardsError {
+    /// No row holds a question in its first column and an answer in its
+    /// second.
+    NoPairs,
+}
+
+/// The words a first row uses to name the front and the back columns, in
+/// lower case, which a header row of a flashcard `.csv` file holds instead
+/// of a card: English, and the same words in the languages Flumen speaks
+/// where they are short and plain.
+const FRONT_WORDS: &[&str] = &[
+    "front",
+    "question",
+    "term",
+    "q",
+    "prompt",
+    "word",
+    "recto",
+    "frage",
+    "begriff",
+    "vorderseite",
+    "pregunta",
+    "término",
+    "termino",
+    "anverso",
+    "frente",
+    "pergunta",
+    "termo",
+    "domanda",
+    "termine",
+    "fronte",
+    "vraag",
+    "voorkant",
+    "pytanie",
+    "pojęcie",
+    "вопрос",
+    "термин",
+    "питання",
+    "soru",
+    "terim",
+    "ön",
+    "câu hỏi",
+    "pertanyaan",
+    "istilah",
+    "質問",
+    "問題",
+    "表",
+    "问题",
+    "正面",
+    "질문",
+    "앞면",
+    "प्रश्न",
+    "سؤال",
+];
+const BACK_WORDS: &[&str] = &[
+    "back",
+    "answer",
+    "definition",
+    "a",
+    "response",
+    "meaning",
+    "verso",
+    "antwort",
+    "rückseite",
+    "respuesta",
+    "definición",
+    "definicion",
+    "reverso",
+    "resposta",
+    "definição",
+    "risposta",
+    "definizione",
+    "retro",
+    "antwoord",
+    "achterkant",
+    "odpowiedź",
+    "definicja",
+    "ответ",
+    "определение",
+    "відповідь",
+    "cevap",
+    "yanıt",
+    "tanım",
+    "arka",
+    "câu trả lời",
+    "jawaban",
+    "definisi",
+    "回答",
+    "答え",
+    "裏",
+    "答案",
+    "背面",
+    "답",
+    "답변",
+    "뒷면",
+    "उत्तर",
+    "جواب",
+    "إجابة",
+];
+
+/// Whether `row` names the columns, as a header row does, instead of
+/// holding a card.
+fn is_header(row: &[String]) -> bool {
+    let word = |at: usize| {
+        row.get(at)
+            .map(|cell| cell.trim().trim_end_matches(':').to_lowercase())
+            .unwrap_or_default()
+    };
+    FRONT_WORDS.contains(&word(0).as_str()) && BACK_WORDS.contains(&word(1).as_str())
+}
+
+/// Parses a flashcard `.csv` file, such as a study tool's flashcard
+/// download: the first column is the question and the second the answer,
+/// further columns are left out, and a first row that names the columns
+/// (Front and Back, Question and Answer, Term and Definition, Q and A, in
+/// any letter case) is skipped. Fields may be quoted, with commas, doubled
+/// quotes and line breaks inside; lines end in CRLF or LF; a byte order
+/// mark and empty lines are skipped. The text is read as plain text. A
+/// file that separates its columns with semicolons or tabs, as some
+/// spreadsheets save one, is read too. Rows without both a question and an
+/// answer are left out; a file with none is refused.
+pub fn parse_cards_csv(input: &str) -> Result<Vec<(String, Marks)>, CsvCardsError> {
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let filled = |cols: &Vec<String>| {
+        cols.len() >= 2 && !cols[0].trim().is_empty() && !cols[1].trim().is_empty()
+    };
+    // Commas first; a file whose rows have no second column by them may
+    // be separated by semicolons or tabs.
+    let records = [',', ';', '\t']
+        .into_iter()
+        .map(|sep| parse_delimited_records(input, sep))
+        .find(|records| records.iter().any(filled))
+        .ok_or(CsvCardsError::NoPairs)?;
+    let mut rows: Vec<Vec<String>> = records
+        .into_iter()
+        .filter(|cols| cols.iter().any(|cell| !cell.trim().is_empty()))
+        .collect();
+    if rows.first().is_some_and(|first| is_header(first)) {
+        rows.remove(0);
+    }
+    let rows: Vec<Vec<String>> = rows
+        .into_iter()
+        .filter(filled)
+        .map(|mut cols| {
+            cols.truncate(2);
+            cols
+        })
+        .collect();
+    let cards = cards_from_records(rows, false);
+    match cards.is_empty() {
+        true => Err(CsvCardsError::NoPairs),
+        false => Ok(cards),
+    }
+}
+
+/// Each record's card: its first field the front and its second the back,
+/// read as HTML in `html_mode` and as plain text otherwise. An empty
+/// record gives none.
+fn cards_from_records(records: Vec<Vec<String>>, html_mode: bool) -> Vec<(String, Marks)> {
     let mut cards = Vec::new();
-    for cols in parse_delimited_records(rest, sep) {
+    for cols in records {
         if cols.iter().all(|c| c.trim().is_empty()) {
             continue;
         }
@@ -748,6 +912,64 @@ fn decode_entity(s: &str) -> Option<(char, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A flashcard download shaped as a study tool gives one: a header,
+    /// quoted fields with commas, doubled quotes and a line break, CRLF
+    /// line ends, a byte order mark, an empty line and a third column.
+    #[test]
+    fn a_csv_download_reads_as_question_and_answer() {
+        let csv = "\u{feff}\"Front\",\"Back\"\r\n\
+                   \"What is 2, plus 2?\",\"4\"\r\n\
+                   \r\n\
+                   \"Who said \"\"hello\"\"?\",\"A friend,\r\nat the door\",extra\r\n\
+                   Plain question,Plain answer\r\n";
+        let cards = parse_cards_csv(csv).unwrap();
+        let texts: Vec<&str> = cards.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "What is 2, plus 2?\n4",
+                "Who said \"hello\"?\nA friend,\nat the door",
+                "Plain question\nPlain answer",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_csv_header_is_skipped_in_any_case_and_a_card_row_is_kept() {
+        for header in ["question,answer", "TERM,Definition", "Q,A", "Frage,Antwort"] {
+            let cards = parse_cards_csv(&format!("{header}\nsun,star\n")).unwrap();
+            assert_eq!(cards.len(), 1, "{header}");
+            assert_eq!(cards[0].0, "sun\nstar");
+        }
+        // A first row that is a card stays one.
+        let cards = parse_cards_csv("Front of house,Back of house\nsun,star").unwrap();
+        assert_eq!(cards.len(), 2);
+    }
+
+    #[test]
+    fn a_csv_with_lf_ends_or_semicolons_reads_too() {
+        assert_eq!(parse_cards_csv("a,b\nc,d").unwrap().len(), 2);
+        let cards = parse_cards_csv("Vraag;Antwoord\nzon;ster\n").unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].0, "zon\nster");
+    }
+
+    #[test]
+    fn a_csv_without_two_filled_columns_is_refused() {
+        assert_eq!(parse_cards_csv(""), Err(CsvCardsError::NoPairs));
+        assert_eq!(
+            parse_cards_csv("one column\nanother\n"),
+            Err(CsvCardsError::NoPairs)
+        );
+        assert_eq!(
+            parse_cards_csv("Front,Back\nonly a question,\n,only an answer\n"),
+            Err(CsvCardsError::NoPairs)
+        );
+        // Rows without both are left out of a file that has others.
+        let cards = parse_cards_csv("q1,a1\nq2,\nq3,a3").unwrap();
+        assert_eq!(cards.len(), 2);
+    }
     use crate::id::{BlockId, SpaceId};
     use crate::order::OrderKey;
 

@@ -1,5 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// The interface's texts; first, so its macros (`trf!`, `trn!`) reach every
+// module.
+#[macro_use]
+mod i18n;
+
 mod autoscroll;
 mod calendars;
 mod capture;
@@ -29,6 +34,7 @@ mod reminders;
 mod replay;
 mod report;
 mod rows;
+mod scrollbar;
 mod search;
 mod session;
 mod settings;
@@ -41,6 +47,9 @@ mod text_field;
 mod theme;
 mod ticker;
 mod titlebar;
+// The shared controls, some waiting for the screens that move onto them.
+#[allow(dead_code)]
+mod ui;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -81,6 +90,8 @@ struct Args {
     replay: Option<Vec<replay::Step>>,
     appearance: Option<WindowAppearance>,
     toolbar: Option<theme::ToolbarStyle>,
+    /// `--language`: the interface language for this launch, unsaved.
+    language: Option<i18n::Choice>,
     clock_offset_ms: i64,
     google_endpoint: Option<String>,
     google_task_calendar: Option<String>,
@@ -110,7 +121,11 @@ impl Args {
     /// viewport the size an older build's was.
     /// `--theme light|dark` replaces the Windows setting at launch, so
     /// scripts can capture both palettes, and `--toolbar dock|ribbon` the
-    /// Toolbar setting, so checks run in both styles. `--no-activate` opens the window
+    /// Toolbar setting, so checks run in both styles. `--language <code>`
+    /// sets the interface language for one launch without saving it:
+    /// `system`, a code such as `de` or `zh-Hant`, or `pseudo`, the
+    /// development language that shows each text longer and accented. A
+    /// replay runs in English unless it says otherwise. `--no-activate` opens the window
     /// without taking the foreground, so a scripted launch leaves the
     /// desktop to whoever is using it. `--no-companion` runs with the
     /// floating companion off whatever the stored setting says, and changes
@@ -150,6 +165,7 @@ impl Args {
         let mut replay = None;
         let mut appearance = None;
         let mut toolbar = None;
+        let mut language = None;
         let mut clock_offset_ms = 0;
         let mut google_endpoint = None;
         let mut google_task_calendar = None;
@@ -237,6 +253,15 @@ impl Args {
                             .ok_or("--toolbar needs dock or ribbon")?,
                     );
                 }
+                Some("--language") => {
+                    let code = args.next();
+                    language = Some(
+                        code.as_ref()
+                            .and_then(|a| a.to_str())
+                            .and_then(i18n::Choice::from_key)
+                            .ok_or("--language needs system, pseudo or a code such as de")?,
+                    );
+                }
                 Some("--report-pdf") => report_pdf = true,
                 _ if !arg.to_string_lossy().starts_with("--") => open.push(PathBuf::from(arg)),
                 _ => return Err(format!("unknown argument {}", arg.display())),
@@ -246,6 +271,11 @@ impl Args {
         let data_dir = data_dir
             .or_else(platform::take_default_data_dir)
             .ok_or("APPDATA is not set, so pass --data-dir")?;
+        // A replay runs in English, whatever Windows is set to, so the
+        // checks read the texts they expect.
+        let language = language.or(replay
+            .is_some()
+            .then_some(i18n::Choice::Lang(i18n::Lang::En)));
         Ok(Args {
             data_dir,
             default_data_dir,
@@ -267,6 +297,7 @@ impl Args {
             replay,
             appearance,
             toolbar,
+            language,
             clock_offset_ms,
             google_endpoint,
             google_task_calendar,
@@ -297,20 +328,30 @@ fn window_size_arg(arg: Option<&str>) -> Result<(f32, f32), String> {
 /// returns leaves its marker in place, so the next launch takes the same
 /// restore up again, and the data it was to replace is still beside it.
 fn restore_failure(error: &std::io::Error, data_dir: &Path) -> String {
-    format!(
+    trf!(
         "Flumen could not finish restoring your backup.\n\n{error}\n\n\
          Your data has not been lost: the restore will be tried again the next \
          time Flumen starts. If this keeps happening, close any program that may \
-         be using the folder {} and start Flumen again.",
-        data_dir.display()
+         be using the folder {folder} and start Flumen again.",
+        error = error,
+        folder = data_dir.display()
     )
+}
+
+/// Reads the Language setting before the app starts, so a box shown before
+/// the window opens speaks the chosen language.
+fn load_language_early(args: &Args) {
+    let text = std::fs::read(args.data_dir.join("appearance.json")).ok();
+    i18n::load(text.as_deref(), args.language);
 }
 
 /// What a launch says when a restore is still pending after the old instance
 /// held the single-instance claim for the whole wait.
-const RESTORE_STILL_CLOSING: &str = "Another Flumen window is still open, so your \
+const RESTORE_STILL_CLOSING: &str = i18n::tx(
+    "Another Flumen window is still open, so your \
      backup has not been restored yet. Close every Flumen window, then start \
-     Flumen again: the restore will finish then.";
+     Flumen again: the restore will finish then.",
+);
 
 /// Whether the five-second wait for the old instance still leaves a restore to
 /// report. It can finish while this launch waits: then another launch owns the
@@ -405,7 +446,8 @@ fn main() {
                 );
                 // A check or silent tray launch never pops a foreground box.
                 if args.replay.is_none() && !args.exit_after_first_frame && !args.start_in_tray {
-                    platform::show_fatal_error("Flumen", RESTORE_STILL_CLOSING);
+                    load_language_early(&args);
+                    platform::show_fatal_error("Flumen", i18n::tr(RESTORE_STILL_CLOSING));
                 }
                 std::process::exit(1);
             }
@@ -444,6 +486,7 @@ fn main() {
             eprintln!("flumen: restore failed: {error}");
             // A check or silent tray launch never pops a foreground box.
             if args.replay.is_none() && !args.exit_after_first_frame && !args.start_in_tray {
+                load_language_early(&args);
                 platform::show_fatal_error("Flumen", &restore_failure(&error, &args.data_dir));
             }
             std::process::exit(1);
@@ -486,7 +529,11 @@ fn main() {
             }
         })
         .detach();
-        theme::load_appearance(args.data_dir.join("appearance.json"), args.toolbar);
+        theme::load_appearance(
+            args.data_dir.join("appearance.json"),
+            args.toolbar,
+            args.language,
+        );
         Theme::init(args.appearance, cx);
         Clock::init(args.clock_offset_ms, cx);
         let files = images.clone();

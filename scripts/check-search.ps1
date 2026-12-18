@@ -67,6 +67,7 @@ function Read-Report([string[]]$lines) {
     $carets = [Collections.Generic.List[object]]::new()
     $tasks = [Collections.Generic.List[object]]::new()
     $pages = [Collections.Generic.List[object]]::new()
+    $firsts = [Collections.Generic.List[int]]::new()
     $canvas = [Collections.Generic.List[object]]::new()
     $latency = [Collections.Generic.List[object]]::new()
     $recent = [Collections.Generic.List[string]]::new()
@@ -84,7 +85,7 @@ function Read-Report([string[]]$lines) {
         } elseif ($line -match "^search-row ix=\d+ kind=(\w+) id=(\S+) title=$q at=(\S+) snippet=(-|$q)$") {
             # Every list ends with Browse files and Open a folder, which
             # aren't hits, so the checks read the hits alone.
-            if ($Matches[1] -in 'browse', 'folder') { continue }
+            if ($Matches[1] -in 'browse', 'folder', 'commands') { continue }
             $searches[$searches.Count - 1].Rows.Add([pscustomobject]@{
                     Kind = $Matches[1]; Id = $Matches[2]; Title = Unquote $Matches[3]; HitAt = $Matches[4]
                     Snippet = if ($Matches[5] -eq '-') { '' } else { Unquote $Matches[6] }
@@ -99,6 +100,8 @@ function Read-Report([string[]]$lines) {
             $tasks[$tasks.Count - 1].Rows.Add((Unquote $Matches[1]))
         } elseif ($line -match '^pages count=(\d+) zoom=\S+ caret-page=(\d+) view-page=(\d+) anchor=\S+ head=(\S+) ') {
             $pages.Add([pscustomobject]@{ Count = [int]$Matches[1]; CaretPage = [int]$Matches[2]; ViewPage = [int]$Matches[3]; Head = $Matches[4] })
+        } elseif ($line -match '^pages-layout first-line=(-?\d+) ') {
+            $firsts.Add([int]$Matches[1])
         } elseif ($line -match '^canvas snapshot=\d+ view=(\S+),(\S+) zoom=(\S+) size=(\S+),(\S+) ') {
             $canvas.Add([pscustomobject]@{ X = [double]$Matches[1]; Y = [double]$Matches[2]; Zoom = $Matches[3]; W = [double]$Matches[4]; H = [double]$Matches[5]; Boxes = @() })
         } elseif ($line -match '^canvas-box seq=\d+ id=\S+ origin=(\S+),(\S+) width=(\S+) height=(\S+) ') {
@@ -110,7 +113,7 @@ function Read-Report([string[]]$lines) {
     }
     [pscustomobject]@{
         Searches = $searches.ToArray(); Spaces = $spaces.ToArray(); Carets = $carets.ToArray(); Tasks = $tasks.ToArray()
-        Pages = $pages.ToArray(); Canvas = $canvas.ToArray(); Latency = $latency.ToArray(); HomeRecent = $recent.ToArray()
+        Pages = $pages.ToArray(); Firsts = $firsts.ToArray(); Canvas = $canvas.ToArray(); Latency = $latency.ToArray(); HomeRecent = $recent.ToArray()
         Steps = @($lines | Where-Object { $_ -like 'replay step=*' })
     }
 }
@@ -255,8 +258,9 @@ $run = Invoke-Flumen $fromHome (Save-Replay 'home' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 "  Search, change by change:"; $run.Searches | ForEach-Object { "    $(Show-Search $_)" }
 $empty = @($run.Searches | Where-Object { $_.Open -and $_.Query -eq '' })[0]
-$listed = @($empty.Rows | ForEach-Object Title)
-Check ($empty -and $listed.Count -eq 3 -and @($empty.Rows | Where-Object HitAt -ne '-').Count -eq 0) "Ctrl+K opens the search with the three recent notes listed ($($listed -join ', '))"
+# The empty field lists every note, then the open tasks.
+$listed = @($empty.Rows | Where-Object Kind -in 'pages', 'canvas', 'pdf' | ForEach-Object Title)
+Check ($empty -and $listed.Count -eq 3 -and @($empty.Rows | Where-Object HitAt -ne '-').Count -eq 0) "Ctrl+K opens the search with the three notes listed ($($listed -join ', '))"
 Check ($listed -notcontains 'Obsidian draft' -and $listed -notcontains 'Inbox') 'the empty box lists neither the trashed Space nor the Inbox'
 $wide = @($run.Searches | Where-Object { $_.Shows -eq 's' })[-1]
 $narrow = @($run.Searches | Where-Object { $_.Shows -eq 'sapph' })[0]
@@ -273,7 +277,8 @@ Check ($landed) "Enter opens the selected row, $($opened.Kind) $($opened.Title)"
 
 # From the editor: Esc and Ctrl+K close the search and give the editor its
 # caret back, and a hit in a block puts the caret at the start of the match
-# with its page in view. The document opens at its start, on page 1.
+# in view. The document opens at its start, at the top of its one
+# flowing page.
 $fromEditor = New-Data 'editor' 'made'
 $steps = @(
     ToHome; ToList; Click 'tree-note' 2; Pause 1500
@@ -295,10 +300,14 @@ Check ($closes.Count -ge 2 -and ($back -join ',') -eq 'editor,editor') "Esc, and
 $heads = @($run.Pages | ForEach-Object Head | Select-Object -Unique)
 $zanz = "$zanzibar`:13"; $murren = "$($zanzibar + 1):19"
 Check (($heads -join ' ') -ceq "0:0 $zanz $murren") "the caret stays at the document's start while the search opens and closes, then lands at each match: $zanz for zanz, $murren for murren ($($heads -join ' '))"
+# The page flows as one sheet, so the jump shows as the view scrolled far
+# down from the top, where the first line sits in the window.
 foreach ($at in $zanz, $murren) {
     $shown = @($run.Pages | Where-Object Head -eq $at)[-1]
-    Check ($shown -and $shown.CaretPage -eq $shown.ViewPage -and $shown.ViewPage -gt 1) "after the jump to $at the view shows the caret's page, $($shown.CaretPage) of $($shown.Count), not page 1"
+    Check ($shown -and $shown.CaretPage -eq $shown.ViewPage) "after the jump to $at the view shows the caret's page, $($shown.CaretPage) of $($shown.Count)"
 }
+$deepest = ($run.Firsts | Measure-Object -Minimum).Minimum
+Check ($run.Firsts.Count -ge 2 -and $run.Firsts[0] -gt 0 -and $deepest -lt -1000) "the jumps scroll the view from the document's start down to the matches (first line at $(if ($run.Firsts.Count) { $run.Firsts[0] }), deepest $deepest)"
 $hit = @($run.Searches | Where-Object { $_.Shows -eq 'zanz' })[0]
 Check ($hit -and $hit.Rows.Count -eq 1 -and $hit.Rows[0].Kind -eq 'pages' -and $hit.Rows[0].HitAt -like 'block:*' -and $hit.Rows[0].Snippet -match '\[Zanzibar\]') "zanz finds the block, with Zanzibar highlighted in its snippet ($(Show-Search $hit) $($hit.Rows[0].Snippet))"
 $last = @($closes)[-1]

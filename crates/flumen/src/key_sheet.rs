@@ -1,6 +1,6 @@
-//! `Ctrl+/` and `F1`: the keys sheet, every shortcut in one place. A filter
-//! field, then the shortcuts in groups, the group for where the keys were
-//! first. Each row's keys are read from the live keymap, the bindings of its
+//! `Ctrl+/` and `F1`: the Keyboard shortcuts dialog, every shortcut in one
+//! place. A filter field, the app-wide shortcuts in the design's order,
+//! then the rest in groups, the group for where the keys were first. Each row's keys are read from the live keymap, the bindings of its
 //! action in the key context where that action runs, so the sheet never
 //! goes stale; a row whose action has no binding is left out. Keys the code
 //! reads itself, such as `Enter` writing in a picked box, and text typed at
@@ -9,6 +9,7 @@
 //! The same table names the palette's actions, and `tip` builds a
 //! control's tooltip, "Bold · Ctrl+B", from the same bindings.
 
+use crate::i18n::{tr, trc, tx};
 use gpui::{
     Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyContext,
     Keymap, Keystroke, Role, ScrollHandle, SharedString, Subscription, Window, actions, div,
@@ -23,8 +24,44 @@ actions!(key_sheet, [ToggleKeys, CloseKeys, SheetNext, SheetPrev]);
 
 /// Around the sheet, where the arrows and `Tab` walk its rows.
 const CONTEXT: &str = "KeySheet";
-/// How wide the sheet is.
-const WIDTH: f32 = 560.;
+/// The app-wide shortcuts the dialog lists first, in the design's order:
+/// each name, and the action and place whose keys it shows.
+const APP_WIDE: &[(&str, ActionFn, Place)] = &[
+    (
+        tx("New scratch"),
+        boxed::<crate::shell::NewScratch>,
+        ANYWHERE,
+    ),
+    (tx("Notes bar"), boxed::<crate::shell::ShowNotes>, ANYWHERE),
+    (tx("Focus"), go_focus, ANYWHERE),
+    (tx("Tasks"), go_tasks, ANYWHERE),
+    (
+        tx("Settings"),
+        boxed::<crate::shell::ToggleSettings>,
+        ANYWHERE,
+    ),
+    (
+        tx("Search notes and tasks"),
+        boxed::<crate::search::ToggleSearch>,
+        ANYWHERE,
+    ),
+    (
+        tx("Commands"),
+        boxed::<crate::palette::TogglePalette>,
+        ANYWHERE,
+    ),
+    (
+        tx("Split / Split off"),
+        boxed::<crate::tabs::SplitPane>,
+        ANYWHERE,
+    ),
+    (tx("Other pane"), boxed::<crate::tabs::OtherPane>, ANYWHERE),
+    (tx("New tab"), boxed::<crate::tabs::NewTab>, ANYWHERE),
+    (tx("Close tab"), boxed::<crate::tabs::CloseTab>, ANYWHERE),
+    (tx("Reopen tab"), boxed::<crate::tabs::ReopenTab>, ANYWHERE),
+    (tx("Cycle tabs"), boxed::<crate::tabs::NextTab>, ANYWHERE),
+    (tx("Keyboard shortcuts"), boxed::<ToggleKeys>, ANYWHERE),
+];
 
 pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
@@ -70,16 +107,16 @@ impl Group {
 
     pub fn title(self) -> &'static str {
         match self {
-            Group::General => "General",
-            Group::Notes => "Notes and tabs",
-            Group::Page => "Page",
-            Group::Space => "Note space",
-            Group::Table => "Table",
-            Group::Callout => "Callout",
-            Group::Cards => "Cards and study",
-            Group::Tasks => "Tasks",
-            Group::Typing => "Typing",
-            Group::Vim => "Vim mode",
+            Group::General => tr("General"),
+            Group::Notes => tr("Notes and tabs"),
+            Group::Page => tr("Page"),
+            Group::Space => tr("Note space"),
+            Group::Table => tr("Table"),
+            Group::Callout => tr("Callout"),
+            Group::Cards => tr("Cards and study"),
+            Group::Tasks => tr("Tasks"),
+            Group::Typing => tr("Typing"),
+            Group::Vim => tr("Vim mode"),
         }
     }
 }
@@ -298,7 +335,9 @@ pub const HOLD_SPACE: Way = Way::Hold("space");
 /// A card's answer, on its band or in a study session.
 pub const SHOW_ANSWER: Way = Way::Keys(&["space"]);
 pub const AGAIN: Way = Way::Keys(&["1"]);
-pub const GOT_IT: Way = Way::Keys(&["2"]);
+pub const HARD: Way = Way::Keys(&["2"]);
+pub const GOOD: Way = Way::Keys(&["3"]);
+pub const EASY: Way = Way::Keys(&["4"]);
 /// `Space` on a task's row checks it.
 pub const CHECK_TASK: Way = Way::Keys(&["space"]);
 
@@ -350,475 +389,559 @@ use Offer::{Always, Here};
 /// Every row, in its group's order. The palette lists the offered ones in
 /// this order, after the note's own.
 pub const ROWS: &[Row] = &[
-    bound(General, "Keyboard shortcuts", boxed::<ToggleKeys>, ANYWHERE).offered(Always),
     bound(
         General,
-        "Command palette",
+        tx("Keyboard shortcuts"),
+        boxed::<ToggleKeys>,
+        ANYWHERE,
+    )
+    .offered(Always),
+    bound(
+        General,
+        tx("Command palette"),
         boxed::<crate::palette::TogglePalette>,
         ANYWHERE,
     ),
-    row(General, "Commands in the finder", TYPE_COMMANDS),
+    row(General, tx("Commands in the finder"), TYPE_COMMANDS),
     row(
         General,
-        "Back to the notes from the commands",
+        tx("Back to the notes from the commands"),
         BACK_TO_NOTES,
     ),
     bound(
         General,
-        "Search notes",
+        tx("Search notes"),
         boxed::<crate::search::ToggleSearch>,
         ANYWHERE,
     )
     .offered(Always),
     bound(
         General,
-        "Browse files from the search",
+        tx("Browse files from the search"),
         boxed::<crate::search::SearchBrowse>,
         SEARCH,
     ),
     bound(
         General,
-        "New scratch note",
+        tx("New scratch note"),
         boxed::<crate::shell::NewScratch>,
         ANYWHERE,
     )
     .offered(Always),
     bound(
         General,
-        "New note page",
+        tx("New note page"),
         boxed::<crate::palette::NewNotePage>,
         ANYWHERE,
     )
     .offered(Always),
     bound(
         General,
-        "New note space",
+        tx("New note space"),
         boxed::<crate::palette::NewNoteSpace>,
         ANYWHERE,
     )
     .offered(Always),
     bound(
         General,
-        "Open a file\u{2026}",
+        tx("Open a file\u{2026}"),
         boxed::<crate::palette::OpenAFile>,
         ANYWHERE,
     )
     .offered(Always),
     bound(
         General,
-        "Open a folder\u{2026}",
+        tx("Open a folder\u{2026}"),
         boxed::<crate::palette::OpenAFolder>,
         ANYWHERE,
     )
     .offered(Always),
     bound(
         General,
-        "Show notes",
+        tx("Show notes"),
         boxed::<crate::shell::ShowNotes>,
         ANYWHERE,
     )
     .offered(Always),
-    bound(General, "Go to Focus", go_focus, ANYWHERE).offered(Always),
-    bound(General, "Go to Tasks", go_tasks, ANYWHERE).offered(Always),
+    bound(General, tx("Go to Focus"), go_focus, ANYWHERE).offered(Always),
+    bound(General, tx("Go to Tasks"), go_tasks, ANYWHERE).offered(Always),
     bound(
         General,
-        "Settings",
+        tx("Settings"),
         boxed::<crate::shell::ToggleSettings>,
         ANYWHERE,
     )
     .offered(Always),
     bound(
         General,
-        "Next control",
+        tx("Next control"),
         boxed::<crate::keys::FocusNext>,
         ANYWHERE,
     ),
     bound(
         General,
-        "Previous control",
+        tx("Previous control"),
         boxed::<crate::keys::FocusPrev>,
         ANYWHERE,
     ),
     bound(
         General,
-        "Next item in a menu",
+        tx("Next item in a menu"),
         boxed::<crate::keys::FocusNext>,
         MENU,
     ),
     bound(
         General,
-        "Previous item in a menu",
+        tx("Previous item in a menu"),
         boxed::<crate::keys::FocusPrev>,
         MENU,
     ),
-    row(General, "Press the control with the keys", PRESS),
-    row(General, "Open the menu of what has the keys", MENU_KEY),
-    row(General, "Close a menu, a popup, or a panel", CLOSE),
-    bound(Notes, "New tab", boxed::<crate::tabs::NewTab>, ANYWHERE).offered(Always),
-    bound(Notes, "Close tab", boxed::<crate::tabs::CloseTab>, ANYWHERE).offered(Always),
+    row(General, tx("Press the focused control"), PRESS),
+    row(General, tx("Open the focused item\u{2019}s menu"), MENU_KEY),
+    row(General, tx("Close a menu, a popup, or a panel"), CLOSE),
+    bound(Notes, tx("New tab"), boxed::<crate::tabs::NewTab>, ANYWHERE).offered(Always),
     bound(
         Notes,
-        "Reopen closed tab",
+        tx("Close tab"),
+        boxed::<crate::tabs::CloseTab>,
+        ANYWHERE,
+    )
+    .offered(Always),
+    bound(
+        Notes,
+        tx("Reopen closed tab"),
         boxed::<crate::tabs::ReopenTab>,
         ANYWHERE,
     )
     .offered(Always),
-    bound(Notes, "Next tab", boxed::<crate::tabs::NextTab>, ANYWHERE).offered(Always),
     bound(
         Notes,
-        "Previous tab",
+        tx("Next tab"),
+        boxed::<crate::tabs::NextTab>,
+        ANYWHERE,
+    )
+    .offered(Always),
+    bound(
+        Notes,
+        tx("Previous tab"),
         boxed::<crate::tabs::PrevTab>,
         ANYWHERE,
     )
     .offered(Always),
     bound(
         Notes,
-        "Move tab left",
+        tx("Move tab left"),
         boxed::<crate::tabs::MoveTabLeft>,
         ANYWHERE,
     ),
     bound(
         Notes,
-        "Move tab right",
+        tx("Move tab right"),
         boxed::<crate::tabs::MoveTabRight>,
         ANYWHERE,
     ),
-    bound(Notes, "Split", boxed::<crate::tabs::SplitPane>, ANYWHERE).offered(Always),
     bound(
         Notes,
-        "Other pane",
+        tx("Split"),
+        boxed::<crate::tabs::SplitPane>,
+        ANYWHERE,
+    )
+    .offered(Always),
+    bound(
+        Notes,
+        tx("Other pane"),
         boxed::<crate::tabs::OtherPane>,
         ANYWHERE,
     )
     .offered(Always),
     bound(
         Notes,
-        "Rename note",
+        tx("Rename note"),
         boxed::<crate::spaces::RenameNote>,
         ANYWHERE,
     ),
     bound(
         Notes,
-        "Note details",
+        tx("Note details"),
         boxed::<crate::spaces::ShowDetails>,
         DETAILS_LINE,
     ),
     bound(
         Notes,
-        "Pick a note in the bar",
+        tx("Pick a note in the bar"),
         boxed::<crate::spaces::TogglePick>,
         NOTES_ROW,
     ),
     bound(
         Notes,
-        "Move the picked notes to the Trash",
+        tx("Move the picked notes to the Trash"),
         boxed::<crate::spaces::TrashPicked>,
         NOTES_ROW,
     ),
     bound(
         Notes,
-        "Rename a tag",
+        tx("Rename a tag"),
         boxed::<crate::spaces::RenameTag>,
         TAG_CHIP,
     ),
     bound(
         Notes,
-        "Delete a tag",
+        tx("Delete a tag"),
         boxed::<crate::spaces::DeleteTag>,
         TAG_CHIP,
     ),
-    bound(Page, "Find in note", boxed::<e::FindInNote>, PAGE).offered(Here),
-    bound(Page, "Find next", boxed::<e::FindNext>, PAGE),
-    bound(Page, "Find previous", boxed::<e::FindPrev>, PAGE),
-    bound(Page, "Bold", boxed::<e::Bold>, PAGE).offered(Here),
-    bound(Page, "Italic", boxed::<e::Italic>, PAGE).offered(Here),
-    bound(Page, "Highlight", boxed::<e::HighlightText>, PAGE).offered(Here),
-    bound(Page, "Strikethrough", boxed::<e::StrikeText>, PAGE).offered(Here),
-    bound(Page, "Inline code", boxed::<e::InlineCode>, PAGE),
-    bound(Page, "Link\u{2026}", boxed::<e::EditLink>, PAGE).offered(Here),
-    bound(Page, "Copy code block", boxed::<e::CopyCodeBlock>, PAGE).offered(Here),
+    bound(Page, tx("Find in note"), boxed::<e::FindInNote>, PAGE).offered(Here),
+    bound(Page, tx("Find next"), boxed::<e::FindNext>, PAGE),
+    bound(Page, tx("Find previous"), boxed::<e::FindPrev>, PAGE),
+    bound(Page, tx("Bold"), boxed::<e::Bold>, PAGE).offered(Here),
+    bound(Page, tx("Italic"), boxed::<e::Italic>, PAGE).offered(Here),
+    bound(Page, tx("Highlight"), boxed::<e::HighlightText>, PAGE).offered(Here),
+    bound(Page, tx("Strikethrough"), boxed::<e::StrikeText>, PAGE).offered(Here),
+    bound(Page, tx("Inline code"), boxed::<e::InlineCode>, PAGE),
+    bound(Page, tx("Link\u{2026}"), boxed::<e::EditLink>, PAGE).offered(Here),
+    bound(Page, tx("Copy code block"), boxed::<e::CopyCodeBlock>, PAGE).offered(Here),
     bound(
         Page,
-        "Check or uncheck a line",
+        tx("Check or uncheck a line"),
         boxed::<e::ToggleDone>,
         PAGE,
     ),
-    bound(Page, "Track a checklist line", boxed::<e::TrackLine>, PAGE),
-    bound(Page, "Move a line in", boxed::<e::Indent>, PAGE),
-    bound(Page, "Move a line out", boxed::<e::Outdent>, PAGE),
-    bound(Page, "Menu at the caret", boxed::<e::LineMenu>, PAGE),
-    bound(Page, "Undo", boxed::<e::Undo>, PAGE).offered(Here),
-    bound(Page, "Redo", boxed::<e::Redo>, PAGE).offered(Here),
-    bound(Page, "Cut", boxed::<e::Cut>, PAGE),
-    bound(Page, "Copy", boxed::<e::Copy>, PAGE),
-    bound(Page, "Paste", boxed::<e::Paste>, PAGE),
-    bound(Page, "Select all", boxed::<e::SelectAll>, PAGE),
-    bound(Page, "Start of the note", boxed::<e::DocumentStart>, PAGE),
-    bound(Page, "End of the note", boxed::<e::DocumentEnd>, PAGE),
-    bound(Page, "Zoom in", boxed::<e::ZoomIn>, PAGE),
-    bound(Page, "Zoom out", boxed::<e::ZoomOut>, PAGE),
-    bound(Page, "Actual size", boxed::<e::ZoomReset>, PAGE),
-    bound(Page, "Widen the picked image or box", widen, PAGE),
-    bound(Page, "Narrow the picked image or box", narrow, PAGE),
-    bound(Page, "Widen it far", widen_far, PAGE),
-    bound(Page, "Narrow it far", narrow_far, PAGE),
-    bound(Page, "Move the picked image down", lower, PAGE),
-    bound(Page, "Move the picked image up", higher, PAGE),
-    bound(Page, "Copy style", boxed::<e::CopyStyle>, PAGE),
-    bound(Page, "Paste style", boxed::<e::PasteStyle>, PAGE),
-    bound(Page, "Draw", boxed::<e::ToggleDraw>, PAGE).offered(Here),
     bound(
         Page,
-        "Done with the draw or text row",
+        tx("Track a checklist line"),
+        boxed::<e::TrackLine>,
+        PAGE,
+    ),
+    bound(Page, tx("Move a line in"), boxed::<e::Indent>, PAGE),
+    bound(Page, tx("Move a line out"), boxed::<e::Outdent>, PAGE),
+    bound(Page, tx("Menu at the caret"), boxed::<e::LineMenu>, PAGE),
+    bound(Page, tx("Undo"), boxed::<e::Undo>, PAGE).offered(Here),
+    bound(Page, tx("Redo"), boxed::<e::Redo>, PAGE).offered(Here),
+    bound(Page, tx("Cut"), boxed::<e::Cut>, PAGE),
+    bound(Page, tx("Copy"), boxed::<e::Copy>, PAGE),
+    bound(Page, tx("Paste"), boxed::<e::Paste>, PAGE),
+    bound(Page, tx("Select all"), boxed::<e::SelectAll>, PAGE),
+    bound(
+        Page,
+        tx("Start of the note"),
+        boxed::<e::DocumentStart>,
+        PAGE,
+    ),
+    bound(Page, tx("End of the note"), boxed::<e::DocumentEnd>, PAGE),
+    bound(Page, tx("Zoom in"), boxed::<e::ZoomIn>, PAGE),
+    bound(Page, tx("Zoom out"), boxed::<e::ZoomOut>, PAGE),
+    bound(Page, tx("Actual size"), boxed::<e::ZoomReset>, PAGE),
+    bound(Page, tx("Widen the picked image or box"), widen, PAGE),
+    bound(Page, tx("Narrow the picked image or box"), narrow, PAGE),
+    bound(Page, tx("Widen it far"), widen_far, PAGE),
+    bound(Page, tx("Narrow it far"), narrow_far, PAGE),
+    bound(Page, tx("Move the picked image down"), lower, PAGE),
+    bound(Page, tx("Move the picked image up"), higher, PAGE),
+    bound(Page, tx("Copy style"), boxed::<e::CopyStyle>, PAGE),
+    bound(Page, tx("Paste style"), boxed::<e::PasteStyle>, PAGE),
+    bound(Page, tx("Draw"), boxed::<e::ToggleDraw>, PAGE).offered(Here),
+    bound(
+        Page,
+        tx("Done with the draw or text row"),
         boxed::<e::LeaveDraw>,
         PAGE,
     ),
-    bound(Page, "Pen", boxed::<e::SelectPen>, DRAWING),
-    bound(Page, "Highlighter", boxed::<e::SelectHighlighter>, DRAWING),
-    bound(Page, "Eraser", boxed::<e::SelectEraser>, DRAWING),
+    bound(Page, tx("Pen"), boxed::<e::SelectPen>, DRAWING),
     bound(
         Page,
-        "Stroke eraser",
+        tx("Highlighter"),
+        boxed::<e::SelectHighlighter>,
+        DRAWING,
+    ),
+    bound(Page, tx("Eraser"), boxed::<e::SelectEraser>, DRAWING),
+    bound(
+        Page,
+        tx("Stroke eraser"),
         boxed::<e::SelectStrokeEraser>,
         DRAWING,
     ),
-    bound(Page, "Lasso", boxed::<e::SelectLasso>, DRAWING),
-    bound(Page, "Rectangle", boxed::<e::SelectRectangle>, DRAWING),
-    bound(Page, "Diamond", boxed::<e::SelectDiamond>, DRAWING),
-    bound(Page, "Ellipse", boxed::<e::SelectEllipse>, DRAWING),
-    bound(Page, "Line", boxed::<e::SelectLine>, DRAWING),
-    bound(Page, "Arrow", boxed::<e::SelectArrow>, DRAWING),
+    bound(Page, tx("Lasso"), boxed::<e::SelectLasso>, DRAWING),
+    bound(Page, tx("Rectangle"), boxed::<e::SelectRectangle>, DRAWING),
+    bound(Page, tx("Diamond"), boxed::<e::SelectDiamond>, DRAWING),
+    bound(Page, tx("Ellipse"), boxed::<e::SelectEllipse>, DRAWING),
+    bound(Page, tx("Line"), boxed::<e::SelectLine>, DRAWING),
+    bound(Page, tx("Arrow"), boxed::<e::SelectArrow>, DRAWING),
     bound(
         Page,
-        "Keep the tool after drawing",
+        tx("Keep the tool after drawing"),
         boxed::<e::KeepTool>,
         DRAWING,
     ),
-    bound(Space, "Fit", boxed::<e::FitAll>, SPACE).offered(Here),
-    bound(Space, "Zoom to it", boxed::<e::ZoomToPick>, SPACE).offered(Here),
-    row(Space, "Write", ENTER)
+    bound(Space, tx("Fit"), boxed::<e::FitAll>, SPACE).offered(Here),
+    bound(Space, tx("Zoom to it"), boxed::<e::ZoomToPick>, SPACE).offered(Here),
+    row(Space, tx("Write"), ENTER)
         .runs(boxed::<e::WritePick>)
         .offered(Here),
-    row(Space, "Open", ENTER)
+    row(Space, tx("Open"), ENTER)
         .runs(boxed::<e::OpenPick>)
         .offered(Here),
-    bound(Space, "Note card\u{2026}", boxed::<e::NoteCardPick>, SPACE).offered(Here),
-    bound(Space, "Link card\u{2026}", boxed::<e::LinkCardForm>, SPACE).offered(Here),
-    row(Space, "Delete", DELETE)
-        .runs(boxed::<e::DeletePick>)
-        .offered(Here),
-    row(Space, "Stop writing, keep the box picked", STOP_WRITING),
-    row(Space, "Move the pick, or pan the view", ARROWS),
-    row(Space, "Move or pan far", SHIFT_ARROWS),
-    row(Space, "Pan with the hand", HOLD_SPACE),
-    bound(Space, "Next box", boxed::<e::PickNext>, SPACE),
-    bound(Space, "Previous box", boxed::<e::PickPrev>, SPACE),
     bound(
         Space,
-        "Draw a line from the pick",
+        tx("Note card\u{2026}"),
+        boxed::<e::NoteCardPick>,
+        SPACE,
+    )
+    .offered(Here),
+    bound(
+        Space,
+        tx("Link card\u{2026}"),
+        boxed::<e::LinkCardForm>,
+        SPACE,
+    )
+    .offered(Here),
+    row(Space, tx("Delete"), DELETE)
+        .runs(boxed::<e::DeletePick>)
+        .offered(Here),
+    row(Space, tx("Stop writing, keep the box picked"), STOP_WRITING),
+    row(Space, tx("Move the pick, or pan the view"), ARROWS),
+    row(Space, tx("Move or pan far"), SHIFT_ARROWS),
+    row(Space, tx("Pan with the hand"), HOLD_SPACE),
+    bound(Space, tx("Next box"), boxed::<e::PickNext>, SPACE),
+    bound(Space, tx("Previous box"), boxed::<e::PickPrev>, SPACE),
+    bound(
+        Space,
+        tx("Draw a line from the pick"),
         boxed::<e::ConnectPick>,
         SPACE,
     ),
-    bound(Space, "New box joined to it", boxed::<e::AimNewBox>, AIMING),
     bound(
         Space,
-        "New flashcard joined to it",
+        tx("New box joined to it"),
+        boxed::<e::AimNewBox>,
+        AIMING,
+    ),
+    bound(
+        Space,
+        tx("New flashcard joined to it"),
         boxed::<e::AimNewCard>,
         AIMING,
     ),
-    bound(Space, "Line colour", boxed::<e::StepTint>, PICKED_LINE),
-    bound(Space, "Line ends", boxed::<e::StepHeads>, PICKED_LINE),
-    bound(Space, "Box border", boxed::<e::StepBorder>, PICKED_BOX),
-    bound(Space, "Taller box", lower, SPACE),
-    bound(Space, "Shorter box", higher, SPACE),
-    bound(Space, "Bring forward", boxed::<e::BringForward>, SPACE),
-    bound(Space, "Send back", boxed::<e::SendBack>, SPACE),
-    bound(Space, "Bring to front", boxed::<e::BringToFront>, SPACE),
-    bound(Space, "Send to back", boxed::<e::SendToBack>, SPACE),
-    bound(Space, "Group", boxed::<e::GroupPick>, SPACE),
-    bound(Space, "Ungroup", boxed::<e::UngroupPick>, SPACE),
-    bound(Space, "Lock", boxed::<e::LockPick>, SPACE),
-    bound(Space, "Dot grid", boxed::<e::ToggleGrid>, SPACE),
-    bound(Space, "Rectangle", quick_rectangle, SPACE),
-    bound(Space, "Diamond", quick_diamond, SPACE),
-    bound(Space, "Ellipse", quick_ellipse, SPACE),
-    bound(Space, "Line", quick_line, SPACE),
-    bound(Space, "Arrow", quick_arrow, SPACE),
-    bound(Table, "Next cell", boxed::<e::Indent>, PAGE),
-    bound(Table, "Previous cell", boxed::<e::Outdent>, PAGE),
-    bound(Table, "Table menu", boxed::<e::LineMenu>, PAGE),
+    bound(Space, tx("Line colour"), boxed::<e::StepTint>, PICKED_LINE),
+    bound(Space, tx("Line ends"), boxed::<e::StepHeads>, PICKED_LINE),
+    bound(Space, tx("Box border"), boxed::<e::StepBorder>, PICKED_BOX),
+    bound(Space, tx("Taller box"), lower, SPACE),
+    bound(Space, tx("Shorter box"), higher, SPACE),
+    bound(Space, tx("Bring forward"), boxed::<e::BringForward>, SPACE),
+    bound(Space, tx("Send back"), boxed::<e::SendBack>, SPACE),
+    bound(Space, tx("Bring to front"), boxed::<e::BringToFront>, SPACE),
+    bound(Space, tx("Send to back"), boxed::<e::SendToBack>, SPACE),
+    bound(Space, tx("Group"), boxed::<e::GroupPick>, SPACE),
+    bound(Space, tx("Ungroup"), boxed::<e::UngroupPick>, SPACE),
+    bound(Space, tx("Lock"), boxed::<e::LockPick>, SPACE),
+    bound(Space, tx("Dot grid"), boxed::<e::ToggleGrid>, SPACE),
+    bound(Space, tx("Rectangle"), quick_rectangle, SPACE),
+    bound(Space, tx("Diamond"), quick_diamond, SPACE),
+    bound(Space, tx("Ellipse"), quick_ellipse, SPACE),
+    bound(Space, tx("Line"), quick_line, SPACE),
+    bound(Space, tx("Arrow"), quick_arrow, SPACE),
+    bound(Table, tx("Next cell"), boxed::<e::Indent>, PAGE),
+    bound(Table, tx("Previous cell"), boxed::<e::Outdent>, PAGE),
+    bound(Table, tx("Table menu"), boxed::<e::LineMenu>, PAGE),
     bound(
         Table,
-        "Insert table row above",
+        tx("Insert table row above"),
         boxed::<e::InsertRowAbove>,
         PAGE,
     )
     .offered(Here),
     bound(
         Table,
-        "Insert table row below",
+        tx("Insert table row below"),
         boxed::<e::InsertRowBelow>,
         PAGE,
     )
     .offered(Here),
     bound(
         Table,
-        "Insert table column left",
+        tx("Insert table column left"),
         boxed::<e::InsertColumnLeft>,
         PAGE,
     )
     .offered(Here),
     bound(
         Table,
-        "Insert table column right",
+        tx("Insert table column right"),
         boxed::<e::InsertColumnRight>,
         PAGE,
     )
     .offered(Here),
     // Before the row and the column, so its whole name picks it first.
-    bound(Table, "Delete table", boxed::<e::DeleteTable>, PAGE).offered(Here),
-    bound(Table, "Delete table row", boxed::<e::DeleteTableRow>, PAGE).offered(Here),
+    bound(Table, tx("Delete table"), boxed::<e::DeleteTable>, PAGE).offered(Here),
     bound(
         Table,
-        "Delete table column",
+        tx("Delete table row"),
+        boxed::<e::DeleteTableRow>,
+        PAGE,
+    )
+    .offered(Here),
+    bound(
+        Table,
+        tx("Delete table column"),
         boxed::<e::DeleteTableColumn>,
         PAGE,
     )
     .offered(Here),
     bound(
         Table,
-        "Step table column alignment",
+        tx("Step table column alignment"),
         boxed::<e::StepColumnAlign>,
         PAGE,
     )
     .offered(Here),
-    bound(Table, "Table header row", boxed::<e::ToggleHeaderRow>, PAGE).offered(Here),
     bound(
         Table,
-        "Move table column left",
+        tx("Table header row"),
+        boxed::<e::ToggleHeaderRow>,
+        PAGE,
+    )
+    .offered(Here),
+    bound(
+        Table,
+        tx("Move table column left"),
         boxed::<e::MoveColumnLeft>,
         PAGE,
     )
     .offered(Here),
     bound(
         Table,
-        "Move table column right",
+        tx("Move table column right"),
         boxed::<e::MoveColumnRight>,
         PAGE,
     )
     .offered(Here),
-    bound(Table, "Move table row up", boxed::<e::MoveRowUp>, PAGE).offered(Here),
-    bound(Table, "Move table row down", boxed::<e::MoveRowDown>, PAGE).offered(Here),
-    bound(Callout, "Callout menu", boxed::<e::LineMenu>, PAGE),
-    bound(Cards, "Make a cloze", boxed::<e::MakeCloze>, PAGE),
-    bound(Cards, "Study due cards", study_due, ANYWHERE).offered(Always),
-    row(Cards, "Show the answer", SHOW_ANSWER),
-    row(Cards, "Again", AGAIN),
-    row(Cards, "Got it", GOT_IT),
+    bound(Table, tx("Move table row up"), boxed::<e::MoveRowUp>, PAGE).offered(Here),
+    bound(
+        Table,
+        tx("Move table row down"),
+        boxed::<e::MoveRowDown>,
+        PAGE,
+    )
+    .offered(Here),
+    bound(Callout, tx("Callout menu"), boxed::<e::LineMenu>, PAGE),
+    bound(Cards, tx("Make a cloze"), boxed::<e::MakeCloze>, PAGE),
+    bound(Cards, tx("Study due cards"), study_due, ANYWHERE).offered(Always),
+    row(Cards, tx("Show the answer"), SHOW_ANSWER),
+    row(Cards, tx("Again"), AGAIN),
+    row(Cards, tx("Hard"), HARD),
+    row(Cards, tx("Good"), GOOD),
+    row(Cards, tx("Easy"), EASY),
     bound(
         Cards,
-        "Undo the last grade",
+        tx("Undo the last grade"),
         boxed::<crate::spaces::UndoGrade>,
         REVIEW,
     ),
     bound(
         Cards,
-        "Close the session",
+        tx("Close the session"),
         boxed::<crate::spaces::CloseReview>,
         REVIEW,
     ),
-    row(Tasks, "Check a task", CHECK_TASK),
+    row(Tasks, tx("Check a task"), CHECK_TASK),
     bound(
         Tasks,
-        "Rename the task",
+        tx("Rename the task"),
         boxed::<crate::tasks::RenameSelected>,
         TASKS,
     ),
     bound(
         Tasks,
-        "Close the open menu",
+        tx("Close the open menu"),
         boxed::<crate::tasks::Dismiss>,
         TASKS,
     ),
     bound(
         Tasks,
-        "Clear the due date",
+        tx("Clear the due date"),
         boxed::<crate::tasks::ClearDue>,
         DUE_CHIP,
     ),
     bound(
         Tasks,
-        "Move the card left",
+        tx("Move the card left"),
         boxed::<crate::tasks::CardLeft>,
         BOARD_CARD,
     ),
     bound(
         Tasks,
-        "Move the card right",
+        tx("Move the card right"),
         boxed::<crate::tasks::CardRight>,
         BOARD_CARD,
     ),
     bound(
         Tasks,
-        "Move the card up",
+        tx("Move the card up"),
         boxed::<crate::tasks::CardUp>,
         BOARD_CARD,
     ),
     bound(
         Tasks,
-        "Move the card down",
+        tx("Move the card down"),
         boxed::<crate::tasks::CardDown>,
         BOARD_CARD,
     ),
     bound(
         Tasks,
-        "Delete the card",
+        tx("Delete the card"),
         boxed::<crate::tasks::DeleteCard>,
         BOARD_CARD,
     ),
-    row(Typing, "Heading", TYPE_HEADING),
-    row(Typing, "Bulleted list", TYPE_BULLETS),
-    row(Typing, "Numbered list", TYPE_NUMBERS),
-    row(Typing, "Checklist line", TYPE_CHECK),
-    row(Typing, "Quote", TYPE_QUOTE),
-    row(Typing, "Callout", TYPE_CALLOUT),
-    row(Typing, "Folded callout", TYPE_FOLDED),
-    row(Typing, "Flashcard", TYPE_CARD),
-    row(Typing, "Code block", TYPE_CODE),
-    row(Typing, "Divider", TYPE_DIVIDER),
-    row(Typing, "Table", TYPE_TABLE),
-    row(Typing, "Highlight", TYPE_HIGHLIGHT),
-    row(Typing, "Strikethrough", TYPE_STRIKE),
-    row(Typing, "Link to a note", TYPE_NOTE_LINK),
-    row(Typing, "Web link", TYPE_WEB_LINK),
-    row(Vim, "Half a screen down", VIM_HALF_DOWN),
-    row(Vim, "Half a screen up", VIM_HALF_UP),
-    row(Vim, "A screen down", VIM_SCREEN_DOWN),
-    row(Vim, "A screen up", VIM_SCREEN_UP),
+    row(Typing, tx("Heading"), TYPE_HEADING),
+    row(Typing, tx("Bulleted list"), TYPE_BULLETS),
+    row(Typing, tx("Numbered list"), TYPE_NUMBERS),
+    row(Typing, tx("Checklist line"), TYPE_CHECK),
+    row(Typing, tx("Quote"), TYPE_QUOTE),
+    row(Typing, tx("Callout"), TYPE_CALLOUT),
+    row(Typing, tx("Folded callout"), TYPE_FOLDED),
+    row(Typing, tx("Flashcard"), TYPE_CARD),
+    row(Typing, tx("Code block"), TYPE_CODE),
+    row(Typing, tx("Divider"), TYPE_DIVIDER),
+    row(Typing, tx("Table"), TYPE_TABLE),
+    row(Typing, tx("Highlight"), TYPE_HIGHLIGHT),
+    row(Typing, tx("Strikethrough"), TYPE_STRIKE),
+    row(Typing, tx("Link to a note"), TYPE_NOTE_LINK),
+    row(Typing, tx("Web link"), TYPE_WEB_LINK),
+    row(Vim, tx("Half a screen down"), VIM_HALF_DOWN),
+    row(Vim, tx("Half a screen up"), VIM_HALF_UP),
+    row(Vim, tx("A screen down"), VIM_SCREEN_DOWN),
+    row(Vim, tx("A screen up"), VIM_SCREEN_UP),
     row(
         Vim,
-        "Top, middle, or bottom of the screen",
+        tx("Top, middle, or bottom of the screen"),
         VIM_SCREEN_LINES,
     ),
-    row(Vim, "Visual block", VIM_BLOCK),
+    row(Vim, tx("Visual block"), VIM_BLOCK),
     row(
         Vim,
-        "Delete the word before the caret in Insert",
+        tx("Delete the word before the caret in Insert"),
         VIM_WORD_BACK,
     ),
     row(
         Vim,
-        "Name a register for the next yank or put",
+        tx("Name a register for the next yank or put"),
         VIM_REGISTER,
     ),
-    row(Vim, "Record a macro, and stop", VIM_RECORD),
-    row(Vim, "Play a macro, or the last one again", VIM_PLAY),
-    row(Vim, "Set a mark", VIM_MARK),
-    row(Vim, "Go to a mark or its line", VIM_TO_MARK),
-    row(Vim, "Search with a pattern, forward or back", VIM_SEARCH),
-    row(Vim, "Go to a line", VIM_GO_TO_LINE),
-    row(Vim, "Replace on the line, or on every line", VIM_SUBSTITUTE),
-    row(Vim, "Close the tab", VIM_CLOSE),
+    row(Vim, tx("Record a macro, and stop"), VIM_RECORD),
+    row(Vim, tx("Play a macro, or the last one again"), VIM_PLAY),
+    row(Vim, tx("Set a mark"), VIM_MARK),
+    row(Vim, tx("Go to a mark or its line"), VIM_TO_MARK),
+    row(
+        Vim,
+        tx("Search with a pattern, forward or back"),
+        VIM_SEARCH,
+    ),
+    row(Vim, tx("Go to a line"), VIM_GO_TO_LINE),
+    row(
+        Vim,
+        tx("Replace on the line, or on every line"),
+        VIM_SUBSTITUTE,
+    ),
+    row(Vim, tx("Close the tab"), VIM_CLOSE),
 ];
 
 // ---- Keys as text and caps ----------------------------------------------
@@ -928,7 +1051,11 @@ fn or_list(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
-        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+        [rest @ .., last] => trf!(
+            "{list} or {last}",
+            list = rest.join(trc("list separator", ", ")),
+            last = last
+        ),
     }
 }
 
@@ -950,18 +1077,15 @@ pub fn way_text(keymap: &Keymap, way: Way) -> Option<String> {
                 .collect();
             (!keys.is_empty()).then(|| or_list(&keys))
         }
-        Way::Hold(key) => named_keys(key).map(|caps| format!("hold {}", caps.join("+"))),
+        Way::Hold(key) => named_keys(key).map(|caps| trf!("hold {keys}", keys = caps.join("+"))),
         Way::Typed(marks, then) => {
             let marks: Vec<String> = marks.iter().map(|mark| (*mark).to_owned()).collect();
-            Some(format!(
-                "type {}{}",
-                or_list(&marks),
-                match then {
-                    Then::Space => " and a space",
-                    Then::Enter => " then Enter",
-                    Then::Nothing => "",
-                }
-            ))
+            let marks = or_list(&marks);
+            Some(match then {
+                Then::Space => trf!("type {marks} and a space", marks = marks),
+                Then::Enter => trf!("type {marks} then Enter", marks = marks),
+                Then::Nothing => trf!("type {marks}", marks = marks),
+            })
         }
     }
 }
@@ -973,9 +1097,14 @@ pub fn tip_text(keymap: &Keymap, name: &str, ways: &[Way]) -> String {
         .iter()
         .filter_map(|way| way_text(keymap, *way))
         .collect();
+    let name = tr(name);
     match ways.is_empty() {
         true => name.to_owned(),
-        false => format!("{name} \u{b7} {}", ways.join(", or ")),
+        false => trf!(
+            "{name} \u{b7} {keys}",
+            name = name,
+            keys = ways.join(tr(", or "))
+        ),
     }
 }
 
@@ -992,14 +1121,6 @@ pub fn first_keys(action: ActionFn, place: Place, cx: &App) -> Option<SharedStri
         .map(|binding| keys_text(binding).into())
 }
 
-/// The keys that win for `action` in `place` as one small cap writes them,
-/// `Ctrl K`.
-pub fn cap_text(action: ActionFn, place: Place, cx: &App) -> Option<SharedString> {
-    bindings_in(&cx.key_bindings().borrow(), &*action(), place)
-        .first()
-        .map(|binding| binding_caps(binding).join(" ").into())
-}
-
 /// A control's `.tooltip(..)`: its name and its keys, read from the live
 /// keymap when it shows, in the toolbar's quiet style.
 pub fn tooltip(
@@ -1007,28 +1128,34 @@ pub fn tooltip(
     ways: &[Way],
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let (name, ways) = (name.into(), ways.to_vec());
+    let name: SharedString = tr(&name).to_owned().into();
     move |_, cx| {
-        let text = tip(&name, &ways, cx);
-        cx.new(|_| KeyTip(text)).into()
+        let keys = tip_keys(&cx.key_bindings().borrow(), &ways);
+        let name = name.clone();
+        cx.new(|_| KeyTip { name, keys }).into()
     }
 }
 
-/// A tooltip of one quiet line.
-pub struct KeyTip(SharedString);
+/// The keys of `ways` as a tooltip shows them after the name, as
+/// "Ctrl+B", or `None` when no key does it.
+pub fn tip_keys(keymap: &Keymap, ways: &[Way]) -> Option<SharedString> {
+    let ways: Vec<String> = ways
+        .iter()
+        .filter_map(|way| way_text(keymap, *way))
+        .collect();
+    (!ways.is_empty()).then(|| ways.join(tr(", or ")).into())
+}
+
+/// A tooltip: the design's pill, its name and then its keys, dimmed.
+pub struct KeyTip {
+    name: SharedString,
+    keys: Option<SharedString>,
+}
 
 impl Render for KeyTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        div()
-            .px(px(6.))
-            .py(px(3.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .text_size(px(12.))
-            .child(self.0.clone())
+        crate::ui::tip(self.name.clone(), self.keys.clone(), theme)
     }
 }
 
@@ -1069,7 +1196,8 @@ impl Shown {
     /// ignoring case.
     fn matches(&self, query: &str) -> bool {
         let text = format!(
-            "{} {} {}",
+            "{} {} {} {}",
+            tr(self.name),
             self.name,
             self.group.title(),
             self.key_texts().join(" ")
@@ -1118,10 +1246,41 @@ pub fn shown(keymap: &Keymap, first: Group) -> Vec<Shown> {
                 group: row.group,
                 name: row.name,
                 look,
-                label: format!("{}, {spoken}", row.name),
+                label: trf!("{name}, {keys}", name = tr(row.name), keys = spoken),
             })
         })
         .collect()
+}
+
+/// The app-wide rows, each with every binding of its action, then Quick
+/// capture with the companion's `capture` hotkey while it has one.
+fn app_wide(keymap: &Keymap, capture: Option<String>) -> Vec<Shown> {
+    let mut rows: Vec<Shown> = APP_WIDE
+        .iter()
+        .filter_map(|(name, action, place)| {
+            let keys: Vec<Vec<String>> = bindings_in(keymap, &*action(), place)
+                .iter()
+                .map(binding_caps)
+                .collect();
+            let first = keys.first()?.join("+");
+            Some(Shown {
+                group: Group::General,
+                name,
+                look: Look::Keys(keys),
+                label: trf!("{name}, {keys}", name = tr(name), keys = first),
+            })
+        })
+        .collect();
+    if let Some(capture) = capture {
+        let caps: Vec<String> = capture.split('+').map(str::to_owned).collect();
+        rows.push(Shown {
+            group: Group::General,
+            name: tx("Quick capture"),
+            label: trf!("{name}, {keys}", name = tr("Quick capture"), keys = capture),
+            look: Look::Keys(vec![caps]),
+        });
+    }
+    rows
 }
 
 // ---- The sheet ---------------------------------------------------------
@@ -1133,7 +1292,10 @@ pub enum KeySheetEvent {
 
 pub struct KeySheet {
     field: Entity<TextField>,
+    /// The app-wide rows first, then the groups'.
     rows: Vec<Shown>,
+    /// How many of `rows` are app-wide, listed with no heading.
+    app: usize,
     /// One per row, so the arrows can give a row the keys.
     handles: Vec<FocusHandle>,
     first: Group,
@@ -1145,18 +1307,30 @@ pub struct KeySheet {
 impl EventEmitter<KeySheetEvent> for KeySheet {}
 
 impl KeySheet {
-    /// The sheet, `first`'s group first, its field taking the keys from
+    /// The sheet, the app-wide shortcuts and Quick capture's `capture`
+    /// hotkey first, then `first`'s group, its field taking the keys from
     /// `restore`.
     pub fn new(
         first: Group,
+        capture: Option<String>,
         restore: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> KeySheet {
-        let rows = shown(&cx.key_bindings().borrow(), first);
+        let keymap = cx.key_bindings();
+        let mut rows = app_wide(&keymap.borrow(), capture);
+        let app = rows.len();
+        // A group's row the app-wide list already shows is left out there.
+        let groups: Vec<Shown> = shown(&keymap.borrow(), first)
+            .into_iter()
+            .filter(|row| {
+                let keys = row.key_texts();
+                keys.is_empty() || !rows[..app].iter().any(|kept| kept.key_texts() == keys)
+            })
+            .collect();
+        rows.extend(groups);
         let handles = rows.iter().map(|_| cx.focus_handle()).collect();
-        let field =
-            cx.new(|cx| TextField::new("Find a shortcut by name or keys\u{2026}", cx).compact());
+        let field = cx.new(|cx| TextField::new(tx("Type to search"), cx).in_bar(15., 22.));
         let typed = cx.observe(&field, |sheet: &mut KeySheet, _, cx| {
             sheet.scroll.set_offset(gpui::point(px(0.), px(0.)));
             sheet.report(cx);
@@ -1169,6 +1343,7 @@ impl KeySheet {
         let sheet = KeySheet {
             field,
             rows,
+            app,
             handles,
             first,
             restore,
@@ -1221,7 +1396,7 @@ impl KeySheet {
                 let ix = listed[to - 1];
                 window.focus(&self.handles[ix], cx);
                 self.scroll
-                    .scroll_to_item(child_of(&self.rows, &listed, to - 1));
+                    .scroll_to_item(child_of(&self.rows, self.app, &listed, to - 1));
             }
         }
         cx.notify();
@@ -1229,12 +1404,12 @@ impl KeySheet {
 }
 
 /// The place in the list's children of the `at`th listed row: each group's
-/// heading comes before its rows.
-fn child_of(rows: &[Shown], listed: &[usize], at: usize) -> usize {
+/// heading comes before its rows, and the first `app` rows have none.
+fn child_of(rows: &[Shown], app: usize, listed: &[usize], at: usize) -> usize {
     let mut child = 0;
     let mut group = None;
     for (k, ix) in listed.iter().enumerate() {
-        if group != Some(rows[*ix].group) {
+        if *ix >= app && group != Some(rows[*ix].group) {
             group = Some(rows[*ix].group);
             child += 1;
         }
@@ -1246,55 +1421,38 @@ fn child_of(rows: &[Shown], listed: &[usize], at: usize) -> usize {
     child
 }
 
-/// `look` as caps, with a faint word between two ways.
+/// `look` as the design writes keys: each way in one small key, as
+/// `Ctrl+1`, with a faint word between two ways.
 fn look_caps(look: &Look, theme: &Theme) -> gpui::Div {
     let faint = |word: &'static str| {
         div()
             .flex_none()
-            .text_size(px(11.))
-            .text_color(theme.faint)
+            .text_size(px(crate::ui::TEXT_XS))
+            .text_color(theme.ink_3)
             .child(word)
     };
-    let mut out = div().flex().flex_none().items_center().gap(px(6.));
+    let kbd = |text: String| crate::ui::key_cap(text, theme);
+    let mut out = div().flex().flex_none().items_center().gap(px(5.));
     match look {
-        // Three keys or more with the same modifiers, as the arrows, show
-        // the modifiers once and then the keys.
-        Look::Keys(keys)
-            if keys.len() > 2
-                && keys
-                    .iter()
-                    .all(|caps| caps[..caps.len() - 1] == keys[0][..keys[0].len() - 1]) =>
-        {
-            let shared = keys[0][..keys[0].len() - 1].to_vec();
-            if !shared.is_empty() {
-                out = out
-                    .child(crate::settings::caps(shared, theme))
-                    .child(faint("+"));
-            }
-            out = out.child(crate::settings::caps(
-                keys.iter().filter_map(|caps| caps.last().cloned()),
-                theme,
-            ));
-        }
         Look::Keys(keys) => {
             for (k, caps) in keys.iter().enumerate() {
                 if k > 0 {
-                    out = out.child(faint("or"));
+                    out = out.child(faint(trc("key sheet", "or")));
                 }
-                out = out.child(crate::settings::caps(caps.iter().cloned(), theme));
+                out = out.child(kbd(caps.join("+")));
             }
         }
         Look::Hold(caps) => {
             out = out
-                .child(faint("hold"))
-                .child(crate::settings::caps(caps.iter().cloned(), theme));
+                .child(faint(trc("key sheet", "hold")))
+                .child(kbd(caps.join("+")));
         }
         Look::Typed(marks, then) => {
             for (k, mark) in marks.iter().enumerate() {
                 if k > 0 {
-                    out = out.child(faint("or"));
+                    out = out.child(faint(trc("key sheet", "or")));
                 }
-                out = out.child(crate::settings::caps([*mark], theme));
+                out = out.child(kbd((*mark).to_owned()));
             }
             let then = match then {
                 Then::Space => Some("Space"),
@@ -1303,8 +1461,8 @@ fn look_caps(look: &Look, theme: &Theme) -> gpui::Div {
             };
             if let Some(then) = then {
                 out = out
-                    .child(faint("then"))
-                    .child(crate::settings::caps([then], theme));
+                    .child(faint(trc("key sheet", "then")))
+                    .child(kbd(then.to_owned()));
             }
         }
     }
@@ -1319,22 +1477,18 @@ impl Render for KeySheet {
         let mut group = None;
         for (k, ix) in listed.iter().enumerate() {
             let row = &self.rows[*ix];
-            if group != Some(row.group) {
+            // The app-wide rows have no heading; each group after them has
+            // the finder's caption, as Find's Recent.
+            if *ix >= self.app && group != Some(row.group) {
                 group = Some(row.group);
                 children.push(
-                    div()
+                    crate::context_menu::menu_caption(row.group.title(), &theme)
                         .flex_none()
-                        .px(px(8.))
-                        .pt(px(if children.is_empty() { 4. } else { 12. }))
-                        .pb(px(3.))
-                        .text_size(px(11.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.faint)
-                        .child(row.group.title().to_uppercase())
+                        .when(!children.is_empty(), |caption| caption.mt(px(8.)))
                         .into_any_element(),
                 );
             }
-            let (hover, selected) = (theme.hover, theme.selected);
+            let hover = theme.hover;
             let keyed = self.handles[*ix].is_focused(window);
             children.push(
                 div()
@@ -1347,14 +1501,22 @@ impl Render for KeySheet {
                     .flex_none()
                     .items_center()
                     .gap(px(12.))
-                    .min_h(px(30.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .hover(move |s| s.bg(hover))
-                    .when(keyed, |item| item.bg(selected))
+                    .min_h(px(crate::context_menu::FINDER_ROW))
+                    .pl(px(10.))
+                    .pr(px(8.))
+                    .rounded(px(crate::ui::R2))
+                    .when(keyed, |item| item.bg(theme.accent_soft))
+                    .when(!keyed, |item| item.hover(move |s| s.bg(hover)))
                     .child(probe("keys-sheet-row", k))
-                    .child(div().flex_1().min_w_0().truncate().child(row.name))
-                    .child(look_caps(&row.look, &theme))
+                    .child(div().flex_1().min_w_0().truncate().child(tr(row.name)))
+                    .child(match (&row.look, *ix < self.app) {
+                        // An app-wide row shows its first keys alone, as
+                        // the design does; the field still finds the rest.
+                        (Look::Keys(keys), true) => {
+                            look_caps(&Look::Keys(keys[..1].to_vec()), &theme)
+                        }
+                        (look, _) => look_caps(look, &theme),
+                    })
                     .into_any_element(),
             );
         }
@@ -1362,76 +1524,80 @@ impl Render for KeySheet {
             children.push(
                 div()
                     .relative()
-                    .px(px(8.))
-                    .py(px(8.))
-                    .text_color(theme.faint)
+                    .px(px(10.))
+                    .py(px(10.))
+                    .text_color(theme.ink_3)
                     .child(probe("keys-sheet-empty", 0))
-                    .child("No shortcut has that name or those keys")
+                    .child(tr("No shortcut has that name or those keys"))
                     .into_any_element(),
             );
         }
-        div()
-            .absolute()
-            .top(px(48.))
-            .bottom(px(48.))
-            .left_0()
-            .right_0()
+        let list_height = (window.viewport_size().height - px(330.)).max(px(120.));
+        // Around the field too, so its keys reach the list.
+        let keys = div()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|sheet, _: &SheetNext, window, cx| sheet.step(1, window, cx)))
+            .on_action(cx.listener(|sheet, _: &SheetPrev, window, cx| sheet.step(-1, window, cx)))
+            .on_action(cx.listener(|_, _: &CloseKeys, _, cx| cx.emit(KeySheetEvent::Dismissed)));
+        let body = div()
             .flex()
-            .justify_center()
-            .items_start()
-            .px(px(16.))
+            .flex_col()
+            .min_h_0()
+            .text_color(theme.ink)
             .child(
                 div()
-                    .id("key-sheet")
-                    .key_context(CONTEXT)
-                    .on_action(
-                        cx.listener(|sheet, _: &SheetNext, window, cx| sheet.step(1, window, cx)),
-                    )
-                    .on_action(
-                        cx.listener(|sheet, _: &SheetPrev, window, cx| sheet.step(-1, window, cx)),
-                    )
-                    .on_action(
-                        cx.listener(|_, _: &CloseKeys, _, cx| cx.emit(KeySheetEvent::Dismissed)),
-                    )
-                    .role(Role::Dialog)
-                    .aria_label("Keyboard shortcuts")
-                    .occlude()
+                    .id("key-sheet-list")
+                    .role(Role::List)
+                    .aria_label(tr("Shortcuts"))
                     .flex()
                     .flex_col()
-                    .w(px(WIDTH))
-                    .max_w_full()
-                    .max_h_full()
-                    .p(px(6.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface)
-                    .shadow_md()
-                    .text_size(px(13.))
-                    .text_color(theme.text)
-                    .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(KeySheetEvent::Dismissed)))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .child(self.field.clone())
-                            .child(probe("keys-sheet-field", 0)),
-                    )
-                    .child(div().flex_none().h(px(1.)).my(px(4.)).bg(theme.border))
-                    .child(
-                        div()
-                            .id("key-sheet-list")
-                            .role(Role::List)
-                            .aria_label("Shortcuts")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .children(children),
-                    ),
+                    .max_h(list_height)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(children),
+            );
+        // The sheet's name and what it lists, along the foot.
+        let foot = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_w_0()
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(crate::ui::SEMIBOLD)
+                    .text_color(theme.ink_2)
+                    .child(tr("Keyboard shortcuts")),
             )
+            .child(
+                div()
+                    .id("key-sheet-hint")
+                    .min_w_0()
+                    .truncate()
+                    // Longer in other languages: cut, it is whole in a tooltip.
+                    .when(crate::i18n::current() != crate::i18n::Lang::En, |hint| {
+                        hint.tooltip(tooltip(
+                            tr("Windows bindings. Type a name or keys to find one."),
+                            &[],
+                        ))
+                    })
+                    .child(tr("Windows bindings. Type a name or keys to find one.")),
+            );
+        crate::context_menu::finder(
+            "key-sheet",
+            "key-sheet",
+            &["keys-sheet-field"],
+            crate::editor::icons::menu::KEYBOARD,
+            &self.field,
+            keys,
+            None,
+            body,
+            foot,
+            &theme,
+            window,
+            cx,
+            |_: &mut KeySheet, _, cx| cx.emit(KeySheetEvent::Dismissed),
+        )
     }
 }
 

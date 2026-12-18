@@ -8,6 +8,7 @@
 //! the backup and restore jobs live on the shell so a reopened page sees
 //! them.
 
+use crate::i18n::{self, tr, trc, tx};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use gpui::{
 
 use crate::calendars::settings::CalendarSettings;
 use crate::clock::Clock;
+use crate::editor::icons;
 use crate::float::{Float, HotkeyStatus};
 use crate::images::Images;
 use crate::keys;
@@ -86,10 +88,10 @@ enum Busy {
 impl Busy {
     fn text(self) -> &'static str {
         match self {
-            Busy::Backup => "Backing up\u{2026}",
-            Busy::Read => "Reading the backup\u{2026}",
-            Busy::Restore => "Restoring\u{2026}",
-            Busy::Export => "Exporting notes\u{2026}",
+            Busy::Backup => tr("Backing up\u{2026}"),
+            Busy::Read => tr("Reading the backup\u{2026}"),
+            Busy::Restore => tr("Restoring\u{2026}"),
+            Busy::Export => tr("Exporting notes\u{2026}"),
         }
     }
 }
@@ -162,7 +164,11 @@ impl SettingsJobs {
     /// Says the dialog failed to open, rather than leave the click
     /// unanswered.
     fn dialog_failed(&mut self, dialog: &str, error: String, cx: &mut Context<Self>) {
-        let text = format!("Couldn't open the {dialog} dialog: {error}");
+        let text = match dialog {
+            "save" => trf!("Couldn’t open the save dialog: {error}", error = error),
+            "file" => trf!("Couldn’t open the file dialog: {error}", error = error),
+            _ => trf!("Couldn’t open the folder dialog: {error}", error = error),
+        };
         if probing(cx) {
             println!("dialog-failed text={text:?}");
         }
@@ -236,11 +242,12 @@ impl SettingsJobs {
                             );
                         }
                         Notice {
-                            text: format!(
-                                "Backed up {} Spaces and {} images ({}).",
+                            text: trn!(
+                                "Backed up {count} note and {images} ({size}).",
+                                "Backed up {count} notes and {images} ({size}).",
                                 summary.spaces,
-                                summary.images,
-                                bytes_text(summary.bytes)
+                                images = trn!("{count} image", "{count} images", summary.images),
+                                size = bytes_text(summary.bytes)
                             )
                             .into(),
                             problem: false,
@@ -271,7 +278,7 @@ impl SettingsJobs {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Restore".into()),
+            prompt: Some(tr("Restore").into()),
         });
         cx.spawn(async move |jobs, cx| {
             let picked = platform::dialog_answer(picked.await)
@@ -315,7 +322,7 @@ impl SettingsJobs {
                         }
                         jobs.mode = Mode::Idle;
                         jobs.notice = Some(Notice {
-                            text: format!("Restore failed: {reason}").into(),
+                            text: trf!("Restore failed: {reason}", reason = reason).into(),
                             problem: true,
                             probe: "settings-restore-error",
                         });
@@ -345,7 +352,11 @@ impl SettingsJobs {
                 let reason = match cancel_restore(&data_dir) {
                     Ok(()) => error.to_string(),
                     Err(cancel) => {
-                        format!("{error}; could not cancel the prepared restore: {cancel}")
+                        trf!(
+                            "{error}; could not cancel the prepared restore: {cancel}",
+                            error = error,
+                            cancel = cancel
+                        )
                     }
                 };
                 return Err(RestoreError::Io { reason });
@@ -361,7 +372,7 @@ impl SettingsJobs {
                 let _ = jobs.update(cx, |jobs, cx| {
                     jobs.mode = Mode::Idle;
                     jobs.notice = Some(Notice {
-                        text: format!("Restore failed: {reason}").into(),
+                        text: trf!("Restore failed: {reason}", reason = reason).into(),
                         problem: true,
                         probe: "settings-restore-error",
                     });
@@ -453,7 +464,7 @@ impl SettingsJobs {
                         }
                     }
                     Err(reason) => Notice {
-                        text: format!("Export failed: {reason}").into(),
+                        text: trf!("Export failed: {reason}", reason = reason).into(),
                         problem: true,
                         probe: "settings-export-error",
                     },
@@ -467,31 +478,47 @@ impl SettingsJobs {
 
 /// What **Export all notes...** wrote, in one line.
 fn exported_text(done: &crate::export_all::Exported) -> String {
-    let count = |n: usize, one: &str, many: &str| match n {
-        1 => format!("1 {one}"),
-        n => format!("{n} {many}"),
+    let notes = trn!("{count} note", "{count} notes", done.notes);
+    let images = trn!("{count} image", "{count} images", done.images);
+    let pdfs = trn!("{count} PDF", "{count} PDFs", done.pdfs);
+    let folder = done.folder.display();
+    let mut text = match (done.images > 0, done.pdfs > 0) {
+        (false, false) => trf!(
+            "Exported {notes} to {folder}.",
+            notes = notes,
+            folder = folder
+        ),
+        (true, false) => trf!(
+            "Exported {notes} and {images} to {folder}.",
+            notes = notes,
+            images = images,
+            folder = folder
+        ),
+        (false, true) => trf!(
+            "Exported {notes} and {pdfs} to {folder}.",
+            notes = notes,
+            pdfs = pdfs,
+            folder = folder
+        ),
+        (true, true) => trf!(
+            "Exported {notes}, {images} and {pdfs} to {folder}.",
+            notes = notes,
+            images = images,
+            pdfs = pdfs,
+            folder = folder
+        ),
     };
-    let mut parts = vec![count(done.notes, "note", "notes")];
-    if done.images > 0 {
-        parts.push(count(done.images, "image", "images"));
-    }
-    if done.pdfs > 0 {
-        parts.push(count(done.pdfs, "PDF", "PDFs"));
-    }
-    let listed = match parts.len() {
-        1 => parts.remove(0),
-        _ => {
-            let last = parts.pop().unwrap_or_default();
-            format!("{} and {last}", parts.join(", "))
-        }
-    };
-    let mut text = format!("Exported {listed} to {}.", done.folder.display());
     if done.linked_pdfs > 0 {
-        text.push_str(" Linked PDFs stay where they are on your PC.");
+        text.push(' ');
+        text.push_str(tr("Linked PDFs stay where they are on your PC."));
     }
     if !done.failed.is_empty() {
         let shown: Vec<&str> = done.failed.iter().take(4).map(String::as_str).collect();
-        text.push_str(&format!(" Couldn't write {}.", shown.join("; ")));
+        text.push(' ');
+        text.push_str(&trf!(
+            "Couldn’t write {files}.",
+            files = shown.join(trc("list separator", "; "))
+        ));
     }
     text
 }
@@ -520,24 +547,24 @@ impl Section {
 
     fn label(self) -> &'static str {
         match self {
-            Section::General => "General",
-            Section::Timer => "Focus timer",
-            Section::Calendars => "Calendars",
-            Section::LocalAi => "Local AI (MCP)",
-            Section::Backup => "Your data",
-            Section::Storage => "Storage",
+            Section::General => tr("General"),
+            Section::Timer => tr("Focus timer"),
+            Section::Calendars => tr("Calendars"),
+            Section::LocalAi => tr("Local AI (MCP)"),
+            Section::Backup => tr("Your data"),
+            Section::Storage => tr("Storage"),
         }
     }
 
-    /// Its icon in Segoe Fluent Icons.
-    fn glyph(self) -> &'static str {
+    /// Its icon, as the design draws it.
+    fn glyph(self) -> icons::Glyph {
         match self {
-            Section::General => crate::focus_page::GLYPH_SETTINGS,
-            Section::Timer => "\u{E916}",
-            Section::Calendars => platform::GLYPH_CALENDAR,
-            Section::LocalAi => "\u{E99A}",
-            Section::Backup => "\u{E895}",
-            Section::Storage => "\u{EDA2}",
+            Section::General => icons::GEAR,
+            Section::Timer => icons::STOPWATCH,
+            Section::Calendars => icons::CALENDAR,
+            Section::LocalAi => icons::SPARKLE,
+            Section::Backup => icons::FOLDER,
+            Section::Storage => icons::LAYERS,
         }
     }
 }
@@ -558,12 +585,19 @@ pub struct SettingsPage {
     /// Around the page, so `Ctrl+,` can give it the keys and `Tab` goes on
     /// to its first control.
     focus: FocusHandle,
+    /// Around the list of sections, which the shell draws beside the rail.
+    nav_focus: FocusHandle,
     /// Around a restore's confirm, which takes the keys as it shows, so
     /// `Tab` goes on to Cancel.
     confirm_keys: FocusHandle,
     /// Whether the last frame showed the confirm.
     confirming: bool,
     storage: Storage,
+    /// The section's scroll, and its slim scrollbar across frames.
+    scroll: gpui::ScrollHandle,
+    scroll_bar: std::rc::Rc<crate::scrollbar::State>,
+    /// Where the Language menu opened, while it is open.
+    language_menu: Option<gpui::Point<gpui::Pixels>>,
 }
 
 impl EventEmitter<Dismissed> for SettingsPage {}
@@ -620,10 +654,52 @@ impl SettingsPage {
             local_ai,
             _keys: Self::watch_keys(window.window_handle(), cx),
             focus: cx.focus_handle(),
+            nav_focus: cx.focus_handle(),
             confirm_keys: cx.focus_handle(),
             confirming: false,
             storage: Storage::measure(cx),
+            scroll: gpui::ScrollHandle::new(),
+            scroll_bar: Default::default(),
+            language_menu: None,
         }
+    }
+
+    /// The Language row's menu: System, then every language listed, each
+    /// in its own words, the one chosen checked.
+    fn language_menu_element(
+        &self,
+        at: gpui::Point<gpui::Pixels>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::context_menu::{MenuRow, menu};
+        let chosen = i18n::choice();
+        let rows: Vec<MenuRow<Self>> = i18n::choices()
+            .into_iter()
+            .map(|each| {
+                MenuRow::new(
+                    language_row_id(each),
+                    each.label(),
+                    move |page: &mut Self, _, cx| {
+                        page.language_menu = None;
+                        i18n::set_choice(each, cx);
+                    },
+                )
+                .checked(each == chosen)
+            })
+            .collect();
+        menu(
+            "settings-language-menu",
+            tx("Languages"),
+            at,
+            rows,
+            theme,
+            |page: &mut Self, cx| {
+                page.language_menu = None;
+                cx.notify();
+            },
+            cx,
+        )
     }
 
     /// Shows `section`, as a click on its entry does.
@@ -803,8 +879,8 @@ impl SettingsPage {
         platform::register_toasts();
         platform::notify(
             platform::Badge::Bell,
-            "Task reminder",
-            "This is how Flumen reminders will appear.",
+            tr("Task reminder"),
+            tr("This is how Flumen reminders will appear."),
         );
         match mode {
             ReminderMode::ToastOnly => {}
@@ -812,7 +888,7 @@ impl SettingsPage {
                 platform::play_wav(crate::chime::wav());
             }
             ReminderMode::Voice => {
-                platform::speak("Reminder: This is how Flumen reminders sound.");
+                platform::speak(tr("Reminder: This is how Flumen reminders sound."));
             }
         }
     }
@@ -821,10 +897,10 @@ impl SettingsPage {
     /// hotkey stands with Windows. A problem has its own probe.
     fn status(&self, enabled: bool, cx: &App) -> Option<(&'static str, Option<&'static str>)> {
         match self.recorder {
-            Recorder::Listening => return Some(("Press the new shortcut. Esc cancels.", None)),
+            Recorder::Listening => return Some((tr("Press the new shortcut. Esc cancels."), None)),
             Recorder::Refused => {
                 return Some((
-                    "Use Ctrl, Alt, or Win with a letter, digit, F key, or Space.",
+                    tr("Use Ctrl, Alt, or Win with a letter, digit, F key, or Space."),
                     Some("settings-hotkey-refused"),
                 ));
             }
@@ -834,20 +910,28 @@ impl SettingsPage {
         match self.float.read(cx).hotkey_status() {
             HotkeyStatus::Off => None,
             HotkeyStatus::Active | HotkeyStatus::Pretend => {
-                Some(("Opens capture from any app.", None))
+                Some((tr("Opens capture from any app."), None))
             }
             HotkeyStatus::Refused(Refusal::Taken) => {
-                Some(("Used by another app", Some("settings-hotkey-problem")))
+                Some((tr("Used by another app"), Some("settings-hotkey-problem")))
             }
             HotkeyStatus::Refused(Refusal::Failed(_)) => Some((
-                "Windows refused this shortcut",
+                tr("Windows refused this shortcut"),
                 Some("settings-hotkey-problem"),
             )),
         }
     }
 
-    /// The entries down the page's left side.
-    fn nav(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The list of sections, `width` wide, which the shell draws beside
+    /// the rail for the whole window's height, its heading in the title
+    /// row.
+    pub fn nav_column(&mut self, width: f32, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.global::<Theme>();
+        self.nav(width, &theme, cx)
+    }
+
+    /// The entries down the window's left side, under the heading.
+    fn nav(&self, width: f32, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let entries = Section::ALL.into_iter().enumerate().map(|(k, each)| {
             let on = each == self.section;
             let hover = theme.hover;
@@ -861,69 +945,61 @@ impl SettingsPage {
             .relative()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .h(px(34.))
-            .px(px(10.))
-            .rounded(px(8.))
-            .text_size(px(13.5))
+            .gap(px(8.))
+            .h(px(30.))
+            .pl(px(8.))
+            .pr(px(4.))
+            .rounded(px(crate::ui::R2))
+            .text_size(px(crate::ui::TEXT))
+            .text_color(theme.ink)
             .when(on, |entry| {
-                entry
-                    .bg(theme.selected)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                entry.bg(theme.accent_soft).font_weight(crate::ui::SEMIBOLD)
             })
-            .when(!on, |entry| {
-                entry.text_color(theme.muted).hover(move |s| s.bg(hover))
-            })
+            .when(!on, |entry| entry.hover(move |s| s.bg(hover)))
             .child(probe("settings-section", k))
-            .child(
-                div()
-                    .font_family(platform::CAPTION_FONT)
-                    .text_size(px(14.))
-                    .child(each.glyph()),
-            )
+            .child(icons::icon(
+                each.glyph(),
+                crate::ui::ICON,
+                if on { theme.accent_ink } else { theme.ink_3 },
+            ))
             .child(each.label())
             .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| page.show(each, cx)))
         });
-        // Your data and Storage, which look after the data rather than set
-        // how Flumen behaves, sit apart under a line.
-        let mut entries: Vec<AnyElement> = entries.map(|e| e.into_any_element()).collect();
-        let apart = Section::ALL
-            .iter()
-            .position(|each| *each == Section::Backup)
-            .unwrap_or(entries.len());
-        entries.insert(
-            apart,
-            div()
-                .h(px(1.))
-                .mx(px(10.))
-                .my(px(8.))
-                .bg(theme.border)
-                .into_any_element(),
-        );
+        let entries: Vec<AnyElement> = entries.map(|e| e.into_any_element()).collect();
         div()
-            .id("settings-nav")
-            .role(Role::TabList)
-            .aria_label("Settings sections")
             .flex()
             .flex_col()
             .flex_none()
-            .gap(px(2.))
-            .w(px(210.))
+            .w(px(width))
             .h_full()
-            .px(px(10.))
-            .py(px(18.))
-            .border_r_1()
-            .border_color(theme.border)
+            .bg(theme.chrome)
             .child(
                 div()
-                    .px(px(10.))
-                    .pb(px(14.))
-                    .text_size(px(18.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Settings"),
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(crate::titlebar::MAIN_HEIGHT))
+                    .pl(px(10.))
+                    .pr(px(8.))
+                    .font_family(crate::ui::display_face())
+                    .text_size(px(crate::ui::TEXT_MD))
+                    .font_weight(crate::ui::SEMIBOLD)
+                    .window_control_area(gpui::WindowControlArea::Drag)
+                    .child(tr("Settings")),
             )
-            .children(entries)
+            .child(
+                div()
+                    .id("settings-nav")
+                    .role(Role::TabList)
+                    .aria_label(tr("Settings sections"))
+                    .track_focus(&self.nav_focus)
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .px(px(6.))
+                    .children(entries),
+            )
             .into_any_element()
     }
 
@@ -932,7 +1008,7 @@ impl SettingsPage {
         let enabled = companion.enabled();
         let listening = self.recorder != Recorder::Idle;
         let hotkey: SharedString = match listening {
-            true => "Press keys".into(),
+            true => tr("Press keys").into(),
             false => companion.hotkey().to_string().into(),
         };
         let chosen = theme::appearance();
@@ -953,26 +1029,47 @@ impl SettingsPage {
             .cursor_pointer()
             .on_click(move |_, _, cx| theme::set_appearance(each, cx))
         });
-        let appearance = segments("settings-appearance", "Appearance", theme).children(modes);
+        let appearance = segments("settings-appearance", tr("Appearance"), theme).children(modes);
         let hue = theme::accent();
+        let dark = theme.dark;
         let hues = Accent::ALL.into_iter().enumerate().map(|(k, each)| {
-            segment(
-                keys::tab_stop(
-                    div().id(("settings-accent", k)),
-                    Role::RadioButton,
-                    each.label(),
-                    theme,
-                ),
-                each == hue,
-                true,
+            let on = each == hue;
+            let fill: gpui::Hsla = gpui::rgb(each.colors(dark).solid).into();
+            let (ring, hover_ring) = (theme.ink, theme.line_2);
+            keys::tab_stop(
+                div().id(("settings-accent", k)),
+                Role::RadioButton,
+                each.label(),
                 theme,
             )
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28.))
+            .rounded_full()
+            .border_2()
+            .border_color(if on { ring } else { gpui::transparent_black() })
+            .when(!on, |swatch| {
+                swatch.hover(move |s| s.border_color(hover_ring))
+            })
+            .child(div().size(px(18.)).rounded_full().bg(fill))
             .child(probe("settings-accent", k))
-            .child(each.label())
+            .tooltip(crate::key_sheet::tooltip(each.label(), &[]))
             .cursor_pointer()
             .on_click(move |_, _, cx| theme::set_accent(each, cx))
         });
-        let accent = segments("settings-accent", "Accent", theme).children(hues);
+        let accent = div()
+            .id("settings-accent")
+            .role(Role::RadioGroup)
+            .aria_label(tr("Accent"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .children(hues);
         let style = theme::toolbar_style();
         let styles = ToolbarStyle::ALL.into_iter().enumerate().map(|(k, each)| {
             segment(
@@ -991,7 +1088,30 @@ impl SettingsPage {
             .cursor_pointer()
             .on_click(move |_, _, cx| theme::set_toolbar_style(each, cx))
         });
-        let toolbar = segments("settings-toolbar", "Toolbar", theme).children(styles);
+        let toolbar = segments("settings-toolbar", tr("Toolbar"), theme).children(styles);
+        let language_open = self.language_menu.is_some();
+        let language_name = i18n::choice().label();
+        let language = dropdown(
+            keys::tab_stop(
+                div().id("settings-language"),
+                Role::Button,
+                trf!("Language, {language}", language = language_name),
+                theme,
+            ),
+            language_name,
+            language_open,
+            true,
+            theme,
+        )
+        .aria_expanded(language_open)
+        .child(probe("settings-language", 0))
+        .on_click(cx.listener(|page, event: &gpui::ClickEvent, _, cx| {
+            page.language_menu = match page.language_menu {
+                Some(_) => None,
+                None => Some(event.position()),
+            };
+            cx.notify();
+        }));
         // The dot grid on note spaces, and snapping to it, each its own
         // switch.
         let grid_switch =
@@ -1010,26 +1130,26 @@ impl SettingsPage {
             };
         let dots = grid_switch(
             "settings-dots",
-            "Dot grid",
+            tr("Dot grid"),
             crate::editor::dots_shown(cx),
             crate::editor::set_dots,
         );
         let snap = grid_switch(
             "settings-snap",
-            "Snap to grid",
+            tr("Snap to grid"),
             crate::editor::snapping(cx),
             crate::editor::set_snap,
         );
         let vim = grid_switch(
             "settings-vim",
-            "Vim mode",
+            tr("Vim mode"),
             crate::editor::vim_on(cx),
             crate::editor::set_vim,
         );
         let companion_switch = keys::tab_stop(
             div().id("settings-companion"),
             Role::Switch,
-            "Floating companion",
+            tr("Floating companion"),
             theme,
         )
         .aria_toggled(if enabled {
@@ -1049,7 +1169,7 @@ impl SettingsPage {
             keys::tab_stop(
                 div().id("settings-companion-icon"),
                 Role::Switch,
-                "Show floating icon",
+                tr("Show floating icon"),
                 theme,
             ),
             !enabled,
@@ -1063,15 +1183,55 @@ impl SettingsPage {
         .flex_none()
         .child(probe("settings-companion-icon", 0))
         .child(crate::focus_page::switch(enabled && icon_shown, theme))
+        .when(!enabled, |sw| sw.opacity(0.42))
         .when(enabled, |sw| {
             sw.on_click(cx.listener(|page, _, _, cx| page.toggle_companion_icon(cx)))
         });
-        let change = button_frame(
+        // The shortcut as key caps, as the design draws it: a press on them
+        // records a new one.
+        let caps: Vec<_> = match listening {
+            true => vec![],
+            false => hotkey
+                .split('+')
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(|key| crate::ui::key_cap(key.to_owned(), theme))
+                .collect(),
+        };
+        let change = crate::ui::button_frame(
             keys::disabled(
                 keys::tab_stop(
                     div().id("settings-hotkey"),
                     Role::Button,
-                    format!("Shortcut, {hotkey}"),
+                    trf!("Shortcut, {hotkey}", hotkey = hotkey),
+                    theme,
+                ),
+                !enabled,
+            ),
+            crate::ui::Kind::Quiet,
+            crate::ui::Size::Small,
+            enabled,
+            theme,
+        )
+        .gap(px(4.))
+        .tooltip(crate::key_sheet::tooltip(tr("Change the shortcut"), &[]))
+        .child(probe("settings-hotkey", 0))
+        .when(listening, |button| {
+            button.text_color(theme.accent_ink).child(hotkey.clone())
+        })
+        .children(caps)
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .on_click(cx.listener(|page, _, _, cx| page.toggle_recording(cx)))
+        });
+        // Preview opens the capture bar, as the shortcut does.
+        let preview = button_frame(
+            keys::disabled(
+                keys::tab_stop(
+                    div().id("settings-capture-preview"),
+                    Role::Button,
+                    tr("Preview quick capture"),
                     theme,
                 ),
                 !enabled,
@@ -1079,103 +1239,85 @@ impl SettingsPage {
             enabled,
             theme,
         )
-        .when(listening, |button| button.border_color(theme.accent))
-        .child(probe("settings-hotkey", 0))
-        .child(if listening { "Cancel" } else { "Change" })
+        .child(probe("settings-capture-preview", 0))
+        .child(tr("Preview"))
         .when(enabled, |button| {
             button
                 .cursor_pointer()
-                .on_click(cx.listener(|page, _, _, cx| page.toggle_recording(cx)))
+                .on_click(cx.listener(|page, _, _, cx| {
+                    page.float.read(cx).preview_capture();
+                }))
         });
         let shortcut = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(10.))
-            .child(match listening {
-                // Waiting for the keys: one cap that says so.
-                true => key_caps("Press keys", true, false, theme),
-                false => key_caps(&hotkey, false, false, theme),
-            })
-            .child(change);
+            .gap(px(8.))
+            .child(change)
+            .child(preview);
+        // Only what the recorder wants, or a problem, shows under it.
         let status = self.status(enabled, cx);
-        let detail: AnyElement = match status {
-            Some((text, Some(name))) => div()
-                .relative()
-                .mt(px(2.))
-                .px(px(6.))
-                .py(px(3.))
-                .rounded(px(4.))
-                .text_size(px(12.))
-                .bg(theme.warning)
-                .text_color(theme.warning_text)
-                .child(probe(name, 0))
-                .child(text)
-                .into_any_element(),
-            Some((text, None)) => detail_text(text, theme).into_any_element(),
-            None => detail_text("Opens capture from any app.", theme).into_any_element(),
+        let detail: Option<AnyElement> = match status {
+            Some((text, Some(name))) => Some(
+                div()
+                    .relative()
+                    .mt(px(2.))
+                    .px(px(6.))
+                    .py(px(3.))
+                    .rounded(px(crate::ui::R1))
+                    .text_size(px(crate::ui::TEXT_SM))
+                    .bg(theme.warning)
+                    .text_color(theme.warning_text)
+                    .child(probe(name, 0))
+                    .child(text)
+                    .into_any_element(),
+            ),
+            Some((text, None)) if listening => Some(detail_text(text, theme).into_any_element()),
+            _ => None,
         };
         let look = [
+            setting_row(tr("Appearance"), None, appearance).into_any_element(),
             setting_row(
-                "Appearance",
-                Some(detail_text("System follows Windows.", theme).into_any_element()),
-                appearance,
-            )
-            .into_any_element(),
-            setting_row(
-                "Accent",
-                Some(detail_text("Colours what you work on, and the app's icon.", theme).into_any_element()),
+                tr("Accent"),
+                Some(
+                    detail_text(tr("Used for selected controls, links and buttons."), theme)
+                        .into_any_element(),
+                ),
                 accent,
             )
             .into_any_element(),
             setting_row(
-                "Toolbar",
-                Some(detail_tip(
-                    "settings-toolbar-detail",
-                    "Dock: one bar at the bottom of the note. Ribbon: lines under the tabs, nothing over the note.",
-                    "Dock: one bar at the bottom, and settings beside what you work on. Ribbon: lines under the tabs, and nothing over the note.",
-                    theme,
-                )),
-                toolbar,
-            )
-            .into_any_element(),
-        ];
-        // Its key, read from the keymap.
-        let grid_detail = match crate::key_sheet::first_keys(
-            crate::key_sheet::boxed::<crate::editor::ToggleGrid>,
-            crate::key_sheet::SPACE,
-            cx,
-        ) {
-            Some(keys) => format!("Faint dots under every note space. {keys} shows or hides them."),
-            None => "Faint dots under every note space.".to_owned(),
-        };
-        // Last on the page, so the keys reach every setting above as before.
-        let spaces = [
-            setting_row(
-                "Dot grid",
-                Some(detail_text(grid_detail, theme).into_any_element()),
-                dots,
-            )
-            .into_any_element(),
-            setting_row(
-                "Snap to grid",
+                tr("Toolbar"),
                 Some(
                     detail_text(
-                        "What you move on a note space lines up with the dots.",
+                        tr("Dock floats over the note. Ribbon sits along the top."),
                         theme,
                     )
                     .into_any_element(),
                 ),
-                snap,
+                toolbar,
+            )
+            .into_any_element(),
+            setting_row(
+                tr("Language"),
+                Some(
+                    detail_text(tr("System follows the Windows display language."), theme)
+                        .into_any_element(),
+                ),
+                language,
             )
             .into_any_element(),
         ];
+        let spaces = [
+            setting_row(tr("Dot grid"), None, dots).into_any_element(),
+            setting_row(tr("Snap to grid"), None, snap).into_any_element(),
+        ];
         let companion_rows = [
             setting_row(
-                "Floating companion",
+                tr("Floating companion"),
                 Some(
                     detail_text(
-                        "Quick capture shortcut, tray icon, and floating timer while a session runs.",
+                        tr("Quick capture, a tray icon and a floating timer."),
                         theme,
                     )
                     .into_any_element(),
@@ -1183,48 +1325,21 @@ impl SettingsPage {
                 companion_switch,
             )
             .into_any_element(),
-            nested(
-                setting_row(
-                    "Show floating icon",
-                    Some(detail_tip(
-                        "settings-companion-icon-detail",
-                        "Hide the button, keep the shortcut and tray icon.",
-                        "Hide the floating button while keeping the capture shortcut and tray icon active.",
-                        theme,
-                    )),
-                    icon_switch,
-                ),
-                !enabled,
-                true,
-                theme,
-            ),
-            nested(
-                setting_row("Capture shortcut", Some(detail), shortcut),
-                !enabled,
-                false,
-                theme,
-            ),
+            setting_row(tr("Show floating icon"), None, icon_switch).into_any_element(),
+            setting_row(tr("Capture shortcut"), detail, shortcut).into_any_element(),
         ];
         let reminders = [
             self.reminder_mode_row(theme, cx),
-            self.hold_reminders_row(theme, cx),
+            self.test_reminder_row(theme, cx),
             self.move_reminder_row(theme, cx),
-            nested(self.move_sound_row(theme, cx), false, false, theme),
+            self.move_sound_row(theme, cx).into_any_element(),
+            self.hold_reminders_row(theme, cx),
         ];
-        // Last again, so the keys reach every setting above as before. Its
-        // keys are read from the live keymap, as the sheet's own rows are.
-        let sheet_keys = crate::key_sheet::way_text(
-            &cx.key_bindings().borrow(),
-            crate::key_sheet::Way::Bound(
-                crate::key_sheet::boxed::<crate::key_sheet::ToggleKeys>,
-                crate::key_sheet::ANYWHERE,
-            ),
-        );
         let vim_row = setting_row(
-            "Vim mode",
+            tr("Vim mode"),
             Some(
                 detail_text(
-                    "Write and move with Vim's keys in note pages and code blocks. Esc leaves Insert.",
+                    tr("Vim’s keys in note pages and code blocks. Esc leaves Insert."),
                     theme,
                 )
                 .into_any_element(),
@@ -1235,33 +1350,22 @@ impl SettingsPage {
         let keys_row = [
             vim_row,
             setting_row(
-                "Keyboard shortcuts",
-                Some(
-                    detail_text(
-                        "Every shortcut in one sheet, grouped by where it works.",
-                        theme,
-                    )
-                    .into_any_element(),
-                ),
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(10.))
-                    .children(sheet_keys.map(|keys| key_caps(&keys, false, false, theme)))
-                    .child(button("settings-keys-sheet", "Show", theme).on_click(
-                        |_, window, cx| {
-                            window.dispatch_action(Box::new(crate::key_sheet::ToggleKeys), cx)
-                        },
-                    )),
+                tr("Keyboard shortcuts"),
+                None,
+                button("settings-keys-sheet", tr("Show"), theme).on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::key_sheet::ToggleKeys), cx)
+                }),
             )
             .into_any_element(),
         ];
-        let mut rows = group("Look", look, false, theme);
-        rows.extend(group("Companion", companion_rows, false, theme));
-        rows.extend(group("Reminders", reminders, false, theme));
-        rows.extend(group("Note spaces", spaces, false, theme));
-        rows.extend(group("Keys", keys_row, true, theme));
+        let mut rows = group(tr("Look"), look, false, theme);
+        rows.extend(group(tr("Companion"), companion_rows, false, theme));
+        rows.extend(group(tr("Reminders"), reminders, false, theme));
+        rows.extend(group(tr("Note spaces"), spaces, false, theme));
+        rows.extend(group(tr("Keys"), keys_row, true, theme));
+        if let Some(at) = self.language_menu {
+            rows.push(self.language_menu_element(at, theme, cx));
+        }
         rows
     }
 
@@ -1270,47 +1374,57 @@ impl SettingsPage {
     fn move_sound_row(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let prefs = self.library.read(cx).prefs();
         let (on, every) = (prefs.move_sound(), prefs.move_every_min());
-        let switch = keys::tab_stop(
-            div().id("settings-move-sound"),
-            Role::Switch,
-            "Sound with the movement reminder",
-            theme,
+        // Off with the reminder, as the design disables it.
+        let off = every == 0;
+        let switch = keys::disabled(
+            keys::tab_stop(
+                div().id("settings-move-sound"),
+                Role::Switch,
+                tr("Sound with the movement reminder"),
+                theme,
+            ),
+            off,
         )
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .relative()
         .flex_none()
         .child(probe("settings-move-sound", 0))
         .child(crate::focus_page::switch(on, theme))
-        .on_click(cx.listener(|page, _, _, cx| page.toggle_move_sound(cx)));
-        let (detail, full) = if every == 0 {
-            (
-                "Chimes with the toast. Pick how often above to turn it on.",
-                "Play the reminder chime with the toast. Pick how often above to turn the reminder on.",
-            )
-        } else {
-            (
-                "Chimes with the toast.",
-                "Play the reminder chime with the toast, so you notice it away from the screen.",
-            )
-        };
-        setting_row(
-            "Movement reminder sound",
-            Some(detail_tip(
-                "settings-move-sound-detail",
-                detail,
-                full,
+        .when(off, |sw| sw.opacity(0.42))
+        .when(!off, |sw| {
+            sw.cursor_pointer()
+                .on_click(cx.listener(|page, _, _, cx| page.toggle_move_sound(cx)))
+        });
+        setting_row(tr("Movement reminder sound"), None, switch)
+    }
+
+    /// Test reminder, on its own row under Task reminders: a reminder now,
+    /// delivered the way chosen above.
+    fn test_reminder_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let test = button_frame(
+            keys::tab_stop(
+                div().id("settings-reminder-test"),
+                Role::Button,
+                tr("Test task reminder"),
                 theme,
-            )),
-            switch,
+            ),
+            true,
+            theme,
         )
+        .child(probe("settings-reminder-test", 0))
+        .child(crate::ui::glyph(icons::menu::BELL, crate::ui::ICON_SM))
+        .child(tr("Test"))
+        .cursor_pointer()
+        .on_click(cx.listener(|page, _, _, cx| page.test_reminder(cx)));
+        setting_row(tr("Test reminder"), None, test).into_any_element()
     }
 
     fn move_reminder_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let chosen = self.library.read(cx).prefs().move_every_min();
         let options = Prefs::MOVE_EVERY.into_iter().enumerate().map(|(k, each)| {
             let label: SharedString = match each {
-                0 => "Off".into(),
-                n => format!("{n} min").into(),
+                0 => tr("Off").into(),
+                n => trf!("{minutes} min", minutes = n).into(),
             };
             segment(
                 keys::tab_stop(
@@ -1328,26 +1442,17 @@ impl SettingsPage {
             .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| page.set_move_every(each, cx)))
         });
-        let group = segments("settings-move-every", "Movement reminder", theme).children(options);
-        setting_row(
-            "Movement reminder",
-            Some(detail_tip(
-                "settings-move-every-detail",
-                "A toast to stand up. Time away or a Focus break restarts it.",
-                "A toast to stand up after this long at your desk. Five minutes away, or a Focus break, starts the count again.",
-                theme,
-            )),
-            group,
-        )
-        .into_any_element()
+        let group =
+            segments("settings-move-every", tr("Movement reminder"), theme).children(options);
+        setting_row(tr("Movement reminder"), None, group).into_any_element()
     }
 
     fn reminder_mode_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let chosen = self.library.read(cx).prefs().reminder_mode();
         let label_of = |mode: ReminderMode| match mode {
-            ReminderMode::ToastOnly => "Toast only",
-            ReminderMode::Chime => "Chime",
-            ReminderMode::Voice => "Voice",
+            ReminderMode::ToastOnly => tr("Notification only"),
+            ReminderMode::Chime => tr("Chime"),
+            ReminderMode::Voice => tr("Voice"),
         };
         let options = ReminderMode::ALL.into_iter().enumerate().map(|(k, each)| {
             let label = label_of(each);
@@ -1367,40 +1472,13 @@ impl SettingsPage {
             .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| page.set_reminder_mode(each, cx)))
         });
-        let group =
-            segments("settings-reminder-mode", "Task reminder delivery", theme).children(options);
-        let test = button_frame(
-            keys::tab_stop(
-                div().id("settings-reminder-test"),
-                Role::Button,
-                "Test task reminder",
-                theme,
-            ),
-            true,
+        let group = segments(
+            "settings-reminder-mode",
+            tr("Task reminder delivery"),
             theme,
         )
-        .child(probe("settings-reminder-test", 0))
-        .child("Test")
-        .cursor_pointer()
-        .on_click(cx.listener(|page, _, _, cx| page.test_reminder(cx)));
-        let control = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .child(group)
-            .child(test);
-        setting_row(
-            "Task reminders",
-            Some(detail_tip(
-                "settings-reminder-mode-detail",
-                "Calm toast by default. Voice uses offline Windows speech.",
-                "Calm text toast by default. Voice uses offline Windows speech on a background thread.",
-                theme,
-            )),
-            control,
-        )
-        .into_any_element()
+        .children(options);
+        setting_row(tr("Task reminders"), None, group).into_any_element()
     }
 
     fn hold_reminders_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1408,7 +1486,7 @@ impl SettingsPage {
         let switch = keys::tab_stop(
             div().id("settings-reminder-hold"),
             Role::Switch,
-            "Hold reminders during Focus",
+            tr("Hold reminders during Focus"),
             theme,
         )
         .aria_toggled(if hold { Toggled::True } else { Toggled::False })
@@ -1418,17 +1496,7 @@ impl SettingsPage {
         .child(crate::focus_page::switch(hold, theme))
         .cursor_pointer()
         .on_click(cx.listener(|page, _, _, cx| page.toggle_hold_reminders_in_focus(cx)));
-        setting_row(
-            "Hold reminders during Focus",
-            Some(detail_tip(
-                "settings-reminder-hold-detail",
-                "Held while a Focus interval runs, delivered when you pause or finish.",
-                "Quietly hold task reminders while a Focus interval is running, then deliver them when you pause or finish.",
-                theme,
-            )),
-            switch,
-        )
-        .into_any_element()
+        setting_row(tr("Hold reminders during Focus"), None, switch).into_any_element()
     }
 
     fn backup(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1445,11 +1513,11 @@ impl SettingsPage {
                     .mt(px(10.))
                     .px(px(8.))
                     .py(px(6.))
-                    .rounded(px(6.))
-                    .text_size(px(12.5))
+                    .rounded(px(crate::ui::R2))
+                    .text_size(px(crate::ui::TEXT_SM))
                     .map(|line| match notice.problem {
                         true => line.bg(theme.warning).text_color(theme.warning_text),
-                        false => line.text_color(theme.muted),
+                        false => line.text_color(theme.ink_3),
                     })
                     .child(probe(notice.probe, 0))
                     .child(notice.text.clone())
@@ -1469,70 +1537,61 @@ impl SettingsPage {
             .child(probe(id, 0))
             .child(label)
         };
-        let backup = job_button("settings-backup", "Back up now\u{2026}").when(!busy, |button| {
-            button.on_click(
-                cx.listener(|page, _, _, cx| page.jobs.update(cx, |jobs, cx| jobs.backup_now(cx))),
-            )
-        });
-        let restore =
-            job_button("settings-restore", "Restore from backup\u{2026}").when(!busy, |button| {
+        let backup =
+            job_button("settings-backup", tr("Back up now\u{2026}")).when(!busy, |button| {
                 button.on_click(cx.listener(|page, _, _, cx| {
-                    page.jobs.update(cx, |jobs, cx| jobs.restore_now(cx))
+                    page.jobs.update(cx, |jobs, cx| jobs.backup_now(cx))
                 }))
             });
-        let export_all =
-            job_button("settings-export-all", "Export all notes\u{2026}").when(!busy, |button| {
+        let restore = job_button("settings-restore", tr("Restore\u{2026}")).when(!busy, |button| {
+            button.on_click(
+                cx.listener(|page, _, _, cx| page.jobs.update(cx, |jobs, cx| jobs.restore_now(cx))),
+            )
+        });
+        let export_all = job_button("settings-export-all", tr("Export Markdown\u{2026}")).when(
+            !busy,
+            |button| {
                 button.on_click(cx.listener(|page, _, window, cx| {
                     let owner = platform::Hwnd::try_of(window);
                     let library = page.library.clone();
                     page.jobs
                         .update(cx, |jobs, cx| jobs.export_all_now(owner, library, cx))
                 }))
-            });
+            },
+        );
         let backups = [
             setting_row(
-                "Back up now",
+                tr("Back up now"),
                 Some(detail_tip(
                     "settings-backup-detail",
-                    "Everything in one file, for bringing back into Flumen.",
-                    "Everything in one file, ink, card schedules, and tasks included, for bringing back into Flumen.",
+                    tr("Everything in one file."),
+                    tr("Everything in one file, ink, card schedules, and tasks included, for bringing back into Flumen."),
                     theme,
                 )),
                 backup,
             )
             .into_any_element(),
-            setting_row(
-                "Restore from backup",
-                Some(
-                    detail_text(
-                        "Replaces everything in Flumen with a backup, then restarts. Flumen asks first.",
-                        theme,
-                    )
-                    .into_any_element(),
-                ),
-                restore,
-            )
-            .into_any_element(),
+            setting_row(tr("Restore from backup"), None, restore).into_any_element(),
         ];
         let export = [setting_row(
-            "Export all notes",
+            tr("Export all notes"),
             Some(detail_tip(
                 "settings-export-all-detail",
-                "Readable files in a folder you pick. Inbox, ink, card schedules, and tasks stay in the backup.",
-                "Readable files in a folder you pick, for other apps and for keeping. The Inbox, ink, card schedules, and tasks stay in the backup only.",
+                tr("Readable Markdown files in a folder you pick."),
+                tr("Readable files in a folder you pick, for other apps and for keeping. The Inbox, ink, card schedules, and tasks stay in the backup only."),
                 theme,
             )),
             export_all,
         )
         .into_any_element()];
-        let mut rows = group("Backup", backups, false, theme);
-        rows.extend(group("Export", export, true, theme));
+        let mut rows = group(tr("Backup"), backups, false, theme);
+        rows.extend(group(tr("Export"), export, true, theme));
         rows.extend(busy_text.map(|text| {
             div()
                 .relative()
                 .mt(px(10.))
-                .text_size(px(12.5))
-                .text_color(theme.muted)
+                .text_size(px(crate::ui::TEXT_SM))
+                .text_color(theme.ink_3)
                 .child(probe("settings-busy", 0))
                 .child(text)
                 .into_any_element()
@@ -1551,66 +1610,68 @@ impl SettingsPage {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Flumen".into());
-        let soft = theme.accent_soft;
-        let restart = button_frame(
+        let restart = crate::ui::button_frame(
             keys::tab_stop(
                 div().id("settings-restore-yes"),
                 Role::Button,
-                "Restore and restart",
+                tr("Restore and restart"),
                 theme,
             ),
-            // Its own hover, in the accent's fill; a frame takes only one.
-            false,
+            crate::ui::Kind::Primary,
+            crate::ui::Size::Small,
+            true,
             theme,
         )
-        .border_color(theme.accent)
-        .text_color(theme.accent)
-        .hover(move |s| s.bg(soft))
         .child(probe("settings-restore-yes", 0))
-        .child("Restore and restart")
+        .child(tr("Restore and restart"))
         .on_click(
             cx.listener(|page, _, _, cx| page.jobs.update(cx, |jobs, cx| jobs.confirm_restore(cx))),
         );
         div()
             .id("settings-confirm")
             .role(Role::AlertDialog)
-            .aria_label("Restore this backup?")
+            .aria_label(tr("Restore this backup?"))
             .track_focus(&self.confirm_keys)
             .flex()
             .flex_col()
             .gap(px(8.))
             .mt(px(20.))
             .p(px(16.))
-            .rounded(px(10.))
+            .rounded(px(crate::ui::R4))
             .border_1()
-            .border_color(theme.border)
+            .border_color(theme.line)
+            .bg(theme.raised)
+            .shadow(theme.shadow(1))
             .relative()
             .child(probe("settings-restore-confirm", 0))
             .child(
                 div()
-                    .text_size(px(14.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Restore this backup?"),
+                    .text_size(px(crate::ui::TEXT_MD))
+                    .font_weight(crate::ui::SEMIBOLD)
+                    .child(tr("Restore this backup?")),
             )
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .text_color(theme.muted)
-                    .child(format!(
-                        "{when} \u{b7} Spaces: {} \u{b7} Images: {}",
-                        info.spaces, info.images
+                    .text_size(px(crate::ui::TEXT_SM))
+                    .text_color(theme.ink_3)
+                    .child(trf!(
+                        "{when} \u{b7} Notes: {spaces} \u{b7} Images: {images}",
+                        when = when,
+                        spaces = info.spaces,
+                        images = info.images
                     )),
             )
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .line_height(gpui::relative(1.4))
-                    .text_color(theme.muted)
-                    .child(format!(
-                        "Your current data is kept on this PC in a folder beside Flumen's data \
+                    .text_size(px(crate::ui::TEXT))
+                    .line_height(gpui::relative(1.45))
+                    .text_color(theme.ink_2)
+                    .child(trf!(
+                        "Your current data is kept on this PC in a folder beside Flumen’s data \
                          folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. \
-                         Flumen closes and reopens, with AI apps' access to your notes off \
-                         until you turn it on again in Settings, Local AI."
+                         Flumen closes and reopens, with AI apps’ access to your notes off \
+                         until you turn it on again in Settings, Local AI.",
+                        folder = folder
                     )),
             )
             .child(
@@ -1620,7 +1681,7 @@ impl SettingsPage {
                     .gap(px(6.))
                     .mt(px(4.))
                     .child(
-                        button("settings-restore-cancel", "Cancel", theme)
+                        button("settings-restore-cancel", tr("Cancel"), theme)
                             .cursor_pointer()
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.jobs.update(cx, |jobs, cx| jobs.cancel_confirm(cx))
@@ -1635,12 +1696,13 @@ impl SettingsPage {
 // ---- The page's rows ------------------------------------------------------
 //
 // Every section draws with these, so the page reads as one: small group
-// headings, a thin rule after each group, rows with no frame, the rows that
-// hang off another indented under it on a tree line, one segmented
-// control, one button, and the shortcut as key caps.
+// names in the third ink, each group's rows in a bordered box with a 12 px
+// corner and hairlines between them, the rows that hang off another dimmed
+// under it, one segmented control, one button, and the shortcut as key
+// caps.
 
 /// A setting's row on the page: its name and what it does on the left, and
-/// its control on the right.
+/// its control on the right, at least 52 px tall.
 pub(crate) fn setting_row(
     title: impl IntoElement,
     detail: Option<AnyElement>,
@@ -1649,9 +1711,10 @@ pub(crate) fn setting_row(
     div()
         .flex()
         .items_center()
-        .gap(px(20.))
-        .min_h(px(50.))
-        .py(px(5.))
+        .gap(px(16.))
+        .min_h(px(52.))
+        .px(px(16.))
+        .py(px(9.))
         .child(
             div()
                 .flex()
@@ -1659,7 +1722,12 @@ pub(crate) fn setting_row(
                 .gap(px(2.))
                 .flex_1()
                 .min_w_0()
-                .child(div().text_size(px(13.5)).child(title))
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(crate::ui::MEDIUM)
+                        .child(title),
+                )
                 .children(detail),
         )
         .child(control)
@@ -1669,9 +1737,9 @@ pub(crate) fn setting_row(
 pub(crate) fn detail_text(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
     div()
         .max_w(px(400.))
-        .text_size(px(12.))
+        .text_size(px(crate::ui::TEXT_SM))
         .line_height(gpui::relative(1.4))
-        .text_color(theme.faint)
+        .text_color(theme.ink_3)
         .child(text.into())
 }
 
@@ -1699,109 +1767,93 @@ pub(crate) struct SettingTip(pub(crate) SharedString);
 impl Render for SettingTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        div()
-            .max_w(px(340.))
-            .px(px(8.))
-            .py(px(5.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .text_size(px(12.))
-            .line_height(gpui::relative(1.4))
-            .child(self.0.clone())
+        crate::ui::tip_wrapped(self.0.clone(), 340., theme)
     }
 }
 
-/// The small heading over a group of rows, such as LOOK.
+/// The name over a group of rows, such as Look: 12 px semibold in the
+/// third ink.
 pub(crate) fn group_heading(title: &'static str, theme: &Theme) -> gpui::Div {
     div()
-        .pt(px(20.))
-        .pb(px(4.))
-        .text_size(px(11.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.faint)
-        .child(title.to_uppercase())
+        .pt(px(24.))
+        .pb(px(8.))
+        .px(px(2.))
+        .text_size(px(crate::ui::TEXT_SM))
+        .font_weight(crate::ui::SEMIBOLD)
+        .text_color(theme.ink_3)
+        .child(title)
 }
 
-/// The thin line that ends a group.
-pub(crate) fn group_rule(theme: &Theme) -> AnyElement {
+/// The end of a group: only the room before the next heading.
+pub(crate) fn group_rule(_theme: &Theme) -> AnyElement {
+    div().h(px(4.)).into_any_element()
+}
+
+/// A group's rows in their bordered box: the raised step, a 12 px corner,
+/// and a hairline between each row and the next.
+pub(crate) fn group_box(rows: impl IntoIterator<Item = AnyElement>, theme: &Theme) -> gpui::Div {
+    let line = theme.line;
     div()
-        .h(px(1.))
-        .mt(px(12.))
-        .bg(theme.border)
-        .into_any_element()
+        .flex()
+        .flex_col()
+        .rounded(px(crate::ui::R4))
+        .border_1()
+        .border_color(line)
+        .bg(theme.raised)
+        .children(rows.into_iter().enumerate().map(move |(k, row)| {
+            div()
+                .when(k > 0, |row| row.border_t_1().border_color(line))
+                .child(row)
+        }))
 }
 
-/// A group of rows under its heading, with a rule after it unless it is
-/// the section's last.
+/// A group of rows under its heading, in its box, with room after it
+/// unless it is the section's last.
 pub(crate) fn group(
     title: &'static str,
     rows: impl IntoIterator<Item = AnyElement>,
     last: bool,
     theme: &Theme,
 ) -> Vec<AnyElement> {
-    let mut out = vec![group_heading(title, theme).into_any_element()];
-    out.extend(rows);
+    let mut out = vec![
+        group_heading(title, theme).into_any_element(),
+        group_box(rows, theme).into_any_element(),
+    ];
     if !last {
         out.push(group_rule(theme));
     }
     out
 }
 
-/// A row that hangs off the one above it, indented on a thin tree line,
-/// and dimmed while the row it hangs off leaves it disabled. `more` carries
-/// the line on down to the next such row.
-pub(crate) fn nested(row: impl IntoElement, dim: bool, more: bool, theme: &Theme) -> AnyElement {
-    let line = theme.border;
+/// A row that hangs off the one above it, in line with the others as the
+/// design keeps them, and dimmed while the row it hangs off leaves it
+/// disabled.
+pub(crate) fn nested(row: impl IntoElement, dim: bool, _more: bool, _theme: &Theme) -> AnyElement {
     div()
-        .relative()
-        .pl(px(18.))
-        .child(
-            div()
-                .absolute()
-                .left(px(4.))
-                .top(px(-2.))
-                .bottom(gpui::relative(0.5))
-                .w(px(8.))
-                .border_l_1()
-                .border_b_1()
-                .border_color(line)
-                .rounded_bl(px(5.)),
-        )
-        .when(more, |row| {
-            row.child(
-                div()
-                    .absolute()
-                    .left(px(4.))
-                    .top(gpui::relative(0.5))
-                    .bottom_0()
-                    .w(px(1.))
-                    .bg(line),
-            )
-        })
         .child(div().when(dim, |row| row.opacity(0.45)).child(row))
         .into_any_element()
 }
 
-/// The frame of a segmented control's options.
+/// The options of a choice in the shared segmented control's track.
 pub(crate) fn segments(
     id: &'static str,
     name: &'static str,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .role(Role::RadioGroup)
-        .aria_label(name)
-        .flex()
-        .flex_none()
-        .gap(px(2.))
-        .p(px(2.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme.border)
+    crate::ui::segments(id, name, theme)
+}
+
+/// A choice as a dropdown: the shared select, with the option in use and
+/// a chevron, whose menu the caller opens. `live` is false while it is
+/// disabled.
+pub(crate) fn dropdown(
+    button: gpui::Stateful<gpui::Div>,
+    value: impl Into<SharedString>,
+    open: bool,
+    live: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    crate::ui::select_frame(button, value, open, live, theme).min_w(px(152.))
 }
 
 /// One option of a segmented control, picked or not. `live` is false
@@ -1812,51 +1864,50 @@ pub(crate) fn segment(
     live: bool,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.hover;
-    option
-        .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .relative()
-        .flex()
-        .items_center()
-        .h(px(26.))
-        .px(px(11.))
-        .rounded(px(6.))
-        .text_size(px(12.5))
-        .when(on, |option| {
-            option
-                .bg(theme.selected)
-                .text_color(theme.text)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-        })
-        .when(!on, |option| option.text_color(theme.muted))
-        .when(!on && live, |option| option.hover(move |s| s.bg(hover)))
+    crate::ui::segment(option, on, live, theme)
 }
 
-/// The frame every button on the page shares. `live` is false while it is
-/// disabled, so it is muted and takes no hover.
+/// The look every button on the page shares: the shared default button
+/// at its small size. `live` is false while it is disabled, so it fades
+/// and takes no hover.
 pub(crate) fn button_frame(
     button: gpui::Stateful<gpui::Div>,
     live: bool,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.hover;
+    crate::ui::button_frame(
+        button,
+        crate::ui::Kind::Default,
+        crate::ui::Size::Small,
+        live,
+        theme,
+    )
+}
+
+/// The tinted button, as **+ Add .ics link** and **Connect**: the
+/// accent's ink on its soft fill, an icon before the words.
+pub(crate) fn tinted_button(
+    button: gpui::Stateful<gpui::Div>,
+    glyph: Option<icons::Glyph>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let (soft, strong) = (theme.accent_soft, theme.accent_soft_2);
     button
         .relative()
         .flex()
         .flex_none()
         .items_center()
-        .justify_center()
-        .h(px(30.))
+        .gap(px(7.))
+        .h(px(crate::ui::H_LG))
         .px(px(12.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .text_size(px(12.5))
-        .map(|button| match live {
-            true => button.hover(move |s| s.bg(hover)),
-            false => button.text_color(theme.muted),
-        })
+        .rounded(px(crate::ui::R3))
+        .bg(soft)
+        .text_size(px(crate::ui::TEXT))
+        .font_weight(crate::ui::MEDIUM)
+        .text_color(theme.accent_ink)
+        .cursor_pointer()
+        .hover(move |s| s.bg(strong))
+        .children(glyph.map(|glyph| crate::ui::glyph(glyph, crate::ui::ICON)))
 }
 
 /// A button on the page, a tab stop with a probe named `id`.
@@ -1874,89 +1925,33 @@ pub(crate) fn button(
     .child(label)
 }
 
-/// A shortcut such as `Ctrl+Alt+N` as one key cap per key.
-fn key_caps(keys_text: &str, lit: bool, muted: bool, theme: &Theme) -> gpui::Div {
-    caps_lit(keys_text.split('+').map(str::to_owned), lit, muted, theme)
-}
-
-/// One small faint cap holding a whole shortcut, as `Ctrl K`, for a hint
-/// beside something else: the finder's footer and the notes bar's search.
-pub(crate) fn small_cap(keys: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(18.))
-        .px(px(5.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .text_size(px(11.))
-        .line_height(px(14.))
-        .text_color(theme.faint)
-        .child(keys.into())
-}
-
-/// Keys already apart, one cap each, as the keys sheet draws a shortcut.
-pub(crate) fn caps(
-    keys: impl IntoIterator<Item = impl Into<SharedString>>,
-    theme: &Theme,
-) -> gpui::Div {
-    caps_lit(keys, false, false, theme)
-}
-
-fn caps_lit(
-    keys: impl IntoIterator<Item = impl Into<SharedString>>,
-    lit: bool,
-    muted: bool,
-    theme: &Theme,
-) -> gpui::Div {
-    let caps = keys.into_iter().map(|key| {
-        let key: SharedString = key.into();
-        div()
-            .flex()
-            .items_center()
-            .h(px(22.))
-            .px(px(7.))
-            .rounded(px(5.))
-            .border_1()
-            .border_b_2()
-            .border_color(if lit { theme.accent } else { theme.border })
-            .bg(theme.surface)
-            .text_size(px(12.))
-            .when(muted, |cap| cap.text_color(theme.muted))
-            .child(key)
-    });
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(3.))
-        .children(caps)
-}
-
 fn bytes_text(bytes: u64) -> String {
     const KB: u64 = 1024;
     const MB: u64 = KB * 1024;
     match bytes {
-        bytes if bytes >= MB => format!("{:.1} MB", bytes as f64 / MB as f64),
-        bytes if bytes >= KB => format!("{:.1} KB", bytes as f64 / KB as f64),
-        bytes => format!("{bytes} bytes"),
+        bytes if bytes >= MB => trf!(
+            "{size} MB",
+            size = crate::i18n::decimal(bytes as f64 / MB as f64, 1)
+        ),
+        bytes if bytes >= KB => trf!(
+            "{size} KB",
+            size = crate::i18n::decimal(bytes as f64 / KB as f64, 1)
+        ),
+        bytes => trn!("{count} byte", "{count} bytes", bytes),
     }
 }
 
 fn backup_failed(error: &BackupError, cx: &App) -> Notice {
     let reason = match error {
-        BackupError::Busy => "another backup or restore is already running".into(),
+        BackupError::Busy => tr("another backup or restore is already running").into(),
         BackupError::Failed { reason } | BackupError::Io { reason } => reason.clone(),
-        BackupError::Stopped => "Flumen stopped saving, so the backup stopped.".into(),
+        BackupError::Stopped => tr("Flumen stopped saving, so the backup stopped.").into(),
     };
     if probing(cx) {
         println!("backup-refused reason={reason}");
     }
     Notice {
-        text: format!("Backup failed: {reason}").into(),
+        text: trf!("Backup failed: {reason}", reason = reason).into(),
         problem: true,
         probe: "settings-backup-error",
     }
@@ -1964,18 +1959,55 @@ fn backup_failed(error: &BackupError, cx: &App) -> Notice {
 
 fn restore_reason(error: &RestoreError) -> String {
     match error {
-        RestoreError::Busy => "another backup or restore is already running".into(),
+        RestoreError::Busy => tr("another backup or restore is already running").into(),
         RestoreError::Io { reason }
         | RestoreError::InvalidArchive { reason }
         | RestoreError::InvalidManifest { reason }
         | RestoreError::CorruptDatabase { reason } => reason.clone(),
-        RestoreError::TooNew { found, supported } => format!(
-            "this backup is from a newer Flumen (schema {found}; this Flumen supports {supported})"
+        RestoreError::TooNew { found, supported } => trf!(
+            "this backup is from a newer Flumen (schema {found}; this Flumen supports {supported})",
+            found = found,
+            supported = supported
         ),
         RestoreError::BadImageHash { entry } => {
-            format!("the image {entry} in the backup is damaged")
+            trf!("the image {entry} in the backup is damaged", entry = entry)
         }
     }
+}
+
+/// The Language menu's row ids, which are also its probes: System's, then
+/// one per language in the picker's order.
+fn language_row_id(choice: i18n::Choice) -> &'static str {
+    const IDS: [&str; 20] = [
+        "settings-language-system",
+        "settings-language-en",
+        "settings-language-es",
+        "settings-language-tr",
+        "settings-language-ko",
+        "settings-language-zh-hans",
+        "settings-language-zh-hant",
+        "settings-language-ja",
+        "settings-language-pt-br",
+        "settings-language-de",
+        "settings-language-fr",
+        "settings-language-pl",
+        "settings-language-ru",
+        "settings-language-uk",
+        "settings-language-ar",
+        "settings-language-it",
+        "settings-language-nl",
+        "settings-language-hi",
+        "settings-language-id",
+        "settings-language-vi",
+    ];
+    let index = match choice {
+        i18n::Choice::System => 0,
+        i18n::Choice::Lang(lang) => i18n::Lang::LISTED
+            .iter()
+            .position(|each| *each == lang)
+            .map_or(0, |at| at + 1),
+    };
+    IDS[index]
 }
 
 // ---- Storage (M17a) -------------------------------------------------------
@@ -1984,6 +2016,8 @@ fn restore_reason(error: &RestoreError) -> String {
 /// kept PDFs take, measured off the main thread as the popover opens.
 struct Storage {
     images: Option<u64>,
+    /// How many image files the data folder holds.
+    image_count: Option<usize>,
     pdfs: Option<u64>,
     /// The copy whose **Remove** was pressed once and waits for a second
     /// press. Nothing is removed without asking.
@@ -1995,15 +2029,22 @@ impl Storage {
         let images = cx.global::<crate::pdf::PdfDataDir>().0.join("images");
         let pdfs = cx.global::<crate::pdf::PdfFiles>().0.dir().to_owned();
         let sizes = cx.background_executor().spawn(async move {
+            let count = std::fs::read_dir(&images).map_or(0, |dir| {
+                dir.filter_map(Result::ok)
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                    .count()
+            });
             (
                 flumen_store::folder_size(&images),
+                count,
                 flumen_store::folder_size(&pdfs),
             )
         });
         cx.spawn(async move |panel, cx| {
-            let (images, pdfs) = sizes.await;
+            let (images, count, pdfs) = sizes.await;
             let _ = panel.update(cx, |panel, cx| {
                 panel.storage.images = Some(images);
+                panel.storage.image_count = Some(count);
                 panel.storage.pdfs = Some(pdfs);
                 cx.notify();
             });
@@ -2011,6 +2052,7 @@ impl Storage {
         .detach();
         Storage {
             images: None,
+            image_count: None,
             pdfs: None,
             armed: None,
         }
@@ -2030,14 +2072,27 @@ impl SettingsPage {
             .into_iter()
             .map(|copy| copy.hash)
             .collect();
-        let size = |bytes: Option<u64>| bytes.map_or("…".to_owned(), bytes_text);
-        let summary = format!(
-            "Images {}. Kept PDFs {} in {} {}.",
-            size(self.storage.images),
-            size(self.storage.pdfs),
-            copies.len(),
-            if copies.len() == 1 { "copy" } else { "copies" }
-        );
+        let images_count = |n: usize| trn!("{count} image", "{count} images", n);
+        let copies_count = |n: usize| trn!("{count} copy", "{count} copies", n);
+        // The count, then what it takes once there is something.
+        let images_text = match (self.storage.image_count, self.storage.images) {
+            (Some(0), _) => images_count(0),
+            (Some(n), Some(bytes)) => trf!(
+                "{count}, {size}",
+                count = images_count(n),
+                size = bytes_text(bytes)
+            ),
+            _ => "\u{2026}".to_owned(),
+        };
+        let copies_text = match (copies.len(), self.storage.pdfs) {
+            (0, _) => copies_count(0),
+            (n, Some(bytes)) => trf!(
+                "{count}, {size}",
+                count = copies_count(n),
+                size = bytes_text(bytes)
+            ),
+            (n, None) => copies_count(n),
+        };
         let today = Clock::today(cx);
         let mut rows: Vec<AnyElement> = vec![];
         for (ix, copy) in copies.iter().enumerate() {
@@ -2046,37 +2101,51 @@ impl SettingsPage {
                 .iter()
                 .filter_map(|id| library.space(*id))
                 .find_map(|space| space.title().map(|t| t.as_str().to_owned()))
-                .unwrap_or_else(|| "Untitled".into());
-            let opened = copy.opened_at.map_or("never opened".to_owned(), |at| {
-                let day = platform::local_day(flumen_model::Timestamp::from_millis(at));
-                format!("opened {}", dates::chip(day, today))
-            });
+                .unwrap_or_else(|| tr("Untitled").into());
             let unused = offered.contains(&copy.hash);
             let armed = self.storage.armed == Some(copy.hash);
             let hash = copy.hash;
-            let detail = format!(
-                "{}, {opened}{}",
-                bytes_text(copy.size),
-                if unused { ", unused for 90 days" } else { "" }
-            );
-            let remove = button_frame(
+            let size = bytes_text(copy.size);
+            // Each variant is a whole entry, so a language can make "opened"
+            // agree with the copy it describes.
+            let detail = match (copy.opened_at, unused) {
+                (None, false) => trf!("{size}, never opened", size = size),
+                (None, true) => trf!("{size}, never opened, unused for 90 days", size = size),
+                (Some(at), unused) => {
+                    let day = dates::chip_in_sentence(
+                        platform::local_day(flumen_model::Timestamp::from_millis(at)),
+                        today,
+                    );
+                    match unused {
+                        false => trf!("{size}, opened {day}", size = size, day = day),
+                        true => trf!(
+                            "{size}, opened {day}, unused for 90 days",
+                            size = size,
+                            day = day
+                        ),
+                    }
+                }
+            };
+            let danger = theme.danger;
+            let remove = crate::ui::button_frame(
                 keys::tab_stop(
                     div().id(("storage-remove", ix)),
                     Role::Button,
                     if armed {
-                        "Remove this copy now"
+                        tr("Remove this copy now")
                     } else {
-                        "Remove copy"
+                        tr("Remove copy")
                     },
                     theme,
                 ),
+                crate::ui::Kind::Quiet,
+                crate::ui::Size::Small,
                 true,
                 theme,
             )
-            .when(armed, |button| {
-                button.border_color(theme.accent).text_color(theme.accent)
-            })
-            .child(if armed { "Remove?" } else { "Remove" })
+            .hover(move |s| s.text_color(danger))
+            .when(armed, |button| button.text_color(danger))
+            .child(if armed { tr("Remove?") } else { tr("Remove") })
             .child(probe("storage-remove", ix))
             .cursor_pointer()
             .on_click(cx.listener(move |panel, _, _, cx| panel.remove_copy(hash, cx)));
@@ -2093,38 +2162,43 @@ impl SettingsPage {
         }
         let offer = (!offered.is_empty()).then(|| {
             detail_text(
-                format!(
-                    "{} {} no note has used in 90 days. Remove them below if you like.",
-                    offered.len(),
-                    if offered.len() == 1 { "copy" } else { "copies" }
+                trn!(
+                    "{count} copy no note has used in 90 days. Remove them below if you like.",
+                    "{count} copies no note has used in 90 days. Remove them below if you like.",
+                    offered.len()
                 ),
                 theme,
             )
             .into_any_element()
         });
-        let summary_row = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .py(px(5.))
-            .child(
-                div()
-                    .relative()
-                    .text_size(px(13.5))
-                    .child(probe("storage-summary", 0))
-                    .child(summary),
-            )
-            .children(offer)
-            .into_any_element();
-        let copies_list = div()
+        let value = |text: String| {
+            div()
+                .flex_none()
+                .text_size(px(crate::ui::TEXT))
+                .text_color(theme.ink_2)
+                .child(text)
+        };
+        let hint = match offer {
+            Some(offer) => Some(offer),
+            None if copies.is_empty() => {
+                Some(detail_text(tr("Use the PDF menu to keep a copy."), theme).into_any_element())
+            }
+            None => None,
+        };
+        let space_rows = [
+            setting_row(tr("Images"), None, value(images_text))
+                .relative()
+                .child(probe("storage-summary", 0))
+                .into_any_element(),
+            setting_row(tr("Kept PDFs"), hint, value(copies_text)).into_any_element(),
+        ];
+        let copies_list = group_box(rows, theme)
             .id("storage-copies")
-            .flex()
-            .flex_col()
-            .children(rows)
             .into_any_element();
-        let mut out = group("Space used", [summary_row], copies.is_empty(), theme);
+        let mut out = group(tr("Space used"), space_rows, copies.is_empty(), theme);
         if !copies.is_empty() {
-            out.extend(group("Kept PDF copies", [copies_list], true, theme));
+            out.push(group_heading(tr("Kept PDF copies"), theme).into_any_element());
+            out.push(copies_list);
         }
         out
     }
@@ -2173,7 +2247,8 @@ impl SettingsPage {
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
-        let keys = self.focus.contains_focused(window, cx);
+        let keys =
+            self.focus.contains_focused(window, cx) || self.nav_focus.contains_focused(window, cx);
         let confirm = match self.jobs.read(cx).mode() {
             Mode::Confirm { info, .. } => Some(*info),
             _ => None,
@@ -2195,65 +2270,16 @@ impl Render for SettingsPage {
         let body: Vec<AnyElement> = match (section, confirm) {
             (_, Some(info)) => vec![self.confirm(info, &theme, cx)],
             (Section::General, None) => self.general(&theme, cx),
+            // The timer's one set of settings: number boxes with their
+            // units, and the two switches, under the page's heads.
             (Section::Timer, None) => {
-                let mut rows = vec![
-                    detail_text(
-                        "The same settings as the gear on the Focus page. Lengths apply from the next interval.",
-                        &theme,
-                    )
-                    .max_w_full()
-                    .into_any_element(),
-                ];
-                // The gear's own rows, without frames, like the rest of
-                // the page.
-                let mut timer = crate::focus_page::timer_settings(&self.library, false, &theme, cx);
-                // The lengths, then the sound and the notification at an
-                // interval's end, which come last. The gear's line between
-                // them ends the first group.
-                let ends = timer.split_off(timer.len().saturating_sub(2));
-                // Those rows pad their own sides; line their names up with
-                // the page's.
-                let flush = |row: AnyElement| {
-                    div()
-                        .mx(px(-8.))
-                        .py(px(4.))
-                        .text_size(px(13.5))
-                        .child(row)
-                        .into_any_element()
-                };
-                // The gear's line is the last of the lengths' rows, and is
-                // already as wide as the page's own.
-                let line = timer.pop();
-                rows.extend(group(
-                    "Lengths",
-                    timer.into_iter().map(flush).chain(line),
-                    true,
-                    &theme,
-                ));
-                rows.extend(group(
-                    "When an interval ends",
-                    ends.into_iter().map(flush),
-                    true,
-                    &theme,
-                ));
-                rows
+                crate::focus_page::timer_settings_rows(&self.library, &theme, cx)
             }
-            (Section::Calendars, None) => {
-                let mut rows = vec![
-                    detail_text(
-                        "Events show above each day's tasks on the Tasks page.",
-                        &theme,
-                    )
-                    .max_w_full()
-                    .into_any_element(),
-                ];
-                rows.extend(
-                    self.calendars
-                        .clone()
-                        .map(|calendars| calendars.into_any_element()),
-                );
-                rows
-            }
+            (Section::Calendars, None) => self
+                .calendars
+                .clone()
+                .map(|calendars| vec![calendars.into_any_element()])
+                .unwrap_or_default(),
             (Section::LocalAi, None) => self
                 .local_ai
                 .clone()
@@ -2265,7 +2291,7 @@ impl Render for SettingsPage {
         div()
             .id("settings")
             .role(Role::Main)
-            .aria_label("Settings")
+            .aria_label(tr("Settings"))
             .track_focus(&self.focus)
             .relative()
             .when(keys, |page| page.child(probe("settings-keys", 0)))
@@ -2273,32 +2299,38 @@ impl Render for SettingsPage {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(self.nav(&theme, cx))
-            .child(
+            .child(crate::scrollbar::over(
                 div()
                     .id("settings-content")
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(gpui::relative(0.05))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .max_w(px(728.))
-                            .px(px(44.))
-                            .pt(px(24.))
-                            .pb(px(40.))
+                            .w_full()
+                            .max_w(px(680.))
+                            .mx_auto()
+                            .pt(px(30.))
+                            .pb(px(50.))
+                            .text_color(theme.ink)
                             .child(
                                 div()
-                                    .mb(px(4.))
-                                    .text_size(px(20.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .font_family(crate::ui::display_face())
+                                    .text_size(px(crate::tasks::PAGE_TITLE))
+                                    .line_height(px(34.))
+                                    .font_weight(crate::ui::BOLD)
                                     .child(section.label()),
                             )
                             .children(body),
                     ),
-            )
+                self.scroll.clone(),
+                self.scroll_bar.clone(),
+            ))
     }
 }
 

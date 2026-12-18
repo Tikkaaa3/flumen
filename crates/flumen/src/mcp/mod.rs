@@ -10,6 +10,7 @@ mod canvas_json;
 pub(crate) mod changes;
 mod clients;
 mod connect;
+
 mod images;
 mod publish;
 mod settings;
@@ -63,7 +64,16 @@ const CLEANED_FILE: &str = "shared-cleaned.json";
 pub(crate) fn load_cleaned(
     data_dir: &std::path::Path,
 ) -> std::collections::BTreeSet<flumen_model::SpaceId> {
-    std::fs::read(data_dir.join(CLEANED_FILE))
+    read_ids(data_dir, CLEANED_FILE)
+}
+
+const MANAGED: &str = "managed-notes.json";
+
+fn read_ids(
+    data_dir: &std::path::Path,
+    name: &str,
+) -> std::collections::BTreeSet<flumen_model::SpaceId> {
+    std::fs::read(data_dir.join(name))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
         .map(|ids| {
@@ -164,6 +174,7 @@ pub struct McpBridge {
     pub(crate) undo_said: Option<(String, Option<flumen_model::SpaceId>)>,
     /// The shared notes cleaned of what isn't plain text once, kept in
     /// the data folder.
+    managed: std::collections::BTreeSet<flumen_model::SpaceId>,
     cleaned: std::collections::BTreeSet<flumen_model::SpaceId>,
     _watch: Option<Subscription>,
 }
@@ -307,6 +318,7 @@ impl McpBridge {
                 })
             });
             let mut bridge = McpBridge {
+                managed: read_ids(&data_dir, MANAGED),
                 library,
                 store,
                 data_dir,
@@ -336,6 +348,24 @@ impl McpBridge {
         });
         cx.set_global(McpHandle(entity.clone()));
         entity
+    }
+
+    pub(crate) fn managed_notes(&self) -> impl Iterator<Item = flumen_model::SpaceId> + '_ {
+        self.managed.iter().copied()
+    }
+
+    fn record_managed(&mut self, ids: impl IntoIterator<Item = flumen_model::SpaceId>) {
+        let before = self.managed.len();
+        self.managed.extend(ids);
+        if self.managed.len() != before {
+            let ids: Vec<_> = self.managed.iter().map(ToString::to_string).collect();
+            if let Err(error) = flumen_store::write_atomic(
+                &self.data_dir.join(MANAGED),
+                &serde_json::to_vec(&ids).unwrap(),
+            ) {
+                eprintln!("Saving AI note identities failed: {error}");
+            }
+        }
     }
 
     pub fn settings(&self) -> &McpSettings {
@@ -390,7 +420,7 @@ impl McpBridge {
             .settings
             .save(&self.data_dir)
             .err()
-            .map(|err| format!("Couldn't save mcp.json: {err}"));
+            .map(|err| trf!("Couldn’t save mcp.json: {error}", error = err));
 
         if self.settings.enabled {
             if self.server_allowed && !self.is_listening() {
@@ -414,7 +444,12 @@ impl McpBridge {
         let text = match saved {
             [] => return,
             [one] => one.notice(),
-            [first, rest @ ..] => format!("{} and {} more", first.notice(), rest.len()),
+            [first, rest @ ..] => trn!(
+                "{change} and {count} more",
+                "{change} and {count} more",
+                rest.len(),
+                change = first.notice()
+            ),
         };
         let ids = saved.iter().map(|change| change.id).collect();
         cx.emit(AiSaved { text, ids });
@@ -490,12 +525,34 @@ impl McpBridge {
             }
             took
         });
+        // Older installations have no origin record. Only import a published
+        // instruction with Flumen's generated setup signature. A matching title
+        // or a grant of access alone must never reclassify a personal note.
+        if enabled {
+            let lib = self.library.read(cx);
+            let legacy = cleaned
+                .iter()
+                .copied()
+                .filter(|id| {
+                    !self.managed.contains(id)
+                        && lib.document(*id).is_some_and(|doc| {
+                            doc.iter().any(|(b, _)| {
+                                let line = b.text().trim();
+                                line.starts_with("Flumen setup 1, ")
+                                    || line.ends_with(", Flumen setup)")
+                            })
+                        })
+                })
+                .collect::<Vec<_>>();
+            self.record_managed(legacy);
+        }
         self.cleaned = cleaned;
         if took > 0 {
-            let text = match took {
-                1 => "Removed 1 emoji or hidden character from shared notes; History has the old text".to_owned(),
-                n => format!("Removed {n} emoji or hidden characters from shared notes; History has the old text"),
-            };
+            let text = trn!(
+                "Removed {count} emoji or hidden character from shared notes; History has the old text",
+                "Removed {count} emoji or hidden characters from shared notes; History has the old text",
+                took
+            );
             cx.emit(SharedCleaned { text });
         }
     }
@@ -545,9 +602,9 @@ impl McpBridge {
             // Another Flumen set them up: leave them on it until the user
             // connects or updates one here.
             self.report = publish::Report {
-                problems: vec![format!(
-                    "The connected apps run the Flumen at {}, so this one left them alone. Click Update on an app to move it to this Flumen.",
-                    self.settings.connected_exe.as_deref().unwrap_or_default()
+                problems: vec![trf!(
+                    "The connected apps run the Flumen at {path}, so this one left them alone. Click Update on an app to move it to this Flumen.",
+                    path = self.settings.connected_exe.as_deref().unwrap_or_default()
                 )],
                 notes: vec![],
             };

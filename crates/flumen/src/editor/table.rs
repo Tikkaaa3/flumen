@@ -5,6 +5,7 @@
 //! one `Edit::Table`, so undo takes it back whole. Its handles for the
 //! mouse are in `table_grips.rs`.
 
+use crate::i18n::tr;
 use flumen_model::{ColAlign, Edit, Point as Caret, TableOp};
 use gpui::{App, Context, Window};
 
@@ -126,26 +127,26 @@ impl DocumentEditor {
             })
         };
         let align = match table.align(col).next() {
-            ColAlign::Center => "Centre column",
-            ColAlign::Right => "Align column right",
-            ColAlign::None | ColAlign::Left => "Align column left",
+            ColAlign::Center => tr("Centre column"),
+            ColAlign::Right => tr("Align column right"),
+            ColAlign::None | ColAlign::Left => tr("Align column left"),
         };
         let header = match table.header {
-            true => "Remove header row",
-            false => "Make first row a header",
+            true => tr("Remove header row"),
+            false => tr("Make first row a header"),
         };
         let wide = table.cols() < flumen_model::Table::MAX_COLS;
         let mut rows = vec![
             row(
                 "menu-table-row-above",
-                "Insert row above",
+                tr("Insert row above"),
                 TableOp::RowAbove,
             )
             .keys("Ctrl+Alt+Up")
             .rule(),
             row(
                 "menu-table-row-below",
-                "Insert row below",
+                tr("Insert row below"),
                 TableOp::RowBelow,
             )
             .keys("Ctrl+Alt+Down"),
@@ -154,13 +155,13 @@ impl DocumentEditor {
             true => rows.extend([
                 row(
                     "menu-table-col-left",
-                    "Insert column left",
+                    tr("Insert column left"),
                     TableOp::ColLeft,
                 )
                 .keys("Ctrl+Alt+Left"),
                 row(
                     "menu-table-col-right",
-                    "Insert column right",
+                    tr("Insert column right"),
                     TableOp::ColRight,
                 )
                 .keys("Ctrl+Alt+Right"),
@@ -169,18 +170,30 @@ impl DocumentEditor {
             false => rows.push(
                 MenuRow::new(
                     "menu-table-col-full",
-                    "At most 12 columns",
+                    tr("At most 12 columns"),
                     |_: &mut Self, _, _| {},
                 )
                 .enabled(false),
             ),
         }
         rows.extend([
-            row("menu-table-remove-row", "Delete row", TableOp::RemoveRow),
-            row("menu-table-remove-col", "Delete column", TableOp::RemoveCol),
+            row(
+                "menu-table-remove-row",
+                tr("Delete row"),
+                TableOp::RemoveRow,
+            ),
+            row(
+                "menu-table-remove-col",
+                tr("Delete column"),
+                TableOp::RemoveCol,
+            ),
             row("menu-table-align", align, TableOp::StepAlign),
             row("menu-table-header", header, TableOp::ToggleHeader),
-            row("menu-table-delete", "Delete table", TableOp::RemoveTable),
+            row(
+                "menu-table-delete",
+                tr("Delete table"),
+                TableOp::RemoveTable,
+            ),
         ]);
         rows
     }
@@ -195,12 +208,14 @@ pub(super) fn spoken_cell(block: &flumen_model::Block, offset: u32) -> Option<St
     let range = cells.get(row)?.get(col)?.clone();
     let text = &block.text()[range.start as usize..range.end as usize];
     let header = match (table.header, row) {
-        (true, 0) => "header row".to_owned(),
-        _ => format!("row {} of {}", row + 1, cells.len()),
+        (true, 0) => tr("header row").to_owned(),
+        _ => trf!("row {row} of {count}", row = row + 1, count = cells.len()),
     };
-    Some(format!(
-        "Table, {header}, column {} of {}: {text}",
-        col + 1,
-        table.cols()
+    Some(trf!(
+        "Table, {row}, column {column} of {count}: {text}",
+        row = header,
+        column = col + 1,
+        count = table.cols(),
+        text = text
     ))
 }

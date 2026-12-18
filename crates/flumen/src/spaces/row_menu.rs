@@ -1,25 +1,29 @@
-//! A row's menu in the notes bar, which renames, stars, tags, exports, or
-//! trashes a note without opening it. A right-click on the row opens it,
-//! and so do the row's `...`, by a click, `Enter`, or `Shift+F10`. The
-//! `...` shows while the pointer is over the row and while it has the keys.
-//! A tab's right-click menu acts on its note through `NoteMenu`.
+//! The one note menu. A row of the notes bar opens it by its `...` (a
+//! click, `Enter`, or `Shift+F10`) or a right-click, and the `...` in a
+//! note's corner (a PDF's too) opens the same items in the same order, as
+//! the design has one menu for both: `note_menu_lines` lists them and
+//! `note_menu` draws them, each with its icon. A tab's menu and the
+//! palette act on a note through `NoteMenu`.
 
-use flumen_model::{Review, Space, SpaceId};
+use crate::i18n::tr;
+use flumen_model::{FolderId, Layout, Review, Space, SpaceId};
 use gpui::{
-    Action, Anchor, AnyElement, App, ClickEvent, Context, Entity, EntityInputHandler, Focusable,
-    MouseButton, Role, SharedString, Window, div, prelude::*, px,
+    Action, Anchor, AnyElement, App, ClickEvent, Context, Role, SharedString, Window, div,
+    prelude::*, px,
 };
 
 use super::SpacesPage;
-use super::tags::{Control, PickerFrom, Popover, ROW_MORE, RowMenu, menu_item, typed_probe};
-use crate::picker::popup_frame_keyed;
-use crate::platform::{CAPTION_FONT, GLYPH_MORE};
+use super::tags::{Control, PickerFrom, Popover, ROW_MORE, RowMenu, menu_item_icon, typed_probe};
+use crate::editor::icons::{Glyph, menu as icon};
+use crate::picker::{Dismissed, PickKey, PickRow, Picked, Picker, popup_frame_keyed};
 use crate::replay::probe;
-use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
 
 /// The group each row of the list is, so its `...` shows on its hover.
 pub(super) const ROW_GROUP: &str = "space-row";
+
+/// The note menu's width, which holds its longest item with its icon.
+const NOTE_MENU_WIDTH: f32 = 236.;
 
 /// An item of a note's menu, in the bar or on its tab.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -65,6 +69,30 @@ pub enum NoteItem {
     MakeCards,
     /// The keys sheet, as `Ctrl+/` and `F1` open it.
     Keys,
+    /// A note space's **Fit all**, which shows everything on it.
+    FitAll,
+    /// A note space's **Hide dot grid** or **Show dot grid**, for every
+    /// note space, kept for the next launch as Settings' switch is.
+    DotGrid,
+    /// **Move to folder...**: a picker of the top level and every folder.
+    MoveToFolder,
+    /// **Note options** in a tab's menu: the note's own menu, at its
+    /// corner.
+    Options,
+    /// A note page's **Add cover...**, a picker for the image above its
+    /// title, and with a cover **Change cover...** and **Remove cover**.
+    AddCover,
+    ChangeCover,
+    RemoveCover,
+}
+
+/// Where a note's menu opens: at a row of the notes bar, by its `...` or a
+/// right-click, or at the `...` in the note's corner, a PDF's too. Both
+/// show the same items in the same order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuFrom {
+    Row,
+    Corner,
 }
 
 /// A tab's menu picked `item` for `space`. The shell hands it to the notes
@@ -77,41 +105,86 @@ pub struct NoteMenu {
 }
 
 impl NoteItem {
-    /// The row menu's items, in its order.
-    pub(super) const ROW: [NoteItem; 7] = [
-        NoteItem::Rename,
+    /// The note menu's items for a note page, in the design's order, as
+    /// the report names them.
+    pub(super) const ROW: [NoteItem; 14] = [
         NoteItem::Star,
+        NoteItem::Rename,
         NoteItem::Tags,
-        NoteItem::Export,
-        NoteItem::KeepCopy,
+        NoteItem::MoveToFolder,
+        NoteItem::Link,
+        NoteItem::Details,
+        NoteItem::History,
+        NoteItem::Outline,
+        NoteItem::Study,
         NoteItem::Beside,
+        NoteItem::ShowInBar,
+        NoteItem::Export,
+        NoteItem::Keys,
         NoteItem::Trash,
     ];
 
+    /// The design's icon for the item; Keyboard shortcuts has none.
+    pub fn icon(self) -> Option<Glyph> {
+        Some(match self {
+            NoteItem::FitAll => icon::EXPAND,
+            NoteItem::DotGrid => icon::DOTS,
+            NoteItem::Star => icon::STAR,
+            NoteItem::Rename => icon::PEN,
+            NoteItem::Tags => icon::TAG,
+            NoteItem::MoveToFolder => icon::FOLDER,
+            NoteItem::Link => icon::TASKS,
+            NoteItem::Details => icon::NOTE,
+            NoteItem::History => icon::UNDO,
+            NoteItem::KeepCopy | NoteItem::Save | NoteItem::SaveCopy | NoteItem::Export => {
+                icon::FILE
+            }
+            NoteItem::Locate | NoteItem::OpenWith => icon::FOLDER,
+            NoteItem::Outline => icon::LAYERS,
+            NoteItem::Study | NoteItem::StudyAll => icon::STUDY,
+            NoteItem::MakeCards => icon::FLASH,
+            NoteItem::Beside => icon::SPLIT,
+            NoteItem::ClosePane => icon::CLOSE,
+            NoteItem::ShowInBar => icon::PANEL,
+            NoteItem::Trash => icon::TRASH,
+            NoteItem::Options => icon::MORE,
+            NoteItem::AddCover | NoteItem::ChangeCover => icon::IMAGE,
+            NoteItem::RemoveCover => icon::CLOSE,
+            NoteItem::Keys => icon::KEYBOARD,
+        })
+    }
+
     pub fn label(self, starred: bool) -> &'static str {
         match self {
-            NoteItem::Rename => "Rename",
-            NoteItem::Star if starred => "Unstar",
-            NoteItem::Star => "Star",
-            NoteItem::Tags => "Tags\u{2026}",
-            NoteItem::Export => "Export\u{2026}",
-            NoteItem::Outline => "Outline",
-            NoteItem::History => "History\u{2026}",
-            NoteItem::Trash => "Move to Trash",
-            NoteItem::Beside => "Open beside",
-            NoteItem::ClosePane => "Close this pane",
-            NoteItem::Study => "Study cards",
-            NoteItem::StudyAll => "Study all cards",
-            NoteItem::KeepCopy => "Keep a copy in Flumen",
-            NoteItem::Link => "Link to a task\u{2026}",
-            NoteItem::Save => "Save to file",
-            NoteItem::SaveCopy => "Save a copy\u{2026}",
-            NoteItem::Locate => "Locate",
-            NoteItem::OpenWith => "Open with\u{2026}",
-            NoteItem::ShowInBar => "Show in notes bar",
-            NoteItem::Details => "Note details",
-            NoteItem::MakeCards => "Make cards from callouts",
-            NoteItem::Keys => "Keyboard shortcuts",
+            NoteItem::Rename => tr("Rename"),
+            NoteItem::Star if starred => tr("Unstar"),
+            NoteItem::Star => tr("Star"),
+            NoteItem::Tags => tr("Tags\u{2026}"),
+            NoteItem::Export => tr("Export\u{2026}"),
+            NoteItem::Outline => tr("Outline"),
+            NoteItem::History => tr("History\u{2026}"),
+            NoteItem::Trash => tr("Move to Trash"),
+            NoteItem::Beside => tr("Open beside"),
+            NoteItem::ClosePane => tr("Close this pane"),
+            NoteItem::Study => tr("Study cards"),
+            NoteItem::StudyAll => tr("Study all cards"),
+            NoteItem::KeepCopy => tr("Keep a copy in Flumen"),
+            NoteItem::Link => tr("Link to a task\u{2026}"),
+            NoteItem::Save => tr("Save to file"),
+            NoteItem::SaveCopy => tr("Save a copy\u{2026}"),
+            NoteItem::Locate => tr("Locate"),
+            NoteItem::OpenWith => tr("Open with\u{2026}"),
+            NoteItem::ShowInBar => tr("Show in notes bar"),
+            NoteItem::Details => tr("Note details"),
+            NoteItem::MakeCards => tr("Make cards from callouts"),
+            NoteItem::Keys => tr("Keyboard shortcuts"),
+            NoteItem::FitAll => tr("Fit all"),
+            NoteItem::DotGrid => tr("Dot grid"),
+            NoteItem::MoveToFolder => tr("Move to folder\u{2026}"),
+            NoteItem::Options => tr("Note options"),
+            NoteItem::AddCover => tr("Add cover\u{2026}"),
+            NoteItem::ChangeCover => tr("Change cover\u{2026}"),
+            NoteItem::RemoveCover => tr("Remove cover"),
         }
     }
 
@@ -140,32 +213,52 @@ impl NoteItem {
             NoteItem::Details => "details",
             NoteItem::MakeCards => "make-cards",
             NoteItem::Keys => "keys",
+            NoteItem::FitAll => "fit-all",
+            NoteItem::DotGrid => "dot-grid",
+            NoteItem::MoveToFolder => "move",
+            NoteItem::Options => "options",
+            NoteItem::AddCover => "cover-add",
+            NoteItem::ChangeCover => "cover-change",
+            NoteItem::RemoveCover => "cover-remove",
         }
     }
 
-    fn probe(self) -> &'static str {
-        match self {
-            NoteItem::Rename => "row-menu-rename",
-            NoteItem::Star => "row-menu-star",
-            NoteItem::Tags => "row-menu-tags",
-            NoteItem::Export => "row-menu-export",
-            NoteItem::Outline => "row-menu-outline",
-            NoteItem::History => "row-menu-history",
-            NoteItem::Trash => "row-menu-trash",
-            NoteItem::Beside => "row-menu-beside",
-            NoteItem::ClosePane => "row-menu-close-pane",
-            NoteItem::Study => "row-menu-study",
-            NoteItem::StudyAll => "row-menu-study-all",
-            NoteItem::KeepCopy => "row-menu-keep-copy",
-            NoteItem::Link => "row-menu-link",
-            NoteItem::Save => "row-menu-save",
-            NoteItem::SaveCopy => "row-menu-save-copy",
-            NoteItem::Locate => "row-menu-locate",
-            NoteItem::OpenWith => "row-menu-open-with",
-            NoteItem::ShowInBar => "row-menu-show-in-bar",
-            NoteItem::Details => "row-menu-details",
-            NoteItem::MakeCards => "row-menu-make-cards",
-            NoteItem::Keys => "row-menu-keys",
+    /// The item's probe in the menu `from` opens: `row-menu-...` at a row,
+    /// `note-menu-...` at the corner.
+    pub(super) fn probe(self, from: MenuFrom) -> &'static str {
+        let [row, corner] = match self {
+            NoteItem::Rename => ["row-menu-rename", "note-menu-rename"],
+            NoteItem::Star => ["row-menu-star", "note-menu-star"],
+            NoteItem::Tags => ["row-menu-tags", "note-menu-tags"],
+            NoteItem::Export => ["row-menu-export", "note-menu-export"],
+            NoteItem::Outline => ["row-menu-outline", "note-menu-outline"],
+            NoteItem::History => ["row-menu-history", "note-menu-history"],
+            NoteItem::Trash => ["row-menu-trash", "note-menu-trash"],
+            NoteItem::Beside => ["row-menu-beside", "note-menu-beside"],
+            NoteItem::ClosePane => ["row-menu-close-pane", "note-menu-close-pane"],
+            NoteItem::Study => ["row-menu-study", "note-menu-study"],
+            NoteItem::StudyAll => ["row-menu-study-all", "note-menu-study-all"],
+            NoteItem::KeepCopy => ["row-menu-keep-copy", "note-menu-keep-copy"],
+            NoteItem::Link => ["row-menu-link", "note-menu-link"],
+            NoteItem::Save => ["row-menu-save", "note-menu-save"],
+            NoteItem::SaveCopy => ["row-menu-save-copy", "note-menu-save-copy"],
+            NoteItem::Locate => ["row-menu-locate", "note-menu-locate"],
+            NoteItem::OpenWith => ["row-menu-open-with", "note-menu-open-with"],
+            NoteItem::ShowInBar => ["row-menu-show-in-bar", "note-menu-show-in-bar"],
+            NoteItem::Details => ["row-menu-details", "note-menu-details"],
+            NoteItem::MakeCards => ["row-menu-make-cards", "note-menu-make-cards"],
+            NoteItem::Keys => ["row-menu-keys", "note-menu-keys"],
+            NoteItem::FitAll => ["row-menu-fit-all", "note-menu-fit-all"],
+            NoteItem::DotGrid => ["row-menu-dot-grid", "note-menu-dot-grid"],
+            NoteItem::MoveToFolder => ["row-menu-move", "note-menu-move"],
+            NoteItem::Options => ["row-menu-options", "note-menu-options"],
+            NoteItem::AddCover => ["row-menu-cover-add", "note-menu-cover-add"],
+            NoteItem::ChangeCover => ["row-menu-cover-change", "note-menu-cover-change"],
+            NoteItem::RemoveCover => ["row-menu-cover-remove", "note-menu-cover-remove"],
+        };
+        match from {
+            MenuFrom::Row => row,
+            MenuFrom::Corner => corner,
         }
     }
 }
@@ -173,7 +266,7 @@ impl NoteItem {
 /// A line of a note's menu: an item, a line of text it shows, or a rule
 /// between two groups.
 pub(super) enum MenuLine {
-    Item(NoteItem, &'static str),
+    Item(NoteItem),
     Text(String, &'static str),
     Rule,
 }
@@ -181,37 +274,17 @@ pub(super) enum MenuLine {
 /// A line of muted text in a menu, such as a note's word count, which does
 /// nothing when pressed.
 pub(super) fn menu_text(text: String, probe_name: &'static str, theme: &Theme) -> AnyElement {
-    div()
-        .relative()
-        .px(px(8.))
-        .py(px(4.))
-        .text_size(px(12.))
-        .text_color(theme.muted)
+    crate::context_menu::menu_caption(text, theme)
         .child(probe(probe_name, 0))
-        .child(text)
         .into_any_element()
 }
 
 /// The thin rule between two groups of a menu.
 pub(super) fn menu_rule(theme: &Theme) -> AnyElement {
-    div()
-        .flex_none()
-        .h(px(1.))
-        .mx(px(6.))
-        .my(px(3.))
-        .bg(theme.border)
-        .into_any_element()
+    crate::context_menu::menu_rule(theme).into_any_element()
 }
 
 impl SpacesPage {
-    /// The field standing in for row `id`'s title while it is renamed.
-    pub(super) fn row_rename_field(&self, id: SpaceId) -> Option<Entity<TextField>> {
-        match &self.popover {
-            Some(Popover::RowRename { space, field, .. }) if *space == id => Some(field.clone()),
-            _ => None,
-        }
-    }
-
     /// Whether row `space` drew in the last frame and is still listed, so
     /// that its `...` can take the keys.
     pub(super) fn row_shows(&self, space: SpaceId, cx: &App) -> bool {
@@ -240,7 +313,6 @@ impl SpacesPage {
         &mut self,
         ix: usize,
         id: SpaceId,
-        starred: bool,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -258,7 +330,7 @@ impl SpacesPage {
         let body = match (&self.popover, picker) {
             (_, Some(picker)) => Some((0usize, picker.into_any_element())),
             (Some(Popover::RowMenu(at)), None) if *at == id => {
-                Some((1usize, self.row_menu(id, starred, theme, cx)))
+                Some((1usize, self.note_menu(id, MenuFrom::Row, theme, cx)))
             }
             _ => None,
         };
@@ -276,31 +348,39 @@ impl SpacesPage {
                     |page, window, cx| page.close_popover(false, window, cx),
                 ))
         });
-        let (hover, accent, muted) = (theme.hover, theme.accent, theme.muted);
+        let (hover, ink, ink_3) = (theme.hover, theme.ink, theme.ink_3);
+        // The `...` shows under the pointer, with the keys and while its
+        // menu is open; at rest the row shows only its icon and name.
+        let rest = if open || keys {
+            ink_3
+        } else {
+            gpui::transparent_black()
+        };
+        let ring = theme.focus_ring();
         let more =
             div()
                 .id(SharedString::from(format!("row-more-{id}")))
                 .track_focus(&handle)
                 .role(Role::Button)
-                .aria_label("More")
+                .aria_label(tr("More"))
                 .aria_expanded(open)
                 .key_context(ROW_MORE)
                 .relative()
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(28.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .font_family(CAPTION_FONT)
-                .text_size(px(14.))
-                .text_color(gpui::transparent_black())
-                .hover(move |s| s.bg(hover))
-                .group_hover(ROW_GROUP, move |s| s.text_color(muted))
-                .focus_visible(move |s| s.border_color(accent).text_color(muted))
-                .when(open, |more| more.bg(theme.selected).text_color(muted))
-                .child(GLYPH_MORE)
+                .size(px(crate::ui::H_SM))
+                .rounded(px(crate::ui::R2))
+                .text_color(rest)
+                .group_hover(ROW_GROUP, move |s| s.text_color(ink_3))
+                .hover(move |s| s.bg(hover).text_color(ink))
+                .focus_visible(move |s| s.shadow(ring.clone()).text_color(ink_3))
+                .when(open, |more| more.bg(theme.press).text_color(ink))
+                .child(crate::ui::glyph(
+                    crate::editor::icons::menu::MORE,
+                    crate::ui::ICON,
+                ))
                 .child(probe("row-more", ix))
                 .when(keys, |more| more.child(probe("row-more-keys", ix)))
                 .capture_any_mouse_down(cx.listener(move |page, _, _, _| {
@@ -310,6 +390,10 @@ impl SpacesPage {
                 .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     if page.pressed_open && !matches!(event, ClickEvent::Keyboard(_)) {
+                        return;
+                    }
+                    // On one of several picks, the menu for them all.
+                    if page.right_click_picks(super::bar_pick::Pick::Note(id), window, cx) {
                         return;
                     }
                     page.open_row_menu(id, window, cx);
@@ -334,66 +418,208 @@ impl SpacesPage {
     ) {
         self.popover = Some(Popover::RowMenu(id));
         self.clear_notice(cx);
-        self.controls
-            .focus(Control::RowItem(NoteItem::Rename), window, cx);
+        let first = self
+            .note_menu_lines(id, MenuFrom::Row, cx)
+            .into_iter()
+            .find_map(|line| match line {
+                MenuLine::Item(item) => Some(item),
+                _ => None,
+            });
+        if let Some(first) = first {
+            self.controls.focus(Control::RowItem(first), window, cx);
+        }
         cx.notify();
     }
 
-    fn row_menu(
+    /// The note menu's lines for note `id`, in the design's order, the same
+    /// at a row and at the note's corner: Fit all on a note space, Star,
+    /// Rename, Tags..., Move to folder..., Link to a task..., Note details,
+    /// History..., then a page's Outline and Export... or a PDF's file
+    /// items, Study cards while it has cards, Open beside, Close this pane
+    /// while it shows in one of two, Show in notes bar, Keyboard shortcuts,
+    /// a note page's counts, and Move to Trash.
+    pub(super) fn note_menu_lines(&self, id: SpaceId, from: MenuFrom, cx: &App) -> Vec<MenuLine> {
+        let library = self.library.read(cx);
+        let Some(space) = library.space(id) else {
+            return vec![];
+        };
+        let layout = space.layout();
+        let (total_cards, due_cards) = self.note_card_counts(id, cx);
+        let linked_file = library.pdf(id).is_some_and(|file| !file.is_kept());
+        let behind = library.pdf_behind(id);
+        let workspace = self.workspace.read(cx);
+        let in_pane = workspace.tabs().is_split()
+            && workspace
+                .panes()
+                .iter()
+                .any(|(_, shows)| shows.tab().and_then(|tab| tab.note()) == Some(id));
+        let callout_cards = layout == Layout::Pages
+            && library
+                .document(id)
+                .is_some_and(|doc| !flumen_model::callout_cards_of(doc).is_empty());
+        // The items in groups, a rule between each two: the view's own
+        // (a space's), the note's, what it holds, its file or cover, its
+        // cards, where it shows, then the keys.
+        let mut groups: Vec<Vec<NoteItem>> = vec![];
+        if layout == Layout::Canvas {
+            groups.push(vec![NoteItem::FitAll, NoteItem::DotGrid]);
+        }
+        groups.push(vec![
+            NoteItem::Star,
+            NoteItem::Rename,
+            NoteItem::Tags,
+            NoteItem::MoveToFolder,
+            NoteItem::Link,
+        ]);
+        let mut about = vec![NoteItem::Details, NoteItem::History];
+        let mut file = vec![];
+        match layout {
+            // A PDF's file items stand where a page has Outline and its cover.
+            Layout::Pdf => {
+                if linked_file {
+                    file.push(NoteItem::KeepCopy);
+                }
+                if behind {
+                    file.push(NoteItem::Save);
+                }
+                file.push(NoteItem::SaveCopy);
+                if linked_file {
+                    file.extend([NoteItem::Locate, NoteItem::OpenWith]);
+                }
+            }
+            Layout::Pages => {
+                about.push(NoteItem::Outline);
+                match space.cover() {
+                    Some(_) => file.extend([NoteItem::ChangeCover, NoteItem::RemoveCover]),
+                    None => file.push(NoteItem::AddCover),
+                }
+            }
+            Layout::Canvas => {}
+        }
+        groups.push(about);
+        groups.push(file);
+        let mut cards = vec![];
+        if total_cards > 0 {
+            cards.push(NoteItem::Study);
+        }
+        if due_cards > 0 && due_cards < total_cards {
+            cards.push(NoteItem::StudyAll);
+        }
+        if callout_cards {
+            cards.push(NoteItem::MakeCards);
+        }
+        groups.push(cards);
+        let mut shows = vec![NoteItem::Beside];
+        if in_pane {
+            shows.push(NoteItem::ClosePane);
+        }
+        shows.push(NoteItem::ShowInBar);
+        if layout != Layout::Pdf {
+            shows.push(NoteItem::Export);
+        }
+        groups.push(shows);
+        groups.push(vec![NoteItem::Keys]);
+        let mut lines: Vec<MenuLine> = vec![];
+        for group in groups.into_iter().filter(|group| !group.is_empty()) {
+            if !lines.is_empty() {
+                lines.push(MenuLine::Rule);
+            }
+            lines.extend(group.into_iter().map(MenuLine::Item));
+        }
+        // A note page's counts, and the selection's while there is one,
+        // stand apart before Move to Trash.
+        if layout == Layout::Pages
+            && let Some(doc) = library.document(id)
+        {
+            let all = doc
+                .iter()
+                .map(|(block, _)| block.text())
+                .collect::<Vec<_>>()
+                .join("\n");
+            lines.push(MenuLine::Rule);
+            lines.push(MenuLine::Text(
+                super::count_line(&all),
+                match from {
+                    MenuFrom::Row => "row-menu-count",
+                    MenuFrom::Corner => "note-menu-count",
+                },
+            ));
+            let selected = (from == MenuFrom::Corner)
+                .then(|| workspace.editor(id))
+                .flatten()
+                .and_then(|editor| editor.read(cx).selected_text(cx));
+            if let Some(selected) = selected {
+                let line = trf!("Selected: {counts}", counts = super::count_line(&selected));
+                lines.push(MenuLine::Text(line, "note-menu-count-selected"));
+            }
+        }
+        lines.push(MenuLine::Rule);
+        lines.push(MenuLine::Item(NoteItem::Trash));
+        lines
+    }
+
+    /// The note menu of note `id`, drawn with the design's icons: its rows
+    /// at a row of the bar or at the note's corner, by `from`.
+    pub(super) fn note_menu(
         &mut self,
         id: SpaceId,
-        starred: bool,
+        from: MenuFrom,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let library = self.library.read(cx);
-        // A PDF has no Export, and only a linked one can keep a copy.
-        let pdf = library.pdf(id).map(|pdf| pdf.is_kept());
-        // The note's own items, Export unless it is a PDF, and apart from
-        // them the Trash.
-        let item = |item: NoteItem| MenuLine::Item(item, item.probe());
-        let mut rows: Vec<MenuLine> = [NoteItem::Rename, NoteItem::Star, NoteItem::Tags]
-            .map(item)
-            .into();
-        if pdf.is_none() {
-            rows.push(item(NoteItem::Export));
-        }
-        rows.push(item(NoteItem::History));
-        if pdf == Some(false) {
-            rows.push(item(NoteItem::KeepCopy));
-        }
-        rows.extend([
-            item(NoteItem::Beside),
-            MenuLine::Rule,
-            item(NoteItem::Trash),
-        ]);
-        let items: Vec<AnyElement> = rows
+        let starred = self
+            .library
+            .read(cx)
+            .space(id)
+            .is_some_and(Space::is_favorite);
+        let mut k = 0;
+        let items: Vec<AnyElement> = self
+            .note_menu_lines(id, from, cx)
             .into_iter()
-            .map(|row| match row {
+            .map(|line| match line {
                 MenuLine::Rule => menu_rule(theme),
                 MenuLine::Text(text, probe_name) => menu_text(text, probe_name, theme),
-                MenuLine::Item(item, probe_name) => {
-                    let handle = self.controls.handle(Control::RowItem(item), cx);
-                    let label = item.label(starred);
-                    menu_item(probe_name, label, &handle, theme)
+                MenuLine::Item(item) => {
+                    let control = match from {
+                        MenuFrom::Row => Control::RowItem(item),
+                        MenuFrom::Corner => Control::NoteMenuItem(k),
+                    };
+                    k += 1;
+                    let handle = self.controls.handle(control, cx);
+                    let probe_name = item.probe(from);
+                    let label = match item {
+                        NoteItem::DotGrid if crate::editor::dots_shown(cx) => tr("Hide dot grid"),
+                        NoteItem::DotGrid => tr("Show dot grid"),
+                        _ => item.label(starred),
+                    };
+                    menu_item_icon(probe_name, label, item.icon(), &handle, theme)
                         .child(probe(probe_name, 0))
-                        .cursor_pointer()
                         .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                             let by_key = matches!(event, ClickEvent::Keyboard(_));
-                            page.pick_row_item(id, item, by_key, window, cx)
+                            match from {
+                                MenuFrom::Row => page.pick_row_item(id, item, by_key, window, cx),
+                                // The keys go back to the `...`, unless the
+                                // item sends them somewhere itself.
+                                MenuFrom::Corner => {
+                                    page.close_popover(true, window, cx);
+                                    page.pick_note_item(id, item, window, cx);
+                                }
+                            }
                         }))
                         .into_any_element()
                 }
             })
             .collect();
         div()
-            .id("row-menu")
+            .id(match from {
+                MenuFrom::Row => "row-menu",
+                MenuFrom::Corner => "note-menu",
+            })
             .role(Role::Menu)
-            .aria_label("Note")
+            .aria_label(tr("Note"))
             .flex()
             .flex_col()
-            .w(px(190.))
-            .gap(px(2.))
+            .w(px(NOTE_MENU_WIDTH))
             .children(items)
             .into_any_element()
     }
@@ -407,7 +633,21 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) {
         match item {
-            NoteItem::Rename => self.start_row_rename(id, window, cx),
+            // In the tree, the row's name turns into a field in place;
+            // elsewhere the note opens with its title as the field.
+            NoteItem::Rename
+                if self.shows_tree()
+                    && self.tree_rows.iter().any(|row| {
+                        super::bar_pick::Pick::of(row) == super::bar_pick::Pick::Note(id)
+                    }) =>
+            {
+                self.popover = None;
+                self.start_row_rename(id, window, cx);
+            }
+            NoteItem::Rename => {
+                self.popover = None;
+                self.rename_from_heading(id, None, window, cx);
+            }
             NoteItem::Star => {
                 let starred = self
                     .library
@@ -419,9 +659,18 @@ impl SpacesPage {
                 });
                 self.close_popover(by_key, window, cx);
             }
+            // The Tags dialog.
             NoteItem::Tags => {
                 self.popover = None;
                 self.open_tag_picker(id, PickerFrom::Row, window, cx);
+            }
+            NoteItem::MoveToFolder => {
+                self.popover = None;
+                self.open_move_picker(id, true, by_key, window, cx);
+            }
+            NoteItem::Link => {
+                self.popover = None;
+                self.open_link_picker_at(id, true, by_key, window, cx);
             }
             NoteItem::Export => {
                 self.close_popover(by_key, window, cx);
@@ -451,8 +700,7 @@ impl SpacesPage {
                 crate::pdf::keep_copy(id, self.library.clone(), cx);
                 self.close_popover(by_key, window, cx);
             }
-            NoteItem::Link
-            | NoteItem::History
+            NoteItem::History
             | NoteItem::Save
             | NoteItem::SaveCopy
             | NoteItem::Locate
@@ -460,11 +708,99 @@ impl SpacesPage {
             | NoteItem::ShowInBar
             | NoteItem::Details
             | NoteItem::MakeCards
-            | NoteItem::Keys => {
+            | NoteItem::Keys
+            | NoteItem::FitAll
+            | NoteItem::DotGrid
+            | NoteItem::Options
+            | NoteItem::AddCover
+            | NoteItem::ChangeCover
+            | NoteItem::RemoveCover => {
                 self.popover = None;
                 self.pick_note_item(id, item, window, cx);
             }
         }
+    }
+
+    /// **Move to folder...**: a picker of the top level and every folder
+    /// by its path, the note's own checked, at the row (`row`) or at the
+    /// note's corner. A pick moves the note there, with Undo.
+    pub(super) fn open_move_picker(
+        &mut self,
+        space: SpaceId,
+        row: bool,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = self.library.read(cx);
+        let now = library.space_folder(space);
+        let mut folders: Vec<(Option<FolderId>, String)> = library
+            .folders()
+            .map(|f| {
+                (
+                    Some(f.id()),
+                    library.folder_path(f.id()).replace('/', " / "),
+                )
+            })
+            .collect();
+        folders.sort_by_key(|(_, path)| path.to_lowercase());
+        let targets: std::rc::Rc<[(Option<FolderId>, String)]> =
+            std::iter::once((None, tr("Top level").to_owned()))
+                .chain(folders)
+                .collect();
+        let listed = targets.clone();
+        let picker = cx.new(|cx| {
+            Picker::new(
+                tr("Move to a folder"),
+                tr("No folder matches."),
+                ("move-picker-field", "move-picker-item"),
+                move |query, _| {
+                    let needle = query.trim().to_lowercase();
+                    listed
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (_, path))| {
+                            needle.is_empty() || path.to_lowercase().contains(&needle)
+                        })
+                        .map(|(k, (target, path))| PickRow {
+                            key: PickKey::Command(k),
+                            title: path.clone().into(),
+                            detail: None,
+                            checked: *target == now,
+                        })
+                        .collect::<Vec<_>>()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.subscribe_in(
+            &picker,
+            window,
+            move |page, _, picked: &Picked, window, cx| {
+                let PickKey::Command(k) = picked.key else {
+                    return;
+                };
+                let Some(&(target, _)) = targets.get(k) else {
+                    return;
+                };
+                page.close_popover(true, window, cx);
+                page.move_note_to(space, target, window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(&picker, window, |page, _, _: &Dismissed, window, cx| {
+            page.close_popover(true, window, cx);
+        })
+        .detach();
+        self.popover = Some(Popover::Link {
+            picker,
+            space,
+            by_key,
+            folders: true,
+            row,
+        });
+        cx.notify();
     }
 
     /// Moves a note to the Trash with Undo on the notice line, since note
@@ -483,7 +819,7 @@ impl SpacesPage {
                 folders: vec![],
             };
             self.offer_undo(
-                format!("Moved \u{201c}{title}\u{201d} to the Trash."),
+                trf!("Moved \u{201c}{title}\u{201d} to the Trash.", title = title),
                 super::bar_tree::TreeUndo::Trash(trashed),
                 cx,
             );
@@ -535,33 +871,60 @@ impl SpacesPage {
                 Some(view) => view.update(cx, |view, cx| view.keep_copy(cx)),
                 None => crate::pdf::keep_copy(id, self.library.clone(), cx),
             },
-            // The note shows, and its name turns into the rename field.
-            NoteItem::Rename => {
-                if self.library.read(cx).ui().open_space() == Some(id) {
-                    self.start_note_rename(window, cx);
-                } else {
-                    self.edit(cx, |library, now| library.open_space(id, now));
-                    cx.defer_in(window, |page, window, cx| {
-                        page.start_note_rename(window, cx)
-                    });
-                }
-            }
+            // The title turns into a field in place; Tags opens its dialog.
+            NoteItem::Rename => self.rename_from_heading(id, None, window, cx),
             NoteItem::Tags => {
-                self.workspace
-                    .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
-                self.pick_row_item(id, item, false, window, cx);
+                self.popover = None;
+                self.open_tag_picker(id, PickerFrom::Heading, window, cx);
             }
             NoteItem::Link => self.open_link_picker(id, false, window, cx),
+            NoteItem::MoveToFolder => self.open_move_picker(id, false, false, window, cx),
             NoteItem::ShowInBar => self.show_in_bar(id, cx),
-            // The note shows, with its details panel open under the line and
-            // the keys in its first field. A note space's title chip opens.
-            NoteItem::Details => {
+            // The note shows, and everything on its canvas fits the pane.
+            NoteItem::FitAll => {
                 if self.library.read(cx).ui().open_space() != Some(id) {
                     self.edit(cx, |library, now| library.open_space(id, now));
                 }
-                self.canvas_head_open = true;
-                self.open_details(id, true, window, cx);
+                if let Some(editor) = self.workspace.read(cx).editor(id) {
+                    editor.update(cx, |editor, cx| editor.fit_all(cx));
+                }
             }
+            // Every note space shows its dots, or none does.
+            NoteItem::DotGrid => {
+                crate::editor::set_dots(!crate::editor::dots_shown(cx), cx);
+                window.refresh();
+            }
+            // The note shows, with its menu open at its corner.
+            NoteItem::Options => {
+                if self.library.read(cx).ui().open_space() != Some(id) {
+                    self.edit(cx, |library, now| library.open_space(id, now));
+                }
+                self.popover = Some(Popover::NoteMenu(id));
+                self.controls.focus(Control::NoteMenuItem(0), window, cx);
+                cx.notify();
+            }
+            // The Note details dialog.
+            NoteItem::Details => {
+                self.popover = None;
+                self.open_details(id, false, window, cx);
+            }
+            // The note shows, and the picker for its cover opens.
+            NoteItem::AddCover | NoteItem::ChangeCover => {
+                if self.library.read(cx).ui().open_space() != Some(id) {
+                    self.edit(cx, |library, now| library.open_space(id, now));
+                }
+                match self.workspace.read(cx).editor(id) {
+                    Some(editor) => editor.update(cx, |editor, cx| editor.pick_cover(window, cx)),
+                    None => cx.defer_in(window, move |page, window, cx| {
+                        if let Some(editor) = page.workspace.read(cx).editor(id) {
+                            editor.update(cx, |editor, cx| editor.pick_cover(window, cx));
+                        }
+                    }),
+                }
+            }
+            NoteItem::RemoveCover => self.edit(cx, |library, _| {
+                let _ = library.set_cover(id, None);
+            }),
             NoteItem::Keys => window.dispatch_action(Box::new(crate::key_sheet::ToggleKeys), cx),
             NoteItem::MakeCards => self.edit(cx, |library, now| {
                 library.edit(
@@ -617,80 +980,5 @@ impl SpacesPage {
         if cards && library.ui().open_space() == Some(id) {
             self.start_review_all(id, window, cx);
         }
-    }
-
-    /// Puts a field in place of the row's title, holding the title, all
-    /// of it selected so typing replaces it.
-    fn start_row_rename(&mut self, space: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(title) = self.library.read(cx).space(space).map(|space| {
-            space
-                .title()
-                .map_or(String::new(), |t| t.as_str().to_owned())
-        }) else {
-            return;
-        };
-        let field = cx.new(|cx| {
-            let mut field = TextField::new("Untitled", cx).named("Note name").compact();
-            field.set_text(&title, cx);
-            field
-        });
-        field.update(cx, |field, cx| {
-            let all = title.encode_utf16().count();
-            field.set_selected_text_range(0..all, window, cx);
-        });
-        cx.subscribe_in(
-            &field,
-            window,
-            move |page, field, _: &Submitted, window, cx| {
-                let text = field.read(cx).text().to_owned();
-                page.edit(cx, |library, now| {
-                    library.rename_space_typed(space, &text, now)
-                });
-                page.close_popover(true, window, cx);
-            },
-        )
-        .detach();
-        cx.subscribe_in(&field, window, |page, _, _: &Cancelled, window, cx| {
-            page.close_popover(true, window, cx);
-        })
-        .detach();
-        let _blur = cx.on_blur(&field.focus_handle(cx), window, move |page, window, cx| {
-            if matches!(page.popover, Some(Popover::RowRename { space: at, .. }) if at == space) {
-                page.popover = None;
-                cx.notify();
-                if window.focused(cx).is_none() {
-                    window.focus(&page.list_focus, cx);
-                }
-            }
-        });
-        window.focus(&field.focus_handle(cx), cx);
-        self.clear_notice(cx);
-        self.popover = Some(Popover::RowRename {
-            space,
-            field,
-            _blur,
-        });
-        cx.notify();
-    }
-
-    /// The rename field in a row's title column, which a press anywhere
-    /// else cancels.
-    pub(super) fn row_rename(
-        &self,
-        field: Entity<TextField>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .relative()
-            .w_full()
-            .max_w(px(360.))
-            .child(field)
-            .child(probe("row-rename-field", 0))
-            // Or the row would open its menu over the typed title.
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(
-                cx.listener(|page, _, window, cx| page.close_popover(false, window, cx)),
-            )
-            .into_any_element()
     }
 }

@@ -1,19 +1,20 @@
-//! `Ctrl+P`: the commands. The finder (`search.rs`) lists them once its
-//! field starts with `>`, and `Ctrl+P` opens it with the `>` typed. They
-//! are the actions that apply where the keys were when it opened, each with
-//! its shortcut, the ones used last first; typing narrows them, and
-//! `Enter` runs one.
+//! `Ctrl+P`: the Commands dialog. The finder (`search.rs`) switches to it
+//! when its field starts with `>`, and `Ctrl+P` opens it there. They are
+//! the actions that apply where the keys were when it opened: the app's
+//! own first, in the design's order, then the open note's, then the rest;
+//! typing narrows them, the ones used last first, and `Enter` runs one.
 //!
 //! Each entry is a GPUI action. What applies is what the focused element's
 //! dispatch path takes, read before the palette takes the keys, and the
 //! shortcut is that path's binding for the action. Running one gives the
 //! keys back to where they were and dispatches the action there.
 
+use crate::i18n::{tr, tx};
 use flumen_model::{Layout, Page, Review, SpaceId};
 use gpui::{Action, App, FocusHandle, Global, KeyBinding, SharedString, Window, actions};
 
 use crate::editor::{ToggleGrid, ToggleSnap};
-use crate::key_sheet::{self, Offer, Way};
+use crate::key_sheet::{self, Offer, Way, boxed};
 use crate::shell::AppLibrary;
 use crate::spaces::{NoteItem, NoteMenu};
 
@@ -25,7 +26,13 @@ actions!(
         NewNoteSpace,
         OpenAFile,
         OpenAFolder,
-        SwitchToolbar
+        SwitchToolbar,
+        OpenLocalAi,
+        OpenTimerSettings,
+        OpenLanguage,
+        ManageTags,
+        QuickCapture,
+        FilterNotes
     ]
 );
 
@@ -35,7 +42,10 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
 
 /// One action the palette offers.
 pub struct Entry {
+    /// Its name in the language in use.
     pub name: SharedString,
+    /// Its name in English, which a search matches as well.
+    pub english: &'static str,
     pub action: Box<dyn Action>,
     pub keys: Option<String>,
 }
@@ -97,7 +107,47 @@ pub fn entries(
 ) -> Vec<Entry> {
     // An action the app takes wherever the keys are, whatever the path, and
     // the keys an entry has that are no binding of its own.
-    let mut wanted: Vec<Wanted> = vec![];
+    // The app's own, in the design's order.
+    let mut wanted: Vec<Wanted> = vec![
+        (
+            tx("New scratch"),
+            boxed::<crate::shell::NewScratch>(),
+            true,
+            None,
+        ),
+        (tx("New note page"), NewNotePage.boxed_clone(), true, None),
+        (tx("New note space"), NewNoteSpace.boxed_clone(), true, None),
+        (
+            tx("Split / Split off"),
+            boxed::<crate::tabs::SplitPane>(),
+            true,
+            None,
+        ),
+        (
+            tx("Settings"),
+            boxed::<crate::shell::ToggleSettings>(),
+            true,
+            None,
+        ),
+        (tx("Local AI (MCP)"), OpenLocalAi.boxed_clone(), true, None),
+        (tx("Manage tags"), ManageTags.boxed_clone(), true, None),
+        (
+            tx("Study all cards"),
+            Box::new(crate::shell::StudyDue),
+            true,
+            None,
+        ),
+        (
+            tx("Keyboard shortcuts"),
+            boxed::<key_sheet::ToggleKeys>(),
+            true,
+            None,
+        ),
+        (tx("Quick capture"), QuickCapture.boxed_clone(), true, None),
+        (tx("Filter notes"), FilterNotes.boxed_clone(), true, None),
+        (tx("Tasks"), key_sheet::go_tasks(), true, None),
+        (tx("Focus"), key_sheet::go_focus(), true, None),
+    ];
     if let Some(note) = &note {
         let item = |item: NoteItem| -> Box<dyn Action> {
             Box::new(NoteMenu {
@@ -105,66 +155,86 @@ pub fn entries(
                 item,
             })
         };
-        if note.cards {
-            wanted.push(("Study cards", item(NoteItem::Study), true, None));
+        // The note's, the design's four first.
+        wanted.push((tx("Tags"), item(NoteItem::Tags), true, None));
+        wanted.push((tx("History"), item(NoteItem::History), true, None));
+        if note.details {
+            wanted.push((tx("Note details"), item(NoteItem::Details), true, None));
         }
         if note.layout != Layout::Pdf {
-            wanted.push(("Export\u{2026}", item(NoteItem::Export), true, None));
+            wanted.push((tx("Export"), item(NoteItem::Export), true, None));
+        }
+        if note.cards {
+            wanted.push((tx("Study cards"), item(NoteItem::Study), true, None));
         }
         if note.layout == Layout::Pages {
-            wanted.push(("Outline", item(NoteItem::Outline), true, None));
+            wanted.push((tx("Outline"), item(NoteItem::Outline), true, None));
         }
         // A note space's dot grid and snapping, which the canvas takes
         // while it has the keys.
         if note.layout == Layout::Canvas {
             let dots = match crate::editor::dots_shown(cx) {
-                true => "Hide dot grid",
-                false => "Show dot grid",
+                true => tx("Hide dot grid"),
+                false => tx("Show dot grid"),
             };
             let snap = match crate::editor::snapping(cx) {
-                true => "Stop snapping to grid",
-                false => "Snap to grid",
+                true => tx("Stop snapping to grid"),
+                false => tx("Snap to grid"),
             };
             wanted.push((dots, ToggleGrid.boxed_clone(), false, None));
             wanted.push((snap, ToggleSnap.boxed_clone(), false, None));
         }
-        wanted.push(("Rename note", item(NoteItem::Rename), true, None));
+        wanted.push((tx("Rename note"), item(NoteItem::Rename), true, None));
         let star = if note.starred {
-            "Unstar note"
+            tx("Unstar note")
         } else {
-            "Star note"
+            tx("Star note")
         };
         wanted.push((star, item(NoteItem::Star), true, None));
-        wanted.push(("Tags\u{2026}", item(NoteItem::Tags), true, None));
-        if note.details {
-            wanted.push(("Note details", item(NoteItem::Details), true, None));
-        }
-        wanted.push(("Link to a task\u{2026}", item(NoteItem::Link), true, None));
-        wanted.push(("Open beside", item(NoteItem::Beside), true, None));
-        wanted.push(("Move to Trash", item(NoteItem::Trash), true, None));
+        wanted.push((
+            tx("Link to a task\u{2026}"),
+            item(NoteItem::Link),
+            true,
+            None,
+        ));
+        wanted.push((tx("Open beside"), item(NoteItem::Beside), true, None));
+        wanted.push((tx("Move to Trash"), item(NoteItem::Trash), true, None));
     }
     // The text's, which apply only while a note's text has the keys, what
     // acts on a pick on a note space, the tabs', and the app's: the keys
     // sheet's table names each, and says the keys an entry shares with
-    // typing, such as `Enter` writing in a picked box.
+    // typing, such as `Enter` writing in a picked box. One listed above
+    // keeps its place there.
     let keymap = cx.key_bindings();
     for row in key_sheet::ROWS {
         let (Some(action), true) = (row.action(), row.offer != Offer::No) else {
             continue;
         };
+        let action = action();
+        if wanted.iter().any(|(_, kept, ..)| kept.partial_eq(&*action)) {
+            continue;
+        }
         let plain = match row.way {
             Way::Bound(..) => None,
             way => key_sheet::way_text(&keymap.borrow(), way),
         };
-        wanted.push((row.name, action(), row.offer == Offer::Always, plain));
+        wanted.push((row.name, action, row.offer == Offer::Always, plain));
     }
     // One entry that switches to the other style: the tools in hand are
     // not actions, so the palette lists none of them.
     let toolbar = match crate::theme::toolbar_style() {
-        crate::theme::ToolbarStyle::Dock => "Toolbar: Ribbon",
-        crate::theme::ToolbarStyle::Ribbon => "Toolbar: Dock",
+        crate::theme::ToolbarStyle::Dock => tx("Toolbar: Ribbon"),
+        crate::theme::ToolbarStyle::Ribbon => tx("Toolbar: Dock"),
     };
     wanted.push((toolbar, SwitchToolbar.boxed_clone(), true, None));
+    // Nineteen languages are too many for entries of their own: this one
+    // opens Settings where the Language row is.
+    wanted.push((
+        tx("Language\u{2026}"),
+        OpenLanguage.boxed_clone(),
+        true,
+        None,
+    ));
     wanted
         .into_iter()
         .filter(|(_, action, always, _)| *always || window.is_action_available(&**action, cx))
@@ -179,7 +249,8 @@ pub fn entries(
                 .map(|binding| key_sheet::keys_text(&binding))
                 .or(plain);
             Entry {
-                name: name.into(),
+                name: tr(name).into(),
+                english: name,
                 action,
                 keys,
             }
@@ -196,9 +267,12 @@ fn matches(name: &str, query: &str) -> bool {
         .all(|word| name.contains(word))
 }
 
-/// The places in `entries` to list for `query`: the ones run last first,
-/// then the rest in order.
+/// The places in `entries` to list for `query`: all in order while it is
+/// empty; typed, the ones run last first, then the rest in order.
 fn listed(entries: &[Entry], recent: &[SharedString], query: &str) -> Vec<usize> {
+    if query.trim().is_empty() {
+        return (0..entries.len()).collect();
+    }
     let mut order: Vec<usize> = recent
         .iter()
         .filter_map(|name| entries.iter().position(|e| &e.name == name))
@@ -207,7 +281,7 @@ fn listed(entries: &[Entry], recent: &[SharedString], query: &str) -> Vec<usize>
         .filter(|ix| !order.contains(ix))
         .collect();
     order.extend(rest);
-    order.retain(|ix| matches(&entries[*ix].name, query));
+    order.retain(|ix| matches(&entries[*ix].name, query) || matches(entries[*ix].english, query));
     order
 }
 
@@ -231,13 +305,14 @@ mod tests {
     fn entry(name: &'static str) -> Entry {
         Entry {
             name: name.into(),
+            english: name,
             action: Box::new(NewNotePage),
             keys: None,
         }
     }
 
     #[test]
-    fn typing_narrows_by_words_and_the_last_used_come_first() {
+    fn typing_narrows_by_words_and_the_last_used_come_first_once_typed() {
         let entries = [
             entry("Study cards"),
             entry("Export\u{2026}"),
@@ -245,7 +320,8 @@ mod tests {
             entry("Other pane"),
         ];
         assert_eq!(listed(&entries, &[], ""), [0, 1, 2, 3]);
-        assert_eq!(listed(&entries, &["Split".into()], ""), [2, 0, 1, 3]);
+        assert_eq!(listed(&entries, &["Split".into()], ""), [0, 1, 2, 3]);
+        assert_eq!(listed(&entries, &["Other pane".into()], "e"), [3, 1]);
         assert_eq!(listed(&entries, &[], "exp"), [1]);
         assert_eq!(listed(&entries, &[], "PANE ot"), [3]);
         assert_eq!(listed(&entries, &["Gone".into()], "s"), [0, 2]);

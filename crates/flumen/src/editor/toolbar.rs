@@ -9,6 +9,7 @@
 //! Undo, redo, and zoom are `cluster` in a pane's bottom-right corner in the
 //! Dock, and on the Ribbon's first line.
 
+use crate::i18n::{tr, tx};
 use std::rc::Rc;
 
 use flumen_model::{
@@ -16,8 +17,8 @@ use flumen_model::{
     TextRange,
 };
 use gpui::{
-    AnyElement, App, Entity, Hsla, Pixels, Render, Role, SharedString, Toggled, Window, canvas,
-    div, prelude::*, px,
+    AnyElement, App, Entity, FocusHandle, Pixels, Render, Role, SharedString, Toggled, Window,
+    canvas, div, prelude::*, px,
 };
 
 use super::DocumentEditor;
@@ -30,8 +31,8 @@ use crate::replay::probe;
 use crate::report::{ToolbarItemLine, ToolbarReport, ToolbarSnapshot};
 use crate::theme::Theme;
 
-const NO_CARET: &str = "Click in a text box first";
-const IN_CODE: &str = "Code has no formatting";
+const NO_CARET: &str = tx("Click in a text box first");
+const IN_CODE: &str = tx("Code has no formatting");
 
 /// A block kind as the bar offers it: a checklist line is one shape done
 /// or not, and a code block one in any language.
@@ -292,12 +293,18 @@ const ESC: &[Way] = &[on_page(boxed::<super::LeaveDraw>)];
 const KEEP: Item = item(
     "bar-keep-tool",
     drawn(icons::LOCK),
-    "Keep the tool after drawing",
+    tx("Keep the tool after drawing"),
     &[drawing(boxed::<super::KeepTool>)],
     Does::KeepTool,
 );
 
-const DONE: Item = item("bar-done", Icon::Word("Done"), "Done", ESC, Does::Done);
+const DONE: Item = item(
+    "bar-done",
+    Icon::Word(tx("Done")),
+    tx("Done"),
+    ESC,
+    Does::Done,
+);
 
 /// The main row. The hand shows only on a note space. The shapes are in
 /// the draw row.
@@ -306,14 +313,14 @@ const MAIN: &[&[Item]] = &[
         item(
             "bar-hand",
             drawn(icons::HAND),
-            "Hand",
+            tx("Hand"),
             &[key_sheet::HOLD_SPACE],
             Does::Hand,
         ),
         item(
             "bar-select",
             drawn(icons::SELECT),
-            "Select",
+            tx("Select"),
             ESC,
             Does::Select,
         ),
@@ -322,35 +329,35 @@ const MAIN: &[&[Item]] = &[
         item(
             "bar-text-tool",
             drawn(icons::TEXT),
-            "Text",
+            tx("Text"),
             &[],
             Does::TextRow,
         ),
         item(
             "bar-new-card",
             drawn(icons::CARD),
-            "Flashcard: click to place one",
+            tx("Flashcard"),
             &[key_sheet::TYPE_CARD],
             Does::Shape(Shape::Card),
         ),
         item(
             "bar-draw",
             drawn(icons::DRAW),
-            "Draw",
+            tx("Draw"),
             &[on_page(boxed::<super::ToggleDraw>)],
             Does::Draw,
         ),
         item(
             "bar-image",
             drawn(icons::IMAGE),
-            "Image: paste or drag one in",
+            tx("Image: paste or drag one in"),
             &[on_page(boxed::<super::Paste>)],
             Does::Image,
         ),
         item(
             "bar-note-card",
             drawn(icons::NOTE_CARD),
-            "Note card: show another note here",
+            tx("Note card: show another note here"),
             &[Way::Bound(boxed::<super::NoteCardPick>, key_sheet::SPACE)],
             Does::NoteCard,
         ),
@@ -363,49 +370,49 @@ const TEXT: &[&[Item]] = &[
         item(
             "bar-text",
             drawn(icons::PARAGRAPH),
-            "Paragraph",
+            tx("Paragraph"),
             &[],
             Does::Shape(Shape::Paragraph),
         ),
         item(
             "bar-heading",
             drawn(icons::HEADING),
-            "Heading",
+            tx("Heading"),
             &[key_sheet::TYPE_HEADING],
             Does::Cycle(Cycle::Heading),
         ),
         item(
             "bar-list",
             drawn(icons::LIST),
-            "List",
+            tx("List"),
             &[key_sheet::TYPE_BULLETS, key_sheet::TYPE_NUMBERS],
             Does::Cycle(Cycle::List),
         ),
         item(
             "bar-checklist",
             drawn(icons::CHECK),
-            "Checklist",
+            tx("Checklist"),
             &[key_sheet::TYPE_CHECK],
             Does::Shape(Shape::Check),
         ),
         item(
             "bar-quote",
             drawn(icons::QUOTE),
-            "Quote",
+            tx("Quote"),
             &[key_sheet::TYPE_QUOTE],
             Does::Shape(Shape::Quote),
         ),
         item(
             "bar-callout",
             drawn(icons::CALLOUT),
-            "Callout: pick a look",
+            tx("Callout: pick a look"),
             &[key_sheet::TYPE_CALLOUT],
             Does::CalloutMenu,
         ),
         item(
             "bar-table",
             drawn(icons::TABLE),
-            "Table",
+            tx("Table"),
             &[key_sheet::TYPE_TABLE],
             Does::Shape(Shape::Table),
         ),
@@ -414,21 +421,21 @@ const TEXT: &[&[Item]] = &[
         item(
             "bar-bold",
             drawn(icons::BOLD),
-            "Bold",
+            tx("Bold"),
             &[on_page(boxed::<super::Bold>)],
             Does::Mark(Mark::Bold),
         ),
         item(
             "bar-italic",
             drawn(icons::ITALIC),
-            "Italic",
+            tx("Italic"),
             &[on_page(boxed::<super::Italic>)],
             Does::Mark(Mark::Italic),
         ),
         item(
             "bar-highlight",
             drawn(icons::HIGHLIGHT),
-            "Highlight",
+            tx("Highlight"),
             &[
                 on_page(boxed::<super::HighlightText>),
                 key_sheet::TYPE_HIGHLIGHT,
@@ -438,21 +445,21 @@ const TEXT: &[&[Item]] = &[
         item(
             "bar-strike",
             drawn(icons::STRIKE),
-            "Strikethrough",
+            tx("Strikethrough"),
             &[on_page(boxed::<super::StrikeText>), key_sheet::TYPE_STRIKE],
             Does::Mark(Mark::Strike),
         ),
         item(
             "bar-link",
             drawn(icons::LINK),
-            "Link",
+            tx("Link"),
             &[on_page(boxed::<super::EditLink>)],
             Does::Link,
         ),
         item(
             "bar-code",
             drawn(icons::CODE),
-            "Code",
+            tx("Code"),
             &[key_sheet::TYPE_CODE],
             Does::Shape(Shape::Code),
         ),
@@ -464,39 +471,38 @@ const TEXT: &[&[Item]] = &[
 /// each draws with is in the settings.
 const DRAW: &[&[Item]] = &[
     &[
-        KEEP,
         item(
             "bar-pen",
             drawn(icons::PEN),
-            "Pen",
+            tx("Pen"),
             &[drawing(boxed::<super::SelectPen>)],
             Does::Tool(Tool::Pen),
         ),
         item(
             "bar-highlighter",
             drawn(icons::HIGHLIGHTER),
-            "Highlighter",
+            tx("Highlighter"),
             &[drawing(boxed::<super::SelectHighlighter>)],
             Does::Tool(Tool::Highlighter),
         ),
         item(
             "bar-eraser",
             drawn(icons::ERASER),
-            "Eraser",
+            tx("Eraser"),
             &[drawing(boxed::<super::SelectEraser>)],
             Does::Tool(Tool::Eraser),
         ),
         item(
             "bar-stroke-eraser",
             drawn(icons::STROKE_ERASER),
-            "Stroke eraser",
+            tx("Stroke eraser"),
             &[drawing(boxed::<super::SelectStrokeEraser>)],
             Does::Tool(Tool::StrokeEraser),
         ),
         item(
             "bar-lasso",
             drawn(icons::LASSO),
-            "Lasso",
+            tx("Lasso"),
             &[drawing(boxed::<super::SelectLasso>)],
             Does::Tool(Tool::Lasso),
         ),
@@ -505,42 +511,42 @@ const DRAW: &[&[Item]] = &[
         item(
             "bar-rectangle",
             drawn(icons::RECTANGLE),
-            "Rectangle",
+            tx("Rectangle"),
             &[drawing(boxed::<super::SelectRectangle>)],
             Does::Tool(Tool::Rectangle),
         ),
         item(
             "bar-diamond",
             drawn(icons::DIAMOND),
-            "Diamond",
+            tx("Diamond"),
             &[drawing(boxed::<super::SelectDiamond>)],
             Does::Tool(Tool::Diamond),
         ),
         item(
             "bar-ellipse",
             drawn(icons::ELLIPSE),
-            "Ellipse",
+            tx("Ellipse"),
             &[drawing(boxed::<super::SelectEllipse>)],
             Does::Tool(Tool::Ellipse),
         ),
         item(
             "bar-frame",
             drawn(icons::FRAME),
-            "Frame",
+            tx("Frame"),
             &[],
             Does::Tool(Tool::Frame),
         ),
         item(
             "bar-line",
             drawn(icons::LINE),
-            "Line",
+            tx("Line"),
             &[drawing(boxed::<super::SelectLine>)],
             Does::Tool(Tool::Line),
         ),
         item(
             "bar-arrow",
             drawn(icons::ARROW),
-            "Arrow",
+            tx("Arrow"),
             &[drawing(boxed::<super::SelectArrow>)],
             Does::Tool(Tool::Arrow),
         ),
@@ -551,13 +557,13 @@ const DRAW: &[&[Item]] = &[
 /// The word a mode takes on the Ribbon's first line, beside its icon.
 fn word(does: Does) -> &'static str {
     match does {
-        Does::Hand => "Hand",
-        Does::Select => "Select",
-        Does::TextRow => "Text",
-        Does::Shape(Shape::Card) => "Flashcard",
-        Does::Draw => "Draw",
-        Does::Image => "Image",
-        Does::NoteCard => "Note card",
+        Does::Hand => tr("Hand"),
+        Does::Select => tr("Select"),
+        Does::TextRow => tr("Text"),
+        Does::Shape(Shape::Card) => tr("Flashcard"),
+        Does::Draw => tr("Draw"),
+        Does::Image => tr("Image"),
+        Does::NoteCard => tr("Note card"),
         _ => "",
     }
 }
@@ -646,15 +652,6 @@ impl State {
         }
     }
 
-    /// The row's name, which the Dock shows before a tool's row.
-    fn name(self) -> Option<&'static str> {
-        match self {
-            State::Main { .. } => None,
-            State::Text { .. } => Some("Text"),
-            State::Draw { .. } => Some("Draw"),
-        }
-    }
-
     /// Whether the row shows `item`: the hand and the frame tool only on a
     /// note space.
     fn shows(self, item: &Item) -> bool {
@@ -721,13 +718,13 @@ impl State {
             (
                 State::Text { at: None },
                 Does::Shape(_) | Does::Cycle(_) | Does::CalloutMenu | Does::Mark(_) | Does::Link,
-            ) => Some(NO_CARET),
+            ) => Some(tr(NO_CARET)),
             (
                 State::Text {
                     at: Some(Target { marks: None, .. }),
                 },
                 Does::Mark(_) | Does::Link,
-            ) => Some(IN_CODE),
+            ) => Some(tr(IN_CODE)),
             _ => None,
         }
     }
@@ -781,13 +778,19 @@ impl State {
 
 /// How far the Dock floats above the pane's foot, and how tall it is.
 pub const DOCK_BOTTOM: Pixels = px(16.);
-pub const DOCK_HEIGHT: Pixels = px(52.);
+/// One line of buttons and the 5 px around it.
+pub const DOCK_HEIGHT: Pixels = px(44.);
 /// The Dock's button, and how narrow one gets in a narrow pane, where the
 /// buttons shrink so the whole row stays in view.
-const DOCK_BUTTON: Pixels = px(40.);
-const DOCK_NARROWEST: Pixels = px(26.);
+const DOCK_BUTTON: Pixels = px(34.);
+const DOCK_NARROWEST: Pixels = px(24.);
+/// A Dock button's corner, as in the design.
+const DOCK_CORNER: f32 = 9.;
 /// The gap kept between the Dock and what sits over it.
 pub const DOCK_GAP: Pixels = px(8.);
+/// The room the line between two groups of the Dock's buttons takes:
+/// the line and 4 px each side of it.
+const DOCK_GROUP_GAP: f32 = 9.;
 
 /// The room the Dock and the pane's corner take from the pane's foot in the
 /// Dock style: whatever opens near the bottom counts it as no room. `two`
@@ -812,6 +815,10 @@ pub fn dock_height(two: bool) -> Pixels {
 /// when even its narrowest line would not fit, so no button is cut off.
 /// The row's first group goes on the top line, the rest under it.
 pub fn dock_two_lines(state: State, pdf: bool, pane: f32) -> bool {
+    // The text row is one line of words that scroll sideways.
+    if matches!(state, State::Text { .. }) {
+        return false;
+    }
     let (groups, _) = state.groups(pdf);
     groups.len() > 1 && pane > 0. && dock_narrowest(state, pdf) > pane - 24.
 }
@@ -836,15 +843,6 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
     editor.read(cx).dock_two.set(two);
     state.observe(pdf, cx);
     let (groups, done) = state.groups(pdf);
-    let name = state.name().map(|name| {
-        div()
-            .flex_none()
-            .pl(px(10.))
-            .pr(px(6.))
-            .text_size(px(12.))
-            .text_color(theme.faint)
-            .child(name)
-    });
     let mut rows: Vec<AnyElement> = groups
         .into_iter()
         .enumerate()
@@ -854,9 +852,10 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
                 .items_center()
                 .min_w_0()
                 .gap(px(2.))
-                // A line's first group has no separator before it.
+                // As in the design, a short line between two groups; a
+                // line's first group has none before it.
                 .when(ix > 0 && !(two && ix == 1), |row| {
-                    row.child(separator(px(22.), px(5.), theme))
+                    row.child(separator(px(18.), px(4.), theme))
                 })
                 .children(group.into_iter().map(|item| {
                     dock_button(item, item.tip(cx), state, editor.clone(), theme).into_any_element()
@@ -869,7 +868,7 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
             .flex()
             .items_center()
             .flex_none()
-            .child(separator(px(22.), px(5.), theme))
+            .child(separator(px(18.), px(4.), theme))
             .child(dock_button(
                 &DONE,
                 DONE.tip(cx),
@@ -879,21 +878,19 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
             ))
     });
     let line = || div().flex().items_center().min_w_0().gap(px(2.));
+    let text = matches!(state, State::Text { .. });
     let lines: Vec<AnyElement> = match two {
+        // The text row is the Ribbon's, as in the design: Done first,
+        // then each tool as a word or a sign.
+        _ if text => vec![ribbon_text_row(&editor, state, true, theme, cx)],
         true => {
             let rest = rows.split_off(1.min(rows.len()));
             vec![
-                line().children(name).children(rows).into_any_element(),
+                line().children(rows).into_any_element(),
                 line().children(rest).children(done).into_any_element(),
             ]
         }
-        false => vec![
-            line()
-                .children(name)
-                .children(rows)
-                .children(done)
-                .into_any_element(),
-        ],
+        false => vec![line().children(rows).children(done).into_any_element()],
     };
     // A press on the Dock is the Dock's: it never reaches the page under
     // it, which would place a caret or start a box before the button acts.
@@ -901,7 +898,7 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
         .id("toolbar")
         .occlude()
         .role(Role::Toolbar)
-        .aria_label("Editor toolbar")
+        .aria_label(tr("Editor toolbar"))
         .flex()
         .flex_col()
         .flex_shrink(1.)
@@ -911,11 +908,9 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
         .justify_center()
         .gap(px(2.))
         .overflow_hidden()
-        .rounded(px(18.))
-        .border_1()
-        .border_color(theme.border)
+        .rounded(px(crate::ui::R_PANEL))
         .bg(theme.raised)
-        .shadow_md()
+        .shadow(theme.shadow(2))
         .cursor_default()
         .font_family(UI_FONT)
         .children(lines);
@@ -934,16 +929,19 @@ pub fn dock(editor: Entity<DocumentEditor>, theme: &Theme, cx: &mut App) -> AnyE
 /// About how wide the Dock is for `state`, before any button shrinks, so a
 /// pane can tell whether its corner fits beside it.
 pub fn dock_width(state: State, pdf: bool) -> f32 {
+    // The text row as the Ribbon's: Done, five signs and eight words.
+    if matches!(state, State::Text { .. }) {
+        return 660.;
+    }
     let (groups, done) = state.groups(pdf);
     let buttons: usize = groups.iter().map(Vec::len).sum();
     let gaps = buttons.saturating_sub(1) + groups.len().saturating_sub(1) * 2;
-    let mut width =
-        12. + 40. * buttons as f32 + 2. * gaps as f32 + 11. * groups.len().saturating_sub(1) as f32;
+    let mut width = 10.
+        + f32::from(DOCK_BUTTON) * buttons as f32
+        + 2. * gaps as f32
+        + DOCK_GROUP_GAP * groups.len().saturating_sub(1) as f32;
     if done {
-        width += 11. + 52.;
-    }
-    if state.name().is_some() {
-        width += 44.;
+        width += DOCK_GROUP_GAP + 70.;
     }
     width
 }
@@ -958,10 +956,21 @@ fn dock_button(
     let lit = state.lit(item.does);
     let note = state.inert(item.does);
     let inert = note.is_some();
-    let hover = theme.hover;
+    let (hover, ink) = (theme.hover, theme.ink);
+    let done = item.does == Does::Done;
     let wide = matches!(item.icon, Icon::Word(_));
-    let color = if lit { theme.text } else { theme.muted };
+    // As in the design: the tool in hand is solid accent with its icon in
+    // the on-accent colour; Done is its words in the accent's ink.
+    let color = match (lit, done) {
+        (true, _) => theme.on_accent,
+        (false, true) => theme.accent_ink,
+        (false, false) => theme.ink_2,
+    };
     let anchor = (item.does == Does::CalloutMenu).then(|| menu_anchor(editor.clone()));
+    // On a note space a double-click on a draw tool keeps it after each
+    // shape, as the Q key does.
+    let keeps =
+        matches!(state, State::Draw { canvas: true, .. }) && matches!(item.does, Does::Tool(_));
     keys::tab_stop(
         keys::keep_keys_on_click(div().id(item.id)),
         Role::Button,
@@ -974,21 +983,29 @@ fn dock_button(
     .flex()
     .items_center()
     .justify_center()
+    .gap(px(3.))
     .h(DOCK_BUTTON)
-    .map(|b| match wide {
-        true => b.flex_none().min_w(DOCK_BUTTON).px(px(8.)),
-        false => b.flex_shrink(1.).w(DOCK_BUTTON).min_w(DOCK_NARROWEST),
+    .map(|b| match (wide, done) {
+        (_, true) => b.flex_none().min_w(DOCK_BUTTON).pl(px(6.)).pr(px(10.)),
+        (true, false) => b.flex_none().min_w(DOCK_BUTTON).px(px(10.)),
+        (false, false) => b.flex_shrink(1.).w(DOCK_BUTTON).min_w(DOCK_NARROWEST),
     })
-    .rounded(px(12.))
+    .rounded(px(DOCK_CORNER))
     .text_color(color)
-    .when(lit, |b| b.bg(theme.selected))
+    .when(lit, |b| b.bg(theme.accent))
     .when(inert, |b| keys::disabled(b.opacity(0.35), true))
-    .when(!lit && !inert, |b| b.hover(move |s| s.bg(hover)))
+    .when(!lit && !inert, |b| {
+        b.hover(move |s| s.bg(hover).text_color(ink))
+    })
     .when(!inert, |b| {
-        b.on_click(move |_, window, cx| {
+        b.on_click(move |event, window, cx| {
+            let twice = keeps && event.click_count() == 2;
             editor.update(cx, |editor, cx| {
                 window.focus(&editor.focus.clone(), cx);
-                editor.press(item.does, window, cx)
+                editor.press(item.does, window, cx);
+                if twice {
+                    editor.press(KEEP.does, window, cx);
+                }
             })
         })
     })
@@ -999,29 +1016,231 @@ fn dock_button(
         })
         .into()
     })
-    .child(icon(&item.icon, 20., color, theme))
-    .children(anchor)
-    // The tool in hand: a small accent dot under its icon.
-    .when(lit, |b| {
-        b.child(
-            div()
-                .absolute()
-                .bottom(px(3.))
-                .left(gpui::relative(0.5))
-                .ml(px(-2.))
-                .size(px(4.))
-                .rounded(px(2.))
-                .bg(theme.accent),
-        )
+    .map(|b| match done {
+        // The design's Done: a check and the word, in the accent's ink.
+        true => b
+            .child(icons::icon(icons::CALLOUT_CHECK, crate::ui::ICON, color))
+            .child(
+                div()
+                    .font_family(UI_FONT)
+                    .text_size(px(crate::ui::TEXT))
+                    .font_weight(crate::ui::SEMIBOLD)
+                    .child(tr("Done")),
+            ),
+        false => b.child(ink_icon(&item.icon, crate::ui::ICON_LG)),
     })
+    .children(anchor)
     .child(probe(item.id, 0))
 }
 
-/// How tall the Ribbon's first and second lines are.
-pub const RIBBON_MODES: Pixels = px(42.);
-pub const RIBBON_TOOLS: Pixels = px(40.);
-/// Below this many points across, the Ribbon's modes show their icons only.
-pub const RIBBON_NARROW: f32 = 760.;
+/// How tall the Ribbon's first line and its draw row are, each a little
+/// taller than the Dock style's page bar.
+pub const RIBBON_MODES: Pixels = px(46.);
+pub const RIBBON_TOOLS: Pixels = px(46.);
+/// The Ribbon's buttons: 32 px with the 8 px corner, 18 px icons and
+/// 13 px words, 3 px apart.
+pub const RIBBON_BUTTON: f32 = crate::ui::H_LG;
+pub const RIBBON_CORNER: f32 = crate::ui::R3;
+pub const RIBBON_ICON: f32 = crate::ui::ICON_LG;
+pub const RIBBON_TEXT_SIZE: f32 = crate::ui::TEXT;
+pub const RIBBON_GAP: f32 = 3.;
+/// The Ribbon's first line's padding at each end.
+const RIBBON_PAD: f32 = 10.;
+/// A mode with its word: the padding at each side and between the icon and
+/// the word.
+const RIBBON_MODE_PAD: f32 = 11.;
+const RIBBON_MODE_GAP: f32 = 7.;
+/// A count (Study, Links, Linked) and the session's timer: the padding at
+/// each side and between the icon, the word and the number.
+pub const RIBBON_COUNT_PAD: f32 = 8.;
+pub const RIBBON_COUNT_GAP: f32 = 6.;
+/// The session's timer in the Ribbon: at least this wide, so its time
+/// ticking never moves what is left of it.
+pub const RIBBON_TIMER: f32 = 92.;
+/// A divider between groups: 1 px with 4 px either side.
+const RIBBON_DIVIDER: f32 = 9.;
+/// From this many, the draw row has its settings at its right end, and
+/// below it they take a line of their own, as in the design.
+pub const RIBBON_DRAW_PAIRED: f32 = 955.;
+/// From this many, the draw row's Done is its check alone, after the tools.
+pub const RIBBON_DRAW_CHECK: f32 = 1000.;
+
+/// How much of the Ribbon's first line keeps its words, the widest first.
+/// Each step is taken only when the line at the step before it does not
+/// fit; buttons never get smaller.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum RibbonStep {
+    /// Every mode and every count with its word.
+    Words,
+    /// The counts show their icon and number only; the timer keeps its
+    /// time.
+    BareCounts,
+    /// Only the mode in use keeps its word; the others are icon squares.
+    LitWord,
+    /// The zoom percent goes too.
+    NoZoom,
+    /// Every mode is an icon square.
+    Icons,
+    /// Still too narrow: the mode list scrolls sideways.
+    Scroll,
+}
+
+/// What the Ribbon's first line holds, as widths in pixels, to decide its
+/// step from what would fit rather than from what was drawn last.
+#[derive(Clone, Debug, Default)]
+pub struct RibbonFit {
+    /// How wide the line is.
+    pub width: f32,
+    /// Each mode's word.
+    pub modes: Vec<f32>,
+    /// The mode in use, if any is lit.
+    pub lit: Option<usize>,
+    /// Whether the line has the pane's undo and redo.
+    pub undo: bool,
+    /// The zoom percent, when the line has one.
+    pub zoom: Option<f32>,
+    /// Each count's word and number.
+    pub counts: Vec<(f32, f32)>,
+    /// What follows the counts and never changes with the step: the
+    /// session's timer, a PDF's Find, and the `...`, with their gaps.
+    pub fixed: f32,
+}
+
+impl RibbonFit {
+    /// How wide the line is at `step`.
+    pub fn need(&self, step: RibbonStep) -> f32 {
+        let gaps = |n: usize| RIBBON_GAP * n.saturating_sub(1) as f32;
+        let worded = |word: f32| 2. * RIBBON_MODE_PAD + RIBBON_ICON + RIBBON_MODE_GAP + word;
+        let modes: f32 = self
+            .modes
+            .iter()
+            .enumerate()
+            .map(|(ix, word)| {
+                let keeps = match step {
+                    RibbonStep::Words | RibbonStep::BareCounts => true,
+                    RibbonStep::LitWord | RibbonStep::NoZoom => self.lit == Some(ix),
+                    RibbonStep::Icons | RibbonStep::Scroll => false,
+                };
+                match keeps {
+                    true => worded(*word),
+                    false => RIBBON_BUTTON,
+                }
+            })
+            .sum::<f32>()
+            + gaps(self.modes.len());
+        // The line's own parts, a gap between each: the modes, then a
+        // divider and undo, redo and the zoom, then a divider and the end.
+        let mut parts = vec![modes];
+        let zoom = self.zoom.filter(|_| step < RibbonStep::NoZoom);
+        if self.undo || zoom.is_some() {
+            let undo = match self.undo {
+                true => 2. * RIBBON_BUTTON + RIBBON_GAP,
+                false => 0.,
+            };
+            let both = self.undo && zoom.is_some();
+            parts.push(RIBBON_DIVIDER);
+            parts.push(undo + zoom.unwrap_or(0.) + if both { RIBBON_GAP } else { 0. });
+        }
+        let counts: Vec<f32> = self
+            .counts
+            .iter()
+            .map(|(word, number)| {
+                let word = match step {
+                    RibbonStep::Words => word + RIBBON_COUNT_GAP,
+                    _ => 0.,
+                };
+                2. * RIBBON_COUNT_PAD + RIBBON_ICON + RIBBON_COUNT_GAP + word + number
+            })
+            .collect();
+        if !counts.is_empty() || self.fixed > 0. {
+            let end = counts.iter().sum::<f32>()
+                + gaps(counts.len())
+                + match counts.is_empty() || self.fixed <= 0. {
+                    true => self.fixed,
+                    false => self.fixed + RIBBON_GAP,
+                };
+            parts.push(RIBBON_DIVIDER);
+            parts.push(end);
+        }
+        2. * RIBBON_PAD + parts.iter().sum::<f32>() + gaps(parts.len())
+    }
+
+    /// The widest step whose line fits, or `Scroll` when none does.
+    pub fn step(&self) -> RibbonStep {
+        [
+            RibbonStep::Words,
+            RibbonStep::BareCounts,
+            RibbonStep::LitWord,
+            RibbonStep::NoZoom,
+            RibbonStep::Icons,
+        ]
+        .into_iter()
+        .find(|step| self.need(*step) <= self.width)
+        .unwrap_or(RibbonStep::Scroll)
+    }
+}
+
+/// How wide `text` is in the toolbar's face at `size` and `weight`.
+pub fn ribbon_text_width(text: &str, size: f32, weight: gpui::FontWeight, window: &Window) -> f32 {
+    if text.is_empty() {
+        return 0.;
+    }
+    let mut font = window.text_style().font();
+    font.family = UI_FONT.into();
+    font.weight = weight;
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.to_owned().into(), px(size), &[run], None);
+    // Round up, so a word that only just fits never sits on the edge.
+    f32::from(line.width).ceil() + 1.
+}
+
+/// One of the counts at the Ribbon's right end (Study, Links, Linked), in
+/// both its forms: with its word, and its icon and number alone.
+pub struct RibbonCount {
+    pub word: &'static str,
+    pub number: SharedString,
+    pub worded: AnyElement,
+    pub bare: AnyElement,
+}
+
+/// What the Ribbon holds at its right end for the note it acts on: the
+/// counts, the session's timer, then the rest (a PDF's Find and the
+/// `...`), in that order. `rest` is `buttons` 32 px buttons wide.
+#[derive(Default)]
+pub struct RibbonEnd {
+    pub counts: Vec<RibbonCount>,
+    pub timer: Option<AnyElement>,
+    pub rest: Vec<AnyElement>,
+    pub buttons: usize,
+    /// The row the end is drawn in, made by the note with its own key
+    /// handling, or a plain one.
+    pub frame: Option<gpui::Div>,
+}
+
+impl RibbonEnd {
+    fn is_empty(&self) -> bool {
+        self.counts.is_empty() && self.timer.is_none() && self.rest.is_empty()
+    }
+
+    /// How wide the timer and the rest are, with the gaps between them.
+    fn fixed(&self) -> f32 {
+        let parts = usize::from(self.timer.is_some()) + self.buttons;
+        let width = match self.timer.is_some() {
+            true => RIBBON_TIMER,
+            false => 0.,
+        } + RIBBON_BUTTON * self.buttons as f32;
+        width + RIBBON_GAP * parts.saturating_sub(1) as f32
+    }
+}
 
 /// What the Ribbon acts on: the editor of the pane that holds the keys,
 /// that pane's undo and zoom, and why none of it takes a press, as while
@@ -1032,12 +1251,42 @@ pub struct RibbonTarget {
     pub inert: Option<&'static str>,
 }
 
-/// The Ribbon's first line: the modes, each an icon and a word with the lit
-/// one underlined, then the keyed pane's undo, redo, and zoom.
+/// The order the design's text row gives its buttons: paragraph, heading,
+/// bold, italic, checklist, list, quote, callout, table, highlight,
+/// strike, link, and code, each drawn as its icon.
+const RIBBON_TEXT: [&str; 13] = [
+    "bar-text",
+    "bar-heading",
+    "bar-bold",
+    "bar-italic",
+    "bar-checklist",
+    "bar-list",
+    "bar-quote",
+    "bar-callout",
+    "bar-table",
+    "bar-highlight",
+    "bar-strike",
+    "bar-link",
+    "bar-code",
+];
+
+/// The text row's tools that start a group, with a line before them: the
+/// paragraph and heading, bold and italic, the blocks, and the marks.
+const RIBBON_TEXT_GROUPS: [&str; 3] = ["bar-bold", "bar-checklist", "bar-highlight"];
+
+/// The Ribbon's first line, one row as in the design: the modes, each an
+/// icon and its word, with the lit one a soft accent pill; or, while the
+/// text row is up, Done and the text tools in their place. Then the keyed
+/// pane's undo, redo, and zoom, and `trailing`, the note's counts, the
+/// session's timer, a PDF's Find and `...`. `width` is the line's: the
+/// words go, a step at a time, only as far as the line needs
+/// (`RibbonFit::step`).
 pub fn ribbon_modes(
     target: &RibbonTarget,
-    narrow: bool,
+    width: f32,
+    trailing: Option<RibbonEnd>,
     theme: &Theme,
+    window: &Window,
     cx: &mut App,
 ) -> AnyElement {
     let state = target
@@ -1055,20 +1304,71 @@ pub fn ribbon_modes(
     if let (Some(state), None) = (state, target.inert) {
         state.observe(pdf, cx);
     }
-    let modes = state.into_iter().flat_map(|state| {
-        MAIN.iter()
-            .flat_map(|group| group.iter())
-            .filter(move |item| State::main_shows(item, canvas, pdf))
-            .map(move |item| (item, state))
-    });
-    let modes: Vec<AnyElement> = modes
+    let text = matches!(state, Some(State::Text { .. })) && target.inert.is_none();
+    let shown: Vec<(&'static Item, State)> = state
+        .into_iter()
+        .flat_map(|state| {
+            MAIN.iter()
+                .flat_map(|group| group.iter())
+                .filter(move |item| State::main_shows(item, canvas, pdf))
+                .map(move |item| (item, state))
+        })
+        .collect();
+    let trailing = trailing.filter(|end| !end.is_empty());
+    let fit = RibbonFit {
+        width,
+        modes: shown
+            .iter()
+            .map(|(item, _)| {
+                ribbon_text_width(word(item.does), RIBBON_TEXT_SIZE, crate::ui::MEDIUM, window)
+            })
+            .collect(),
+        lit: shown
+            .iter()
+            .position(|(item, state)| target.inert.is_none() && state.mode_lit(item.does)),
+        undo: target
+            .corner
+            .as_ref()
+            .is_some_and(|(corner, _)| corner.undo),
+        zoom: target
+            .corner
+            .as_ref()
+            .map(|(corner, _)| ribbon_zoom_width(&corner.zoom, window)),
+        counts: trailing.as_ref().map_or(vec![], |end| {
+            end.counts
+                .iter()
+                .map(|count| {
+                    (
+                        ribbon_text_width(count.word, RIBBON_TEXT_SIZE, crate::ui::MEDIUM, window),
+                        ribbon_text_width(
+                            &count.number,
+                            RIBBON_TEXT_SIZE,
+                            crate::ui::SEMIBOLD,
+                            window,
+                        ),
+                    )
+                })
+                .collect()
+        }),
+        fixed: trailing.as_ref().map_or(0., RibbonEnd::fixed),
+    };
+    let step = fit.step();
+    let modes: Vec<AnyElement> = shown
+        .into_iter()
         .map(|(item, state)| {
             let lit = target.inert.is_none() && state.mode_lit(item.does);
             let inert = target.inert;
-            let color = if lit { theme.text } else { theme.muted };
-            let hover = theme.hover;
+            // As in the design: icon and word in the second ink, the lit
+            // mode the selected tint with both in the accent's ink.
+            let color = if lit { theme.accent_ink } else { theme.ink_2 };
+            let (hover, ink) = (theme.hover, theme.ink);
             let editor = target.editor.clone();
             let tip = item.tip(cx);
+            let worded = match step {
+                RibbonStep::Words | RibbonStep::BareCounts => true,
+                RibbonStep::LitWord | RibbonStep::NoZoom => lit,
+                RibbonStep::Icons | RibbonStep::Scroll => false,
+            };
             keys::tab_stop(
                 keys::keep_keys_on_click(div().id(item.id)),
                 Role::Button,
@@ -1081,20 +1381,23 @@ pub fn ribbon_modes(
             })
             .relative()
             .flex()
-            .flex_shrink(1.)
-            .min_w_0()
+            .flex_none()
             .items_center()
-            .gap(px(7.))
-            .h_full()
-            .px(px(if narrow { 9. } else { 12. }))
-            .text_size(px(13.))
-            .font_weight(if lit {
-                gpui::FontWeight::SEMIBOLD
-            } else {
-                gpui::FontWeight::MEDIUM
+            .h(px(RIBBON_BUTTON))
+            .map(|b| match worded {
+                true => b.gap(px(RIBBON_MODE_GAP)).px(px(RIBBON_MODE_PAD)),
+                // Without its word, a square.
+                false => b.w(px(RIBBON_BUTTON)).justify_center(),
             })
+            .rounded(px(RIBBON_CORNER))
+            .text_size(px(RIBBON_TEXT_SIZE))
+            .font_weight(crate::ui::MEDIUM)
             .text_color(color)
-            .when(inert.is_none(), |b| b.hover(move |s| s.bg(hover)))
+            .cursor_pointer()
+            .when(lit, |b| b.bg(theme.accent_soft))
+            .when(inert.is_none() && !lit, |b| {
+                b.hover(move |s| s.bg(hover).text_color(ink))
+            })
             .when_some(editor.filter(|_| inert.is_none()), |b, editor| {
                 b.on_click(move |_, window, cx| {
                     editor.update(cx, |editor, cx| {
@@ -1110,20 +1413,9 @@ pub fn ribbon_modes(
                 })
                 .into()
             })
-            .child(icon(&item.icon, 16., color, theme))
-            .when(!narrow, |b| {
+            .child(ink_icon(&item.icon, RIBBON_ICON))
+            .when(worded, |b| {
                 b.child(div().flex_none().child(word(item.does)))
-            })
-            .when(lit, |b| {
-                b.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(px(2.))
-                        .bg(theme.accent),
-                )
             })
             .child(probe(item.id, 0))
             .into_any_element()
@@ -1135,37 +1427,247 @@ pub fn ribbon_modes(
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(2.))
+            .gap(px(RIBBON_GAP))
             .role(Role::Group)
-            .aria_label("Undo and zoom")
-            .children(pane_buttons(
+            .aria_label(tr("Undo and zoom"))
+            .children(ribbon_pane_buttons(
                 corner,
                 press.clone(),
                 target.inert,
-                [px(32.), px(30.)],
-                px(6.),
+                step < RibbonStep::NoZoom,
                 theme,
                 cx,
             ))
     });
+    let lead = match (text, &target.editor, state) {
+        (true, Some(editor), Some(state)) => ribbon_text_row(editor, state, false, theme, cx),
+        _ => div()
+            .id("ribbon-mode-list")
+            .flex()
+            .flex_1()
+            .items_center()
+            .gap(px(RIBBON_GAP))
+            .min_w_0()
+            .overflow_x_scroll()
+            .children(modes)
+            .into_any_element(),
+    };
+    let trailing = trailing.map(|end| {
+        let bare = step > RibbonStep::Words;
+        end.frame
+            .unwrap_or_else(div)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(RIBBON_GAP))
+            .children(end.counts.into_iter().map(|count| match bare {
+                true => count.bare,
+                false => count.worded,
+            }))
+            .children(end.timer)
+            .children(end.rest)
+    });
     div()
         .id("ribbon-modes")
         .role(Role::Toolbar)
-        .aria_label("Editor toolbar")
+        .aria_label(tr("Editor toolbar"))
         .flex()
         .flex_none()
-        .items_stretch()
+        .items_center()
         .h(RIBBON_MODES)
-        .pl(px(8.))
-        .pr(px(6.))
+        .px(px(RIBBON_PAD))
+        .gap(px(RIBBON_GAP))
         .border_b_1()
-        .border_color(theme.border)
+        .border_color(theme.line)
         .font_family(UI_FONT)
         .cursor_default()
-        .child(div().flex().min_w_0().overflow_hidden().children(modes))
-        .child(div().flex_1())
+        .child(lead)
+        // A line before the history and zoom, and one before the note's
+        // own end, as the page bar has them.
+        .when(corner.is_some(), |line| {
+            line.child(crate::ui::divider(theme))
+        })
         .children(corner)
+        .when(trailing.is_some(), |line| {
+            line.child(crate::ui::divider(theme))
+        })
+        .children(trailing)
         .into_any_element()
+}
+
+/// How wide the Ribbon's zoom percent is for `zoom`.
+fn ribbon_zoom_width(zoom: &str, window: &Window) -> f32 {
+    (ribbon_text_width(zoom, RIBBON_TEXT_SIZE, crate::ui::REGULAR, window) + 2. * ZOOM_PAD)
+        .max(ZOOM_WIDTH)
+}
+
+/// The design's text row, in the first line's place while it is up: Done,
+/// a back chevron and the word in the accent's ink that stays at the left,
+/// then each text tool as its icon in groups with a line between them,
+/// named with its keys in a tooltip, which scroll sideways in a pane too
+/// narrow for them all. `dock` when it is the Dock's row, with the Dock's
+/// 34 px buttons and its solid accent for a tool in use.
+fn ribbon_text_row(
+    editor: &Entity<DocumentEditor>,
+    state: State,
+    dock: bool,
+    theme: &Theme,
+    cx: &mut App,
+) -> AnyElement {
+    let pdf = editor.read(cx).is_pdf();
+    let shown: Vec<&'static Item> = TEXT
+        .iter()
+        .flat_map(|group| group.iter())
+        .filter(|item| item.does != Does::Done && state.shows_on(item, pdf))
+        .collect();
+    let mut tools: Vec<AnyElement> = Vec::new();
+    for id in RIBBON_TEXT {
+        let Some(item) = shown.iter().find(|item| item.id == id) else {
+            continue;
+        };
+        if !tools.is_empty() && RIBBON_TEXT_GROUPS.contains(&id) {
+            tools.push(separator(px(18.), px(4.), theme).into_any_element());
+        }
+        tools.push(ribbon_word(item, state, dock, editor.clone(), theme, cx));
+    }
+    let done_editor = editor.clone();
+    let done_tip = DONE.tip(cx);
+    let (accent, hover) = (theme.accent_ink, theme.hover);
+    let (high, corner, glyph, gap) = match dock {
+        true => (f32::from(DOCK_BUTTON), DOCK_CORNER, crate::ui::ICON, 2.),
+        false => (RIBBON_BUTTON, RIBBON_CORNER, RIBBON_ICON, RIBBON_GAP),
+    };
+    let done = keys::tab_stop(
+        keys::keep_keys_on_click(div().id(DONE.id)),
+        Role::Button,
+        done_tip.clone(),
+        theme,
+    )
+    .relative()
+    .flex()
+    .flex_none()
+    .items_center()
+    .gap(px(3.))
+    .h(px(high))
+    .pl(px(6.))
+    .pr(px(10.))
+    .rounded(px(corner))
+    .text_size(px(crate::ui::TEXT))
+    .font_weight(crate::ui::SEMIBOLD)
+    .text_color(accent)
+    .cursor_pointer()
+    .hover(move |s| s.bg(hover))
+    .on_click(move |_, window, cx| {
+        done_editor.update(cx, |editor, cx| {
+            window.focus(&editor.focus.clone(), cx);
+            editor.press(Does::Done, window, cx)
+        })
+    })
+    .tooltip(move |_, cx| {
+        cx.new(|_| Tip {
+            text: done_tip.clone(),
+            note: None,
+        })
+        .into()
+    })
+    .child(icons::icon(icons::CHEVRON_LEFT, glyph, accent))
+    .child(tr("Done"))
+    .child(probe(DONE.id, 0));
+    let rule = separator(px(18.), px(4.), theme);
+    div()
+        .id("ribbon-tools")
+        .role(Role::Toolbar)
+        .aria_label(tr("Text tools"))
+        .flex()
+        .flex_1()
+        .items_center()
+        .gap(px(gap))
+        .min_w_0()
+        .child(done)
+        .child(rule)
+        .child(
+            div()
+                .id("ribbon-text-tools")
+                .flex()
+                .flex_1()
+                .items_center()
+                .gap(px(gap))
+                .min_w_0()
+                .overflow_x_scroll()
+                .children(tools),
+        )
+        .into_any_element()
+}
+
+/// One of the text row's tools: its icon in the second ink, the hover fill
+/// under the pointer. A tool that applies to the caret or the selection is
+/// lit, as the Dock's are, except the paragraph, which every plain line
+/// is: solid accent in the Dock, the selected tint in the Ribbon.
+fn ribbon_word(
+    item: &'static Item,
+    state: State,
+    dock: bool,
+    editor: Entity<DocumentEditor>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let tip = item.tip(cx);
+    let lit = state.lit(item.does) && item.does != Does::Shape(Shape::Paragraph);
+    let note = state.inert(item.does);
+    let inert = note.is_some();
+    let (hover, ink) = (theme.hover, theme.ink);
+    let (color, fill) = match (lit, dock) {
+        (true, true) => (theme.on_accent, theme.accent),
+        (true, false) => (theme.accent_ink, theme.accent_soft),
+        (false, _) => (theme.ink_2, theme.accent_soft),
+    };
+    let (size, corner, glyph) = match dock {
+        true => (DOCK_BUTTON, DOCK_CORNER, crate::ui::ICON_LG),
+        false => (px(RIBBON_BUTTON), RIBBON_CORNER, RIBBON_ICON),
+    };
+    let anchor = (item.does == Does::CalloutMenu).then(|| menu_anchor(editor.clone()));
+    keys::tab_stop(
+        keys::keep_keys_on_click(div().id(item.id)),
+        Role::Button,
+        tip.clone(),
+        theme,
+    )
+    .when(lit, |b| b.aria_toggled(Toggled::True))
+    .when_some(note, |b, note| b.aria_description(note))
+    .relative()
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .size(size)
+    .rounded(px(corner))
+    .text_color(color)
+    .when(lit, |b| b.bg(fill))
+    .when(inert, |b| keys::disabled(b.opacity(0.4), true))
+    .when(!inert, |b| b.cursor_pointer())
+    .when(!lit && !inert, |b| {
+        b.hover(move |s| s.bg(hover).text_color(ink))
+    })
+    .when(!inert, |b| {
+        b.on_click(move |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                window.focus(&editor.focus.clone(), cx);
+                editor.press(item.does, window, cx);
+            })
+        })
+    })
+    .tooltip(move |_, cx| {
+        cx.new(|_| Tip {
+            text: tip.clone(),
+            note,
+        })
+        .into()
+    })
+    .child(ink_icon(&item.icon, glyph))
+    .children(anchor)
+    .child(probe(item.id, 0))
+    .into_any_element()
 }
 
 /// A press on one of the Ribbon's modes. The main row's tools act from
@@ -1192,42 +1694,38 @@ fn ribbon_press(
     }
 }
 
-/// The Ribbon's second line, while a tool's row is up: that row's buttons
-/// in named groups, and Done at its end.
+/// The Ribbon's draw row, under its first line while drawing, as in the
+/// design: the pens, the erasers and the lasso, the shapes, and Done, a
+/// check right after the tools in a wide pane, the check alone at the
+/// row's right end in a narrower one, and the check with its word there in
+/// a narrow one. `width` is the pane's.
 pub fn ribbon_tools(
     editor: &Entity<DocumentEditor>,
+    width: f32,
     theme: &Theme,
     cx: &mut App,
 ) -> Option<AnyElement> {
     let state = editor.read(cx).bar_state(cx);
     let pdf = editor.read(cx).is_pdf();
-    let labels: [&'static str; 2] = match state {
-        State::Main { .. } => return None,
-        State::Text { .. } => ["Block", "Inline"],
-        State::Draw { .. } => ["Ink", "Shapes"],
-    };
+    if !matches!(state, State::Draw { .. }) {
+        return None;
+    }
     let (groups, _) = state.groups(pdf);
     let groups = groups.into_iter().enumerate().map(|(ix, group)| {
         div()
             .flex()
+            .flex_none()
             .items_center()
-            .min_w_0()
-            .gap(px(2.))
-            .when(ix > 0, |row| row.child(separator(px(18.), px(8.), theme)))
-            .child(
-                div()
-                    .flex_none()
-                    .mr(px(4.))
-                    .text_size(px(12.))
-                    .text_color(theme.faint)
-                    .child(labels.get(ix).copied().unwrap_or_default()),
-            )
+            .gap(px(RIBBON_GAP))
+            .when(ix > 0, |row| row.child(separator(px(16.), px(6.), theme)))
             .children(
                 group
                     .into_iter()
                     .map(|item| ribbon_tool(item, item.tip(cx), state, editor.clone(), theme)),
             )
     });
+    let check = width >= RIBBON_DRAW_PAIRED;
+    let after = width >= RIBBON_DRAW_CHECK;
     let hover = theme.hover;
     let done_editor = editor.clone();
     let done_tip = DONE.tip(cx);
@@ -1241,13 +1739,17 @@ pub fn ribbon_tools(
     .flex()
     .flex_none()
     .items_center()
-    .h(px(28.))
-    .px(px(12.))
-    .rounded(px(6.))
-    .border_1()
-    .border_color(theme.border)
-    .text_size(px(12.))
-    .text_color(theme.text)
+    .justify_center()
+    .gap(px(3.))
+    .h(px(RIBBON_BUTTON))
+    .pl(px(7.))
+    .pr(px(if check { 7. } else { 11. }))
+    .rounded(px(RIBBON_CORNER))
+    .when(after, |b| b.ml(px(7.)))
+    .text_size(px(RIBBON_TEXT_SIZE))
+    .font_weight(crate::ui::SEMIBOLD)
+    .text_color(theme.accent_ink)
+    .cursor_pointer()
     .hover(move |s| s.bg(hover))
     .on_click(move |_, window, cx| {
         done_editor.update(cx, |editor, cx| {
@@ -1262,40 +1764,28 @@ pub fn ribbon_tools(
         })
         .into()
     })
-    .child("Done")
+    .child(icons::icon(
+        icons::CALLOUT_CHECK,
+        RIBBON_ICON,
+        theme.accent_ink,
+    ))
+    .when(!check, |b| b.child(tr("Done")))
     .child(probe(DONE.id, 0));
     Some(
         div()
             .id("ribbon-tools")
             .role(Role::Toolbar)
-            .aria_label(match state {
-                State::Draw { .. } => "Draw tools",
-                _ => "Text tools",
-            })
+            .aria_label(tr("Draw tools"))
             .flex()
-            .flex_none()
+            .flex_1()
             .items_center()
-            .gap(px(4.))
-            .min_h(RIBBON_TOOLS)
-            .px(px(12.))
-            .py(px(5.))
-            .border_b_1()
-            .border_color(theme.border)
+            .gap(px(RIBBON_GAP))
+            .min_w_0()
+            .h(RIBBON_TOOLS)
             .font_family(UI_FONT)
             .cursor_default()
-            // In a window too narrow for one line, the groups wrap onto
-            // more, so every button stays in reach.
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_y(px(2.))
-                    .min_w_0()
-                    .children(groups),
-            )
-            .child(div().flex_1())
+            .children(groups)
+            .when(!after, |row| row.child(div().flex_1()))
             .child(done)
             .into_any_element(),
     )
@@ -1311,9 +1801,11 @@ fn ribbon_tool(
     let lit = state.lit(item.does);
     let note = state.inert(item.does);
     let inert = note.is_some();
-    let hover = theme.hover;
-    let color = if lit { theme.text } else { theme.muted };
+    let (hover, ink) = (theme.hover, theme.ink);
+    let color = if lit { theme.accent_ink } else { theme.ink_2 };
     let anchor = (item.does == Does::CalloutMenu).then(|| menu_anchor(editor.clone()));
+    let keeps =
+        matches!(state, State::Draw { canvas: true, .. }) && matches!(item.does, Does::Tool(_));
     keys::tab_stop(
         keys::keep_keys_on_click(div().id(item.id)),
         Role::Button,
@@ -1327,19 +1819,25 @@ fn ribbon_tool(
     .flex_shrink(1.)
     .items_center()
     .justify_center()
-    .w(px(32.))
-    .min_w(px(24.))
-    .h(px(30.))
-    .rounded(px(6.))
+    .w(px(RIBBON_BUTTON))
+    .min_w(px(crate::ui::H_SM))
+    .h(px(RIBBON_BUTTON))
+    .rounded(px(RIBBON_CORNER))
     .text_color(color)
-    .when(lit, |b| b.bg(theme.selected))
+    .when(lit, |b| b.bg(theme.accent_soft))
     .when(inert, |b| keys::disabled(b.opacity(0.35), true))
-    .when(!lit && !inert, |b| b.hover(move |s| s.bg(hover)))
+    .when(!lit && !inert, |b| {
+        b.hover(move |s| s.bg(hover).text_color(ink))
+    })
     .when(!inert, |b| {
-        b.on_click(move |_, window, cx| {
+        b.on_click(move |event, window, cx| {
+            let twice = keeps && event.click_count() == 2;
             editor.update(cx, |editor, cx| {
                 window.focus(&editor.focus.clone(), cx);
-                editor.press(item.does, window, cx)
+                editor.press(item.does, window, cx);
+                if twice {
+                    editor.press(KEEP.does, window, cx);
+                }
             })
         })
     })
@@ -1350,19 +1848,8 @@ fn ribbon_tool(
         })
         .into()
     })
-    .child(icon(&item.icon, 18., color, theme))
+    .child(ink_icon(&item.icon, RIBBON_ICON))
     .children(anchor)
-    .when(lit, |b| {
-        b.child(
-            div()
-                .absolute()
-                .left(px(6.))
-                .right(px(6.))
-                .bottom_0()
-                .h(px(2.))
-                .bg(theme.accent),
-        )
-    })
     .child(probe(item.id, 0))
     .into_any_element()
 }
@@ -1372,22 +1859,94 @@ fn ribbon_tool(
 pub enum PaneDoes {
     Undo,
     Redo,
-    ZoomIn,
-    ZoomOut,
-    Fit,
+    /// The zoom's percent: the Zoom dialog, with its steps and Fit.
+    ZoomMenu,
+}
+
+/// The Zoom dialog's steps, as the design lists them.
+pub const ZOOM_PRESETS: [f32; 7] = [0.5, 0.75, 0.9, 1., 1.25, 1.5, 2.];
+
+/// The design's **Zoom** dialog, centred over the window: the steps from
+/// 50% to 200%, the one `now` is at lit, then Fit width, or Fit all on a
+/// note space (`canvas`). `pick` gets the step, or `None` for Fit.
+pub fn zoom_dialog<V: 'static>(
+    now: f32,
+    canvas: bool,
+    theme: &Theme,
+    window: &Window,
+    cx: &mut gpui::Context<V>,
+    pick: impl Fn(&mut V, Option<f32>, &mut Window, &mut gpui::Context<V>) + 'static,
+    close: impl Fn(&mut V, &mut Window, &mut gpui::Context<V>) + 'static,
+) -> AnyElement {
+    let pick = Rc::new(pick);
+    let (hover, selected, accent) = (theme.hover, theme.selected, theme.accent);
+    let steps = ZOOM_PRESETS
+        .iter()
+        .enumerate()
+        .map(|(k, &zoom)| {
+            let on = (now - zoom).abs() < 0.005;
+            let pick = pick.clone();
+            div()
+                .id(("zoom-step", k))
+                .role(Role::Button)
+                .aria_label(format!("{:.0}%", zoom * 100.))
+                .when(on, |b| b.aria_toggled(Toggled::True))
+                .relative()
+                .flex()
+                .items_center()
+                .h(px(34.))
+                .px(px(10.))
+                .rounded(px(crate::ui::R2))
+                .text_size(px(13.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(if on { accent } else { theme.text })
+                .when(on, |b| b.bg(selected))
+                .cursor_pointer()
+                .hover(move |s| s.bg(if on { selected } else { hover }))
+                .child(format!("{:.0}%", zoom * 100.))
+                .child(probe("zoom-step", k))
+                .on_click(
+                    cx.listener(move |view, _, window, cx| pick(view, Some(zoom), window, cx)),
+                )
+        })
+        .collect::<Vec<_>>();
+    let fit = crate::context_menu::dialog_item(
+        "zoom-fit",
+        if canvas {
+            tr("Fit all")
+        } else {
+            tr("Fit width")
+        },
+        Some(icons::menu::EXPAND),
+        theme,
+    )
+    .child(probe("zoom-fit", 0))
+    .on_click(cx.listener(move |view, _, window, cx| pick(view, None, window, cx)));
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(div().flex().flex_wrap().gap(px(4.)).children(steps))
+        .child(fit);
+    crate::context_menu::dialog(
+        "zoom-dialog",
+        "zoom-dialog",
+        tr("Zoom"),
+        body,
+        theme,
+        window,
+        cx,
+        close,
+    )
 }
 
 /// What a pane's undo and zoom show: the page it is at on a note page, its
-/// zoom, whether it has undo and redo, and whether it is a PDF's, whose
-/// buttons have probes and a fit of their own.
+/// zoom, and whether it has undo and redo.
 #[derive(Clone)]
 pub struct Corner {
     pub page: Option<SharedString>,
     pub zoom: SharedString,
     pub undo: bool,
-    pub pdf: bool,
-    /// A note space, whose Fit has a key of its own.
-    pub canvas: bool,
 }
 
 /// What a press on a pane's undo and zoom does, for the pane it shows.
@@ -1395,143 +1954,234 @@ pub type PanePress = Rc<dyn Fn(PaneDoes, &mut Window, &mut App)>;
 
 /// Where the Dock's corner sits, from the pane's right and its foot.
 pub const CLUSTER_RIGHT: Pixels = px(14.);
-pub const CLUSTER_BOTTOM: Pixels = px(16.);
-const CLUSTER_HEIGHT: f32 = 42.;
+/// How tall the page bar's row of controls is, which a note page's head
+/// keeps clear of: the design's 28 px icon buttons.
+pub const CLUSTER_ROW: f32 = crate::ui::H;
+/// Where the row sits from the pane's top, centred in the 42 px page bar,
+/// level with the note's own corner.
+pub const CLUSTER_TOP: f32 = (super::PAGE_BAR - CLUSTER_ROW) / 2.;
 
-/// Undo and redo, a line, then zoom out, the zoom, zoom in, and Fit, each
-/// `size` with corners of `radius`. With `inert` none takes a press.
-fn pane_buttons(
+/// How big a pane's undo, redo and zoom are: the page bar's and the
+/// floating corner's 28 px, or the Ribbon's 32 px.
+#[derive(Clone, Copy, PartialEq)]
+enum PaneSize {
+    Bar,
+    Ribbon,
+}
+
+impl PaneSize {
+    /// The button's side, its corner, its icon and its text.
+    fn sizes(self) -> (f32, f32, f32, f32) {
+        match self {
+            PaneSize::Bar => (
+                crate::ui::H,
+                crate::ui::R2,
+                crate::ui::ICON,
+                crate::ui::TEXT_SM,
+            ),
+            PaneSize::Ribbon => (RIBBON_BUTTON, RIBBON_CORNER, RIBBON_ICON, RIBBON_TEXT_SIZE),
+        }
+    }
+}
+
+/// One of a pane's undo and redo buttons, 28 px with the small corner, or
+/// the Ribbon's size. With `inert` it takes no press.
+#[allow(clippy::too_many_arguments)]
+fn pane_button(
+    id: &'static str,
+    glyph: Glyph,
+    name: &'static str,
+    ways: &[Way],
+    does: PaneDoes,
+    press: PanePress,
+    inert: Option<&'static str>,
+    size: PaneSize,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let (side, corner, icon, _) = size.sizes();
+    let (hover, ink, press_fill) = (theme.hover, theme.ink, theme.press);
+    let tip = key_sheet::tip(name, ways, cx);
+    keys::tab_stop(
+        keys::keep_keys_on_click(div().id(id)),
+        Role::Button,
+        tip.clone(),
+        theme,
+    )
+    .when_some(inert, |b, note| {
+        keys::disabled(b.aria_description(note).opacity(0.4), true)
+    })
+    .relative()
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .size(px(side))
+    .rounded(px(corner))
+    .text_color(theme.ink_3)
+    .when(inert.is_none(), |b| {
+        b.hover(move |s| s.bg(hover).text_color(ink))
+            .active(move |s| s.bg(press_fill))
+            .on_click(move |_, window, cx| press(does, window, cx))
+    })
+    .tooltip(move |_, cx| {
+        cx.new(|_| Tip {
+            text: tip.clone(),
+            note: inert,
+        })
+        .into()
+    })
+    .child(crate::ui::glyph(glyph, icon))
+    .child(probe(id, 0))
+    .into_any_element()
+}
+
+/// Undo and redo, for a pane whose `corner` has them.
+fn history_buttons(
     corner: &Corner,
     press: PanePress,
     inert: Option<&'static str>,
-    size: [Pixels; 2],
-    radius: Pixels,
+    size: PaneSize,
     theme: &Theme,
     cx: &App,
 ) -> Vec<AnyElement> {
-    use crate::pdf::view::{PdfFitWidth, PdfZoomIn, PdfZoomOut};
-    // Each button's keys are its own view's: a PDF's, a note space's, or a
-    // note page's.
-    let view = |editor: key_sheet::ActionFn, pdf: key_sheet::ActionFn| match corner.pdf {
-        true => Way::Bound(pdf, key_sheet::PDF),
-        false => Way::Bound(editor, key_sheet::PAGE),
-    };
-    let (zoom_in, zoom_out, fit) = match corner.pdf {
-        true => ("pdf-zoom-in", "pdf-zoom-out", "pdf-fit"),
-        false => ("pane-zoom-in", "pane-zoom-out", "pane-fit"),
-    };
-    let (fit_name, fit_ways): (&'static str, Vec<Way>) = match (corner.pdf, corner.canvas) {
-        (true, _) => (
-            "Fit to width",
-            vec![Way::Bound(boxed::<PdfFitWidth>, key_sheet::PDF)],
-        ),
-        (false, true) => (
-            "Fit",
-            vec![Way::Bound(boxed::<super::FitAll>, key_sheet::SPACE)],
-        ),
-        (false, false) => ("Fit", vec![]),
-    };
-    let button =
-        |id: &'static str, glyph: Glyph, name: &'static str, ways: &[Way], does: PaneDoes| {
-            let press = press.clone();
-            let hover = theme.hover;
-            let tip = key_sheet::tip(name, ways, cx);
-            keys::tab_stop(
-                keys::keep_keys_on_click(div().id(id)),
-                Role::Button,
-                tip.clone(),
-                theme,
-            )
-            .when_some(inert, |b, note| {
-                keys::disabled(b.aria_description(note).opacity(0.4), true)
-            })
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .w(size[0])
-            .h(size[1])
-            .rounded(radius)
-            .text_color(theme.muted)
-            .when(inert.is_none(), |b| {
-                b.hover(move |s| s.bg(hover))
-                    .on_click(move |_, window, cx| press(does, window, cx))
-            })
-            .tooltip(move |_, cx| {
-                cx.new(|_| Tip {
-                    text: tip.clone(),
-                    note: inert,
-                })
-                .into()
-            })
-            .child(icons::icon(glyph, 17., theme.muted))
-            .child(probe(id, 0))
-            .into_any_element()
-        };
-    let mut row = vec![];
-    if corner.undo {
-        let (undo, redo) = (on_page(boxed::<super::Undo>), on_page(boxed::<super::Redo>));
-        row.push(button(
+    if !corner.undo {
+        return vec![];
+    }
+    let (undo, redo) = (on_page(boxed::<super::Undo>), on_page(boxed::<super::Redo>));
+    vec![
+        pane_button(
             "pane-undo",
             icons::UNDO,
-            "Undo",
+            tr("Undo"),
             &[undo],
             PaneDoes::Undo,
-        ));
-        row.push(button(
+            press.clone(),
+            inert,
+            size,
+            theme,
+            cx,
+        ),
+        pane_button(
             "pane-redo",
             icons::REDO,
-            "Redo",
+            tr("Redo"),
             &[redo],
             PaneDoes::Redo,
-        ));
-        row.push(separator(px(18.), px(4.), theme).into_any_element());
+            press,
+            inert,
+            size,
+            theme,
+            cx,
+        ),
+    ]
+}
+
+/// The zoom as a percent, the pane's one zoom control: it opens the Zoom
+/// dialog, with its steps and Fit. With `inert` it takes no press.
+fn zoom_button(
+    corner: &Corner,
+    press: PanePress,
+    inert: Option<&'static str>,
+    size: PaneSize,
+    theme: &Theme,
+) -> AnyElement {
+    let (side, radius, _, text) = size.sizes();
+    let (hover, ink) = (theme.hover, theme.ink);
+    keys::tab_stop(
+        keys::keep_keys_on_click(div().id("zoom-percent")),
+        Role::Button,
+        tr("Zoom"),
+        theme,
+    )
+    .when(inert.is_none(), |label| {
+        label
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover).text_color(ink))
+            .on_click(move |_, window, cx| press(PaneDoes::ZoomMenu, window, cx))
+    })
+    .relative()
+    .rounded(px(radius))
+    .flex_none()
+    .min_w(px(ZOOM_WIDTH))
+    .h(px(side))
+    .px(px(ZOOM_PAD))
+    .flex()
+    .items_center()
+    .justify_center()
+    .text_size(px(text))
+    .text_color(theme.ink_2)
+    .when(inert.is_some(), |label| label.opacity(0.4))
+    .child(corner.zoom.clone())
+    .child(probe("zoom-percent", 0))
+    .into_any_element()
+}
+
+/// The zoom percent's least width, and its padding at each side.
+const ZOOM_WIDTH: f32 = 44.;
+const ZOOM_PAD: f32 = 2.;
+
+/// The Ribbon's undo, redo, and zoom, as the design's first line has them:
+/// two small icons and the zoom as a word, which opens the Zoom dialog.
+/// `zoom` is false in a tight pane, which drops the zoom as the design does.
+fn ribbon_pane_buttons(
+    corner: &Corner,
+    press: PanePress,
+    inert: Option<&'static str>,
+    zoom: bool,
+    theme: &Theme,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let mut row = history_buttons(corner, press.clone(), inert, PaneSize::Ribbon, theme, cx);
+    if zoom {
+        row.push(zoom_button(corner, press, inert, PaneSize::Ribbon, theme));
     }
-    let out = view(boxed::<super::ZoomOut>, boxed::<PdfZoomOut>);
-    row.push(button(
-        zoom_out,
-        icons::ZOOM_OUT,
-        "Zoom out",
-        &[out],
-        PaneDoes::ZoomOut,
-    ));
-    row.push(
-        div()
-            .flex_none()
-            .min_w(px(38.))
-            .px(px(2.))
-            .flex()
-            .justify_center()
-            .text_size(px(12.))
-            .text_color(theme.muted)
-            .when(inert.is_some(), |label| label.opacity(0.4))
-            .child(corner.zoom.clone())
-            .into_any_element(),
-    );
-    let into = view(boxed::<super::ZoomIn>, boxed::<PdfZoomIn>);
-    row.push(button(
-        zoom_in,
-        icons::ZOOM_IN,
-        "Zoom in",
-        &[into],
-        PaneDoes::ZoomIn,
-    ));
-    row.push(button(fit, icons::FIT, fit_name, &fit_ways, PaneDoes::Fit));
     row
 }
 
-/// The Dock's corner of a pane: a note page's "Page 2 of 5", while split
-/// the pane's icon, then undo, redo, and zoom. `before` sits just left of
-/// it, as a PDF's Save to file chip does, and `lift` raises it above the
-/// Dock in a pane too narrow for both side by side: `Some` of whether the
-/// Dock is on two lines. It takes every press on it, so none reaches the
-/// page under it.
+/// The Dock's corner of a pane where it floats, over a pane with no bar or
+/// raised above the Dock: a note page's "Page 2 of 5", while split the
+/// pane's icon, then undo, redo, and zoom in one pill. `before` sits just
+/// left of it, as a PDF's Save to file chip does, and `lift` raises it
+/// above the Dock in a pane too narrow for both side by side: `Some` of
+/// whether the Dock is on two lines. It takes every press on it, so none
+/// reaches the page under it.
 pub fn cluster(
     corner: Corner,
     mark: Option<(crate::tabs::Pane, bool)>,
     before: Option<AnyElement>,
-    lift: Option<bool>,
+    compact: Option<bool>,
+    press: PanePress,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let top = px(if compact.is_some() { 52. } else { 48. });
+    cluster_at(
+        corner,
+        mark,
+        before,
+        (top, CLUSTER_RIGHT),
+        false,
+        None,
+        press,
+        theme,
+        cx,
+    )
+}
+
+/// `cluster`, `at` a top and a right edge in the pane. `flat` puts it in a
+/// page bar, flat on the bar's own surface: there it holds only the page,
+/// the pane's icon and the zoom, as undo and redo sit at the bar's left
+/// end (`history_at`), and `before` is not drawn. `keys`, when given,
+/// tells when a key is on its zoom, as a bar that slides away needs.
+#[allow(clippy::too_many_arguments)]
+pub fn cluster_at(
+    corner: Corner,
+    mark: Option<(crate::tabs::Pane, bool)>,
+    before: Option<AnyElement>,
+    at: (Pixels, Pixels),
+    flat: bool,
+    keys: Option<&FocusHandle>,
     press: PanePress,
     theme: &Theme,
     cx: &App,
@@ -1544,11 +2194,11 @@ pub fn cluster(
             .child(
                 div()
                     .px(px(8.))
-                    .text_size(px(12.))
-                    .text_color(theme.faint)
+                    .text_size(px(crate::ui::TEXT_SM))
+                    .text_color(theme.ink_3)
                     .child(page),
             )
-            .child(separator(px(18.), px(2.), theme))
+            .child(crate::ui::divider(theme))
     });
     let icon = mark.map(|(pane, keyed)| {
         let color = if keyed { theme.accent } else { theme.muted };
@@ -1563,63 +2213,134 @@ pub fn cluster(
                 crate::tabs::CORNER_ICON,
             ))
     });
+    let history = match flat {
+        true => vec![],
+        false => {
+            let mut row = history_buttons(&corner, press.clone(), None, PaneSize::Bar, theme, cx);
+            if !row.is_empty() {
+                row.push(crate::ui::divider(theme).into_any_element());
+            }
+            row
+        }
+    };
     let pill = div()
         .id("pane-pill")
         .occlude()
         .role(Role::Toolbar)
-        .aria_label("Undo and zoom")
+        .aria_label(match flat {
+            true => tr("Zoom"),
+            false => tr("Undo and zoom"),
+        })
         .flex()
         .flex_none()
         .items_center()
         .gap(px(2.))
-        .p(px(4.))
-        .rounded(px(14.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.raised)
-        .shadow_sm()
+        .map(|pill| match flat {
+            // In the page bar, flat on the bar.
+            true => pill.h(px(CLUSTER_ROW)),
+            // Floating over a pane with no bar, as over the Dock: the
+            // raised step with the Dock's shadow.
+            false => pill
+                .p(px(3.))
+                .rounded(px(crate::ui::R_POP))
+                .bg(theme.raised)
+                .shadow(theme.shadow(2)),
+        })
         .cursor_default()
         .font_family(UI_FONT)
         .children(page)
         .children(icon)
-        .children(pane_buttons(
-            &corner,
-            press,
-            None,
-            [px(32.), px(32.)],
-            px(10.),
-            theme,
-            cx,
-        ));
+        .children(history)
+        .child(zoom_button(&corner, press, None, PaneSize::Bar, theme));
     div()
         .absolute()
-        .right(CLUSTER_RIGHT)
-        .bottom(match lift {
-            Some(dock_two) => DOCK_BOTTOM + dock_height(dock_two) + DOCK_GAP,
-            None => CLUSTER_BOTTOM,
+        .right(at.1)
+        .top(at.0)
+        .when_some(keys, |row, keys| {
+            keys::keep_keys_on_click(row.track_focus(keys))
         })
         .flex()
         .items_center()
         .gap(px(8.))
-        .children(before)
+        .when(!flat, |row| row.children(before))
         .child(pill)
         .into_any_element()
 }
 
-/// About how wide the corner is, to tell whether it fits beside the Dock.
-pub fn cluster_width(corner: &Corner, mark: bool) -> f32 {
+/// A page bar's left end: undo and redo, then `after`, as a PDF's Save to
+/// file chip, `at` a top and a left edge in the pane. `keys` tells when a
+/// key is on one of them, as a bar that slides away needs. `None` when the
+/// pane has neither.
+pub fn history_at(
+    corner: &Corner,
+    after: Option<AnyElement>,
+    at: (Pixels, Pixels),
+    keys: &FocusHandle,
+    press: PanePress,
+    theme: &Theme,
+    cx: &App,
+) -> Option<AnyElement> {
+    let buttons = history_buttons(corner, press, None, PaneSize::Bar, theme, cx);
+    if buttons.is_empty() && after.is_none() {
+        return None;
+    }
+    Some(
+        keys::keep_keys_on_click(div().track_focus(keys))
+            .absolute()
+            .top(at.0)
+            .left(at.1)
+            .h(px(CLUSTER_ROW))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id("pane-history")
+                    .occlude()
+                    .role(Role::Toolbar)
+                    .aria_label(tr("Undo"))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
+                    .cursor_default()
+                    .font_family(UI_FONT)
+                    .children(buttons),
+            )
+            .children(after)
+            .into_any_element(),
+    )
+}
+
+/// How wide a page bar's undo and redo are, without what follows them.
+pub fn history_width(corner: &Corner) -> f32 {
+    match corner.undo {
+        true => 2. * crate::ui::H + 2.,
+        false => 0.,
+    }
+}
+
+/// About how wide the corner's flat part is: the page, the pane's icon and
+/// the zoom. `cluster_width` adds the floating pill's undo and frame.
+pub fn zoom_width(corner: &Corner, mark: bool) -> f32 {
     // 12 point text runs about 5.5 points a character.
     let text = |text: &str| 5.5 * text.chars().count() as f32;
-    // The frame, then zoom out, the zoom, zoom in, and Fit with their gaps.
-    let mut width = 12. + 3. * 34. + (text(&corner.zoom) + 4.).max(38.);
-    if corner.undo {
-        width += 2. * 34. + 11.;
-    }
+    let mut width = (text(&corner.zoom) + 4.).max(ZOOM_WIDTH);
     if let Some(page) = &corner.page {
         width += text(page) + 21.;
     }
     if mark {
         width += 30.;
+    }
+    width
+}
+
+/// About how wide the floating corner is, to tell whether it fits beside
+/// the Dock.
+pub fn cluster_width(corner: &Corner, mark: bool) -> f32 {
+    let mut width = 8. + zoom_width(corner, mark);
+    if corner.undo {
+        width += history_width(corner) + 11.;
     }
     width
 }
@@ -1630,26 +2351,16 @@ pub fn cluster_lifts(pane: f32, dock: f32, corner: f32) -> bool {
     (pane - dock) / 2. < corner + f32::from(CLUSTER_RIGHT) + 8.
 }
 
-/// How much of the pane's foot the corner takes, lifted or not, which the
-/// outline and the popups keep clear of. `dock_two` when the Dock is on two
-/// lines.
-pub fn cluster_room(lift: bool, dock_two: bool) -> Pixels {
-    match lift {
-        true => DOCK_BOTTOM + dock_height(dock_two) + DOCK_GAP + px(CLUSTER_HEIGHT) + DOCK_GAP,
-        false => CLUSTER_BOTTOM + px(CLUSTER_HEIGHT) + DOCK_GAP,
-    }
-}
-
-/// `icon` `size` points square; a word takes the text's colour.
-fn icon(icon: &Icon, size: f32, color: Hsla, theme: &Theme) -> AnyElement {
+/// `icon` at `size` in the colour of the text around it, so a hover that
+/// changes a button's ink changes its icon too.
+fn ink_icon(icon: &Icon, size: f32) -> AnyElement {
     match *icon {
-        Icon::Drawn(glyph) => icons::icon(glyph, size, color),
+        Icon::Drawn(glyph) => icons::inked(glyph, size),
         Icon::Word(word) => div()
             .font_family(UI_FONT)
-            .text_size(px(13.))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(theme.text)
-            .child(word)
+            .text_size(px(crate::ui::TEXT))
+            .font_weight(crate::ui::MEDIUM)
+            .child(tr(word))
             .into_any_element(),
     }
 }
@@ -1665,20 +2376,15 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         ToolbarReport::tip(cx, self.text.clone(), self.note);
         let theme = cx.global::<Theme>();
-        div()
-            .px(px(6.))
-            .py(px(3.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .text_size(px(12.))
-            .child(self.text.clone())
-            .children(
-                self.note
-                    .map(|note| div().text_color(theme.muted).child(note)),
-            )
+        let (text, keys) = crate::ui::split_tip(&self.text);
+        match self.note {
+            None => crate::ui::tip(text, keys, theme),
+            Some(note) => crate::ui::tip(text, keys, theme)
+                .flex_col()
+                .items_start()
+                .gap(px(1.))
+                .child(div().opacity(0.65).child(note)),
+        }
     }
 }
 
@@ -1829,5 +2535,153 @@ mod tests {
             }
             .lit(Does::Hand)
         );
+    }
+
+    /// A page's five modes or a note space's seven, with words about as
+    /// wide as the toolbar's face draws them, Select lit, undo and the
+    /// zoom, and `counts` of Study, Links and Linked.
+    fn fit(space: bool, counts: usize, lit: Option<usize>) -> RibbonFit {
+        let modes = match space {
+            true => vec![32., 39., 27., 59., 33., 39., 63.],
+            false => vec![39., 27., 59., 33., 39.],
+        };
+        RibbonFit {
+            width: 0.,
+            modes,
+            lit,
+            undo: true,
+            zoom: Some(44.),
+            counts: [(35., 7.), (33., 7.), (42., 7.)][..counts].to_vec(),
+            fixed: RIBBON_BUTTON,
+        }
+    }
+
+    fn at(mut fit: RibbonFit, width: f32) -> RibbonStep {
+        fit.width = width;
+        fit.step()
+    }
+
+    const STEPS: [RibbonStep; 5] = [
+        RibbonStep::Words,
+        RibbonStep::BareCounts,
+        RibbonStep::LitWord,
+        RibbonStep::NoZoom,
+        RibbonStep::Icons,
+    ];
+
+    #[test]
+    fn a_wide_ribbon_keeps_every_word() {
+        for space in [false, true] {
+            for counts in [0, 3] {
+                assert_eq!(at(fit(space, counts, Some(1)), 1400.), RibbonStep::Words);
+            }
+        }
+    }
+
+    #[test]
+    fn each_step_is_narrower_than_the_one_before() {
+        for space in [false, true] {
+            for counts in [0, 1, 3] {
+                for lit in [None, Some(0), Some(2)] {
+                    let fit = fit(space, counts, lit);
+                    for pair in STEPS.windows(2) {
+                        assert!(fit.need(pair[0]) >= fit.need(pair[1]), "{pair:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_step_starts_where_the_one_before_no_longer_fits() {
+        for space in [false, true] {
+            for counts in [0, 3] {
+                let fit = fit(space, counts, Some(1));
+                for step in STEPS {
+                    let need = fit.need(step);
+                    // Exactly wide enough: this step, or a wider one that
+                    // needs no more room.
+                    let got = at(fit.clone(), need);
+                    assert!(got <= step, "{step:?} at {need}: {got:?}");
+                    assert!(fit.need(got) <= need);
+                    // A pixel short: a narrower step, the widest that fits.
+                    let short = at(fit.clone(), need - 1.);
+                    assert!(short > step, "{step:?} at {}: {short:?}", need - 1.);
+                    assert!(short == RibbonStep::Scroll || fit.need(short) <= need - 1.);
+                }
+                assert_eq!(
+                    at(fit.clone(), fit.need(RibbonStep::Icons) - 1.),
+                    RibbonStep::Scroll
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_counts_lose_their_words_first() {
+        for space in [false, true] {
+            let fit = fit(space, 3, Some(1));
+            let between = fit.need(RibbonStep::Words) - 1.;
+            assert!(fit.need(RibbonStep::BareCounts) <= between);
+            assert_eq!(at(fit, between), RibbonStep::BareCounts);
+        }
+    }
+
+    #[test]
+    fn without_counts_the_modes_go_first() {
+        for space in [false, true] {
+            let fit = fit(space, 0, Some(1));
+            assert_eq!(
+                fit.need(RibbonStep::Words),
+                fit.need(RibbonStep::BareCounts)
+            );
+            let short = fit.need(RibbonStep::Words) - 1.;
+            assert_eq!(at(fit, short), RibbonStep::LitWord);
+        }
+    }
+
+    #[test]
+    fn only_the_mode_in_use_keeps_its_word() {
+        let lit = fit(true, 0, Some(3));
+        let none = fit(true, 0, None);
+        // The lit mode's word is all that LitWord keeps over Icons.
+        let worded = 2. * RIBBON_MODE_PAD + RIBBON_ICON + RIBBON_MODE_GAP + 59.;
+        assert_eq!(
+            lit.need(RibbonStep::LitWord) - lit.need(RibbonStep::Icons),
+            worded - RIBBON_BUTTON + 44. + RIBBON_GAP
+        );
+        // With no mode lit every mode is a square once the words go.
+        assert_eq!(
+            none.need(RibbonStep::LitWord) - none.need(RibbonStep::NoZoom),
+            44. + RIBBON_GAP
+        );
+        assert_eq!(none.need(RibbonStep::NoZoom), none.need(RibbonStep::Icons));
+    }
+
+    #[test]
+    fn a_page_fits_where_a_note_space_does_not() {
+        let page = fit(false, 3, Some(0));
+        let space = fit(true, 3, Some(1));
+        let width = page.need(RibbonStep::Words);
+        assert_eq!(at(page, width), RibbonStep::Words);
+        assert!(at(space, width) > RibbonStep::Words);
+    }
+
+    #[test]
+    fn the_step_follows_the_width_alone() {
+        // Dragging a pane back and forth gives the same step at the same
+        // width each time.
+        let fit = fit(true, 3, Some(1));
+        let mut seen = Vec::new();
+        for width in (300..1400).step_by(7) {
+            seen.push(at(fit.clone(), width as f32));
+        }
+        for (ix, width) in (300..1400).step_by(7).enumerate().rev() {
+            assert_eq!(at(fit.clone(), width as f32), seen[ix]);
+        }
+        // And narrower never gives a wider step.
+        for pair in seen.windows(2) {
+            assert!(pair[0] >= pair[1]);
+        }
     }
 }

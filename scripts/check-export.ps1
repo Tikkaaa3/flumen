@@ -235,7 +235,7 @@ $canvasNotice = "Exported to $canvasMd"
 Check (@($lists | Where-Object { $_.Notice -ceq $pagesNotice }).Count -ge 1) "the list says where the Pages export went"
 Check (@($lists | Where-Object { $_.Notice -ceq $canvasNotice }).Count -ge 1) "the list says where the Canvas export went"
 Check (@($lists | Where-Object { $_.Notice -like "Couldn't export*" }).Count -ge 1) "the list says the failed export couldn't run"
-$refusal = 'Existing Plan.md already exists, pick it in the dialog to replace it'
+$refusal = 'Existing Plan.md already exists. Pick it in the dialog to replace it.'
 Check (@($lists | Where-Object { $_.Notice -ceq $refusal }).Count -ge 1) "the list refuses a picked path whose .md it did not confirm ($refusal)"
 Check ((Test-Path -LiteralPath $existingMd) -and ((Get-FileHash -Algorithm SHA256 $existingMd).Hash -ceq $existingHash) -and ([IO.File]::ReadAllText($existingMd, $utf8) -ceq $existingText)) 'the existing .md is byte-for-byte unchanged'
 Check (-not (Test-Path -LiteralPath $existingFiles)) 'the refused export created no files folder beside it'

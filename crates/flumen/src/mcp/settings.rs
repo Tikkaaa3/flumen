@@ -5,6 +5,7 @@
 //! launch Flumen silently in the tray, without touching the `EXCLUSIVE` SQLite
 //! database.
 
+use crate::i18n::tr;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -32,9 +33,9 @@ impl AskLevel {
 
     pub fn label(self) -> &'static str {
         match self {
-            AskLevel::Tell => "Tell me",
-            AskLevel::Crucial => "Ask for crucial ones",
-            AskLevel::Every => "Ask for every change",
+            AskLevel::Tell => tr("Tell me"),
+            AskLevel::Crucial => tr("Ask for crucial ones"),
+            AskLevel::Every => tr("Ask for every change"),
         }
     }
 
@@ -70,9 +71,9 @@ impl NotesAccess {
 
     pub fn label(self) -> &'static str {
         match self {
-            NotesAccess::Off => "Off",
-            NotesAccess::ReadOnly => "Read only",
-            NotesAccess::ReadWrite => "Read & Edit/Create",
+            NotesAccess::Off => tr("Off"),
+            NotesAccess::ReadOnly => tr("Read only"),
+            NotesAccess::ReadWrite => tr("Read & Edit/Create"),
         }
     }
 

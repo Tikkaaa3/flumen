@@ -7,12 +7,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Change, Library, Loaded, Persist, Refused, changes, touch};
 use crate::document::{Copied, Document, Selected, Selection, Tx};
 use crate::edit::Class;
-use crate::id::{LinkId, SpaceId, TagId, TaskId};
+use crate::id::{FolderId, LinkId, SpaceId, TagId, TaskId};
 use crate::image::ImageHash;
 use crate::link::LinkFrom;
 use crate::space::{Layout, Lifecycle, Space, Title};
 use crate::tag::{Tag, TagColor, TagName};
 use crate::time::Timestamp;
+
+/// Whether a note's document holds nothing: no text, flashcard, image or
+/// other atom, box, stroke, shape or connection.
+fn is_blank(document: &Document) -> bool {
+    document.boxes().len() == 0
+        && document.strokes().len() == 0
+        && document.shapes().len() == 0
+        && document.connections().len() == 0
+        && document
+            .iter()
+            .all(|(block, _)| !block.has_text() && !block.kind().is_atom())
+}
 
 /// The tag every new scratch note carries until it is named or given
 /// another tag, so the Scratch filter works as an inbox.
@@ -424,17 +436,98 @@ impl<P: Persist> Library<P> {
         if !self.may_be_empty_scratch(id) {
             return false;
         }
-        let Some(loaded) = self.documents.get(&id) else {
+        self.documents
+            .get(&id)
+            .is_some_and(|loaded| is_blank(&loaded.document))
+    }
+
+    /// Marks `id` as made by one of the app's New actions, in the folder it
+    /// is in now, so leaving its last tab untouched removes it
+    /// (`discard_untouched_new`). A note made any other way is never
+    /// marked. The mark lives while the app runs; the tabs file keeps it
+    /// over a restart through `made_new` and `restore_made_new`.
+    pub fn mark_made_new(&mut self, id: SpaceId) {
+        if let Some(space) = self.spaces.get(&id) {
+            self.made_new.insert(id, space.folder());
+        }
+    }
+
+    /// The notes marked as made by a New action, each with the folder it
+    /// was made in.
+    pub fn made_new(&self) -> impl Iterator<Item = (SpaceId, Option<FolderId>)> + '_ {
+        self.made_new.iter().map(|(id, folder)| (*id, *folder))
+    }
+
+    /// Takes back the marks the tabs file kept, for notes that still live.
+    pub fn restore_made_new(
+        &mut self,
+        marks: impl IntoIterator<Item = (SpaceId, Option<FolderId>)>,
+    ) {
+        for (id, folder) in marks {
+            if self.spaces.get(&id).is_some_and(Space::is_active) {
+                self.made_new.insert(id, folder);
+            }
+        }
+    }
+
+    /// Forgets that `id` was made by a New action: it left its tabs with
+    /// something in it, and stays for good.
+    pub fn forget_made_new(&mut self, id: SpaceId) {
+        self.made_new.remove(&id);
+    }
+
+    /// Whether `id` was made by a New action and never touched: no name
+    /// typed, nothing in it (text, flashcards, boxes, drawings, images), no
+    /// tag, cover or star, still in the folder it was made in, and no task,
+    /// session or other note pointing at it. False while its document isn't
+    /// in memory, so a note never read is never removed.
+    pub fn is_untouched_new(&self, id: SpaceId) -> bool {
+        let Some(&born_in) = self.made_new.get(&id) else {
             return false;
         };
-        let document = &loaded.document;
-        document.boxes().len() == 0
-            && document.strokes().len() == 0
-            && document.shapes().len() == 0
-            && document.connections().len() == 0
-            && document
-                .iter()
-                .all(|(block, _)| !block.has_text() && !block.kind().is_atom())
+        let Some(space) = self.spaces.get(&id) else {
+            return false;
+        };
+        space.is_active()
+            && !space.is_inbox()
+            && !space.is_favorite()
+            && matches!(space.layout(), Layout::Pages | Layout::Canvas)
+            && space.auto_title()
+            && space.title().is_none()
+            && space.names().is_empty()
+            && space.details().is_empty()
+            && space.tags().is_empty()
+            && space.cover().is_none()
+            && space.folder() == born_in
+            && self.links.to(id).next().is_none()
+            && !self
+                .tasks
+                .all()
+                .any(|task| task.line().is_some_and(|line| line.space() == id))
+            && self.linked_from(id).is_empty()
+            && self
+                .documents
+                .get(&id)
+                .is_some_and(|loaded| is_blank(&loaded.document))
+    }
+
+    /// Removes a note made by a New action that left its last tab
+    /// untouched, for good: no Trash entry, as an empty note there is no
+    /// use. True when it was removed. A touched one stays and loses its
+    /// mark; one whose document isn't in memory keeps its mark until it is.
+    pub fn discard_untouched_new(&mut self, id: SpaceId) -> bool {
+        if !self.made_new.contains_key(&id) {
+            return false;
+        }
+        if self.is_untouched_new(id) {
+            self.made_new.remove(&id);
+            self.remove_for_good(id);
+            return true;
+        }
+        if self.documents.contains_key(&id) || !self.spaces.contains_key(&id) {
+            self.made_new.remove(&id);
+        }
+        false
     }
 
     /// Removes a scratch note left empty, for good: an empty note in the
@@ -445,6 +538,13 @@ impl<P: Persist> Library<P> {
         if !self.is_empty_scratch(id) {
             return false;
         }
+        self.remove_for_good(id);
+        true
+    }
+
+    /// Removes an empty note at once, with nothing kept: its session links
+    /// and timer pick, its blocks, its study, and the tags only it carried.
+    fn remove_for_good(&mut self, id: SpaceId) {
         let mut batch = vec![];
         // Drop any link and timer pick from the active session that
         // `create_scratch` auto-joined, before removing the space row.
@@ -487,7 +587,6 @@ impl<P: Persist> Library<P> {
             batch.push(Change::TagRemoved { id: tag });
         }
         self.commit(batch);
-        true
     }
 
     /// Permanently deletes a single note (page, space, or PDF) that is in

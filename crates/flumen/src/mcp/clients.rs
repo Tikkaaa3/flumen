@@ -8,6 +8,7 @@
 //! servers, settings, or TOML comments. The skill folders and the
 //! instructions block are written by `publish`.
 
+use crate::i18n::{tr, trc};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -139,13 +140,13 @@ impl Surface {
     fn name(self, kind: ClientKind) -> &'static str {
         match (self, kind) {
             (Surface::Cli, _) => "CLI",
-            (Surface::Desktop, ClientKind::ClaudeCode) => "Claude app's Code tab",
-            (Surface::Desktop, ClientKind::ClaudeDesktop) => "Chat tab",
-            (Surface::Desktop, ClientKind::Antigravity) => "desktop IDE",
-            (Surface::Desktop, ClientKind::Cursor | ClientKind::Windsurf) => "editor",
-            (Surface::Desktop, _) => "desktop app",
-            (Surface::Ide, ClientKind::Copilot) => "VS Code extension",
-            (Surface::Ide, _) => "IDE extension",
+            (Surface::Desktop, ClientKind::ClaudeCode) => tr("Claude app’s Code tab"),
+            (Surface::Desktop, ClientKind::ClaudeDesktop) => tr("Chat tab"),
+            (Surface::Desktop, ClientKind::Antigravity) => tr("desktop IDE"),
+            (Surface::Desktop, ClientKind::Cursor | ClientKind::Windsurf) => tr("editor"),
+            (Surface::Desktop, _) => tr("desktop app"),
+            (Surface::Ide, ClientKind::Copilot) => tr("VS Code extension"),
+            (Surface::Ide, _) => tr("IDE extension"),
             (Surface::T3, _) => "T3 Code",
         }
     }
@@ -243,15 +244,25 @@ impl DetectedClient {
     pub fn detail(&self) -> String {
         if self.surfaces.is_empty() {
             // Still connected, so Disconnect can take Flumen's files out.
-            return "Not found on this PC any more".to_owned();
+            return tr("Not found on this PC any more").to_owned();
         }
         let names: Vec<&str> = self.surfaces.iter().map(|s| s.name(self.kind)).collect();
         let joined = match names.as_slice() {
             [] => String::new(),
             [one] => (*one).to_owned(),
-            [a, b] => format!("{a} and {b}"),
-            [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+            [a, b] => trf!("{first} and {second}", first = a, second = b),
+            [rest @ .., last] => trf!(
+                "{list}, and {last}",
+                list = rest.join(trc("list separator", ", ")),
+                last = last
+            ),
         };
+        // The names are written as they read inside a sentence; English
+        // starts the line with a capital. Other languages keep the
+        // translator's case, as a case change is wrong for some (Turkish).
+        if crate::i18n::current() != crate::i18n::Lang::En {
+            return joined;
+        }
         let mut chars = joined.chars();
         match chars.next() {
             Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -289,18 +300,22 @@ impl DetectedClient {
             }
             WayIn::Mcp => shown.extend(self.files.mcp_configs.iter().map(|p| self.short(p))),
         }
-        format!("Writes {}", shown.join(", "))
+        trf!(
+            "Writes {files}",
+            files = shown.join(trc("list separator", ", "))
+        )
     }
 
     /// What to do after connecting so the app loads Flumen.
     pub fn restart_hint(&self) -> String {
         match self.kind {
             ClientKind::ClaudeDesktop => {
-                "Quit the Claude app from the tray and reopen it to use Flumen in Chat.".to_owned()
+                tr("Quit the Claude app from the tray and reopen it to use Flumen in Chat.")
+                    .to_owned()
             }
-            kind => format!(
-                "Restart {} (or open a new thread) to use Flumen.",
-                kind.name()
+            kind => trf!(
+                "Restart {app} (or open a new thread) to use Flumen.",
+                app = kind.name()
             ),
         }
     }
@@ -943,7 +958,7 @@ fn read_entry_at(format: ConfigFormat, path: &Path, key: &str) -> Result<Option<
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("Couldn't read config: {err}")),
+        Err(err) => return Err(trf!("Couldn’t read config: {error}", error = err)),
     };
     match format {
         ConfigFormat::McpServersJson => read_json_command(key, &raw),
@@ -1089,17 +1104,17 @@ fn read_vscode_command(key: &str, raw: &str) -> Result<Option<Entry>, String> {
     if clean.is_empty() {
         return Ok(None);
     }
-    let val: Value =
-        serde_json::from_str(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?;
+    let val: Value = serde_json::from_str(clean)
+        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
     let obj = val
         .as_object()
-        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
     let Some(servers_val) = obj.get("servers") else {
         return Ok(None);
     };
     let servers = servers_val
         .as_object()
-        .ok_or_else(|| "\"servers\" must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("\"servers\" must be a JSON object").to_owned())?;
     let Some(server) = servers.get(key) else {
         return Ok(None);
     };
@@ -1119,16 +1134,17 @@ fn merge_vscode_str(raw: &str, entry: &Entry) -> Result<String, String> {
     let mut root = if clean.is_empty() {
         Value::Object(Map::new())
     } else {
-        serde_json::from_str::<Value>(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?
+        serde_json::from_str::<Value>(clean)
+            .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?
     };
     let obj = root
         .as_object_mut()
-        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
     let servers = obj
         .entry("servers".to_owned())
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
-        .ok_or_else(|| "\"servers\" must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("\"servers\" must be a JSON object").to_owned())?;
     match servers.get_mut(SERVER_KEY).and_then(Value::as_object_mut) {
         Some(existing) => {
             existing.insert("type".to_owned(), json!("stdio"));
@@ -1143,7 +1159,7 @@ fn merge_vscode_str(raw: &str, entry: &Entry) -> Result<String, String> {
         }
     }
     let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| format!("Failed to serialize JSON config: {e}"))?;
+        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
     out.push('\n');
     Ok(out)
 }
@@ -1153,22 +1169,22 @@ fn remove_vscode_str(key: &str, raw: &str) -> Result<Option<String>, String> {
     if clean.is_empty() {
         return Ok(None);
     }
-    let mut root: Value =
-        serde_json::from_str(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?;
+    let mut root: Value = serde_json::from_str(clean)
+        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
     let obj = root
         .as_object_mut()
-        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
     let Some(servers_val) = obj.get_mut("servers") else {
         return Ok(None);
     };
     let servers = servers_val
         .as_object_mut()
-        .ok_or_else(|| "\"servers\" must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("\"servers\" must be a JSON object").to_owned())?;
     if servers.remove(key).is_none() {
         return Ok(None);
     }
     let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| format!("Failed to serialize JSON config: {e}"))?;
+        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
     out.push('\n');
     Ok(Some(out))
 }
@@ -1204,7 +1220,11 @@ fn read_config(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(Some(s)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(format!("Couldn't read {}: {err}", file_label(path))),
+        Err(err) => Err(trf!(
+            "Couldn’t read {file}: {error}",
+            file = file_label(path),
+            error = err
+        )),
     }
 }
 
@@ -1217,17 +1237,17 @@ fn read_json_command(key: &str, raw: &str) -> Result<Option<Entry>, String> {
     if clean.is_empty() {
         return Ok(None);
     }
-    let val: Value =
-        serde_json::from_str(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?;
+    let val: Value = serde_json::from_str(clean)
+        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
     let obj = val
         .as_object()
-        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
     let Some(servers_val) = obj.get("mcpServers") else {
         return Ok(None);
     };
     let servers = servers_val
         .as_object()
-        .ok_or_else(|| "\"mcpServers\" must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("\"mcpServers\" must be a JSON object").to_owned())?;
     let Some(server) = servers.get(key) else {
         return Ok(None);
     };
@@ -1245,16 +1265,17 @@ fn merge_json_str(raw: &str, entry: &Entry) -> Result<String, String> {
     let mut root = if clean.is_empty() {
         Value::Object(Map::new())
     } else {
-        serde_json::from_str::<Value>(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?
+        serde_json::from_str::<Value>(clean)
+            .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?
     };
     let obj = root
         .as_object_mut()
-        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
     let servers = obj
         .entry("mcpServers".to_owned())
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
-        .ok_or_else(|| "\"mcpServers\" must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("\"mcpServers\" must be a JSON object").to_owned())?;
 
     if let Some(existing) = servers.get_mut(SERVER_KEY).and_then(Value::as_object_mut) {
         existing.insert("command".to_owned(), json!(entry.command));
@@ -1267,7 +1288,7 @@ fn merge_json_str(raw: &str, entry: &Entry) -> Result<String, String> {
     }
 
     let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| format!("Failed to serialize JSON config: {e}"))?;
+        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
     out.push('\n');
     Ok(out)
 }
@@ -1277,22 +1298,22 @@ fn remove_json_str(key: &str, raw: &str) -> Result<Option<String>, String> {
     if clean.is_empty() {
         return Ok(None);
     }
-    let mut root: Value =
-        serde_json::from_str(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?;
+    let mut root: Value = serde_json::from_str(clean)
+        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
     let obj = root
         .as_object_mut()
-        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
     let Some(servers_val) = obj.get_mut("mcpServers") else {
         return Ok(None);
     };
     let servers = servers_val
         .as_object_mut()
-        .ok_or_else(|| "\"mcpServers\" must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("\"mcpServers\" must be a JSON object").to_owned())?;
     if servers.remove(key).is_none() {
         return Ok(None);
     }
     let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| format!("Failed to serialize JSON config: {e}"))?;
+        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
     out.push('\n');
     Ok(Some(out))
 }
@@ -1301,7 +1322,13 @@ fn merge_json_file(path: &Path, entry: &Entry) -> Result<(), String> {
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("Couldn't read {}: {err}", file_label(path))),
+        Err(err) => {
+            return Err(trf!(
+                "Couldn’t read {file}: {error}",
+                file = file_label(path),
+                error = err
+            ));
+        }
     };
     if holds_entry(read_json_command(SERVER_KEY, &raw), entry) {
         return Ok(());
@@ -1314,7 +1341,13 @@ fn remove_json_file(path: &Path, key: &str) -> Result<(), String> {
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(format!("Couldn't read {}: {err}", file_label(path))),
+        Err(err) => {
+            return Err(trf!(
+                "Couldn’t read {file}: {error}",
+                file = file_label(path),
+                error = err
+            ));
+        }
     };
     let Some(updated) = remove_json_str(key, &raw)? else {
         return Ok(());
@@ -1331,17 +1364,17 @@ fn read_opencode_command(key: &str, raw: &str) -> Result<Option<Entry>, String> 
     if clean.is_empty() {
         return Ok(None);
     }
-    let val: Value =
-        serde_json::from_str(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?;
+    let val: Value = serde_json::from_str(clean)
+        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
     let obj = val
         .as_object()
-        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
     let Some(mcp_val) = obj.get("mcp") else {
         return Ok(None);
     };
     let mcp = mcp_val
         .as_object()
-        .ok_or_else(|| "\"mcp\" must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("\"mcp\" must be a JSON object").to_owned())?;
     let Some(server) = mcp.get(key) else {
         return Ok(None);
     };
@@ -1365,16 +1398,17 @@ fn merge_opencode_str(raw: &str, entry: &Entry) -> Result<String, String> {
     let mut root = if clean.is_empty() {
         json!({ "$schema": "https://opencode.ai/config.json" })
     } else {
-        serde_json::from_str::<Value>(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?
+        serde_json::from_str::<Value>(clean)
+            .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?
     };
     let obj = root
         .as_object_mut()
-        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
     let mcp = obj
         .entry("mcp".to_owned())
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
-        .ok_or_else(|| "\"mcp\" must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("\"mcp\" must be a JSON object").to_owned())?;
 
     let mut parts = vec![entry.command.clone()];
     parts.extend(entry.args.iter().cloned());
@@ -1394,7 +1428,7 @@ fn merge_opencode_str(raw: &str, entry: &Entry) -> Result<String, String> {
     }
 
     let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| format!("Failed to serialize JSON config: {e}"))?;
+        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
     out.push('\n');
     Ok(out)
 }
@@ -1404,22 +1438,22 @@ fn remove_opencode_str(key: &str, raw: &str) -> Result<Option<String>, String> {
     if clean.is_empty() {
         return Ok(None);
     }
-    let mut root: Value =
-        serde_json::from_str(clean).map_err(|e| format!("Invalid JSON in config ({e})"))?;
+    let mut root: Value = serde_json::from_str(clean)
+        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
     let obj = root
         .as_object_mut()
-        .ok_or_else(|| "Config root must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
     let Some(mcp_val) = obj.get_mut("mcp") else {
         return Ok(None);
     };
     let mcp = mcp_val
         .as_object_mut()
-        .ok_or_else(|| "\"mcp\" must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("\"mcp\" must be a JSON object").to_owned())?;
     if mcp.remove(key).is_none() {
         return Ok(None);
     }
     let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| format!("Failed to serialize JSON config: {e}"))?;
+        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
     out.push('\n');
     Ok(Some(out))
 }
@@ -1428,7 +1462,13 @@ fn merge_opencode_file(path: &Path, entry: &Entry) -> Result<(), String> {
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("Couldn't read {}: {err}", file_label(path))),
+        Err(err) => {
+            return Err(trf!(
+                "Couldn’t read {file}: {error}",
+                file = file_label(path),
+                error = err
+            ));
+        }
     };
     if holds_entry(read_opencode_command(SERVER_KEY, &raw), entry) {
         return Ok(());
@@ -1441,7 +1481,13 @@ fn remove_opencode_file(path: &Path, key: &str) -> Result<(), String> {
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(format!("Couldn't read {}: {err}", file_label(path))),
+        Err(err) => {
+            return Err(trf!(
+                "Couldn’t read {file}: {error}",
+                file = file_label(path),
+                error = err
+            ));
+        }
     };
     let Some(updated) = remove_opencode_str(key, &raw)? else {
         return Ok(());
@@ -1689,7 +1735,7 @@ fn merge_toml_str(raw: &str, entry: &Entry) -> Result<String, String> {
     }) || !one_line(own_cmd_idx, &|line| {
         parse_toml_command_assignment(line).is_some()
     }) {
-        return Err("Flumen's entry in config.toml spans several lines, so Flumen left the file alone. Put its command and args on one line each, or remove [mcp_servers.flumen].".to_owned());
+        return Err(tr("Flumen’s entry in config.toml spans several lines, so Flumen left the file alone. Put its command and args on one line each, or remove [mcp_servers.flumen].").to_owned());
     }
     let mut out_lines: Vec<String> = lines.into_iter().map(str::to_owned).collect();
     if let Some(cmd_idx) = own_cmd_idx {
@@ -1797,7 +1843,13 @@ fn merge_toml_file(path: &Path, entry: &Entry) -> Result<(), String> {
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("Couldn't read {}: {err}", file_label(path))),
+        Err(err) => {
+            return Err(trf!(
+                "Couldn’t read {file}: {error}",
+                file = file_label(path),
+                error = err
+            ));
+        }
     };
     if holds_entry(Ok(read_toml_command(SERVER_KEY, &raw)), entry) {
         return Ok(());
@@ -1810,7 +1862,13 @@ fn remove_toml_file(path: &Path, key: &str) -> Result<(), String> {
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(format!("Couldn't read {}: {err}", file_label(path))),
+        Err(err) => {
+            return Err(trf!(
+                "Couldn’t read {file}: {error}",
+                file = file_label(path),
+                error = err
+            ));
+        }
     };
     let Some(updated) = remove_toml_str(key, &raw) else {
         return Ok(());
@@ -1859,11 +1917,11 @@ fn merge_env_str(raw: &str, code: &str, existed: bool) -> Result<String, String>
         Value::Object(Map::new())
     } else {
         serde_json::from_str::<Value>(clean)
-            .map_err(|e| format!("Invalid JSON in settings ({e})"))?
+            .map_err(|e| trf!("Invalid JSON in settings ({error})", error = e))?
     };
     let obj = root
         .as_object_mut()
-        .ok_or_else(|| "Settings root must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("Settings root must be a JSON object").to_owned())?;
     if made.is_none() && !obj.contains_key("env") {
         made = Some("env");
     }
@@ -1871,7 +1929,7 @@ fn merge_env_str(raw: &str, code: &str, existed: bool) -> Result<String, String>
         .entry("env".to_owned())
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
-        .ok_or_else(|| "\"env\" must be a JSON object".to_owned())?;
+        .ok_or_else(|| tr("\"env\" must be a JSON object").to_owned())?;
     // A new code for an app already set up keeps what the first one said.
     if !env.contains_key(super::settings::CODE_ENV)
         && let Some(made) = made
@@ -1880,7 +1938,7 @@ fn merge_env_str(raw: &str, code: &str, existed: bool) -> Result<String, String>
     }
     env.insert(super::settings::CODE_ENV.to_owned(), json!(code));
     let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+        .map_err(|e| trf!("Failed to serialize settings: {error}", error = e))?;
     out.push('\n');
     Ok(out)
 }
@@ -1894,8 +1952,8 @@ fn remove_env_str(raw: &str) -> Result<Option<(String, bool)>, String> {
     if clean.is_empty() {
         return Ok(None);
     }
-    let mut root: Value =
-        serde_json::from_str(clean).map_err(|e| format!("Invalid JSON in settings ({e})"))?;
+    let mut root: Value = serde_json::from_str(clean)
+        .map_err(|e| trf!("Invalid JSON in settings ({error})", error = e))?;
     let Some(obj) = root.as_object_mut() else {
         return Ok(None);
     };
@@ -1916,7 +1974,7 @@ fn remove_env_str(raw: &str) -> Result<Option<(String, bool)>, String> {
         return Ok(Some((String::new(), false)));
     }
     let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+        .map_err(|e| trf!("Failed to serialize settings: {error}", error = e))?;
     out.push('\n');
     Ok(Some((out, all_made)))
 }
@@ -1949,8 +2007,13 @@ pub fn remove_code_env(path: &Path) -> Result<(), String> {
     };
     if goes {
         let target = through_link(path)?;
-        return std::fs::remove_file(&target)
-            .map_err(|e| format!("Couldn't remove {}: {e}", file_label(path)));
+        return std::fs::remove_file(&target).map_err(|e| {
+            trf!(
+                "Couldn’t remove {file}: {error}",
+                file = file_label(path),
+                error = e
+            )
+        });
     }
     write_config_atomic(path, updated.as_bytes())
 }
@@ -1967,17 +2030,22 @@ fn through_link(path: &Path) -> Result<PathBuf, String> {
         if !is_link {
             break;
         }
-        let target = std::fs::read_link(&at)
-            .map_err(|e| format!("Couldn't follow the link {}: {e}", file_label(path)))?;
+        let target = std::fs::read_link(&at).map_err(|e| {
+            trf!(
+                "Couldn’t follow the link {file}: {error}",
+                file = file_label(path),
+                error = e
+            )
+        })?;
         at = match target.is_absolute() {
             true => target,
             false => at.parent().map_or(target.clone(), |dir| dir.join(&target)),
         };
         let text = at.to_string_lossy();
         if text.starts_with(r"\\") && !text.starts_with(r"\\?\") || text.starts_with(r"\\?\UNC") {
-            return Err(format!(
-                "{} is a link to a network path, so Flumen left it alone",
-                file_label(path)
+            return Err(trf!(
+                "{file} is a link to a network path, so Flumen left it alone",
+                file = file_label(path)
             ));
         }
     }
@@ -1993,11 +2061,21 @@ fn read_through_link(path: &Path) -> Result<Option<String>, String> {
 fn write_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let target = through_link(path)?;
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Couldn't create {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            trf!(
+                "Couldn’t create {folder}: {error}",
+                folder = parent.display(),
+                error = e
+            )
+        })?;
     }
-    flumen_store::write_atomic_through_link(&target, bytes)
-        .map_err(|e| format!("Couldn't save {}: {e}", file_label(path)))
+    flumen_store::write_atomic_through_link(&target, bytes).map_err(|e| {
+        trf!(
+            "Couldn’t save {file}: {error}",
+            file = file_label(path),
+            error = e
+        )
+    })
 }
 
 fn file_label(path: &Path) -> String {
@@ -2424,7 +2502,7 @@ mod tests {
         let by = |kind| found.iter().find(|c| c.kind == kind).unwrap();
         assert_eq!(
             by(ClientKind::ClaudeCode).detail(),
-            "CLI and Claude app's Code tab"
+            "CLI and Claude app’s Code tab"
         );
         assert_eq!(
             by(ClientKind::ClaudeCode).files.skills_dir,

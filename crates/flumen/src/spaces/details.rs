@@ -11,7 +11,8 @@
 //! after the tags, or under the chip while it is folded. Like tags, a change here is no undo step and doesn't
 //! move the note's edited time.
 
-use flumen_model::{Day, Space, SpaceId, Timestamp};
+use crate::i18n::{tr, trc, tx};
+use flumen_model::{Day, Space, SpaceId};
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Entity, Focusable, KeyBinding, Role,
     SharedString, Stateful, Window, actions, div, point, prelude::*, px,
@@ -20,7 +21,7 @@ use gpui::{
 use super::SpacesPage;
 use super::tags::{Control, Dismiss};
 
-use crate::platform::{self, CAPTION_FONT, GLYPH_CLOSE};
+use crate::platform;
 use crate::replay::probe;
 use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
@@ -33,14 +34,11 @@ const LINE: &str = "NoteDetailsLine";
 /// The line and its panel, where `Esc` closes the panel however it was
 /// opened.
 const DETAILS: &str = "NoteDetails";
-/// The panel's width, as the Linked panel's.
-const PANEL_WIDTH: f32 = 300.;
 /// The width of the panel's labels, so the values line up.
 const LABEL_WIDTH: f32 = 92.;
 /// The tallest the panel gets, and the least it shrinks to in a short
 /// window, where it scrolls.
 const PANEL_MOST: f32 = 420.;
-const PANEL_LEAST: f32 = 96.;
 /// Room the panel leaves at the window's foot, for the note's foot strip.
 const FOOT_ROOM: f32 = 40.;
 
@@ -68,6 +66,9 @@ pub(super) struct Details {
     key: Entity<TextField>,
     /// The detail `key` renames, by place.
     renaming: Option<usize>,
+    /// Whether Add name and Add detail show their fields.
+    pub(super) adding_name: bool,
+    pub(super) adding_detail: bool,
     /// How many notes link to the note the pane draws, as it counted them
     /// this frame, for the line.
     pub(super) linked: usize,
@@ -79,19 +80,19 @@ pub(super) struct Details {
 impl Details {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SpacesPage>) -> Details {
         let name = cx.new(|cx| {
-            TextField::new("Add a name\u{2026}", cx)
-                .named("Add a name")
+            TextField::new(tx("Add a name\u{2026}"), cx)
+                .named(tx("Add a name"))
                 .compact()
                 .placeholder_size(12.5)
         });
         let add = cx.new(|cx| {
-            TextField::new("Add a detail, as status: draft", cx)
-                .named("Add a detail")
+            TextField::new(tx("Add a detail, as status: draft"), cx)
+                .named(tx("Add a detail"))
                 .compact()
                 .placeholder_size(12.5)
         });
-        let edit = cx.new(|cx| TextField::new("Value", cx).named("Value").compact());
-        let key = cx.new(|cx| TextField::new("Key", cx).named("Key").compact());
+        let edit = cx.new(|cx| TextField::new(tx("Value"), cx).named(tx("Value")).compact());
+        let key = cx.new(|cx| TextField::new(tx("Key"), cx).named(tx("Key")).compact());
         // `Enter` renames the key; a blank or a reserved one keeps it.
         cx.subscribe_in(&key, window, |page, field, _: &Submitted, window, cx| {
             let text = field.read(cx).text().trim().to_owned();
@@ -181,40 +182,18 @@ impl Details {
             editing: None,
             key,
             renaming: None,
+            adding_name: false,
+            adding_detail: false,
             linked: 0,
             room: std::rc::Rc::new(std::cell::Cell::new(PANEL_MOST)),
         }
     }
 }
 
-/// How tall the panel may be with `room` under its line: no more than
-/// `PANEL_MOST`, and no less than `PANEL_LEAST`, where it scrolls.
-fn panel_height(room: f32) -> f32 {
-    (room - 4.).clamp(PANEL_LEAST, PANEL_MOST)
-}
-
 /// A day as the line writes it, `2026-11-27`.
 fn day_text(day: Day) -> String {
     let (y, m, d) = day.civil();
     format!("{y:04}-{m:02}-{d:02}")
-}
-
-/// A moment as the panel writes it, `2026-11-27 14:05`.
-fn moment_text(at: Timestamp) -> String {
-    let local = platform::local_time(at);
-    format!(
-        "{} {:02}:{:02}",
-        day_text(local.day),
-        local.hour,
-        local.minute
-    )
-}
-
-fn notes_count(n: usize) -> String {
-    match n {
-        1 => "1 note".to_owned(),
-        n => format!("{n} notes"),
-    }
 }
 
 /// The most characters the line gives a note's other names before it
@@ -231,9 +210,9 @@ pub(super) fn line_parts(
     linked: usize,
     details: usize,
 ) -> Vec<String> {
-    let mut parts = vec![format!("Created {}", day_text(created))];
+    let mut parts = vec![trf!("Created {day}", day = day_text(created))];
     if edited != created {
-        parts.push(format!("Edited {}", day_text(edited)));
+        parts.push(trf!("Edited {day}", day = day_text(edited)));
     }
     if !names.is_empty() {
         let all = names.join(", ");
@@ -241,15 +220,17 @@ pub(super) fn line_parts(
             Some((at, _)) => format!("{}\u{2026}", all[..at].trim_end().trim_end_matches(',')),
             None => all,
         };
-        parts.push(format!("Also called {shown}"));
+        parts.push(trf!("Also called {names}", names = shown));
     }
     if linked > 0 {
-        parts.push(format!("Linked from {}", notes_count(linked)));
+        parts.push(trn!(
+            "Linked from {count} note",
+            "Linked from {count} notes",
+            linked
+        ));
     }
-    match details {
-        0 => {}
-        1 => parts.push("1 detail".to_owned()),
-        n => parts.push(format!("{n} details")),
+    if details > 0 {
+        parts.push(trn!("{count} detail", "{count} details", details));
     }
     parts
 }
@@ -318,22 +299,23 @@ impl SpacesPage {
         let passive = self.passive;
         let open = !passive && self.details.open == Some(id);
         let (faint, muted, hover) = (theme.faint, theme.muted, theme.hover);
-        let chevron = div()
-            .flex_none()
-            .w(px(12. * scale))
-            .font_family(CAPTION_FONT)
-            .text_size(px(8. * scale))
-            .child(if open {
-                platform::GLYPH_DOWN
+        let chevron = div().flex_none().w(px(12. * scale)).child(crate::ui::glyph(
+            if open {
+                crate::editor::icons::CHEVRON_DOWN
             } else {
-                platform::GLYPH_RIGHT
-            });
+                crate::editor::icons::CHEVRON_RIGHT
+            },
+            12. * scale,
+        ));
         let line = self
             .details_control(
                 Control::DetailsLine,
                 "note-details",
                 Role::Button,
-                format!("Note details: {}", parts.join(", ")),
+                trf!(
+                    "Note details: {details}",
+                    details = parts.join(trc("list separator", ", "))
+                ),
                 theme,
                 cx,
             )
@@ -354,7 +336,7 @@ impl SpacesPage {
                 line.hover(move |s| s.text_color(muted).bg(hover))
             })
             .tooltip(crate::key_sheet::tooltip(
-                "Note details",
+                tr("Note details"),
                 &[
                     crate::key_sheet::PRESS,
                     crate::key_sheet::Way::Bound(
@@ -388,7 +370,8 @@ impl SpacesPage {
                     }
                 }
             }));
-        let panel = open.then(|| self.details_panel(space, linked, theme, cx));
+        // The details open in the Note details dialog.
+        let panel: Option<AnyElement> = None;
         // How far the window goes on under the line, so the panel stops
         // short of the pane's foot in a short window and scrolls.
         let room = self.details.room.clone();
@@ -442,6 +425,8 @@ impl SpacesPage {
     ) {
         self.details.open = Some(id);
         self.details.editing = None;
+        self.details.adding_name = focus;
+        self.details.adding_detail = false;
         self.linked_open.remove(&id);
         self.linked_from_open.remove(&id);
         if focus {
@@ -449,6 +434,27 @@ impl SpacesPage {
             window.focus(&field, cx);
         }
         cx.notify();
+    }
+
+    /// Gives the keys to Add detail (`detail`) or Add name: its field
+    /// while it shows, else its button, as a removed `x` leaves the dialog.
+    fn focus_adding(&mut self, detail: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (adding, field, control) = match detail {
+            true => (
+                self.details.adding_detail,
+                &self.details.add,
+                Control::DetailsAddDetail,
+            ),
+            false => (
+                self.details.adding_name,
+                &self.details.name,
+                Control::DetailsAddName,
+            ),
+        };
+        match adding {
+            true => window.focus(&field.focus_handle(cx), cx),
+            false => self.controls.focus(control, window, cx),
+        }
     }
 
     /// Which of the panel's fields has the keys, as the report names it.
@@ -476,146 +482,131 @@ impl SpacesPage {
         }
         self.details.editing = None;
         self.details.renaming = None;
+        self.details.adding_name = false;
+        self.details.adding_detail = false;
         if refocus {
             self.controls.focus(Control::DetailsLine, window, cx);
         }
         cx.notify();
     }
 
-    /// The rows under the line: Created, Edited, Linked from, Also called
-    /// with **Add a name**, and the note's own details with **Add a detail**.
-    fn details_panel(
+    /// The Note details dialog's rows, as the design lists them: Name,
+    /// which renames; Also called, with each other name and **Add name**;
+    /// Details, each a key and a value, with **Add detail**; Folder,
+    /// Created, Words and Tags, which opens the Tags dialog; then the
+    /// tasks that link here and the notes that link here, each opening.
+    pub(super) fn details_dialog(
         &mut self,
         space: &Space,
-        linked: usize,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use crate::context_menu::{dialog_item, menu_icon};
+        use crate::editor::icons::menu as glyphs;
         let id = space.id();
         let hover = theme.hover;
-        let label = |text: &'static str| {
-            div()
-                .flex_none()
-                .w(px(LABEL_WIDTH))
-                .text_color(theme.muted)
-                .child(text)
-        };
-        let row = || {
+        // A row of the design's settings list: its label, then what it
+        // holds at the right, over a hairline.
+        let setting = |label: &'static str, value: AnyElement| {
             div()
                 .flex()
                 .items_center()
-                .min_h(px(26.))
-                .px(px(8.))
-                .gap(px(6.))
-                .text_size(px(12.5))
+                .justify_between()
+                .gap(px(12.))
+                .min_h(px(60.))
+                .py(px(13.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(14.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .items_center()
+                        .gap(px(4.))
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .child(value),
+                )
+                .into_any_element()
         };
-        // A small `x` that takes one thing off, faint until its row is
-        // under the pointer or it has the keys.
+        // A quiet button at a row's right, as the design's Name and Tags.
+        let quiet =
+            |id: SharedString, label: SharedString, icon: Option<crate::editor::icons::Glyph>| {
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .px(px(7.))
+                    .py(px(7.))
+                    .rounded(px(crate::ui::R2))
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .children(icon.map(|glyph| menu_icon(glyph, theme.text)))
+                    .child(div().min_w_0().truncate().child(label))
+            };
+        // A small `x` that takes one thing off.
         let remove_button = |page: &mut SpacesPage,
                              control: Control,
                              element: SharedString,
-                             what: String,
-                             group: SharedString,
+                             label: String,
                              cx: &mut Context<SpacesPage>| {
-            page.details_control(
-                control,
-                element,
-                Role::Button,
-                format!("Remove {what}"),
-                theme,
-                cx,
-            )
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(20.))
-            .rounded(px(5.))
-            .font_family(CAPTION_FONT)
-            .text_size(px(8.))
-            .text_color(theme.faint)
-            .group_hover(group, |s| s.text_color(theme.muted))
-            .hover(move |s| s.bg(hover))
-            .child(GLYPH_CLOSE)
+            page.details_control(control, element, Role::Button, label, theme, cx)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(22.))
+                .rounded(px(crate::ui::R2))
+                .text_color(theme.ink_3)
+                .hover(move |s| s.bg(hover))
+                .child(crate::ui::glyph(
+                    crate::editor::icons::CLOSE,
+                    crate::ui::ICON_SM,
+                ))
         };
-        let close = self
-            .details_control(
-                Control::DetailsClose,
-                "note-details-close",
-                Role::Button,
-                "Close note details",
-                theme,
-                cx,
-            )
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(24.))
-            .rounded(px(6.))
-            .font_family(CAPTION_FONT)
-            .text_size(px(10.))
-            .text_color(theme.muted)
-            .hover(move |s| s.bg(hover))
-            .child(GLYPH_CLOSE)
-            .child(probe("note-details-close", 0))
-            .on_click(cx.listener(|page, _, window, cx| page.close_details(true, window, cx)));
-        let mut rows: Vec<AnyElement> = vec![
-            row()
-                .child(label("Created"))
-                .child(moment_text(space.created_at()))
-                .into_any_element(),
-            row()
-                .child(label("Edited"))
-                .child(moment_text(space.updated_at()))
-                .into_any_element(),
-        ];
-        if linked > 0 {
-            let link = self
-                .details_control(
-                    Control::DetailsLinkedFrom,
-                    "note-details-linked-from",
-                    Role::Link,
-                    format!("Linked from {}. Show them", notes_count(linked)),
-                    theme,
-                    cx,
-                )
-                .relative()
-                .px(px(2.))
-                .rounded(px(4.))
-                .text_color(theme.link)
-                .hover(|s| s.underline())
-                .child(notes_count(linked))
-                .child(probe("note-details-linked-from", 0))
+        let mut rows: Vec<AnyElement> = vec![];
+        // Name: a press renames the note's title in place.
+        let name = super::display_title(space);
+        rows.push(setting(
+            tr("Name"),
+            quiet("note-details-name".into(), name, None)
+                .child(probe("note-details-rename", 0))
                 .on_click(cx.listener(move |page, _, window, cx| {
                     page.close_details(false, window, cx);
-                    page.linked_from_open.insert(id);
-                    page.linked_open.remove(&id);
-                    cx.notify();
-                }));
-            rows.push(
-                row()
-                    .child(label("Linked from"))
-                    .child(link)
-                    .into_any_element(),
-            );
-        }
-        rows.push(rule(theme));
-        // Also called: each name with its `x`, then the field that adds one.
+                    page.rename_from_heading(id, None, window, cx);
+                }))
+                .into_any_element(),
+        ));
+        // Also called: each name with its `x`, then Add name, which shows
+        // the field that adds one.
         let names: Vec<String> = space
             .names()
             .iter()
             .map(|n| n.as_str().to_owned())
             .collect();
-        let mut name_rows: Vec<AnyElement> = vec![];
+        let mut held: Vec<AnyElement> = vec![];
         for (k, name) in names.iter().enumerate() {
-            let group: SharedString = format!("details-name-{k}").into();
             let remove = remove_button(
                 self,
                 Control::DetailNameRemove(k),
                 format!("note-details-name-remove-{k}").into(),
-                format!("the name {name}"),
-                group.clone(),
+                trf!("Remove the name {name}", name = name),
                 cx,
             )
             .child(probe("note-details-name-remove", k))
@@ -623,52 +614,87 @@ impl SpacesPage {
                 page.edit(cx, |library, _| {
                     let _ = library.remove_space_name(id, k);
                 });
-                page.controls.focus(Control::DetailsClose, window, cx);
+                // The `x` is gone, so the keys go on to Add name.
+                page.focus_adding(false, window, cx);
             }));
-            name_rows.push(
-                row()
+            held.push(
+                div()
                     .id(SharedString::from(format!("note-details-name-{k}")))
-                    .group(group)
-                    .child(label(if k == 0 { "Also called" } else { "" }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px(px(2.))
-                            .truncate()
-                            .child(name.clone()),
-                    )
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .pl(px(8.))
+                    .rounded(px(crate::ui::R2))
+                    .bg(theme.raised)
+                    .child(div().truncate().child(name.clone()))
                     .child(remove)
                     .into_any_element(),
             );
         }
-        name_rows.push(
-            row()
-                .child(label(if names.is_empty() { "Also called" } else { "" }))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.details.name.clone())
-                        .child(probe("note-details-name-field", 0)),
+        let adding_name = self.details.adding_name;
+        held.push(match adding_name {
+            true => crate::context_menu::dialog_field(
+                &self.details.name,
+                "note-details-name-field",
+                theme,
+                window,
+                cx,
+            )
+            .w(px(220.))
+            .flex_none()
+            .h(px(34.))
+            .into_any_element(),
+            false => self
+                .details_control(
+                    Control::DetailsAddName,
+                    "note-details-add-name",
+                    Role::Button,
+                    tr("Add name"),
+                    theme,
+                    cx,
                 )
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(7.))
+                .py(px(7.))
+                .rounded(px(crate::ui::R2))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .hover(move |s| s.bg(hover))
+                .child(menu_icon(glyphs::PLUS, theme.text))
+                .child(tr("Add name"))
+                .child(probe("note-details-add-name", 0))
+                .on_click(cx.listener(|page, _, window, cx| {
+                    page.details.adding_name = true;
+                    let field = page.details.name.focus_handle(cx);
+                    window.focus(&field, cx);
+                    cx.notify();
+                }))
                 .into_any_element(),
-        );
-        rows.extend(name_rows);
-        rows.push(rule(theme));
-        // The note's own details: each key and value, the value changed by
-        // its press, and a field that adds one.
+        });
+        rows.push(setting(
+            tr("Also called"),
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .items_center()
+                .gap(px(4.))
+                .children(held)
+                .into_any_element(),
+        ));
+        // Details: each key and value, the value and the key changed by a
+        // press, then Add detail, as `status: draft`.
         let editing = self.details.editing;
         let renaming = self.details.renaming;
+        let mut held: Vec<AnyElement> = vec![];
         for (k, detail) in space.details().iter().enumerate() {
-            let group: SharedString = format!("details-row-{k}").into();
             let key = detail.key().to_owned();
             let value = detail.value().to_owned();
             let shown: AnyElement = match editing == Some(k) {
                 true => div()
-                    .flex_1()
-                    .min_w_0()
+                    .w(px(140.))
                     .child(self.details.edit.clone())
                     .into_any_element(),
                 false => {
@@ -677,14 +703,13 @@ impl SpacesPage {
                         Control::DetailEdit(k),
                         SharedString::from(format!("note-details-edit-{k}")),
                         Role::Button,
-                        format!("{key}: {value}. Change it"),
+                        trf!("{key}: {value}. Change it", key = key, value = value),
                         theme,
                         cx,
                     )
                     .relative()
-                    .flex_1()
                     .min_w_0()
-                    .px(px(2.))
+                    .px(px(4.))
                     .rounded(px(4.))
                     .hover(move |s| s.bg(hover))
                     .child(div().truncate().child(if shown_value.is_empty() {
@@ -712,8 +737,7 @@ impl SpacesPage {
                 self,
                 Control::DetailRemove(k),
                 format!("note-details-remove-{k}").into(),
-                format!("the detail {key}"),
-                group.clone(),
+                trf!("Remove the detail {key}", key = key),
                 cx,
             )
             .child(probe("note-details-remove", k))
@@ -723,11 +747,11 @@ impl SpacesPage {
                 page.edit(cx, |library, _| {
                     let _ = library.remove_space_detail(id, k);
                 });
-                page.controls.focus(Control::DetailsClose, window, cx);
+                // The `x` is gone, so the keys go on to Add detail.
+                page.focus_adding(true, window, cx);
             }));
             let named: AnyElement = match renaming == Some(k) {
                 true => div()
-                    .flex_none()
                     .w(px(LABEL_WIDTH))
                     .child(self.details.key.clone())
                     .into_any_element(),
@@ -737,18 +761,16 @@ impl SpacesPage {
                         Control::DetailKey(k),
                         SharedString::from(format!("note-details-key-{k}")),
                         Role::Button,
-                        format!("{key}. Rename it"),
+                        trf!("{key}. Rename it", key = key),
                         theme,
                         cx,
                     )
                     .relative()
-                    .flex_none()
-                    .w(px(LABEL_WIDTH))
-                    .px(px(2.))
+                    .px(px(4.))
                     .rounded(px(4.))
                     .text_color(theme.muted)
                     .hover(move |s| s.bg(hover))
-                    .child(div().truncate().child(key.clone()))
+                    .child(div().truncate().child(format!("{key}:")))
                     .child(probe("note-details-key", k))
                     .on_click(cx.listener(move |page, _, window, cx| {
                         page.details.editing = None;
@@ -764,84 +786,205 @@ impl SpacesPage {
                     .into_any_element()
                 }
             };
-            rows.push(
-                row()
+            held.push(
+                div()
                     .id(SharedString::from(format!("note-details-row-{k}")))
-                    .group(group)
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .pl(px(4.))
+                    .rounded(px(crate::ui::R2))
+                    .bg(theme.raised)
                     .child(named)
                     .child(shown)
                     .child(remove)
                     .into_any_element(),
             );
         }
-        rows.push(
-            row()
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.details.add.clone())
-                        .child(probe("note-details-add-field", 0)),
+        let adding_detail = self.details.adding_detail;
+        held.push(match adding_detail {
+            true => crate::context_menu::dialog_field(
+                &self.details.add,
+                "note-details-add-field",
+                theme,
+                window,
+                cx,
+            )
+            .w(px(220.))
+            .flex_none()
+            .h(px(34.))
+            .into_any_element(),
+            false => self
+                .details_control(
+                    Control::DetailsAddDetail,
+                    "note-details-add-detail",
+                    Role::Button,
+                    tr("Add detail"),
+                    theme,
+                    cx,
                 )
-                .into_any_element(),
-        );
-        crate::motion::popover_enter(
-            div()
-                .id("note-details-panel")
-                .occlude()
                 .relative()
                 .flex()
-                .flex_col()
-                .w(px(PANEL_WIDTH))
-                .max_h(px(panel_height(self.details.room.get())))
-                .overflow_y_scroll()
-                .gap(px(1.))
-                .p(px(6.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .shadow_lg()
-                .text_color(theme.text)
-                .child(probe("note-details-panel", 0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pl(px(8.))
-                        .pb(px(2.))
-                        .child(div().text_size(px(13.)).child("Note details"))
-                        .child(close),
+                .items_center()
+                .gap(px(6.))
+                .px(px(7.))
+                .py(px(7.))
+                .rounded(px(crate::ui::R2))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .hover(move |s| s.bg(hover))
+                .child(menu_icon(glyphs::PLUS, theme.text))
+                .child(tr("Add detail"))
+                .child(probe("note-details-add-detail", 0))
+                .on_click(cx.listener(|page, _, window, cx| {
+                    page.details.adding_detail = true;
+                    let field = page.details.add.focus_handle(cx);
+                    window.focus(&field, cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        });
+        rows.push(setting(
+            tr("Details"),
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .items_center()
+                .gap(px(4.))
+                .children(held)
+                .into_any_element(),
+        ));
+        // Folder, Created and Words, as text.
+        let (folder, words, tags) = {
+            let library = self.library.read(cx);
+            let folder = library
+                .space_folder(id)
+                .map_or(trc("no folder", "None").to_owned(), |folder| {
+                    library.folder_path(folder).replace('/', " / ")
+                });
+            let words = library.document(id).map(|doc| {
+                use unicode_segmentation::UnicodeSegmentation;
+                doc.iter()
+                    .map(|(block, _)| block.text().unicode_words().count())
+                    .sum::<usize>()
+            });
+            let tags = super::tags::tag_names(library, space, &std::collections::BTreeSet::new())
+                .into_iter()
+                .map(|(_, name)| format!("#{name}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            (folder, words, tags)
+        };
+        rows.push(setting(
+            tr("Folder"),
+            div().child(folder).into_any_element(),
+        ));
+        let (y, m, d) = platform::local_day(space.created_at()).civil();
+        rows.push(setting(
+            tr("Created"),
+            div()
+                .child(trcf!(
+                    "date: numeric",
+                    "{month}/{day}/{year}",
+                    month = m,
+                    day = d,
+                    year = y
+                ))
+                .into_any_element(),
+        ));
+        if let Some(words) = words {
+            rows.push(setting(
+                tr("Words"),
+                div().child(super::thousands(words)).into_any_element(),
+            ));
+        }
+        // Tags: a press opens the Tags dialog.
+        let (label, icon): (SharedString, _) = match tags.is_empty() {
+            true => (tr("Add tag").into(), Some(glyphs::PLUS)),
+            false => (tags.into(), None),
+        };
+        rows.push(setting(
+            tr("Tags"),
+            quiet("note-details-tags".into(), label, icon)
+                .child(probe("note-details-tags", 0))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.close_details(false, window, cx);
+                    page.open_tag_picker(id, super::PickerFrom::Heading, window, cx);
+                }))
+                .into_any_element(),
+        ));
+        // The tasks that link here, then the notes that do.
+        let group = |text: &'static str| {
+            div()
+                .mt(px(22.))
+                .mb(px(5.))
+                .text_size(px(13.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.accent)
+                .child(text)
+                .into_any_element()
+        };
+        rows.push(group(tr("Linked tasks")));
+        for (k, task) in self.linked_tasks(id, cx).into_iter().enumerate() {
+            let task_id = task.id;
+            rows.push(
+                dialog_item(
+                    SharedString::from(format!("note-details-task-{k}")),
+                    task.title,
+                    Some(glyphs::TASKS),
+                    theme,
                 )
-                .children(rows),
-            "note-details-enter",
-            -4.,
-        )
+                .child(probe("note-details-task", k))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.close_details(false, window, cx);
+                    window.dispatch_action(Box::new(crate::shell::ShowTask(task_id)), cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        rows.push(group(tr("Linked from")));
+        let from = self.library.read(cx).linked_from(id);
+        for (k, from) in from.into_iter().enumerate() {
+            let title: SharedString = self
+                .library
+                .read(cx)
+                .space(from.space)
+                .map_or(tr("Untitled").into(), super::display_title);
+            let (note, block) = (from.space, from.block);
+            rows.push(
+                dialog_item(
+                    SharedString::from(format!("note-details-from-{k}")),
+                    title,
+                    Some(glyphs::NOTE),
+                    theme,
+                )
+                .child(probe("note-details-linked-from", k))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.close_details(false, window, cx);
+                    page.open_at(note, super::Landing::LineEnd(block), cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        div()
+            .id("note-details-panel")
+            .key_context(DETAILS)
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .mt(px(-6.))
+            .child(probe("note-details-panel", 0))
+            .children(rows)
+            .into_any_element()
     }
-}
-
-/// A thin line between the panel's groups.
-fn rule(theme: &Theme) -> AnyElement {
-    div()
-        .mx(px(8.))
-        .my(px(3.))
-        .h(px(1.))
-        .bg(theme.border)
-        .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_panel_keeps_within_a_short_window() {
-        assert_eq!(panel_height(1000.), PANEL_MOST);
-        assert_eq!(panel_height(304.), 300.);
-        assert_eq!(panel_height(20.), PANEL_LEAST);
-    }
 
     #[test]
     fn the_line_says_only_what_applies() {

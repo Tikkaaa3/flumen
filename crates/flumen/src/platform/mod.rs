@@ -32,7 +32,7 @@ pub use pipe::PipeServer;
 pub use save::{SaveAsk, SaveKind, save_file};
 
 pub use art::Badge;
-pub use art::{short_wave_line, stem_line};
+pub use art::{Glyph, mix_oklab, spectrum, tile_rgba};
 pub use desk::{
     Applied, Effect, Effects, FirstInstance, Hwnd, Instance, Monitor, Outline, PhysRect, RoundRect,
     SeatKind, apply, claim_instance, dpi_of, is_hidden, monitor_of, monitors, request_close,
@@ -162,30 +162,6 @@ pub const GLYPH_MINIMIZE: &str = "\u{E921}";
 pub const GLYPH_MAXIMIZE: &str = "\u{E922}";
 pub const GLYPH_RESTORE: &str = "\u{E923}";
 pub const GLYPH_CLOSE: &str = "\u{E8BB}";
-pub const GLYPH_CHECK: &str = "\u{E73E}";
-pub const GLYPH_LINK: &str = "\u{E71B}";
-pub const GLYPH_DELETE: &str = "\u{E74D}";
-pub const GLYPH_CALENDAR: &str = "\u{E787}";
-pub const GLYPH_LEFT: &str = "\u{E76B}";
-pub const GLYPH_RIGHT: &str = "\u{E76C}";
-pub const GLYPH_DOWN: &str = "\u{E70D}";
-pub const GLYPH_PLAY: &str = "\u{E768}";
-pub const GLYPH_MORE: &str = "\u{E712}";
-pub const GLYPH_REPEAT: &str = "\u{E8EE}";
-pub const GLYPH_ADD: &str = "\u{E710}";
-pub const GLYPH_STAR: &str = "\u{E734}";
-pub const GLYPH_STAR_FILLED: &str = "\u{E735}";
-/// The sparkle that marks what AI apps see or changed.
-pub const GLYPH_AI: &str = "\u{F4A5}";
-/// The bell glyph for task reminders.
-pub const GLYPH_BELL: &str = "\u{EA8F}";
-/// The clock glyph for timer and task estimates.
-pub const GLYPH_CLOCK: &str = "\u{E916}";
-/// The mark of a task joined to a checklist line.
-pub const GLYPH_LINE: &str = "\u{E9D5}";
-
-/// Windows paints a hovered Close button this red.
-pub const CLOSE_HOVER: u32 = 0xc42b1c;
 
 #[repr(C)]
 #[derive(Default)]
@@ -354,10 +330,11 @@ pub fn play_wav(wav: &'static [u8]) -> bool {
     }
 }
 
-/// Whether the Accent setting is blue, which the pictures in notifications
-/// and the tray icon follow.
+/// Whether the Accent setting takes the cool pictures (the earlier blue
+/// accent's) in notifications and the tray icon, as `Theme::icon_index`
+/// picks the app icon.
 fn blue_accent() -> bool {
-    crate::theme::accent() == crate::theme::Accent::Blue
+    !crate::theme::accent().warm()
 }
 
 /// The app id a toast is shown under. Windows takes the name it shows

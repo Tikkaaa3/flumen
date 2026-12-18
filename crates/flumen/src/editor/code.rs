@@ -3,6 +3,7 @@
 //! others. Colours are applied at paint time, so a block never reshapes
 //! for them.
 
+use crate::i18n::{tr, trc};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -335,11 +336,20 @@ impl DocumentEditor {
         let ready = !selection.is_caret() && selection.anchor.block == id;
         let width = cloze_line(ready, black(), window).width + LABEL_PAD * 2.;
         let panel = self.view.to_screen(frame.card_panel(block)?);
+        // On a page it sits on the Done button's row, at the fields' right
+        // edge, since the strip holds the card's top.
+        let (inset, top) = match frame.card_done(block) {
+            Some(done) => {
+                let done = self.view.to_screen(done);
+                (
+                    px(16.) * self.view.zoom(),
+                    done.center().y - LABEL_HEIGHT / 2.,
+                )
+            }
+            None => (LABEL_INSET, panel.top() + LABEL_INSET),
+        };
         let bounds = Bounds::new(
-            point(
-                panel.right() - LABEL_INSET - width,
-                panel.top() + LABEL_INSET,
-            ),
+            point(panel.right() - inset - width, top),
             size(width, LABEL_HEIGHT),
         );
         Some(LineControl {
@@ -378,8 +388,8 @@ impl DocumentEditor {
         }
         let picker = cx.new(|cx| {
             Picker::new(
-                "Language",
-                "No language matches.",
+                trc("programming language", "Language"),
+                tr("No language matches."),
                 ("code-picker-field", "code-picker-item"),
                 move |query, _| lang_rows(query, lang),
                 window,
@@ -552,8 +562,8 @@ fn lang_rows(query: &str, current: CodeLang) -> Listed {
 /// words are selected, and what to do before.
 pub fn cloze_line(ready: bool, color: Hsla, window: &Window) -> ShapedLine {
     let words = match ready {
-        true => "Hide as cloze",
-        false => "Select words to hide",
+        true => tr("Hide as cloze"),
+        false => tr("Select words to hide"),
     };
     let run = TextRun {
         len: words.len(),
@@ -572,8 +582,8 @@ pub fn cloze_line(ready: bool, color: Hsla, window: &Window) -> ShapedLine {
 /// press.
 pub fn copy_line(copied: bool, color: Hsla, window: &Window) -> ShapedLine {
     let words = match copied {
-        true => "Copied",
-        false => "Copy",
+        true => tr("Copied"),
+        false => tr("Copy"),
     };
     let run = TextRun {
         len: words.len(),

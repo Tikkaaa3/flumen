@@ -150,12 +150,12 @@ $steps = @(
     Key 'escape'
     Press 0 4; Key 'ctrl-shift-enter'; Wait 'line-mark' 0
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-add'; Text 'Book the campsite'; Key 'enter'; Wait 'task-row' 1
-    Hover 'task-row' 1; Wait 'task-more' 1; Click 'task-more' 1; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'; Text 'trip'; Key 'enter'; Key 'escape'
-    Hover 'task-row' 1; Wait 'task-focus' 1; Click 'task-focus' 1; Wait 'focus-pause'; Pause 1200
+    Wait 'task-title' 1; @{ click = 'task-title'; nth = 1; clicks = 1; button = 'right' }; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'; Text 'trip'; Key 'enter'; Key 'escape'
+    Click 'task-title' 1; Wait 'task-focus'; Click 'task-focus'; Wait 'focus-pause'; Pause 1200
     @{ advance = '25m' }; Wait 'focus-next'; Pause 300
     # The task links Trip, so its session hides the other tabs and Trip is tab 0.
     Click 'tab' 0; Wait 'note-name'; Press 0 0 -17; Pause 200
-    Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-row' 1; Pause 200
+    Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Wait 'task-row' 1; Pause 200
 )
 $first = Invoke-Flumen $dir (Save-Replay 'first' $steps)
 Check ($first.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the first replay ran all its steps and quit ($($first.Steps.Count) step lines)"
@@ -174,7 +174,7 @@ Check (($between -join '') -ceq 'task done "Pack the tent" due - line joined "Tr
 $offset = $first.Offset
 Check ($offset -ge 1500000) "the first launch printed its clock offset ($offset)"
 $steps = @(
-    Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-row' 1; Pause 200
+    Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Wait 'task-row' 1; Pause 200
     # The empty scratch note went as the first launch quit, so Trip is tab 0.
     Click 'tab' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0; Pause 200
     # The history sits under the card until the History line scrolls to it.

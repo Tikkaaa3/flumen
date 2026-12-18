@@ -3,6 +3,7 @@
 //! on a Space that wasn't says which document it needs. The page loads it,
 //! attaches it, and calls the verb again.
 
+use crate::i18n::tr;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -33,11 +34,11 @@ pub fn attach<P: Persist>(
             library.attach_document(document, now);
             match library.document(space) {
                 Some(_) => Ok(()),
-                None => Err("the document loaded and doesn't fit its Space".into()),
+                None => Err(tr("the note loaded but couldn\u{2019}t be opened").into()),
             }
         }
         Err(LoadError::Corrupt { reason }) => Err(reason),
-        Err(LoadError::Stopped) => Err("the storage thread stopped".into()),
+        Err(LoadError::Stopped) => Err(tr("the storage thread stopped").into()),
     }
 }
 
@@ -57,7 +58,7 @@ pub fn load(
     let library = library.clone();
     cx.spawn(async move |cx| {
         let Some(loading) = loading else {
-            return Err("the Space is gone".into());
+            return Err(tr("the note is gone").into());
         };
         let loaded = loading.await;
         if let Some(slow) = slow {
@@ -275,7 +276,7 @@ mod tests {
 
         assert_eq!(
             attach(&mut library, inbox, Ok(document(inbox, Layout::Pages)), now),
-            Err("the document loaded and doesn't fit its Space".to_owned()),
+            Err("the note loaded but couldn\u{2019}t be opened".to_owned()),
             "this library has no Inbox, so the document can't attach, and a capture \
              that loaded it must not load it again"
         );

@@ -12,6 +12,23 @@ use crate::rows::{load, load_document, warm};
 
 pub(crate) fn open_and_load(path: &Path) -> Result<(Connection, Snapshot), OpenError> {
     let mut conn = open(path)?;
+    // A native update may need to be rolled back. Include committed WAL
+    // pages in a separate SQLite snapshot before changing the schema.
+    let version: u32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(sql_error)?;
+    if version > 0 && (version as usize) < MIGRATIONS.len() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let backup = path.with_file_name(format!("before-update-v{version}-{stamp}.sqlite3"));
+        let target = backup.to_str().ok_or_else(|| OpenError::Io {
+            reason: "The backup path is not valid Unicode".into(),
+        })?;
+        conn.execute("VACUUM INTO ?1", [target])
+            .map_err(sql_error)?;
+    }
     migrate(&mut conn, MIGRATIONS)?;
     let tabs = path.with_file_name(TABS_FILE);
     merge_folded_tags(&mut conn, &tabs).map_err(sql_error)?;

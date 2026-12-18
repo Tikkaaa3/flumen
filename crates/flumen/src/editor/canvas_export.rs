@@ -34,8 +34,8 @@ use super::picks::placed_shape;
 use super::surface::{
     BOX_FILL_ALPHA, CARD_BELOW_SIZE, CARD_FADE, CARD_LETTER_SIZE, CARD_LETTER_X, CARD_RADIUS,
     CARD_TINT_ALPHA, CardLook, Column, FRAME_FILL_ALPHA, FRAME_RADIUS, FRAME_TAB_ALPHA,
-    FRAME_TAB_RADIUS, FRAME_TINT_ALPHA, FRAME_TITLE_SIZE, Frame, InkOn, LINE_LABEL_HEIGHT,
-    LINE_LABEL_PAD, LINE_LABEL_SIZE, PANEL_RADIUS, PagePoint, PageRect, frame_title_band,
+    FRAME_TAB_RADIUS, FRAME_TINT_ALPHA, FRAME_TITLE_SIZE, Frame, LINE_LABEL_HEIGHT, LINE_LABEL_PAD,
+    LINE_LABEL_SIZE, PANEL_RADIUS, PagePoint, PageRect, frame_title_band,
 };
 use crate::highlight::{self, Span};
 use crate::platform::{MONO_FONT, UI_FONT};
@@ -280,9 +280,9 @@ fn svg_and_bounds(
     let theme = background.theme();
     let boxes = frame.boxes();
 
-    // Group box-anchored ink strokes by box index, and gather bare-canvas
-    // strokes, shapes, and connectors into a unified seq-sorted overlay layer.
-    let mut box_strokes: Vec<Vec<(u64, &Stroke, PagePoint)>> = vec![Vec::new(); boxes.len()];
+    // Gather every stroke, the bare canvas's and that on a box's text alike,
+    // shapes, and connectors into a unified seq-sorted overlay layer, as the
+    // editor paints them.
     let mut overlays: Vec<(u64, CanvasOverlay<'_>)> = Vec::new();
     let mut labels: Vec<LineLabel> = Vec::new();
 
@@ -290,21 +290,13 @@ fn svg_and_bounds(
         let Some(origin) = ink::origin_of(frame, stroke.anchor()) else {
             continue;
         };
-        match origin.on {
-            InkOn::Box(ix) if ix < boxes.len() => {
-                box_strokes[ix].push((stroke.seq(), stroke, origin.at));
-            }
-            _ => overlays.push((
-                stroke.seq(),
-                CanvasOverlay::Stroke {
-                    stroke,
-                    origin: origin.at,
-                },
-            )),
-        }
-    }
-    for list in &mut box_strokes {
-        list.sort_by_key(|(seq, _, _)| *seq);
+        overlays.push((
+            stroke.seq(),
+            CanvasOverlay::Stroke {
+                stroke,
+                origin: origin.at,
+            },
+        ));
     }
 
     let mut frames: Vec<FrameArt<'_>> = Vec::new();
@@ -374,13 +366,6 @@ fn svg_and_bounds(
                 art.rect,
                 Pixels::from(art.title_width),
             )));
-        }
-    }
-    for list in &box_strokes {
-        for (_, stroke, origin) in list {
-            if let Some(rect) = stroke_bounds(stroke, *origin) {
-                include(rect);
-            }
         }
     }
     for (_, item) in &overlays {
@@ -457,7 +442,8 @@ fn svg_and_bounds(
     );
 
     if background != CanvasBackground::Transparent {
-        let (fill, _) = hsla_hex(theme.surface);
+        // The canvas's ground in the app: the sheet.
+        let (fill, _) = hsla_hex(theme.sheet);
         let _ = writeln!(
             svg,
             r#"  <rect x="0" y="0" width="{}" height="{}" fill="{fill}"/>"#,
@@ -480,7 +466,7 @@ fn svg_and_bounds(
 
     // 1. Paint text boxes and bare-canvas ink, roughr shapes, and connectors
     //    in one seq order (oldest first), as the editor does, each box with
-    //    its own box-anchored ink strokes and border.
+    //    its border; ink on a box's text takes its own place in that order.
     let mut box_order: Vec<usize> = (0..boxes.len()).collect();
     box_order.sort_by_key(|&ix| boxes[ix].seq);
     let mut overlays = overlays.into_iter().peekable();
@@ -510,9 +496,6 @@ fn svg_and_bounds(
             .filter(|b| b.kind().is_embed())
         {
             emit_card_shows(&mut svg, frame, column, card, cards, text_system, &theme);
-        }
-        for &(_, stroke, origin) in &box_strokes[ix] {
-            emit_stroke(&mut svg, stroke, origin, &theme);
         }
         // A card always has its border, in the theme's colour until it has
         // one of its own; a plain box only once it has one.
@@ -2347,7 +2330,7 @@ mod tests {
             let corner = img.get_pixel(4, 4).0;
             match bg {
                 CanvasBackground::Light => assert_eq!(corner, [255, 255, 255, 255]),
-                CanvasBackground::Dark => assert_eq!(corner, [0x1f, 0x23, 0x27, 255]),
+                CanvasBackground::Dark => assert_eq!(corner, [0x1a, 0x1c, 0x24, 255]),
                 CanvasBackground::Transparent => assert_eq!(corner[3], 0),
             }
         }
@@ -2609,10 +2592,10 @@ mod tests {
             |asked| (asked == hash).then(|| yellow_png.clone()),
         );
         assert!(
-            dark_svg.contains(r##"fill="#1f2327""##),
+            dark_svg.contains(r##"fill="#1a1c24""##),
             "dark canvas background"
         );
-        assert!(dark_svg.contains("#eceef0"), "dark mode light text");
+        assert!(dark_svg.contains("#eceef5"), "dark mode light text");
         assert!(dark_svg.contains("#c9a0dc"), "dark mode syntax keyword");
 
         // Transparent mode omits background rect and keeps alpha 0 outside content.
@@ -2738,7 +2721,11 @@ mod tests {
             !svg.contains("<image "),
             "corrupt PNG must fall back to placeholder rect"
         );
-        assert!(svg.contains(r##"fill="#e4e7ea""##), "placeholder fill");
+        let (color, _) = hsla_hex(Theme::light().chrome);
+        assert!(
+            svg.contains(&format!(r#"fill="{color}""#)),
+            "placeholder fill"
+        );
     }
 
     #[test]
@@ -2888,7 +2875,7 @@ mod tests {
         let br = img.get_pixel(img.width() - 1, img.height() - 1).0;
         assert_eq!(
             br,
-            [0x1f, 0x23, 0x27, 255],
+            [0x1a, 0x1c, 0x24, 255],
             "opaque dark PNG has no edge fringe"
         );
 

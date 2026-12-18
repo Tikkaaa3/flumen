@@ -706,13 +706,30 @@ impl DocumentEditor {
         let committed = self.commit(Selected::Nothing, edit, window, cx);
         if committed {
             self.pending_kind = flumen_model::BlockKind::Paragraph;
-            // A new box starts as wide as its first text, and grows as it
-            // is typed in.
             if label.is_none()
                 && let Some(&Pointer::Editing { textbox }) = self.pointer()
             {
                 self.style_new_box(textbox, cx);
-                self.fit_box(textbox, window, cx);
+                if super::fit::fits_kind(kind) && !self.pdf {
+                    // The design's width is the box's painted frame, its
+                    // padding inside it.
+                    let [pad, _] = flumen_model::box_pad(
+                        self.next_frame(),
+                        flumen_model::BoxHolds::Text,
+                        false,
+                    );
+                    let width =
+                        super::fit::starting_width(f32::from(self.view.viewport().size.width))
+                            - pad * 2.;
+                    let (space, now) = (self.space, crate::clock::Clock::now(cx));
+                    self.library.update(cx, |library, _| {
+                        library.start_fixed_box(space, textbox, width, now)
+                    });
+                    self.fitted = None;
+                    cx.notify();
+                } else {
+                    self.fit_box(textbox, window, cx);
+                }
             }
         }
         committed
@@ -1271,13 +1288,24 @@ impl DocumentEditor {
     /// it was put there to be moved and filled later.
     fn box_is_empty(&self, textbox: BoxId, cx: &App) -> bool {
         let doc = self.document(cx);
+        if doc.connections().any(|line| {
+            line.from().textbox() == Some(textbox) || line.to().textbox() == Some(textbox)
+        }) || doc.strokes_in_box(textbox).next().is_some()
+            || doc.textbox(textbox).is_some_and(|b| b.group().is_some())
+        {
+            return false;
+        }
         doc.box_blocks(textbox).is_some_and(|mut blocks| {
             blocks.all(|ix| {
                 doc.get(ix).is_some_and(|block| {
-                    block.is_blank()
-                        && !matches!(
+                    block.text().trim().is_empty()
+                        && matches!(
                             block.kind(),
-                            BlockKind::Code(_) | BlockKind::Card | BlockKind::Table(_)
+                            BlockKind::Paragraph
+                                | BlockKind::Heading(_)
+                                | BlockKind::Bulleted
+                                | BlockKind::Numbered
+                                | BlockKind::Quote
                         )
                 })
             })
@@ -1450,6 +1478,83 @@ impl DocumentEditor {
     /// Otherwise it takes a box's handle or grip, starts moving the pick,
     /// places the caret in a box's text, or starts a click or a marquee on
     /// empty canvas, leaving the caret's box when it lands elsewhere.
+    /// A press on a card box's remove button, which shows while the box is
+    /// under the pointer, written in, or picked, removes the box.
+    fn press_remove(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.draw.is_some() || self.pdf || event.button != gpui::MouseButton::Left {
+            return false;
+        }
+        if self.canvas.is_none() {
+            return false;
+        }
+        let frame = self.fresh_frame(window, cx);
+        let page = self.view.to_page(event.position);
+        let Some(id) = self.remove_at(&frame, page) else {
+            return false;
+        };
+        if self.document(cx).textbox(id).is_none_or(TextBox::locked) {
+            return false;
+        }
+        self.leave(&Selected::Nothing, window, cx);
+        if self.document(cx).textbox(id).is_some() {
+            self.set_pointer(Pointer::Selected {
+                picked: Picked::single(id),
+            });
+            self.delete_picked(window, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// The box whose remove button is at `page`: a card box's `×`, which
+    /// shows while the box is under the pointer, written in, or picked, or
+    /// a card alone in a box's, in its strip, always shown.
+    pub(super) fn remove_at(&self, frame: &Frame, page: PagePoint) -> Option<BoxId> {
+        if self.draw.is_some() || self.pdf {
+            return None;
+        }
+        let canvas = self.canvas.as_ref()?;
+        let mut awake: Vec<BoxId> = match &canvas.pointer {
+            Pointer::Editing { textbox } => vec![*textbox],
+            Pointer::Selected { picked } => picked.boxes.iter().copied().collect(),
+            _ => vec![],
+        };
+        awake.extend(canvas.near);
+        let [x, y] = page.coords();
+        let at = gpui::point(gpui::px(x), gpui::px(y));
+        let reach = gpui::px(super::surface::BOX_REMOVE_REACH);
+        let hit = frame.boxes().iter().find(|column| {
+            let spot = super::surface::box_remove_spot(column.outline());
+            awake.contains(&column.id)
+                && column.card()
+                && !column.lone_card
+                && (at.x - spot.x).abs() <= reach
+                && (at.y - spot.y).abs() <= reach
+        });
+        let card = || {
+            let ix = frame.face_close_at(page)?;
+            let column = frame
+                .boxes()
+                .iter()
+                .find(|column| column.lone_card && column.blocks.contains(&ix))?;
+            Some(column.id)
+        };
+        hit.map(|column| column.id).or_else(card)
+    }
+
+    /// The hand over a box's remove button, as the design's `×` has, so it
+    /// reads as a button and not as the box to move.
+    pub(super) fn remove_cursor(&self) -> Option<CursorStyle> {
+        let canvas = self.canvas.as_ref()?;
+        (self.drag.is_none() && !self.hand && canvas.over_remove.is_some())
+            .then_some(CursorStyle::PointingHand)
+    }
+
     pub(super) fn canvas_press(
         &mut self,
         event: &MouseDownEvent,
@@ -1459,6 +1564,9 @@ impl DocumentEditor {
         let Some(pointer) = self.pointer().cloned() else {
             return;
         };
+        if !matches!(pointer, Pointer::Panning { .. }) && self.press_remove(event, window, cx) {
+            return;
+        }
         if !matches!(pointer, Pointer::Panning { .. }) && self.press_grip(event, window, cx) {
             return;
         }
@@ -1953,10 +2061,22 @@ impl DocumentEditor {
         let Some(canvas) = &mut self.canvas else {
             return;
         };
-        if canvas.hover != under || canvas.near != near || canvas.near_shape != near_shape {
+        // The remove button shows on the box that is near now.
+        let was = std::mem::replace(&mut canvas.near, near);
+        let over_remove = self.remove_at(&frame, at);
+        let Some(canvas) = &mut self.canvas else {
+            return;
+        };
+        canvas.near = was;
+        if canvas.hover != under
+            || canvas.near != near
+            || canvas.near_shape != near_shape
+            || canvas.over_remove != over_remove
+        {
             canvas.hover = under;
             canvas.near = near;
             canvas.near_shape = near_shape;
+            canvas.over_remove = over_remove;
             cx.notify();
         }
     }
@@ -2642,6 +2762,9 @@ impl DocumentEditor {
                     block: last.id(),
                     offset: super::motion::shown_len(last),
                 };
+                // Writing needs the editor's keys, which the panel's Write
+                // button or a Tab stop may hold.
+                window.focus(&self.focus, cx);
                 self.land_canvas(Selected::Text(Selection::caret(end)), cx);
                 if self
                     .document(cx)
@@ -2882,7 +3005,10 @@ impl DocumentEditor {
             }
             // Writing in a box shows no handles, as on a whiteboard; its
             // edges still resize it.
-            Pointer::Editing { .. } => hover = self.drag.is_none(),
+            Pointer::Editing { textbox } => {
+                hover = self.drag.is_none();
+                marks.editing = Some(*textbox);
+            }
             Pointer::Marquee { from, to } => marks.marquee = PageRect::around([*from, *to]),
             Pointer::Selected { picked } | Pointer::Moving { picked, .. } => {
                 marks.picked = picked.boxes.iter().copied().collect();
@@ -2943,7 +3069,9 @@ impl DocumentEditor {
         }
         if hover && let Some(id) = canvas.near {
             marks.outlined.push(id);
+            marks.hovered = Some(id);
         }
+        marks.remove_lit = canvas.over_remove.filter(|_| self.drag.is_none());
         if let Pointer::Selected { picked } = &canvas.pointer {
             marks.outlined.extend(picked.boxes.iter().copied());
         }

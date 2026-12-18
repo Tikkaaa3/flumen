@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flumen_model::{
-    Asset, AssetSource, Day, Document, FolderId, Layout, SpaceId, front_matter, sanitize_file_stem,
-    vault_canvas, vault_markdown,
+    Asset, AssetSource, Day, Document, FolderId, ImageHash, Layout, SpaceId, front_matter,
+    sanitize_file_stem, vault_canvas, vault_markdown,
 };
 use flumen_store::{ImageStore, PdfStore, Writer};
 
@@ -42,6 +42,9 @@ pub struct NoteOut {
     /// its tags.
     names: Vec<String>,
     details: Vec<(String, String)>,
+    /// A note page's cover image, which goes into `files` and its front
+    /// matter's `cover:`.
+    cover: Option<ImageHash>,
     /// Its document, when it is in memory.
     doc: Option<Document>,
     /// A kept PDF's file in the data folder.
@@ -170,6 +173,7 @@ pub fn plan(library: &AppLibrary, data_dir: &Path) -> Plan {
                 .iter()
                 .map(|d| (d.key().to_owned(), d.value().to_owned()))
                 .collect(),
+            cover: space.cover().map(|cover| cover.image),
             doc: library.document(space.id()).cloned(),
             pdf,
         });
@@ -277,7 +281,7 @@ pub async fn run(
 ) -> Result<Exported, String> {
     let meta = std::fs::metadata(&into).map_err(|e| e.to_string())?;
     if !meta.is_dir() {
-        return Err(format!("{} isn't a folder", into.display()));
+        return Err(trf!("{folder} isn’t a folder", folder = into.display()));
     }
     let root = new_folder(&into, today);
     std::fs::create_dir(&root).map_err(|e| e.to_string())?;
@@ -324,8 +328,22 @@ pub async fn run(
             }
             _ => {
                 let up = "../".repeat(note.dir.len());
-                let (md, assets) = vault_markdown(&doc, &format!("{up}{FILES}"), &titles, |h| {
-                    images.sniff_ext(h)
+                let (md, mut assets) =
+                    vault_markdown(&doc, &format!("{up}{FILES}"), &titles, |h| {
+                        images.sniff_ext(h)
+                    });
+                let cover = note.cover.map(|hash| {
+                    // Named as the note's own images are, so one that is
+                    // also in the text goes into `files` once.
+                    let ext = images.sniff_ext(hash).unwrap_or("png");
+                    let name = format!("image-{}.{ext}", &hash.to_hex()[..12]);
+                    if !assets.iter().any(|asset| asset.file_name == name) {
+                        assets.push(Asset {
+                            file_name: name.clone(),
+                            source: AssetSource::ImageHash(hash),
+                        });
+                    }
+                    format!("{up}{FILES}/{name}")
                 });
                 let tags: Vec<&str> = note.tags.iter().map(String::as_str).collect();
                 let names: Vec<&str> = note.names.iter().map(String::as_str).collect();
@@ -333,6 +351,7 @@ pub async fn run(
                     .details
                     .iter()
                     .map(|(key, value)| (key.as_str(), value.as_str()))
+                    .chain(cover.as_deref().map(|path| ("cover", path)))
                     .collect();
                 let front = front_matter(&tags, &names, &details);
                 (format!("{front}{md}"), assets, "md")

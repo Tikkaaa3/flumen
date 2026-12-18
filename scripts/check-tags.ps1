@@ -1,7 +1,7 @@
 # Proves tags in the notes bar in the running app: a row's tag picker making
 # a new tag, putting an existing one typed in another case, and finding one
 # by part of its name; a row's star; picked chips narrowing the bar with AND
-# and showing first on a row; Favorites with a tag finding nothing and Clear
+# and showing first on a row; Starred setting the tags aside and back, and Clear
 # the filters bringing the notes back; a chip's menu renaming a tag, a
 # rename that merges two, a colour picked from its swatches, and delete
 # after a confirm whose keys start on Cancel; the Trash keeping a note's
@@ -48,7 +48,7 @@ function Read-Report([string[]]$lines) {
     $bars = [Collections.Generic.List[object]]::new()
     $bar = $null
     foreach ($line in $lines) {
-        if ($line -match "^spaces-list snapshot=\d+ view=(\w+) rows=\d+ trashed=\d+ sort=\w+ kind=\S+ favorites=(\w+) scratch=\w+ query=$q picked=\d+ popover=(.*) picker=(-|$q) notice=$q empty=(-|$q) focus=(.*) unix-ms=\d+$") {
+        if ($line -match "^spaces-list snapshot=\d+ view=(\w+) rows=\d+ trashed=\d+ sort=\w+ kind=\S+ favorites=(\w+) scratch=\w+ query=$q tree-picks=\[.*?\] picked=\d+ popover=(.*) picker=(-|$q) notice=$q empty=(-|$q) focus=(.*) unix-ms=\d+$") {
             $bar = [pscustomobject]@{
                 Trash = $Matches[1] -eq 'trash'; Fav = $Matches[2]; Popover = $Matches[4]; Notice = Unquote $Matches[7]
                 Empty = if ($Matches[8] -eq '-') { '' } else { Unquote $Matches[9] }; Focus =$Matches[10]
@@ -118,7 +118,7 @@ function Pause([int]$ms) { @{ pause = $ms } }
 function Ran($run, [object[]]$steps) { $run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1 }
 # Opens row `ix`'s tag picker, and types and enters each name.
 function Tag-Row([int]$ix, [string[]]$names) {
-    RightClick 'space-row' $ix; Wait 'row-menu-tags'; Click 'row-menu-tags'; Wait 'tag-picker-field'
+    RightClick 'tree-note' $ix; Wait 'row-menu-tags'; Click 'row-menu-tags'; Wait 'tag-picker-field'
     foreach ($n in $names) { Text $n; Wait 'tag-picker-typed' $n.Length; Key 'enter' }
     Key 'escape'; Pause 200
 }
@@ -133,16 +133,18 @@ if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
 # comes from its name until one is picked.
 $S1 = 'Seeded Space 1'; $S2 = 'Seeded Space 2'; $S3 = 'Seeded Space 3'
 $steps = @(
-    Wait 'space-row' 2
+    Wait 'tree-note' 2
     # 1. Tags from the rows' pickers: two new ones, one typed in capitals, one by part of its name.
     Tag-Row 2 @('Work', 'home')
     Tag-Row 1 @('WORK')
     Tag-Row 0 @('ho')
     # 2. A row's star.
-    Click 'row-star' 1; Pause 200
-    # 3. The filter: home, then home and Work, then Favorites with both, then Clear.
+    RightClick 'tree-note' 1; Wait 'row-menu-star'; Click 'row-menu-star'; Pause 200
+    # 3. The filter: home, then home and Work, then Starred, which sets them aside,
+    # Starred again, which brings them back, then Clear from the filter card.
     Click 'notes-filter'; Wait 'filter-tag' 0; Click 'filter-tag' 0; Pause 200; Click 'filter-tag' 1; Pause 200
-    Click 'filter-toggle' 2; Pause 200; Wait 'filter-clear'; Click 'filter-clear'; Pause 200
+    Click 'filter-toggle' 2; Pause 200; Click 'filter-toggle' 2; Pause 200
+    Click 'notes-filter'; Wait 'filter-clear'; Click 'filter-clear'; Pause 200
     Click 'filter-tag' 1; Pause 200; Click 'filter-tag' 1; Pause 200
     # 4. Rename Work to Deep work from its chip's menu.
     RightClick 'filter-tag' 1; Wait 'tag-menu-rename'; Click 'tag-menu-rename'; Wait 'tag-rename-field'
@@ -157,7 +159,7 @@ $steps = @(
     RightClick 'filter-tag' 1; Wait 'tag-menu-delete'; Click 'tag-menu-delete'; Wait 'delete-confirm'; Pause 200
     Click 'delete-confirm'; Pause 300
     # 8. Seeded Space 2 to the Trash, which keeps its tags and star.
-    RightClick 'space-row' 1; Wait 'row-menu-trash'; Click 'row-menu-trash'; Pause 300
+    RightClick 'tree-note' 1; Wait 'row-menu-trash'; Click 'row-menu-trash'; Pause 300
     Click 'filter-toggle' 4; Pause 300; Click 'filter-toggle' 4; Pause 300
 )
 $run = Invoke-Flumen $dir (Save-Replay 'tags' $steps)
@@ -172,8 +174,11 @@ Check (Has $run "*rows=``[$S3 {home} | $S2 {Work} | $S1 {home,Work}``]*") 'part 
 Check (Has $run "*rows=``[$S3 {home} | $S2``* {Work} | $S1 {home,Work}``]*") 'a click on a row''s star stars the note without opening it'
 Check (Has $run "*tags=``[home+ *, Work *``] rows=``[$S3 {home} | $S1 {home,Work}``]*") 'a picked chip narrows the bar to the notes that carry it'
 Check (Has $run "*tags=``[home+ *, Work+ *``] rows=``[$S1 {home,Work}``]*") 'two picked chips keep only the notes that carry both'
-Check (Has $run "*fav=true tags=``[home+ *, Work+ *``] rows=``[``] empty=``[No notes match the filters.``]*") 'Favorites with both tags finds nothing and says so'
-Check (Has $run "trash=false fav=false tags=``[home *, Work *``] rows=``[$S3 {home} | $S2``* {Work} | $S1 {home,Work}``]*focus=list") 'Clear the filters brings every note back'
+$shown = @($run.Bars | ForEach-Object { Show $_ })
+$starAt = [array]::FindIndex($shown, [Predicate[string]]{ param($s) $s -like "*fav=true tags=``[home *, Work *``] rows=``[$S2``* {Work}``]*" })
+Check ($starAt -ge 0) 'Starred sets the picked tags aside and lists only the starred note'
+Check ($starAt -ge 0 -and @($shown[$starAt..($shown.Count - 1)] | Where-Object { $_ -like "*fav=false tags=``[home+ *, Work+ *``] rows=``[$S1 {home,Work}``]*" }).Count -gt 0) 'Starred again brings back the picked tags'
+Check (Has $run "trash=false fav=false tags=``[home *, Work *``] rows=``[$S3 {home} | $S2``* {Work} | $S1 {home,Work}``]*") 'Clear the filters brings every note back'
 Check (Has $run "*tags=``[home *, Work+ *``] rows=``[$S2``* {Work} | $S1 {Work,home}``]*") 'a row shows its picked tags before the others'
 Check (Has $run "*tags=``[Deep work *, home *``] rows=``[$S3 {home} | $S2``* {Deep work} | $S1 {Deep work,home}``]*") 'a rename from the chip''s menu renames the tag on every note'
 Check (Has $run "*tags=``[Deep work teal, home *``]*" -and $workColor -ne 'teal') "a swatch picks the tag's colour (it took $workColor from its name before)"
@@ -183,7 +188,7 @@ Check (Has $run "*tags=``[deep WORK teal``] rows=``[$S3 {deep WORK} | $S2``* {de
 Check (Has $run "trash=true fav=false tags=``[deep WORK teal``] rows=``[$S2``* {deep WORK}``]*") 'the Trash keeps the note''s tags and star'
 
 # A restart shows the same tags, colours, stars, and order.
-$again = Invoke-Flumen $dir (Save-Replay 'again' @(Wait 'space-row' 1; Pause 300))
+$again = Invoke-Flumen $dir (Save-Replay 'again' @(Wait 'tree-note' 1; Pause 300))
 $first = $again.Bars | Select-Object -First 1
 Check ($first -and (Show $first) -like "trash=false fav=false tags=``[deep WORK teal``] rows=``[$S3 {deep WORK} | $S1 {deep WORK}``]*") "after a restart the bar has the same tags, colour, and notes ($(if ($first) { Show $first }))"
 

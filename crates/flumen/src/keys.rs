@@ -5,8 +5,8 @@
 //! up, so a tab stop's `on_click` is its keyboard way too.
 
 use gpui::{
-    App, BoxShadow, InteractiveElement, KeyBinding, MouseButton, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, actions, point, px,
+    App, InteractiveElement, KeyBinding, MouseButton, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, actions,
 };
 
 use crate::theme::Theme;
@@ -14,8 +14,12 @@ use crate::theme::Theme;
 actions!(keys, [FocusNext, FocusPrev]);
 
 /// Around a popup menu or a list, where `Up` and `Down` walk its items as
-/// `Tab` and `Shift+Tab` do, except in a text field, which keeps them.
+/// `Tab` and `Shift+Tab` do, except in a text field or a number box,
+/// which keep them.
 pub const ITEMS: &str = "Items";
+
+/// Around a number box, whose `Up` and `Down` step its value.
+pub const SPIN: &str = "Spin";
 
 /// Where key bindings go: the app's keymap, or a keymap of their own for a
 /// test that reads what the keys sheet and the tooltips would show.
@@ -60,8 +64,8 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
         // wins.
         KeyBinding::new("tab", FocusNext, Some("Window && !Editor")),
         KeyBinding::new("shift-tab", FocusPrev, Some(WINDOW)),
-        KeyBinding::new("down", FocusNext, Some("Items && !TextField")),
-        KeyBinding::new("up", FocusPrev, Some("Items && !TextField")),
+        KeyBinding::new("down", FocusNext, Some("Items && !TextField && !Spin")),
+        KeyBinding::new("up", FocusPrev, Some("Items && !TextField && !Spin")),
     ]);
 }
 
@@ -89,7 +93,7 @@ where
     Stateful<E>: StatefulInteractiveElement + Styled,
     E: InteractiveElement,
 {
-    let accent = theme.accent;
+    let ring = theme.focus_ring();
     // Anything pressed shows the hand, as a link does.
     let pressed = matches!(
         role,
@@ -104,7 +108,11 @@ where
             | Role::Link
             | Role::ListBoxOption
     );
-    let control = control.role(role).aria_label(name);
+    // Callers may hand the English of a const table: a screen reader says
+    // it in the language in use.
+    let control = control
+        .role(role)
+        .aria_label(crate::i18n::tr_shared(name.into()));
     let control = if pressed {
         control.cursor_pointer()
     } else {
@@ -113,15 +121,9 @@ where
     // The ring is drawn inside the control's edge: a shadow outside it is
     // painted under the whole control, which shows as a filled block on a
     // control with no background of its own.
-    control.tab_index(0).focus_visible(move |s| {
-        s.shadow(vec![BoxShadow {
-            color: accent,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: true,
-        }])
-    })
+    control
+        .tab_index(0)
+        .focus_visible(move |s| s.shadow(ring.clone()))
 }
 
 /// Tells a screen reader `control` can't be used now. GPUI has no setter

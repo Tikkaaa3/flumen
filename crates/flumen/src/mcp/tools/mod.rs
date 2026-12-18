@@ -77,6 +77,7 @@ pub(super) struct SavedFilter {
 /// What the tools need of the app, so they run the same on GPUI's `App`
 /// and in a test with no window.
 pub(super) trait Host {
+    fn record_managed(&mut self, _note: SpaceId) {}
     fn now(&mut self) -> Timestamp;
     fn today(&mut self) -> Day;
     /// Reads the library.

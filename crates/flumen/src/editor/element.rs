@@ -22,7 +22,7 @@ use super::picks::PickFrame;
 use super::surface::{Frame, Overlay, PagePoint, PageRect, PlacedInk, ViewMap};
 use super::table_grips::{TableHandles, paint_table_handles};
 use super::{DocumentEditor, PrepareMode, Wheeled};
-use crate::platform::{CAPTION_FONT, GLYPH_LINE, GLYPH_MORE, UI_FONT};
+use crate::platform::UI_FONT;
 use crate::replay::{self, Replay};
 use crate::report::Report;
 use crate::theme::Theme;
@@ -306,10 +306,9 @@ impl Element for DocumentElement {
         // The Dock's corner shows the page and the zoom. With the Ribbon,
         // and in History, the page stays painted here with the pane's icon,
         // and the zoom is on the Ribbon's first line.
-        let label = match frame.page_number(view) {
-            Some(_) => self.editor.read(cx).page_label().unwrap_or_default(),
-            None => String::new(),
-        };
+        // A note page is one flowing sheet, so the strip shows no page; the
+        // note's `...` counts its words.
+        let label = String::new();
         let docked = !crate::theme::ribbon() && !self.editor.read(cx).in_history;
         window.with_content_mask(
             Some(ContentMask {
@@ -329,6 +328,7 @@ impl Element for DocumentElement {
         let editor = self.editor.read(cx);
         let shown = editor
             .grip_cursor(frame, view.to_page(window.mouse_position()), cx)
+            .or_else(|| editor.remove_cursor())
             .or_else(|| editor.draw_cursor(frame, view, selection.or(overlay.marks.group), window))
             .or_else(|| editor.link_cursor(window))
             .or_else(|| editor.card_cursor(frame, view, window))
@@ -630,8 +630,8 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
         }
     };
     let glyph = match control.kind {
-        Control::Track | Control::Mark(_) => GLYPH_LINE,
-        Control::Capture => GLYPH_MORE,
+        Control::Track | Control::Mark(_) => super::icons::TASK,
+        Control::Capture => super::icons::MORE,
         Control::Lang(_)
         | Control::CopyCode { .. }
         | Control::Cloze { .. }
@@ -641,39 +641,27 @@ fn paint_control(control: &LineControl, theme: &Theme, window: &mut Window, cx: 
     if let Some(tint) = tint {
         window.paint_quad(fill(bounds, tint).corner_radii(bounds.size.height / 4.));
     }
-    let run = TextRun {
-        len: glyph.len(),
-        font: font(CAPTION_FONT),
-        color: match control.kind {
-            Control::Mark(_) => theme.accent,
-            Control::Track
-            | Control::Capture
-            | Control::Lang(_)
-            | Control::CopyCode { .. }
-            | Control::Cloze { .. }
-            | Control::Look(_)
-            | Control::Fold { .. } => theme.muted,
-        },
-        background_color: None,
-        underline: None,
-        strikethrough: None,
+    let color = match control.kind {
+        Control::Mark(_) => theme.accent,
+        Control::Track
+        | Control::Capture
+        | Control::Lang(_)
+        | Control::CopyCode { .. }
+        | Control::Cloze { .. }
+        | Control::Look(_)
+        | Control::Fold { .. } => theme.ink_3,
     };
-    let glyph =
-        window
-            .text_system()
-            .shape_line(glyph.into(), bounds.size.height * 0.6, &[run], None);
-    let origin = point(
-        bounds.left() + (bounds.size.width - glyph.width) / 2.,
-        bounds.top(),
+    // The control's stroke icon, 0.6 of its height, in its middle.
+    let side = bounds.size.height * 0.6;
+    let at = Bounds::new(
+        point(
+            bounds.left() + (bounds.size.width - side) / 2.,
+            bounds.top() + (bounds.size.height - side) / 2.,
+        ),
+        size(side, side),
     );
-    let _ = glyph.paint(
-        origin,
-        bounds.size.height,
-        TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
+    let pen = super::icons::Pen::sized(f32::from(side));
+    super::icons::paint(glyph, pen, color, at, window);
 }
 
 /// A callout's chevron: pointing right while it is folded, down while it

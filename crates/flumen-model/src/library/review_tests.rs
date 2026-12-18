@@ -304,6 +304,41 @@ fn a_session_takes_due_cards_before_new_ones() {
 }
 
 #[test]
+fn a_mixed_session_shuffles_due_new_and_other_cards_together_anew_for_each_seed() {
+    let lib = deck(&questions(12));
+    let all = items(&lib);
+    let study = StudyItems {
+        due: all[..3].to_vec(),
+        new: all[3..8].to_vec(),
+        rest: all[8..].to_vec(),
+    };
+    let run = |seed: u64| -> Vec<String> {
+        let mut review = Review::study_mixed(study.clone(), seed, T0).unwrap();
+        (0..12)
+            .map(|_| answer(&mut review, &lib, Grade::Good, T0))
+            .collect()
+    };
+    let orders: Vec<Vec<String>> = (0..8).map(run).collect();
+    for order in &orders {
+        let mut sorted = order.clone();
+        sorted.sort();
+        let mut want = questions(12);
+        want.sort();
+        assert_eq!(sorted, want, "every card comes once");
+    }
+    // Not grouped: some session starts with a card that is not due.
+    let due: BTreeSet<String> = (0..3).map(|i| format!("Q{i}")).collect();
+    assert!(
+        orders
+            .iter()
+            .any(|order| !order[..3].iter().all(|q| due.contains(q)))
+    );
+    // A new order each time.
+    let distinct: BTreeSet<&Vec<String>> = orders.iter().collect();
+    assert!(distinct.len() > 4);
+}
+
+#[test]
 fn a_missed_card_comes_back_after_about_a_minute() {
     let lib = deck(&questions(4));
     let mut review = Review::start(doc(&lib), 3).unwrap();
@@ -331,7 +366,7 @@ fn a_missed_card_comes_back_after_about_a_minute() {
 }
 
 #[test]
-fn a_new_card_got_right_comes_back_ten_minutes_later_then_moves_to_days() {
+fn a_new_card_got_right_is_done_for_the_session_and_hard_shows_it_once_more() {
     let lib = deck(&questions(3));
     let all = items(&lib);
     let study = StudyItems {
@@ -350,11 +385,11 @@ fn a_new_card_got_right_comes_back_ten_minutes_later_then_moves_to_days() {
         [
             Outcome::Minutes(1),
             Outcome::Minutes(10),
-            Outcome::Minutes(10),
-            Outcome::Minutes(10),
+            Outcome::Graduates,
+            Outcome::Graduates,
         ]
     );
-    answer(&mut review, &lib, Grade::Good, T0);
+    answer(&mut review, &lib, Grade::Hard, T0);
     // Only it is left, so it shows at once rather than the run idling.
     assert_eq!(question(&mut review, &lib), "Q0");
     assert_eq!(review.sight(), Some(Sight::Repeat { new: true }));
@@ -381,7 +416,7 @@ fn a_new_card_got_right_comes_back_ten_minutes_later_then_moves_to_days() {
 fn a_waiting_card_comes_up_once_its_time_comes() {
     let lib = deck(&questions(5));
     let mut review = Review::study(all_new(&lib), 8, T0).unwrap();
-    let first = answer(&mut review, &lib, Grade::Good, T0);
+    let first = answer(&mut review, &lib, Grade::Hard, T0);
     assert_ne!(answer(&mut review, &lib, Grade::Good, at_min(5)), first);
     assert_ne!(
         question(&mut review, &lib),
@@ -393,7 +428,7 @@ fn a_waiting_card_comes_up_once_its_time_comes() {
 }
 
 #[test]
-fn each_new_card_is_seen_at_least_twice_in_its_session() {
+fn a_fresh_deck_graded_good_or_easy_ends_after_one_sight_of_each_card() {
     let mut lib = lib_with(&[(P, "")]);
     let space = lib.create_space(crate::Layout::Pages, Timestamp::from_millis(2000));
     let cards: Vec<(String, crate::Marks)> = (0..100)
@@ -418,11 +453,16 @@ Meaning {k}"
         assert!(review.flip_in(docs));
         // About fifteen seconds a card.
         let now = Timestamp::from_millis(T0.as_millis() + step * 15_000);
-        assert!(review.grade_in(docs, Grade::Good, now).is_some());
+        let grade = if step % 2 == 0 {
+            Grade::Good
+        } else {
+            Grade::Easy
+        };
+        assert!(review.grade_in(docs, grade, now).is_some());
         step += 1;
     }
     assert_eq!(sights.len(), 100);
-    assert!(sights.values().all(|n| *n == 2), "{sights:?}");
+    assert!(sights.values().all(|n| *n == 1), "{sights:?}");
     assert_eq!(
         review.face_in(docs),
         Face::Finished {
@@ -433,14 +473,13 @@ Meaning {k}"
 }
 
 #[test]
-fn a_new_card_missed_takes_both_steps() {
+fn a_new_card_missed_comes_back_and_a_right_grade_ends_it() {
     let lib = deck(&questions(1));
     let mut review = Review::study(all_new(&lib), 0, T0).unwrap();
     answer(&mut review, &lib, Grade::Again, T0);
-    assert_eq!(review.outcomes().unwrap()[2], Outcome::Minutes(10));
-    answer(&mut review, &lib, Grade::Good, at_min(1));
+    assert_eq!(review.outcomes().unwrap()[1], Outcome::Minutes(10));
     assert_eq!(review.outcomes().unwrap()[2], Outcome::Graduates);
-    answer(&mut review, &lib, Grade::Good, at_min(11));
+    answer(&mut review, &lib, Grade::Good, at_min(1));
     assert_eq!(
         review.face(doc(&lib)),
         Face::Finished {

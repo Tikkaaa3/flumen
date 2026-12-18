@@ -11,7 +11,7 @@ use flumen_model::{
     BoxId, BoxPlacement, ConnectionId, Document, Edit, End, EndAt, FRAME_TITLE, Fill, GroupId,
     Head, InkAnchor, LayerItem, Layout, LinePlacement, LineStyle, Look, LookChange, NewLine,
     NewShape, ObjectIds, Paste, Reorder, Selected, Shape, ShapeId, ShapeKind, ShapePlacement,
-    Stroke, StrokeId, StrokeLook, StrokePlacement,
+    SpaceId, Stroke, StrokeId, StrokeLook, StrokePlacement,
 };
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Window,
@@ -336,8 +336,14 @@ pub struct Clip {
     strokes: Vec<ClipStroke>,
     shapes: Vec<ClipShape>,
     lines: Vec<ClipLine>,
-    /// The copy's size, which a paste centres on the view.
+    /// The copy's size, which a paste centres on the pointer.
     size: [f32; 2],
+    /// The note it was copied from and where its corner was there, which
+    /// a paste there with the pointer off the view lands beside.
+    from: (SpaceId, PagePoint),
+    /// How many times it has been pasted beside what it copies, so each
+    /// paste lands a step further on.
+    pasted: u32,
 }
 
 #[derive(Clone)]
@@ -389,6 +395,28 @@ const FRAME_PAD: f32 = 24.;
 /// size.
 fn title_width(title: &str) -> Pixels {
     FRAME_TITLE_SIZE * 0.56 * title.chars().count() as f32
+}
+
+/// What another app gets for `clip`: its boxes' text in paint order, a
+/// blank line between boxes, or the mark alone for a drawing.
+fn clip_text(doc: &Document, clip: &Clip) -> String {
+    let mut boxes = clip.boxes.clone();
+    boxes.sort_by_key(|(_, _, order)| *order);
+    let text = boxes
+        .iter()
+        .filter_map(|(id, ..)| {
+            let lines: Vec<&str> = doc
+                .box_blocks(*id)?
+                .filter_map(|ix| doc.get(ix).map(|block| block.text()))
+                .collect();
+            Some(lines.join("\n"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    match text.trim().is_empty() {
+        true => CLIP_MARK.into(),
+        false => text,
+    }
 }
 
 /// Numbers the groups among `groups`, so copies of one group share a new one.
@@ -1830,9 +1858,15 @@ impl DocumentEditor {
         self.duplicate_pick(window, cx);
     }
 
-    /// `Ctrl+C` with something drawn picked. False leaves the key to text.
+    /// `Ctrl+C` with boxes or something drawn picked: the copies keep
+    /// everything a duplicate does, a box's colour, width, and text with
+    /// its marks among it. The clipboard holds the boxes' plain text for
+    /// other apps. False leaves the key to text.
     pub(super) fn copy_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(picked) = self.pick_now().filter(|picked| picked.has_drawn()) else {
+        let Some(picked) = self
+            .pick_now()
+            .filter(|picked| picked.has_drawn() || !picked.boxes().is_empty())
+        else {
             return false;
         };
         let frame = self.fresh_frame(window, cx);
@@ -1840,29 +1874,73 @@ impl DocumentEditor {
             return false;
         };
         let clip = self.clip_of(&frame, &picked, rect, cx);
+        let text = clip_text(self.document(cx), &clip);
         CLIP.with(|slot| *slot.borrow_mut() = Some(clip));
-        cx.write_to_clipboard(ClipboardItem::new_string(CLIP_MARK.into()));
+        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
+            text,
+            CLIP_MARK.into(),
+        ));
         true
     }
 
-    /// `Ctrl+X` with something drawn picked.
+    /// `Ctrl+X` with something drawn picked. Boxes alone are left to the
+    /// rest: a box pastes from the note it is in, which a cut empties.
     pub(super) fn cut_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.pick_now().is_some_and(|picked| picked.has_drawn()) {
+            return false;
+        }
         self.copy_pick(window, cx) && self.delete_drawn(window, cx)
     }
 
-    /// `Ctrl+V` while the clipboard holds a drawing copied here. It lands at
-    /// the middle of the view. False leaves the key to text and images.
+    /// `Ctrl+V` while the clipboard holds boxes or a drawing copied here. It
+    /// lands centred on the pointer; with the pointer off the view, a step
+    /// past what it copies in the same note, or in the middle of the view
+    /// in another. A box copies from the note it is in, so in another note
+    /// only the drawing lands, and with nothing else its text pastes as
+    /// text does. False leaves the key to text and images.
     pub(super) fn paste_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let ours = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .is_some_and(|text| text == CLIP_MARK);
-        let Some(clip) = CLIP.with(|slot| slot.borrow().clone()).filter(|_| ours) else {
+        let ours = cx.read_from_clipboard().is_some_and(|item| {
+            item.metadata().is_some_and(|mark| mark == CLIP_MARK)
+                || item.text().is_some_and(|text| text == CLIP_MARK)
+        });
+        let Some(mut clip) = CLIP.with(|slot| slot.borrow().clone()).filter(|_| ours) else {
             return false;
         };
+        let doc = self.document(cx);
+        clip.boxes.retain(|(id, ..)| doc.textbox(*id).is_some());
+        let kept: HashSet<BoxId> = clip.boxes.iter().map(|(id, ..)| *id).collect();
+        let lands = |end: &End| match end.at {
+            EndAt::Box { textbox, .. } => kept.contains(&textbox),
+            _ => true,
+        };
+        clip.lines
+            .retain(|line| lands(&line.from) && lands(&line.to));
+        if clip.boxes.is_empty()
+            && clip.strokes.is_empty()
+            && clip.shapes.is_empty()
+            && clip.lines.is_empty()
+        {
+            return false;
+        }
         let frame = self.fresh_frame(window, cx);
-        let centre = self.view.to_page(self.view.viewport().center());
-        let at = centre.offset([-clip.size[0] / 2., -clip.size[1] / 2.]);
+        let viewport = self.view.viewport();
+        let [w, h] = clip.size;
+        let at = match self.pointer.filter(|at| viewport.contains(at)) {
+            Some(pointer) => self.view.to_page(pointer).offset([-w / 2., -h / 2.]),
+            None if clip.from.0 == self.space => {
+                let step = COPY_OFFSET * (clip.pasted + 1) as f32;
+                clip.from.1.offset([step, step])
+            }
+            None => self
+                .view
+                .to_page(viewport.center())
+                .offset([-w / 2., -h / 2.]),
+        };
+        CLIP.with(|slot| {
+            if let Some(kept) = slot.borrow_mut().as_mut() {
+                kept.pasted += 1;
+            }
+        });
         self.paste_clip(&clip, at, &frame, window, cx);
         true
     }
@@ -1960,6 +2038,8 @@ impl DocumentEditor {
             shapes,
             lines,
             size: [f32::from(rect.width()), f32::from(rect.height())],
+            from: (self.space, corner),
+            pasted: 0,
         }
     }
 
@@ -2103,26 +2183,51 @@ impl DocumentEditor {
             return;
         };
         let step = matches!(dir, Reorder::Forward | Reorder::Backward);
-        let dir = match (step, self.canvas.is_some()) {
-            (true, true) => {
-                let frame = self.fresh_frame(window, cx);
+        let mut objects = picked.ids();
+        let mut mine: HashSet<LayerItem> = layer_items_of(&picked);
+        // The ink on a picked box's text goes with it, so what was drawn on
+        // the box stays where it was against the box.
+        if self.canvas.is_some() {
+            let frame = self.fresh_frame(window, cx);
+            for id in self.ink_on_boxes(&frame, picked.boxes(), cx) {
+                if mine.insert(LayerItem::Stroke(id)) {
+                    objects.strokes.push(id);
+                }
+            }
+            if step {
                 let items = self.layer_items(&frame, cx);
-                let mine: HashSet<LayerItem> = layer_items_of(&picked);
-                match step_past(&items, &mine, dir == Reorder::Forward) {
+                let dir = match step_past(&items, &mine, dir == Reorder::Forward) {
                     Some(item) if dir == Reorder::Forward => Reorder::Above(item),
                     Some(item) => Reorder::Below(item),
                     None => return,
-                }
+                };
+                self.edit_ink(Edit::Reorder { objects, dir }, window, cx);
+                return;
             }
-            _ => dir,
-        };
-        let objects = picked.ids();
+        }
         self.edit_ink(Edit::Reorder { objects, dir }, window, cx);
     }
 
+    /// The strokes anchored to the text of any of `boxes`.
+    fn ink_on_boxes(&self, frame: &Frame, boxes: &BTreeSet<BoxId>, cx: &App) -> Vec<StrokeId> {
+        if boxes.is_empty() {
+            return vec![];
+        }
+        self.document(cx)
+            .strokes()
+            .filter(|stroke| {
+                ink::origin_of(frame, stroke.anchor()).is_some_and(|at| {
+                    matches!(at.on, InkOn::Box(ix)
+                        if frame.boxes().get(ix).is_some_and(|column| boxes.contains(&column.id)))
+                })
+            })
+            .map(|stroke| stroke.id())
+            .collect()
+    }
+
     /// Everything on the canvas with a place in the paint order, with its
-    /// `seq` and the box it shows in. Ink on a box's text rides the box, so
-    /// it is left out.
+    /// `seq` and the box it shows in. Ink on a box's text has its own place,
+    /// as bare ink does.
     fn layer_items(&self, frame: &Frame, cx: &App) -> Vec<(u64, LayerItem, PageRect)> {
         let doc = self.document(cx);
         let mut items: Vec<(u64, LayerItem, PageRect)> = frame
@@ -2148,10 +2253,8 @@ impl DocumentEditor {
             let Some(at) = ink::origin_of(frame, stroke.anchor()) else {
                 continue;
             };
-            if !matches!(at.on, InkOn::Box(_)) {
-                let rect = ink::reach(stroke, at.at);
-                items.push((stroke.seq(), LayerItem::Stroke(stroke.id()), rect));
-            }
+            let rect = ink::reach(stroke, at.at);
+            items.push((stroke.seq(), LayerItem::Stroke(stroke.id()), rect));
         }
         items
     }

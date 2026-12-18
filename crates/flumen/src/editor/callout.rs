@@ -10,6 +10,7 @@
 //! It takes the keys while open, so the arrows walk it, `Enter` picks, and
 //! `Esc` closes it.
 
+use crate::i18n::{tr, trc};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -194,14 +195,20 @@ pub fn spoken(callout: Callout, text: &str) -> String {
     } else {
         title.to_owned()
     };
-    let look = callout.look.label();
+    let look = look_name(callout.look);
     match (callout.folded, body) {
-        (true, Some(_)) => format!("{look} callout, folded: {title}"),
-        (_, Some(body)) => format!(
-            "{look} callout: {title}\n{}",
-            &text[body.start as usize..body.end as usize]
+        (true, Some(_)) => trf!(
+            "{look} callout, folded: {title}",
+            look = look,
+            title = title
         ),
-        (_, None) => format!("{look} callout: {title}"),
+        (_, Some(body)) => trf!(
+            "{look} callout: {title}\n{body}",
+            look = look,
+            title = title,
+            body = &text[body.start as usize..body.end as usize]
+        ),
+        (_, None) => trf!("{look} callout: {title}", look = look, title = title),
     }
 }
 
@@ -558,7 +565,7 @@ impl DocumentEditor {
             .zip(self.looks.keys.iter())
             .map(|((look, probe), keys)| {
                 let (_, ink) = colors(look, theme);
-                MenuRow::new(probe, look.label(), move |e: &mut Self, w, cx| {
+                MenuRow::new(probe, look_name(look), move |e: &mut Self, w, cx| {
                     e.pick_look(block, Some(look), w, cx)
                 })
                 .lead(icons::icon(glyph(look), 16., ink))
@@ -569,8 +576,8 @@ impl DocumentEditor {
         if let Some((id, true)) = target.one {
             let folded = target.now.is_some_and(|now| now.folded);
             let (name, chevron) = match folded {
-                true => ("Show body", icons::CHEVRON_RIGHT),
-                false => ("Hide body", icons::CHEVRON_DOWN),
+                true => (tr("Show body"), icons::CHEVRON_RIGHT),
+                false => (tr("Hide body"), icons::CHEVRON_DOWN),
             };
             rows.push(
                 MenuRow::new("callout-menu-fold", name, move |e: &mut Self, w, cx| {
@@ -586,7 +593,7 @@ impl DocumentEditor {
             let first = rows.len() == CalloutLook::ALL.len();
             let row = MenuRow::new(
                 "callout-to-text",
-                "Back to text",
+                tr("Back to text"),
                 move |e: &mut Self, w, cx| e.pick_look(block, None, w, cx),
             )
             .lead(icons::icon(icons::PARAGRAPH, 16., theme.muted))
@@ -595,7 +602,7 @@ impl DocumentEditor {
         }
         let list = menu_at(
             "callout-menu",
-            "Callout look",
+            tr("Callout look"),
             menu.at,
             menu.anchor,
             rows,
@@ -622,6 +629,15 @@ impl DocumentEditor {
 pub fn hides(block: &Block, offset: u32) -> bool {
     block.kind().callout().is_some_and(|callout| callout.folded)
         && offset > callout_parts(block.text()).0.end
+}
+
+/// A callout look's name in the language in use. "Note" has a context:
+/// a callout's "Note" is a remark, not a note the person writes.
+fn look_name(look: CalloutLook) -> &'static str {
+    match look {
+        CalloutLook::Note => trc("callout", "Note"),
+        other => tr(other.label()),
+    }
 }
 
 #[cfg(test)]

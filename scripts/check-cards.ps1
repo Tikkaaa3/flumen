@@ -2,10 +2,9 @@
 # on Pages, Enter moving from the question to the answer and Enter on an
 # empty last answer line leaving the card, the Q and A letters, the
 # Question and Answer placeholders and the divider, undo turning the
-# shortcut back into text, a card taller than a whole page starting at the
-# top of a page and cut only then, framed on each piece, open at the cut,
-# with each letter on the piece that holds its row, a card typed into a box
-# on a canvas, and a restart showing the same dump and each card's face.
+# shortcut back into text, a card taller than the pane drawn as one framed
+# piece on the flowing page with both letters, a card typed into a box on a
+# canvas, and a restart showing the same dump and each card's face.
 #   pwsh -File scripts/check-cards.ps1 [-Shots <folder>]
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion and drives the window with
@@ -157,19 +156,21 @@ Check (($blocks -join "`n") -ceq ($expected -join "`n")) "typing makes a card th
 
 $seen = @($first.Cards | ForEach-Object { $_ })
 Check ($seen -ccontains 'block=0 page=1 rows=0..2 top=edge bottom=edge divider=true placeholder=- letters=q,a') 'the WAL card is one framed piece with its divider over the answer, Q by the question and A by the answer'
-Check ($seen -ccontains 'block=0 page=1 rows=0..1 top=edge bottom=edge divider=false placeholder=- letters=q') 'before the first Enter the card has no divider and no A'
+Check ($seen -ccontains 'block=0 page=1 rows=0..2 top=edge bottom=edge divider=true placeholder=question,answer letters=q,a') '?? makes a card with its answer line, the divider, and both placeholders'
 Check (@($seen | Where-Object { $_ -cmatch '^block=2 page=1 rows=0..2 top=edge bottom=edge divider=true placeholder=answer letters=q,a$' }).Count -ge 1) 'an empty answer line under the divider shows the Answer placeholder beside its A'
-Check (@($seen | Where-Object { $_ -cmatch '^block=3 page=1 rows=0..1 top=edge bottom=edge divider=false placeholder=question letters=q$' }).Count -ge 1) '?? on its own makes an empty card that shows the Question placeholder beside its Q'
+Check (@($seen | Where-Object { $_ -cmatch '^block=3 page=1 rows=0..2 top=edge bottom=edge divider=true placeholder=question,answer letters=q,a$' }).Count -ge 1) '?? on its own makes an empty card that shows the Question placeholder beside its Q'
 
 $last = $first.Cards[-1]
 $cut = @($last | Where-Object { $_ -like 'block=4 *' })
-Check ($cut.Count -eq 2 -and $cut[0] -cmatch '^block=4 page=2 rows=0\.\.(\d+) top=edge bottom=cut divider=false placeholder=- letters=q$' -and $cut[1] -cmatch "^block=4 page=3 rows=$($Matches[1])\.\.\d+ top=cut bottom=edge divider=true placeholder=- letters=a$") "a card taller than a page starts at the top of one and a page break cuts it into two framed pieces, open at the cut, with Q on the first piece and the divider and A on the second, by the answer's first row ($($cut -join ' / '))"
-Check ($last.Count -eq 2) "only the card being written draws its pieces, and the others show their faces ($($last.Count))"
+# The page flows with no page breaks, so a card taller than the pane is
+# one framed piece with both letters.
+Check ($cut.Count -eq 1 -and $cut[0] -cmatch '^block=4 page=1 rows=0\.\.(\d+) top=edge bottom=edge divider=true placeholder=- letters=q,a$' -and [int]$Matches[1] -gt 30) "a card taller than the pane is one framed piece with the divider, Q and A ($($cut -join ' / '))"
+Check ($last.Count -eq 1) "only the card being written draws its pieces, and the others show their faces ($($last.Count))"
 
 $again = Invoke-Flumen $dir (Save-Replay 'reopen' @(Pause 1500))
 Check ((Get-Dump $dir) -join "`n" -ceq ($dump -join "`n")) 'a restart shows the same dump'
 $shown = if ($again.Faces.Count) { @($again.Faces[-1]) } else { @() }
-Check (@($shown | Where-Object { $_ -match '^block=0 page=1 rows=0\.\.2 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=2 page=1 rows=0\.\.2 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=4 page=2 rows=0\.\.\d+ side=question ' }).Count -eq 1) "a restart shows every card's question, with its band, as a face ($($shown -join ' / '))"
+Check (@($shown | Where-Object { $_ -match '^block=0 page=1 rows=0\.\.3 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=2 page=1 rows=0\.\.3 side=question ' }).Count -eq 1 -and @($shown | Where-Object { $_ -match '^block=4 page=1 rows=0\.\.\d+ side=question ' }).Count -eq 1) "a restart shows every card's question, with its band, as a face ($($shown -join ' / '))"
 
 Copy-Item -Recurse $dir (Join-Path $Data 'deck')
 $canvas = @(

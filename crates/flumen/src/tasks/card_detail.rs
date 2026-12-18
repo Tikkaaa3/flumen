@@ -1,12 +1,12 @@
 //! A card's own parts in the task panel: its labels, its colour, what it
 //! says it is about, and its checklist. A list task has none of them.
 
+use crate::i18n::{tr, tx};
 use flumen_model::{LabelId, TagColor, clean_description};
 use gpui::{Div, MouseButton, MouseDownEvent, Pixels, Point};
 
 use super::*;
 use crate::context_menu::{MenuRow, Swatch, menu};
-use crate::platform::GLYPH_CLOSE;
 
 /// The palette with each swatch's probe, for a label's colour.
 const LABEL_SWATCHES: [(&str, TagColor); 8] = [
@@ -93,7 +93,7 @@ impl TasksPage {
         }
         self.retire_card_detail(cx);
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Add a description", cx)
+            let mut field = TextField::new(tx("Add a description"), cx)
                 .compact()
                 .bare()
                 .multiline(12);
@@ -114,7 +114,7 @@ impl TasksPage {
         let left = cx.on_blur(&field.focus_handle(cx), window, |page, _, cx| {
             page.save_description(cx);
         });
-        let step = cx.new(|cx| TextField::new("Add a step", cx).compact().bare());
+        let step = cx.new(|cx| TextField::new(tx("Add a step"), cx).compact().bare());
         let step_added =
             cx.subscribe_in(&step, window, |page, field, _: &Submitted, window, cx| {
                 let text = field.read(cx).text().to_owned();
@@ -139,7 +139,7 @@ impl TasksPage {
                 field.update(cx, |f, cx| f.set_text("", cx));
             }
         });
-        let new_label = cx.new(|cx| TextField::new("New label", cx).compact().bare());
+        let new_label = cx.new(|cx| TextField::new(tx("New label"), cx).compact().bare());
         let label_added = cx.subscribe_in(
             &new_label,
             window,
@@ -245,7 +245,7 @@ impl TasksPage {
             .map(|s| s.text().to_owned())
             .unwrap_or_default();
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Step", cx).compact().bare();
+            let mut field = TextField::new(tx("Step"), cx).compact().bare();
             field.set_text(&text, cx);
             field
         });
@@ -326,7 +326,7 @@ impl TasksPage {
             .map(|l| l.title().to_owned())
             .unwrap_or_default();
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Label name", cx).compact().bare();
+            let mut field = TextField::new(tx("Label name"), cx).compact().bare();
             field.set_text(&text, cx);
             field.select_whole(cx);
             field
@@ -400,7 +400,7 @@ impl TasksPage {
         let pick = keys::tab_stop(
             div().id("card-labels-pick"),
             Role::Button,
-            "Choose labels",
+            tr("Choose labels"),
             theme,
         )
         .aria_expanded(detail.labels_open)
@@ -410,24 +410,23 @@ impl TasksPage {
         .gap(px(5.))
         .h(px(24.))
         .px(px(9.))
-        .rounded(px(7.))
+        .rounded(px(ui::R3))
         .border_1()
         .border_color(if detail.labels_open {
             theme.accent
         } else {
-            theme.border
+            theme.line_2
         })
-        .text_size(px(12.))
-        .text_color(theme.muted)
+        .text_size(px(ui::TEXT_SM))
+        .text_color(theme.ink_3)
         .hover(move |s| s.bg(hover))
         .child(probe("card-labels-pick", 0))
-        .child(
-            div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(10.))
-                .child(GLYPH_ADD),
-        )
-        .child(if on.is_empty() { "Add label" } else { "Labels" })
+        .child(ui::glyph(icons::menu::PLUS, 12.))
+        .child(if on.is_empty() {
+            tr("Add label")
+        } else {
+            tr("Labels")
+        })
         .cursor_pointer()
         .on_click(cx.listener(|page, _, window, cx| {
             cx.stop_propagation();
@@ -457,7 +456,7 @@ impl TasksPage {
                         .flex_1()
                         .min_w_0()
                         .px(px(6.))
-                        .rounded(px(5.))
+                        .rounded(px(ui::R1))
                         .bg(theme.raised)
                         .child(field)
                         .child(probe("card-label-rename", 0))
@@ -497,10 +496,12 @@ impl TasksPage {
                     )
                     .child(name_part)
                     .child(
-                        icon_button(
-                            format!("card-label-more-{label}"),
-                            "\u{E712}",
-                            "Label actions",
+                        ui::icon_button(
+                            SharedString::from(format!("card-label-more-{label}")),
+                            icons::menu::MORE,
+                            tr("Label actions"),
+                            ui::H_SM,
+                            ui::Lit::Off,
                             theme,
                         )
                         .size(px(22.))
@@ -538,8 +539,8 @@ impl TasksPage {
                 .p(px(6.))
                 .rounded(px(8.))
                 .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
+                .border_color(theme.line_2)
+                .bg(theme.sheet)
                 .cursor_pointer()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .children(rows)
@@ -551,16 +552,16 @@ impl TasksPage {
                         .py(px(5.))
                         .rounded(px(6.))
                         .border_1()
-                        .border_color(theme.border)
+                        .border_color(theme.line_2)
                         .bg(theme.raised)
                         .child(detail.new_label.clone())
                         .child(probe("card-label-new", 0)),
                 )
                 .child(hint(
                     if all.is_empty() {
-                        "Type a name and press Enter to make the board\u{2019}s first label."
+                        tr("Type a name and press Enter to make the board\u{2019}s first label.")
                     } else {
-                        "Enter makes a label and puts it on this card."
+                        tr("Enter makes a label and puts it on this card.")
                     },
                     theme,
                 ))
@@ -570,8 +571,8 @@ impl TasksPage {
             .filter(|(label, _)| all.iter().any(|(l, _, _)| l == label))
             .map(|(label, at)| self.label_menu(label, at, theme, cx));
         let labels = inline_section(
-            "Labels",
-            "\u{E8EC}",
+            tr("Labels"),
+            icons::menu::TAG,
             theme,
             div()
                 .flex()
@@ -608,7 +609,7 @@ impl TasksPage {
             .rounded_full()
             .border_1()
             .border_color(if on {
-                theme.text
+                theme.ink
             } else {
                 gpui::transparent_black()
             })
@@ -618,7 +619,7 @@ impl TasksPage {
                     .size(px(14.))
                     .rounded_full()
                     .border_1()
-                    .border_color(fill.unwrap_or(theme.muted))
+                    .border_color(fill.unwrap_or(theme.ink_3))
                     .when_some(fill, |d, fill| d.bg(fill)),
             )
             .cursor_pointer()
@@ -627,13 +628,14 @@ impl TasksPage {
                 page.change(cx, |library, now| library.set_card_cover(id, color, now));
             }))
         };
-        let mut dots = vec![dot("card-cover-none".into(), "No colour", None, 0).into_any_element()];
+        let mut dots =
+            vec![dot("card-cover-none".into(), tr("No colour"), None, 0).into_any_element()];
         dots.extend(COVER_SWATCHES.iter().enumerate().map(|(k, (key, color))| {
-            dot((*key).to_owned(), color.label(), Some(*color), k + 1).into_any_element()
+            dot((*key).to_owned(), tr(color.label()), Some(*color), k + 1).into_any_element()
         }));
         let colour = inline_section(
-            "Colour",
-            "\u{E790}",
+            tr("Colour"),
+            icons::menu::IMAGE,
             theme,
             div()
                 .flex()
@@ -644,22 +646,22 @@ impl TasksPage {
         );
 
         // Description: plain text, saved on Enter or when the field lets go.
-        let description = section("Description", "\u{E8E4}", theme)
+        let description = section(tr("Description"), icons::menu::PILCROW, theme)
             .child(
                 div()
                     .id("card-description")
                     .relative()
                     .px(px(10.))
                     .py(px(7.))
-                    .rounded(px(7.))
+                    .rounded(px(ui::R3))
                     .border_1()
                     .border_color(if detail.describing {
                         theme.accent
                     } else {
-                        theme.border
+                        theme.line_2
                     })
-                    .bg(theme.surface)
-                    .text_size(px(13.))
+                    .bg(theme.sheet)
+                    .text_size(px(ui::TEXT))
                     .cursor_pointer()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(detail.description.clone())
@@ -667,7 +669,7 @@ impl TasksPage {
             )
             .when(detail.describing, |s| {
                 s.child(hint(
-                    "Enter saves \u{b7} Shift+Enter starts a new line",
+                    tr("Enter saves \u{b7} Shift+Enter starts a new line"),
                     theme,
                 ))
             });
@@ -688,7 +690,7 @@ impl TasksPage {
                     .flex_1()
                     .min_w_0()
                     .px(px(6.))
-                    .rounded(px(5.))
+                    .rounded(px(ui::R1))
                     .bg(theme.raised)
                     .child(field.clone())
                     .child(probe("card-step-field", 0))
@@ -697,8 +699,8 @@ impl TasksPage {
                     .id(SharedString::from(format!("card-step-text-{k}")))
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.))
-                    .when(done, |t| t.line_through().text_color(theme.muted))
+                    .text_size(px(ui::TEXT))
+                    .when(done, |t| t.line_through().text_color(theme.ink_3))
                     .child(text.clone())
                     .cursor_pointer()
                     .on_click(cx.listener(move |page, _, window, cx| {
@@ -734,14 +736,15 @@ impl TasksPage {
                 )
                 .child(body)
                 .child(
-                    icon_button(
-                        format!("card-step-remove-{k}"),
-                        GLYPH_CLOSE,
-                        "Remove step",
+                    ui::icon_button(
+                        SharedString::from(format!("card-step-remove-{k}")),
+                        icons::menu::CLOSE,
+                        tr("Remove step"),
+                        ui::H_SM,
+                        ui::Lit::Off,
                         theme,
                     )
                     .size(px(20.))
-                    .text_size(px(8.))
                     .opacity(0.)
                     .group_hover(group, |s| s.opacity(1.))
                     .child(probe("card-step-remove", k))
@@ -762,8 +765,8 @@ impl TasksPage {
                     div()
                         .flex_none()
                         .w(px(34.))
-                        .text_size(px(11.5))
-                        .text_color(theme.faint)
+                        .text_size(px(ui::TEXT_SM))
+                        .text_color(theme.ink_3)
                         .child(format!("{}%", (share * 100.).round() as u32)),
                 )
                 .child(
@@ -785,7 +788,7 @@ impl TasksPage {
                         ),
                 )
         });
-        let checklist = section("Checklist", GLYPH_LINE, theme)
+        let checklist = section(tr("Checklist"), icons::menu::CHECKLIST, theme)
             .children(progress)
             .child(div().flex().flex_col().children(rows))
             .child(
@@ -794,11 +797,11 @@ impl TasksPage {
                     .relative()
                     .px(px(10.))
                     .py(px(6.))
-                    .rounded(px(7.))
+                    .rounded(px(ui::R3))
                     .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface)
-                    .text_size(px(13.))
+                    .border_color(theme.line_2)
+                    .bg(theme.sheet)
+                    .text_size(px(ui::TEXT))
                     .cursor_pointer()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(detail.step.clone())
@@ -843,26 +846,28 @@ impl TasksPage {
             })
             .collect();
         let rows = vec![
-            MenuRow::swatches("label-menu-color", "Colour", swatches),
+            MenuRow::swatches("label-menu-color", tr("Colour"), swatches),
             MenuRow::new(
                 "label-menu-rename",
-                "Rename",
+                tr("Rename"),
                 move |page: &mut Self, window, cx| {
                     page.rename_label(label, window, cx);
                 },
             )
+            .icon(crate::editor::icons::menu::PEN)
             .rule(),
             MenuRow::new(
                 "label-menu-delete",
-                "Delete label",
+                tr("Delete label"),
                 move |page: &mut Self, _, cx| {
                     page.change(cx, |library, now| library.delete_label(label, now));
                 },
-            ),
+            )
+            .icon(crate::editor::icons::menu::TRASH),
         ];
         menu(
             "label-menu",
-            "Label actions",
+            tr("Label actions"),
             at,
             rows,
             theme,
@@ -904,8 +909,8 @@ pub(super) fn label_pill(name: SharedString, color: TagColor, theme: &Theme) -> 
         .gap(px(5.))
         .max_w(px(180.))
         .h(px(18.))
-        .text_color(theme.muted)
-        .text_size(px(11.5))
+        .text_color(theme.ink_3)
+        .text_size(px(ui::TEXT_SM))
         .child(
             div()
                 .flex_none()
@@ -918,7 +923,7 @@ pub(super) fn label_pill(name: SharedString, color: TagColor, theme: &Theme) -> 
 
 /// A part of the card's panel: its name with a glyph, then what it holds
 /// under it.
-fn section(name: &'static str, glyph: &'static str, theme: &Theme) -> Div {
+fn section(name: &'static str, glyph: icons::Glyph, theme: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
@@ -927,13 +932,13 @@ fn section(name: &'static str, glyph: &'static str, theme: &Theme) -> Div {
         .pt(px(12.))
         .pb(px(12.))
         .border_b_1()
-        .border_color(theme.sheet_border)
+        .border_color(theme.line)
         .child(super::plan::prop_key(glyph, name, theme))
 }
 
 /// A short part of the card's panel: its name in the panel's column of
 /// names and what it holds beside it, as the other properties show.
-fn inline_section(name: &'static str, glyph: &'static str, theme: &Theme, value: Div) -> Div {
+fn inline_section(name: &'static str, glyph: icons::Glyph, theme: &Theme, value: Div) -> Div {
     div()
         .flex()
         .items_start()
@@ -942,7 +947,7 @@ fn inline_section(name: &'static str, glyph: &'static str, theme: &Theme, value:
         .py(px(8.))
         .min_h(px(40.))
         .border_b_1()
-        .border_color(theme.sheet_border)
+        .border_color(theme.line)
         .child(super::plan::prop_key(glyph, name, theme).h(px(24.)))
         .child(div().flex_1().min_w_0().pt(px(2.)).child(value))
 }
@@ -951,7 +956,7 @@ fn inline_section(name: &'static str, glyph: &'static str, theme: &Theme, value:
 fn hint(text: &'static str, theme: &Theme) -> Div {
     div()
         .px(px(2.))
-        .text_size(px(11.5))
-        .text_color(theme.faint)
+        .text_size(px(ui::TEXT_SM))
+        .text_color(theme.ink_3)
         .child(text)
 }

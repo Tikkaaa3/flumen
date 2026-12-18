@@ -412,6 +412,7 @@ async fn write_log<H: Host>(
                 },
             ))
         })?;
+        host.record_managed(logged.0);
         keep_after(host, call, logged.0);
         return Ok(logged.1);
     };
@@ -1357,6 +1358,9 @@ pub(super) async fn preference<H: Host>(host: &mut H, call: &Call, args: &Value)
         }
     })?;
     keep_after(host, call, id);
+    if more.contains_key("made") {
+        host.record_managed(id);
+    }
     more.insert("added".into(), json!(added));
     if already > 0 {
         more.insert("already".into(), json!(already));

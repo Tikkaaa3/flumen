@@ -3,6 +3,7 @@
 //! other apps' annotations, which can be deleted, and **Save**, which
 //! writes every mark into the file, and **Save a copy…**.
 
+use crate::i18n::{tr, tx};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -50,10 +51,10 @@ pub enum Saving {
 
 /// The colours a picked markup can take.
 const MARKUP_COLORS: [(&str, [u8; 3]); 4] = [
-    ("Yellow", [0xff, 0xd4, 0x00]),
-    ("Green", [0x3c, 0xc8, 0x5a]),
-    ("Blue", [0x1e, 0x6f, 0xd9]),
-    ("Red", [0xd9, 0x30, 0x25]),
+    (tx("Yellow"), [0xff, 0xd4, 0x00]),
+    (tx("Green"), [0x3c, 0xc8, 0x5a]),
+    (tx("Blue"), [0x1e, 0x6f, 0xd9]),
+    (tx("Red"), [0xd9, 0x30, 0x25]),
 ];
 
 impl PdfView {
@@ -163,8 +164,8 @@ impl PdfView {
             // The file opens again with them in, as the file's own.
             self.keep_file_marks = true;
             self.notice = Some(
-                "Flumen couldn't open this file's Flumen marks for editing, so they stay in the \
-                 file as its own annotations."
+                tr("Flumen couldn’t open this file’s Flumen marks for editing, so they stay in the \
+                 file as its own annotations.")
                     .into(),
             );
             PdfReport::with(cx, |r| r.lines.push("pdf-marks-kept".into()));
@@ -542,9 +543,9 @@ impl PdfView {
         if self.selection.is_some_and(|(a, b)| a != b) {
             any = true;
             for (id, label, kind) in [
-                ("pdf-highlight", "Highlight", MarkupKind::Highlight),
-                ("pdf-underline", "Underline", MarkupKind::Underline),
-                ("pdf-strike", "Strike out", MarkupKind::Strike),
+                ("pdf-highlight", tr("Highlight"), MarkupKind::Highlight),
+                ("pdf-underline", tr("Underline"), MarkupKind::Underline),
+                ("pdf-strike", tr("Strike out"), MarkupKind::Strike),
             ] {
                 row =
                     row.child(small(id, label).cursor_pointer().on_click(
@@ -575,7 +576,7 @@ impl PdfView {
                     );
                 }
                 row = row.child(
-                    small("pdf-delete-picked", "Delete")
+                    small("pdf-delete-picked", tr("Delete"))
                         .cursor_pointer()
                         .on_click(cx.listener(|view, _, w, cx| view.delete_picked(w, cx))),
                 );
@@ -586,10 +587,10 @@ impl PdfView {
                         div()
                             .text_size(px(12.))
                             .text_color(theme.muted)
-                            .child("Another app's annotation"),
+                            .child(tr("Another app’s annotation")),
                     )
                     .child(
-                        small("pdf-delete-picked", "Delete")
+                        small("pdf-delete-picked", tr("Delete"))
                             .cursor_pointer()
                             .on_click(cx.listener(|view, _, w, cx| view.delete_picked(w, cx))),
                     );
@@ -602,16 +603,16 @@ impl PdfView {
                     div()
                         .relative()
                         .text_size(px(12.))
-                        .child("The file changed since Flumen last saved it.")
+                        .child(tr("The file changed since Flumen last saved it."))
                         .child(probe("pdf-save-changed", 0)),
                 )
                 .child(
-                    small("pdf-save-anyway", "Write into it")
+                    small("pdf-save-anyway", tr("Write into it"))
                         .cursor_pointer()
                         .on_click(cx.listener(|view, _, w, cx| view.save(true, w, cx))),
                 )
                 .child(
-                    small("pdf-save-instead", "Save a copy…")
+                    small("pdf-save-instead", tr("Save a copy…"))
                         .cursor_pointer()
                         .on_click(cx.listener(|view, _, w, cx| {
                             view.saving = Saving::Idle;
@@ -619,7 +620,7 @@ impl PdfView {
                         })),
                 )
                 .child(
-                    small("pdf-save-cancel", "Cancel")
+                    small("pdf-save-cancel", tr("Cancel"))
                         .cursor_pointer()
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.saving = Saving::Idle;
@@ -680,7 +681,8 @@ impl PdfView {
         self.saving = Saving::Busy;
         cx.notify();
         let saving = cx.background_executor().spawn(async move {
-            let (seen, bytes) = read_file(&source).map_err(|e| format!("it can't be read: {e}"))?;
+            let (seen, bytes) =
+                read_file(&source).map_err(|e| trf!("it can’t be read: {error}", error = e))?;
             if asks_first(kept, anyway, base, seen.hash) {
                 return Ok(Saved::Changed);
             }
@@ -694,7 +696,7 @@ impl PdfView {
                 files
                     .0
                     .put(hash, &out)
-                    .map_err(|e| format!("Flumen couldn't keep the copy: {e}"))?;
+                    .map_err(|e| trf!("Flumen couldn’t keep the copy: {error}", error = e))?;
                 return Ok(Saved::Kept(
                     PdfSeen {
                         path: String::new(),
@@ -706,9 +708,10 @@ impl PdfView {
                     claim,
                 ));
             }
-            write_swapped(&source, &out).map_err(|e| format!("it can't be written: {e}"))?;
-            let (mut seen, _) =
-                read_file(&source).map_err(|e| format!("it can't be read back: {e}"))?;
+            write_swapped(&source, &out)
+                .map_err(|e| trf!("it can’t be written: {error}", error = e))?;
+            let (mut seen, _) = read_file(&source)
+                .map_err(|e| trf!("it can’t be read back: {error}", error = e))?;
             seen.pages = pages;
             Ok::<_, String>(Saved::Linked(seen))
         });
@@ -743,7 +746,8 @@ impl PdfView {
                         PdfReport::saved(cx, hash);
                     }
                     Err(error) => {
-                        view.notice = Some(format!("The PDF wasn't saved: {error}").into());
+                        view.notice =
+                            Some(trf!("The PDF wasn’t saved: {error}", error = error).into());
                         PdfReport::with(cx, |r| r.lines.push(format!("pdf-save-failed {error:?}")));
                     }
                 }
@@ -790,9 +794,9 @@ impl PdfView {
             Ok(path) => path,
             Err(path) => {
                 self.notice = Some(
-                    format!(
-                        "{} already exists, so the copy wasn't saved. Pick another name.",
-                        path.display()
+                    trf!(
+                        "{file} already exists, so the copy wasn’t saved. Pick another name.",
+                        file = path.display()
                     )
                     .into(),
                 );
@@ -810,33 +814,38 @@ impl PdfView {
             false => PathBuf::from(file.path()),
         };
         if super::super::same_file(&source, &path) {
-            self.notice = Some("A copy can't go over the file itself. Use Save.".into());
+            self.notice = Some(tr("A copy can’t go over the file itself. Use Save.").into());
             cx.notify();
             return;
         }
         let target = path.clone();
         let writing = cx.background_executor().spawn(async move {
-            let (_, bytes) = read_file(&source).map_err(|e| format!("it can't be read: {e}"))?;
+            let (_, bytes) =
+                read_file(&source).map_err(|e| trf!("it can’t be read: {error}", error = e))?;
             let out = engine
                 .write(Arc::new(bytes), annots, dropped, keep)
                 .recv_blocking()
                 .map_err(|_| "PDFium stopped".to_owned())??;
-            write_swapped(&target, &out).map_err(|e| format!("it can't be written: {e}"))
+            write_swapped(&target, &out)
+                .map_err(|e| trf!("it can’t be written: {error}", error = e))
         });
         cx.spawn(async move |view, cx| {
             let written = writing.await;
             let _ = view.update(cx, |view, cx| {
                 match written {
                     Ok(()) => {
-                        view.notice =
-                            Some(format!("Saved an annotated copy to {}.", path.display()).into());
+                        view.notice = Some(
+                            trf!("Saved an annotated copy to {file}.", file = path.display())
+                                .into(),
+                        );
                         PdfReport::with(cx, |r| {
                             r.lines
                                 .push(format!("pdf-copy-saved {:?}", path.display().to_string()))
                         });
                     }
                     Err(error) => {
-                        view.notice = Some(format!("The copy wasn't saved: {error}").into());
+                        view.notice =
+                            Some(trf!("The copy wasn’t saved: {error}", error = error).into());
                     }
                 }
                 cx.notify();

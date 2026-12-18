@@ -2,7 +2,12 @@
 # presses 300 ms apart, each held a moment and moved a few pixels, over a
 # PDF, a note space, and a note page, with a heavy note space open. After
 # every press the picks must be exactly what was clicked, and each pick must
-# show on the next frame. Not a gate: run it by hand after changing the tree.
+# show on the next frame. Then Delete sends the picks to the Trash and Undo
+# brings them back, and a folder with a note in it, picked by a click,
+# goes with Backspace only once the question over the tree is answered.
+# Last, a row's Rename turns its name into a field in place: Enter keeps
+# the name typed and Esc the old one, and F2 on a picked folder renames it.
+# Not a gate: run it by hand after changing the tree.
 #
 #   pwsh scripts/check-picks.ps1 [-Data <scratch folder>]
 #
@@ -46,7 +51,42 @@ $steps = @(
     Press 3900 'tree-note' $canvas 'ctrl' @(2, 3); Wait 3901 $pdf; Wait 3902 $page
     Press 4200 'tree-note' $last 'shift' @(3, 0); Wait 4201 $last
     Press 4500 'tree-note' $pdf 'ctrl' @(0, 3); Wait 4501 $page
-    @{ at = 5200; quit = $true }
+    # Delete sends the seven picks to the Trash; Undo brings them back.
+    @{ at = 5000; key = 'delete' }
+    @{ at = 5400; click = 'notice-undo' }
+    # A folder with a note in it: a click picks it, Backspace asks, and
+    # only Delete in the question sends it, with its note, to the Trash.
+    @{ at = 5800; click = 'tree-new-folder' }
+    @{ at = 6100; key = 'enter' }
+    @{ at = 6400; click = 'folder-more' }
+    @{ at = 6700; click = 'folder-new-page' }
+    @{ at = 7300; click = 'tree-folder' }
+    @{ at = 7600; wait = 'tree-picked' }
+    @{ at = 7700; key = 'backspace' }
+    @{ at = 7800; wait = 'delete-ask' }
+    @{ at = 8100; click = 'share-cancel' }
+    @{ at = 8400; click = 'tree-folder' }
+    @{ at = 8700; key = 'delete' }
+    @{ at = 8800; wait = 'delete-ask' }
+    @{ at = 9100; click = 'share-confirm' }
+    @{ at = 9600; click = 'tree-note'; nth = $page; button = 'right' }
+    @{ at = 9900; click = 'row-menu-rename' }
+    @{ at = 10000; wait = 'row-rename-field'; nth = $page }
+    @{ at = 10100; key = 'ctrl-a' }
+    @{ at = 10200; text = 'Renamed in place' }
+    @{ at = 10400; key = 'enter' }
+    @{ at = 10700; click = 'tree-note'; nth = $page; button = 'right' }
+    @{ at = 11000; click = 'row-menu-rename' }
+    @{ at = 11100; wait = 'row-rename-field'; nth = $page }
+    @{ at = 11200; text = 'Not kept' }
+    @{ at = 11400; key = 'escape' }
+    @{ at = 11700; click = 'tree-new-folder' }
+    @{ at = 12000; key = 'enter' }
+    @{ at = 12300; click = 'tree-folder' }
+    @{ at = 12600; key = 'f2' }
+    @{ at = 12700; wait = 'folder-rename-field' }
+    @{ at = 12800; key = 'escape' }
+    @{ at = 13300; quit = $true }
 )
 $replay = Join-Path $Data 'picks.json'
 [IO.File]::WriteAllText($replay, (ConvertTo-Json $steps -Depth 5))
@@ -73,7 +113,8 @@ $kinds = @{}
 foreach ($line in $lines) {
     if ($line -match '^spaces-list snapshot=2 ') { break }
     if ($line -match '^spaces-row ix=(\d+) title="([^"]*)" kind=(\w+)') {
-        $titles[[int]$Matches[1]] = $Matches[2]
+        # The picks name a PDF without its `.pdf`, as its tab does.
+        $titles[[int]$Matches[1]] = $Matches[2] -replace '\.pdf$', ''
         $kinds[[int]$Matches[1]] = $Matches[3]
     }
 }
@@ -83,10 +124,19 @@ foreach ($want in @(@($canvas, 'space'), @($pdf, 'pdf'), @($page, 'page'))) {
     }
 }
 $seen = @()
+$notices = @()
 foreach ($line in $lines) {
     if ($line -match 'tree-picks=\[([^\]]*)\]') {
         $now = $Matches[1]
+        # The picks from the presses, before Delete takes them.
+        if ($line -match 'notice="Moved') { break }
         if ($seen.Count -eq 0 -or $seen[-1] -ne $now) { $seen += $now }
+    }
+}
+foreach ($line in $lines) {
+    if ($line -match '^spaces-list .* trashed=(\d+) .* notice="([^"]*)"') {
+        $now = "$($Matches[1]) $($Matches[2])"
+        if ($notices.Count -eq 0 -or $notices[-1] -ne $now) { $notices += $now }
     }
 }
 $t = { param([int[]]$rows) ($rows | ForEach-Object { '"' + $titles[$_] + '"' }) -join ', ' }
@@ -108,6 +158,32 @@ for ($k = 0; $k -lt $expected.Count; $k++) {
     if (-not $ok) { "     expected [$($expected[$k])]" }
 }
 if ($seen.Count -ne $expected.Count) { $failed++; "FAIL $($seen.Count) pick changes, expected $($expected.Count)" }
+# The Trash's count and the notice line, as each changed.
+$trashedAt = [int](($notices[0] -split ' ')[0])
+$wants = @(
+    ,@("$($trashedAt + 7) Moved 7 notes to the Trash.", 'Delete sends the seven picks to the Trash')
+    ,@("$trashedAt *", 'Undo brings them back')
+    ,@("$($trashedAt + 1) Moved 1 note and 1 folder to the Trash.", 'the folder goes with its note once Delete in the question is pressed')
+)
+$from = 0
+foreach ($want in $wants) {
+    $at = -1
+    for ($k = $from; $k -lt $notices.Count; $k++) { if ($notices[$k] -like $want[0]) { $at = $k; break } }
+    if ($at -lt 0) { $failed++; "FAIL $($want[1]): no [$($want[0])] after [$($notices[$from])]" } else { "ok   $($want[1])"; $from = $at + 1 }
+}
+# Until Delete in the question, Cancel included, the Trash keeps its count.
+$went = [array]::FindIndex([string[]]$notices, [Predicate[string]] { param($n) $n -like '* Moved 1 note and 1 folder*' })
+$back = [array]::FindLastIndex([string[]]$notices, $went, [Predicate[string]] { param($n) $n -like "$trashedAt *" })
+if ($went -gt 0 -and $back -ge 0 -and $went -eq $back + 1) { 'ok   Cancel in the question keeps the folder' } else { $failed++; 'FAIL the folder went to the Trash before Delete in the question' }
+# The rows' titles in the last list the report printed.
+$last = @()
+foreach ($line in $lines) {
+    if ($line -like 'spaces-list *') { $last = @() }
+    elseif ($line -match '^spaces-row ix=\d+ title="([^"]*)"') { $last += $Matches[1] }
+}
+if ($last -contains 'Renamed in place') { 'ok   a row renamed in place keeps the name Enter saved' } else { $failed++; "FAIL no row named 'Renamed in place': $($last -join ', ')" }
+if ($last -contains 'Not kept') { $failed++; 'FAIL Esc in a row rename kept the name typed' } else { 'ok   Esc in a row rename keeps the old name' }
+if ($lines -match 'popover=folder-rename:') { 'ok   F2 on a picked folder renames it in place' } else { $failed++; 'FAIL F2 on a picked folder opened no rename' }
 $lines | Where-Object { $_ -like 'pick-timing*' }
 if ($failed) { throw "$failed pick checks failed" }
 'every press picked exactly what it clicked'

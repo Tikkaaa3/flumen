@@ -7,6 +7,7 @@
 //! The code keeps the 1.0 names: a note is a Space, a note space is the
 //! Canvas layout, and a note page is the Pages layout.
 
+use crate::i18n::{tr, tx};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -23,13 +24,11 @@ use gpui::{
 
 use crate::clock::Clock;
 use crate::editor::DocumentEditor;
+use crate::editor::icons::{Glyph, menu as icon};
 use crate::focus_page::{minutes, mode_label};
 use crate::keys::{self, FocusNext, FocusPrev};
 use crate::picker::{Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::{
-    self, CAPTION_FONT, GLYPH_ADD, GLYPH_CLOSE, GLYPH_LINK, GLYPH_STAR, GLYPH_STAR_FILLED,
-    PathAnswer,
-};
+use crate::platform::{self, PathAnswer};
 use crate::replay::probe;
 use crate::report::{
     FocusReport, LinkedSessionLine, LinkedSnapshot, SpaceRowLine, SpaceTagsSnapshot, SpacesSnapshot,
@@ -49,6 +48,8 @@ mod bar_tree;
 mod details;
 mod export;
 mod filter_strip;
+mod hover_card;
+mod note_dialogs;
 mod review;
 mod review_card;
 mod row_menu;
@@ -69,7 +70,22 @@ pub use row_menu::{NoteItem, NoteMenu};
 use tags::{Carried, Control, Controls, Dismiss, PickerFrom, Popover};
 pub use tags::{DeleteTag, RenameTag};
 
-gpui::actions!(spaces, [RenameNote]);
+gpui::actions!(
+    spaces,
+    [
+        RenameNote,
+        SearchNext,
+        SearchPrev,
+        SearchPageNext,
+        SearchPagePrev
+    ]
+);
+
+/// Around the notes bar's search field, where Up and Down walk the results
+/// while the caret stays in the field.
+const NOTES_SEARCH: &str = "NotesSearch";
+/// How many results `PageUp` and `PageDown` move the search's highlight.
+const SEARCH_PAGE: isize = 8;
 
 pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     tags::bind_keys(cx);
@@ -86,15 +102,46 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
         RenameNote,
         Some("!Tasks && !FilterChip && !TextField && !PdfFind && !Review"),
     )]);
+    cx.bind_keys([
+        gpui::KeyBinding::new("down", SearchNext, Some(NOTES_SEARCH)),
+        gpui::KeyBinding::new("up", SearchPrev, Some(NOTES_SEARCH)),
+        gpui::KeyBinding::new("pagedown", SearchPageNext, Some(NOTES_SEARCH)),
+        gpui::KeyBinding::new("pageup", SearchPagePrev, Some(NOTES_SEARCH)),
+    ]);
+}
+
+/// A result the notes bar's search lists and Up and Down walk: a note of
+/// the tree, or a note found by its text, under "In notes".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum BarHit {
+    Note(SpaceId),
+    Text(SpaceId),
 }
 
 /// The pane's top-right corner: the `...`, and Study, Linked, and the
 /// session's timer to its left.
-const CORNER_TOP: f32 = 12.;
+const CORNER_TOP: f32 = crate::editor::CLUSTER_TOP;
 const MORE_RIGHT: f32 = 10.;
-const CHIPS_RIGHT: f32 = 48.;
-/// The heading's text size on a note page's first sheet, at 100%.
-const HEADING_SIZE: f32 = 24.;
+/// With the Ribbon, a note space's floating label: how far in from the
+/// pane's left and the canvas's top it sits, how tall it is, its row and
+/// its `+` and `v` buttons.
+const LABEL_INSET: f32 = 12.;
+const LABEL_HEIGHT: f32 = 36.;
+const LABEL_ROW: f32 = 26.;
+const LABEL_BUTTON: f32 = 26.;
+/// With the Ribbon, where the Linked panel and the Links list open from
+/// the pane's top, just under the Ribbon's right end, which holds their
+/// counts.
+const RIBBON_PANEL_TOP: f32 = 0.;
+/// Below this pane width the page bar's counts show their icon and number
+/// only, as in the design.
+const NARROW_CORNER: f32 = 590.;
+/// The heading's text size on a note page, at 100%: the design's display
+/// size, bold, in the titles' face.
+const HEADING_SIZE: f32 = crate::ui::TEXT_DISPLAY;
+/// The most lines a note page's title wraps to before the page stops
+/// keeping room for more.
+const MOST_TITLE_LINES: usize = 8;
 /// The head row under a note's name, whose hover shows its quiet controls.
 const HEAD_ROW_GROUP: &str = "note-head-row";
 /// A tag's `×` in the head row, no bigger than the dot it stands in for.
@@ -109,9 +156,7 @@ fn head_scale(zoom: f32) -> f32 {
 }
 
 /// The notes bar's width until its edge is dragged.
-pub const BAR_WIDTH: f32 = 296.;
-/// The notes bar's right edge, which drags to set its width.
-const BAR_EDGE: f32 = 6.;
+pub const BAR_WIDTH: f32 = 245.;
 
 /// The bar's edge, while it is dragged.
 struct BarDrag;
@@ -124,72 +169,163 @@ impl Render for EdgeGhost {
         div()
     }
 }
-const ROW_HEIGHT: f32 = 50.;
+/// A row of the flat list a filter shows: its name over its tags.
+const ROW_HEIGHT: f32 = 44.;
+/// Where a flat row's words start: after its 8 px inset, icon and gap.
+const ROW_TEXT_AT: f32 = 24.;
 /// Each row in the Trash view shows title, deletion time, and Restore/Delete.
-const TRASH_ROW_HEIGHT: f32 = 28.;
+const TRASH_ROW_HEIGHT: f32 = bar_tree::TREE_ROW;
+/// The Trash's count line says how long notes stay, in its tooltip.
+const TRASH_RETENTION_TIP: &str = tx("Notes here are deleted for good after 30 days.");
+const _: () = assert!(TRASH_RETENTION_DAYS == 30);
 /// A Trash row under the pointer, which shows its Restore and Delete.
 const TRASH_ROW: &str = "trash-row";
 /// The most tag chips a 2-line row of the bar shows before "+n".
 const ROW_CHIPS: usize = 4;
 const LINKED_WIDTH: f32 = 280.;
-/// The glyphs of the bar's top row.
-const GLYPH_SEARCH: &str = "\u{E721}";
-const GLYPH_FILTER: &str = "\u{E71C}";
-const GLYPH_TRASH: &str = "\u{E74D}";
-const GLYPH_STUDY: &str = "\u{E7BE}";
-const GLYPH_RESTORE: &str = "\u{E7A7}";
 /// How long a brief notice stays.
 const BRIEF_FOR: std::time::Duration = std::time::Duration::from_secs(6);
 /// How far the notice card sits from the window's right and bottom edges.
 const TOAST_MARGIN: (f32, f32) = (24., 32.);
-/// A note page's and a note space's icons.
-const GLYPH_PAGE: &str = "\u{E8A5}";
-/// Tiles, the same canvas glyph search uses.
-const GLYPH_CANVAS: &str = "\u{ECA5}";
 
 /// A note's kind as the bar and the pickers say it.
 pub fn layout_label(layout: Layout) -> &'static str {
     match layout {
-        Layout::Pages => "Note page",
-        Layout::Canvas => "Note space",
-        Layout::Pdf => "PDF",
+        Layout::Pages => tr("Note page"),
+        Layout::Canvas => tr("Note space"),
+        Layout::Pdf => tr("PDF"),
     }
 }
 
-pub fn layout_glyph(layout: Layout) -> &'static str {
+/// A note's kind as a stroke icon: a page with lines, four tiles for a
+/// space, a page with a block for a PDF.
+pub fn layout_icon(layout: Layout) -> Glyph {
     match layout {
-        Layout::Pages => GLYPH_PAGE,
-        Layout::Canvas => GLYPH_CANVAS,
-        Layout::Pdf => crate::pdf::GLYPH_PDF,
+        Layout::Pages => icon::PAGE,
+        Layout::Canvas => icon::SPACE,
+        Layout::Pdf => icon::PDF,
     }
 }
 
-/// How wide the rename field is for `name`: its text at the field's size
-/// with the field's padding, border, and room for the caret, and at least
-/// as wide as the field's placeholder needs.
-fn rename_width(name: &str, window: &Window) -> gpui::Pixels {
-    let style = window.text_style();
+/// `name` shaped bold at `size`, as a note's title draws it.
+fn title_line(name: &str, size: f32, window: &Window) -> gpui::ShapedLine {
+    let mut font = window.text_style().font();
+    font.weight = gpui::FontWeight::BOLD;
     let run = gpui::TextRun {
         len: name.len(),
-        font: style.font(),
+        font,
         color: gpui::black(),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    let text = window
+    window
         .text_system()
-        .shape_line(name.to_owned().into(), px(20.), &[run], None)
-        .width;
-    // 10 px of padding and a 1 px border each side, and the caret.
-    (text + px(26.)).max(px(160.))
+        .shape_line(name.to_owned().into(), px(size), &[run], None)
+}
+
+/// `name` shaped as a note page's title draws it: bold in the titles'
+/// face at `size`, wrapped to `width`.
+fn title_wrapped(
+    name: &str,
+    size: f32,
+    width: gpui::Pixels,
+    window: &Window,
+) -> Option<gpui::WrappedLine> {
+    let mut font = window.text_style().font();
+    font.family = crate::ui::display_face().into();
+    font.weight = gpui::FontWeight::BOLD;
+    let run = gpui::TextRun {
+        len: name.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_text(name.to_owned().into(), px(size), &[run], Some(width), None)
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+/// How many lines a note page's title takes at `size` in a row `width`
+/// wide, at least one and at most `MOST_TITLE_LINES`.
+fn title_lines(name: &str, size: f32, width: gpui::Pixels, window: &Window) -> usize {
+    title_wrapped(name, size, width, window)
+        .map_or(1, |line| line.wrap_boundaries().len() + 1)
+        .clamp(1, MOST_TITLE_LINES)
+}
+
+/// How wide the rename field is for `name`: its text at `size` with the
+/// field's padding and room for the caret, and at least as wide as the
+/// field's placeholder needs.
+fn rename_width(name: &str, size: f32, window: &Window) -> gpui::Pixels {
+    let text = title_line(name, size, window).width;
+    // 6 px of padding each side, and the caret.
+    (text + px(18.)).max(px(120.))
+}
+
+/// Whether a pane `width` wide is too narrow for the page bar's words:
+/// its counts then show their icon and number only.
+pub(crate) fn compact_bar(width: f32) -> bool {
+    width > 0. && width < NARROW_CORNER
+}
+
+/// A PDF's Find in PDF button, which opens the PDF's own find bar.
+/// At the Ribbon's size with `ribbon`.
+fn pdf_find_button(view: Entity<crate::pdf::PdfView>, ribbon: bool, theme: &Theme) -> AnyElement {
+    let (side, corner, glyph) = ribbon_or_bar(ribbon);
+    crate::ui::icon_frame(
+        div()
+            .id("pdf-find-button")
+            .occlude()
+            .role(Role::Button)
+            .aria_label(tr("Find in PDF")),
+        side,
+        crate::ui::Lit::Off,
+        theme,
+    )
+    .rounded(px(corner))
+    .tooltip(crate::key_sheet::tooltip(tr("Find in PDF"), &[]))
+    .child(crate::ui::glyph(icon::SEARCH, glyph))
+    .child(probe("pdf-find-button", 0))
+    .on_click(move |_, window, cx| {
+        view.update(cx, |view, cx| view.open_find(window, cx));
+    })
+    .into_any_element()
+}
+
+/// An icon button's side, corner and icon: the Ribbon's 32 px with `ribbon`,
+/// else the page bar's 28 px.
+fn ribbon_or_bar(ribbon: bool) -> (f32, f32, f32) {
+    match ribbon {
+        true => (
+            crate::editor::RIBBON_BUTTON,
+            crate::editor::RIBBON_CORNER,
+            crate::editor::RIBBON_ICON,
+        ),
+        false => (crate::ui::H, crate::ui::R2, crate::ui::ICON),
+    }
 }
 
 /// A note's name, or "Untitled" while it has none.
 pub fn display_title(space: &Space) -> SharedString {
     match space.title() {
         Some(title) => title.as_str().to_owned().into(),
-        None => "Untitled".into(),
+        None => tr("Untitled").into(),
+    }
+}
+
+/// A note's name as its tab, its row, and its head show it: a PDF's with
+/// its extension, as the design names its file "City guide.pdf".
+pub fn shown_title(space: &Space) -> SharedString {
+    let title = display_title(space);
+    match space.layout() == Layout::Pdf && !title.to_lowercase().ends_with(".pdf") {
+        true => format!("{title}.pdf").into(),
+        false => title,
     }
 }
 
@@ -205,13 +341,26 @@ pub struct SpacesPage {
     /// The note being renamed as it was before, which `Esc` puts back:
     /// each edit is saved as it is typed.
     rename_was: Option<RenameWas>,
-    /// Whether a note space shows its title and tags in full in its
-    /// corner. Folded, the corner holds one small pill with the title and
-    /// how many tags there are, so the canvas stays clear.
-    canvas_head_open: bool,
     /// The note whose head row the pointer is on, so its tags' `×`s take
     /// presses only while they show.
     head_hovered: Option<SpaceId>,
+    /// The keyed note's Study and `...` for the Ribbon's right end, this
+    /// frame.
+    ribbon_corner: Option<crate::editor::RibbonEnd>,
+    /// Holds the keyed note's corner, so a key on one of its controls keeps
+    /// a page bar that slides away shown.
+    corner_keys: FocusHandle,
+    /// How far up the page bar of the pane last drawn has slid, which the
+    /// shell gives the session's timer that floats in it.
+    bar_shift: f32,
+    /// Whether the page bar of the pane being drawn, or last drawn, lies on
+    /// the note's cover, so its controls are drawn for a picture, and if so
+    /// whether the picture behind the bar's right end, where the note's
+    /// corner and the session's timer sit, is light.
+    bar_glass: Option<bool>,
+    /// Whether a key is on the session's timer, which floats in the page
+    /// bar and so keeps it shown; the shell sets it each frame.
+    pub timer_keys: bool,
     /// The tag whose `×` the left button went down on, which a click
     /// there needs before it takes the tag off.
     untag_press: Option<(SpaceId, TagId)>,
@@ -239,6 +388,9 @@ pub struct SpacesPage {
     tasks: Entity<TasksPage>,
     /// The notes whose Linked panel is open, for the session.
     linked_open: HashSet<SpaceId>,
+    /// The Linked panel's own keys, which the Linked chip gives it when the
+    /// keys open it, so `Tab` goes on into its close and its tasks.
+    linked_keys: FocusHandle,
     /// The notes whose Linked from list is open, for the session.
     linked_from_open: HashSet<SpaceId>,
     /// The details panel under a note's details line, and its fields.
@@ -256,6 +408,11 @@ pub struct SpacesPage {
     review_focus: FocusHandle,
     /// What the bar lists, and in what order, for the session.
     filter: NoteFilter,
+    managed: HashSet<SpaceId>,
+    ai_tag: Option<String>,
+    /// Which of the bar's places shows, Starred, Scratch, AI or the Trash,
+    /// and the view from before one came on.
+    places: Places<(NoteFilter, bool, UniformListScrollHandle)>,
     /// The bar's persistent inline name / `#tag` search field.
     search: Entity<TextField>,
     /// Whether the bar shows its Filter & Saved Views card.
@@ -267,8 +424,6 @@ pub struct SpacesPage {
     /// moment's token.
     flash: HashSet<SpaceId>,
     flash_folder: Option<flumen_model::FolderId>,
-    /// The folder whose Delete was pressed once and waits for the second.
-    folder_delete_armed: Option<flumen_model::FolderId>,
     /// The folder in the Trash whose Delete for good was pressed once.
     trash_folder_armed: Option<flumen_model::FolderId>,
     flash_token: u64,
@@ -286,11 +441,16 @@ pub struct SpacesPage {
     hidden_open: Option<flumen_model::FolderId>,
     /// The tree's rows as last drawn, for a `Shift`+click's range.
     tree_rows: Rc<[tree::Row]>,
+    /// The tree's lines the last frame drew, so a walk off them scrolls on.
+    tree_drawn: std::ops::Range<usize>,
     /// The notes and folders picked with `Ctrl`+click and `Shift`+click.
     picks: bar_pick::Picks,
     /// When the last `Ctrl` or `Shift` press on a tree row came, for the
     /// report's pick timing.
     pick_pressed: Option<(std::time::Instant, std::time::Duration)>,
+    /// The tree row a plain left press is down on, lit at once on the
+    /// press so the row shows picked before the release opens it.
+    pressed_row: Option<bar_pick::Pick>,
     /// One tab stop per folder.
     folder_keys: HashMap<flumen_model::FolderId, FocusHandle>,
     /// The saved filter under the pointer, which shows its `x`.
@@ -301,6 +461,15 @@ pub struct SpacesPage {
     /// The rows the bar drew in its last frame. A row's popover and its
     /// `...` keep the keys only while their row draws.
     drawn: Vec<SpaceId>,
+    /// The search's results in the tree's order, each with its line in the
+    /// list, from the last frame, and the one lit, by its place among them.
+    /// Up and Down move it while the caret stays in the field; a new
+    /// search lights the first.
+    bar_results: Rc<[(BarHit, usize)]>,
+    search_at: usize,
+    /// Whether the search field held words and the keys in the last frame,
+    /// so its lit result shows.
+    searching: bool,
     /// One tab stop per row, so a walk off the drawn rows can give the
     /// keys to a row that draws once the list scrolls to it.
     row_keys: HashMap<SpaceId, FocusHandle>,
@@ -308,6 +477,8 @@ pub struct SpacesPage {
     /// scrolls to a row only as the keys move into it.
     focused: Option<FocusHandle>,
     list_scroll: UniformListScrollHandle,
+    /// The slim scrollbar over the notes bar's list, across frames.
+    list_bar: Rc<crate::scrollbar::State>,
     /// The notes list's middle-click autoscroll, while it runs.
     auto: Option<crate::autoscroll::Autoscroll>,
     /// Whether the last press on a control that opens a popover came while
@@ -345,6 +516,66 @@ pub struct SpacesPage {
     /// take no keys and open nothing until a click gives the pane the keys,
     /// which makes its note the open one. Its probes are number 1.
     passive: bool,
+}
+
+/// The bar's places that show only their notes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Quick {
+    Starred,
+    Scratch,
+    Ai,
+    Trash,
+}
+
+/// The bar's places as one choice: at most one is on, and `before` is the
+/// view from before one came on, which comes back when it goes off. A
+/// press on another place while one is on keeps that view, so the place
+/// that goes off never comes back by itself.
+struct Places<V> {
+    on: Option<Quick>,
+    before: Option<V>,
+}
+
+impl<V> Default for Places<V> {
+    fn default() -> Self {
+        Self {
+            on: None,
+            before: None,
+        }
+    }
+}
+
+/// What a press on a place shows.
+#[derive(Debug, PartialEq)]
+enum PlacePress<V> {
+    /// Only the place's notes.
+    Show(Quick),
+    /// The place went off: the view from before it, or the tree as it is
+    /// with no place on.
+    Back(Option<V>),
+}
+
+impl<V> Places<V> {
+    /// A press on `place`. `now` is the view showing, kept only when no
+    /// place is on.
+    fn press(&mut self, place: Quick, now: impl FnOnce() -> V) -> PlacePress<V> {
+        if self.on == Some(place) {
+            self.on = None;
+            return PlacePress::Back(self.before.take());
+        }
+        if self.on.is_none() {
+            self.before = Some(now());
+        }
+        self.on = Some(place);
+        PlacePress::Show(place)
+    }
+
+    /// Turns `on` on, or every place off, from outside the bar's rows, as
+    /// the filter card does. No earlier view comes back from it.
+    fn set(&mut self, on: Option<Quick>) {
+        self.on = on;
+        self.before = None;
+    }
 }
 
 /// The line under the bar's top row. A brief one goes when the open note
@@ -386,14 +617,14 @@ pub enum Landing {
 
 /// The filter panel's toggles, with their labels and report keys.
 pub(crate) const TOGGLES: [(&str, &str); 7] = [
-    ("Note pages", "pages"),
-    ("Note spaces", "spaces"),
-    ("Favorites", "favorites"),
-    ("Scratch", "scratch"),
-    ("Trash", "trash"),
+    (tx("Note pages"), "pages"),
+    (tx("Note spaces"), "spaces"),
+    (tx("Starred"), "favorites"),
+    (tx("Scratch"), "scratch"),
+    (tx("Trash"), "trash"),
     // Last, so the toggles before it keep their places.
-    ("PDFs", "pdfs"),
-    ("Changed by AI", "changed-by-ai"),
+    (tx("PDFs"), "pdfs"),
+    (tx("Changed by AI"), "changed-by-ai"),
 ];
 
 impl SpacesPage {
@@ -405,7 +636,11 @@ impl SpacesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let title = cx.new(|cx| TextField::new("Untitled", cx).named("Note name"));
+        let title = cx.new(|cx| {
+            TextField::new(tx("Untitled"), cx)
+                .named(tx("Note name"))
+                .in_place()
+        });
         cx.subscribe_in(&title, window, |page, _, _: &Submitted, window, cx| {
             page.renaming = false;
             page.rename_was = None;
@@ -480,14 +715,15 @@ impl SpacesPage {
         })
         .detach();
         let search = cx.new(|cx| {
-            TextField::new("Search notes or #tag\u{2026}", cx)
-                .named("Search notes or #tag")
+            TextField::new(tx("Search or #tag"), cx)
+                .named(tx("Search notes or #tag"))
                 .compact()
                 .bare()
                 .placeholder_size(12.)
         });
         cx.subscribe(&search, |page, _, Edited(text), cx| {
             page.filter.query = text.to_string();
+            page.search_at = 0;
             cx.notify();
         })
         .detach();
@@ -501,6 +737,15 @@ impl SpacesPage {
         })
         .detach();
         cx.subscribe_in(&search, window, |page, _, _: &Submitted, window, cx| {
+            // The lit result, which Up and Down chose.
+            match page.lit_result() {
+                Some(BarHit::Note(id)) => {
+                    page.open_note(id, window, cx);
+                    return;
+                }
+                Some(BarHit::Text(space)) if page.open_text_hit(space, window, cx) => return,
+                _ => {}
+            }
             let first = page.listed(page.library.read(cx)).first().copied();
             if let Some(first) = first
                 && !page.filter.trash
@@ -518,7 +763,11 @@ impl SpacesPage {
             title_shows: None,
             renaming: false,
             rename_was: None,
-            canvas_head_open: false,
+            ribbon_corner: None,
+            corner_keys: cx.focus_handle(),
+            bar_shift: 0.,
+            bar_glass: None,
+            timer_keys: false,
             head_hovered: None,
             untag_press: None,
             pane_width: Rc::default(),
@@ -531,6 +780,7 @@ impl SpacesPage {
             workspace,
             tasks,
             linked_open: HashSet::new(),
+            linked_keys: cx.focus_handle(),
             linked_from_open: HashSet::new(),
             details,
             landing: None,
@@ -539,13 +789,15 @@ impl SpacesPage {
             review_load_gen: 0,
             review_focus: cx.focus_handle(),
             filter: NoteFilter::default(),
+            managed: HashSet::new(),
+            ai_tag: None,
+            places: Places::default(),
             search,
             filter_open: false,
             text: text_hits::TextSearch::default(),
             tree_scroll: UniformListScrollHandle::new(),
             flash: HashSet::new(),
             flash_folder: None,
-            folder_delete_armed: None,
             trash_folder_armed: None,
             flash_token: 0,
             undo_token: 0,
@@ -555,16 +807,22 @@ impl SpacesPage {
             show_pending: None,
             hidden_open: None,
             tree_rows: Rc::from([]),
+            tree_drawn: 0..0,
             picks: bar_pick::Picks::default(),
             pick_pressed: None,
+            pressed_row: None,
             folder_keys: HashMap::new(),
             saved_hover: None,
             manage_color: None,
             popover: None,
             drawn: Vec::new(),
+            bar_results: Rc::from([]),
+            search_at: 0,
+            searching: false,
             row_keys: HashMap::new(),
             focused: None,
             list_scroll: UniformListScrollHandle::new(),
+            list_bar: Default::default(),
             auto: None,
             pressed_open: false,
             notice: None,
@@ -585,9 +843,23 @@ impl SpacesPage {
     }
 
     /// `F2` and the other ways to rename: the open note's name turns into
-    /// the rename field, all of it selected so typing replaces it. Nothing
-    /// while no note shows.
+    /// a field in place, at the name's own size, all of it selected so
+    /// typing replaces it. Each edit saves as it is typed; `Enter` or a
+    /// click away keeps it, `Esc` puts the old name back. Nothing while no
+    /// note shows.
     pub fn start_note_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_note_rename_at(None, window, cx);
+    }
+
+    /// `start_note_rename`, with the caret at `caret` (a byte offset in
+    /// the name) instead of the whole name selected, as a click on the name
+    /// puts it where the click was.
+    fn start_note_rename_at(
+        &mut self,
+        caret: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.reviewing.is_some() {
             return;
         }
@@ -597,42 +869,56 @@ impl SpacesPage {
             .open_space()
             .filter(|_| ui.page() == Page::Spaces)
             .and_then(|id| library.space(id))
+            .filter(|space| space.is_active())
         else {
             return;
         };
         let text = space
             .title()
             .map_or(String::new(), |title| title.as_str().to_owned());
-        self.popover = None;
-        self.renaming = true;
-        self.rename_was = Some(RenameWas {
+        let was = RenameWas {
             id: space.id(),
             name: text.clone(),
             auto: space.auto_title(),
             scratch: library.is_scratch(space.id()),
-        });
-        let all = text.encode_utf16().count();
+        };
+        self.popover = None;
+        self.renaming = true;
+        self.rename_was = Some(was);
+        let range = match caret {
+            Some(at) => {
+                let at = text[..at.min(text.len())].encode_utf16().count();
+                at..at
+            }
+            None => 0..text.encode_utf16().count(),
+        };
         self.title.update(cx, |field, cx| {
             field.set_text(&text, cx);
-            gpui::EntityInputHandler::set_selected_text_range(field, 0..all, window, cx);
+            gpui::EntityInputHandler::set_selected_text_range(field, range, window, cx);
         });
         window.focus(&self.title.focus_handle(cx), cx);
         cx.notify();
     }
 
-    /// A click on a note page's name. In the pane without the keys it
-    /// gives that pane its note first, as a press anywhere else in it
-    /// does, and renames once the panes have followed, so it is always the
-    /// clicked note that is renamed.
-    fn rename_from_heading(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+    /// A click on a note's name. In the pane without the keys it gives
+    /// that pane its note first, as a press anywhere else in it does, and
+    /// renames once the panes have followed, so it is always the clicked
+    /// note that is renamed. `caret` puts the caret where the click was.
+    fn rename_from_heading(
+        &mut self,
+        id: SpaceId,
+        caret: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.library.read(cx).ui().open_space() == Some(id) {
-            self.start_note_rename(window, cx);
+            self.start_note_rename_at(caret, window, cx);
             return;
         }
         self.edit(cx, |library, now| library.open_space(id, now));
         cx.defer_in(window, move |page, window, cx| {
             if page.library.read(cx).ui().open_space() == Some(id) {
-                page.start_note_rename(window, cx);
+                page.start_note_rename_at(caret, window, cx);
             }
         });
     }
@@ -659,6 +945,22 @@ impl SpacesPage {
     /// the open note's editor, else the bar.
     pub fn keys_fallback(&self, cx: &App) -> Option<FocusHandle> {
         self.keys_home(cx).or_else(|| Some(self.list_focus.clone()))
+    }
+
+    /// The commands' **Filter notes**: the bar's filter card, open.
+    pub fn open_filter(&mut self, cx: &mut Context<Self>) {
+        self.popover = None;
+        self.filter_open = true;
+        cx.notify();
+    }
+
+    /// The commands' **Manage tags**: every tag with its Rename and
+    /// Delete, in its dialog.
+    pub fn manage_tags(&mut self, cx: &mut Context<Self>) {
+        self.filter_open = false;
+        self.manage_color = None;
+        self.popover = Some(Popover::Manage);
+        cx.notify();
     }
 
     /// The bar's own keys, which `Ctrl+2` gives it as it opens.
@@ -867,7 +1169,7 @@ impl SpacesPage {
     /// in it.
     fn create(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.popover = None;
-        self.filter.trash = false;
+        self.leave_trash();
         self.edit(cx, |library, now| {
             library.new_note(layout, now);
         });
@@ -899,7 +1201,98 @@ impl SpacesPage {
         bar
     }
 
+    /// Shows only the notes of one of the bar's places, Starred, Scratch,
+    /// AI or the Trash, in place of any other; or, when it shows already,
+    /// what showed before any place came on.
+    fn quick_view(&mut self, place: Quick, cx: &mut Context<Self>) {
+        let (filter, changed) = (&self.filter, self.changed_by_ai.is_some());
+        let scroll = &mut self.tree_scroll;
+        let press = self.places.press(place, || {
+            (
+                filter.clone(),
+                changed,
+                std::mem::replace(scroll, UniformListScrollHandle::new()),
+            )
+        });
+        match press {
+            PlacePress::Show(_) => {
+                self.filter = NoteFilter {
+                    sort: self.filter.sort,
+                    ..Default::default()
+                };
+                self.changed_by_ai = None;
+            }
+            PlacePress::Back(Some((filter, changed, scroll))) => {
+                self.filter = filter;
+                self.tree_scroll = scroll;
+                self.set_changed_by_ai(changed, cx);
+            }
+            PlacePress::Back(None) => {}
+        }
+        self.place_flags();
+        let query = self.filter.query.clone();
+        self.search
+            .update(cx, |field, cx| field.set_text(&query, cx));
+        self.filter_open = false;
+        self.picks.clear();
+        self.popover = None;
+        self.clear_notice(cx);
+        cx.notify();
+    }
+
+    /// Turns place `on` on, or every place off, keeping the rest of the
+    /// filter, as the filter card's Scratch and Trash do.
+    fn set_place(&mut self, on: Option<Quick>) {
+        self.places.set(on);
+        self.place_flags();
+    }
+
+    /// Leaves the Trash, as making a note does.
+    fn leave_trash(&mut self) {
+        if self.places.on == Some(Quick::Trash) {
+            self.set_place(None);
+        }
+    }
+
+    /// Whether the bar shows only the notes AI apps can reach.
+    fn ai_only(&self) -> bool {
+        self.places.on == Some(Quick::Ai)
+    }
+
+    /// Sets the filter's Starred, Scratch and Trash from the one place on.
+    fn place_flags(&mut self) {
+        let on = self.places.on;
+        self.filter.favorites = on == Some(Quick::Starred);
+        self.filter.scratch = on == Some(Quick::Scratch);
+        self.filter.trash = on == Some(Quick::Trash);
+    }
+
     fn bar_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let tag = crate::mcp::get(cx).and_then(|bridge| {
+            let settings = bridge.read(cx).settings();
+            settings.enabled.then(|| settings.allowlist_tag.clone())
+        });
+        if tag.is_none() {
+            if self.ai_only() {
+                self.set_place(None);
+            }
+            self.managed.clear();
+        }
+        if tag.is_some()
+            && let Some(bridge) = crate::mcp::get(cx)
+        {
+            self.managed = bridge
+                .read(cx)
+                .managed_notes()
+                .filter(|id| {
+                    self.library
+                        .read(cx)
+                        .space(*id)
+                        .is_some_and(|space| space.is_active())
+                })
+                .collect();
+        }
+        self.ai_tag = tag;
         let theme = *cx.global::<Theme>();
         let library = self.library.read(cx);
         self.controls.forget_gone(library);
@@ -944,6 +1337,9 @@ impl SpacesPage {
             .retain(|tag| library.tag(*tag).is_some() || carried.on(*tag, trash));
         let ids = self.listed(library);
         self.sync_text_search(&ids, cx);
+        self.searching = !self.filter.trash
+            && !self.filter.query.trim().is_empty()
+            && self.search.focus_handle(cx).is_focused(window);
         let library = self.library.read(cx);
         let drawn = &self.drawn;
         self.row_keys
@@ -981,24 +1377,13 @@ impl SpacesPage {
         self.observe_list(&ids, empty, &carried, window, cx);
         let width = self.workspace.read(cx).bar_width();
         let top = self.bar_top(&theme, window, cx);
-        let edge = self.bar_edge(&theme, cx);
+        let edge = self.bar_edge(cx);
         let active_strip = (!self.filter_open)
             .then(|| self.active_filter_strip(&theme, cx))
             .flatten();
         let panel = self
             .filter_open
             .then(|| self.filter_panel(&carried, &theme, window, cx));
-        let trash_rule = (self.filter.trash && trashed_count > 0).then(|| {
-            div()
-                .flex_none()
-                .px(px(14.))
-                .py(px(6.))
-                .text_size(px(11.))
-                .text_color(theme.faint)
-                .child(format!(
-                    "Notes here are deleted for good after {TRASH_RETENTION_DAYS} days."
-                ))
-        });
         let notice = self.notice_line(&theme, window, cx);
         let (list_head, list) = if self.shows_tree() {
             self.tree_view(&ids, empty, &theme, cx)
@@ -1028,7 +1413,7 @@ impl SpacesPage {
         div()
             .id("notes-bar")
             .role(Role::Navigation)
-            .aria_label("Notes")
+            .aria_label(tr("Notes"))
             .track_focus(&self.list_focus)
             .relative()
             .when(self.list_focus.is_focused(window), |bar| {
@@ -1047,11 +1432,22 @@ impl SpacesPage {
                     && page.popover.is_none()
                     && page.share_ask.is_none()
                 {
-                    page.trash_picks(cx);
+                    page.delete_picks(window, cx);
                 } else {
                     cx.propagate();
                 }
             }))
+            // `F2` with one row picked and the bar holding the keys, as
+            // after a click on a folder, renames that row in place.
+            .on_action(cx.listener(
+                |page, _: &RenameNote, window, cx| match page.picks.items() {
+                    [pick] if page.list_focus.is_focused(window) && page.popover.is_none() => {
+                        let pick = *pick;
+                        page.rename_row(pick, window, cx);
+                    }
+                    _ => cx.propagate(),
+                },
+            ))
             .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
                 if page.auto.take().is_some() {
                     cx.notify();
@@ -1071,7 +1467,7 @@ impl SpacesPage {
             .flex_none()
             .w(px(width))
             .h_full()
-            .bg(theme.background)
+            .bg(theme.chrome)
             .border_r_1()
             .border_color(theme.border)
             .on_drag_move(cx.listener(|page, event: &DragMoveEvent<BarDrag>, _, cx| {
@@ -1082,35 +1478,51 @@ impl SpacesPage {
             }))
             .child(probe("notes-bar", 0))
             .child(top)
-            .children(active_strip)
             .children(panel)
-            .child(list_head)
             .child(starred)
+            .child(list_head)
+            // The design's hint line heads the narrowed list.
+            .children(active_strip)
             .children(share_ask)
             .children(notice)
             .child(list)
-            .children(trash_rule)
             .child(foot)
             .child(edge)
             .into_any_element()
     }
 
     /// The bar's right edge, which drags to widen or narrow it, and whose
-    /// double-click puts it back to its first width.
-    fn bar_edge(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let accent = theme.accent;
+    /// double-click puts it back to its first width: an invisible grab over
+    /// the bar's last few pixels and its hairline. Over it only the pointer
+    /// changes; the hairline keeps its look. The grab's other half, over
+    /// the sheet beside the bar, is [`Self::bar_edge_beyond`].
+    fn bar_edge(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.edge_grab("notes-bar-edge", cx)
+            .right_0()
+            .w(px(crate::ui::GRAB + 1.))
+            .child(probe("notes-bar-edge", 0))
+            .into_any_element()
+    }
+
+    /// The half of the bar's edge grab that lies over the sheet beside the
+    /// bar, for the shell to place at the bar's right edge, since the sheet
+    /// draws after the bar and would cover a grab drawn by the bar itself.
+    pub fn bar_edge_beyond(&mut self, left: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.edge_grab("notes-bar-edge-beyond", cx)
+            .left(px(left))
+            .w(px(crate::ui::GRAB))
+            .into_any_element()
+    }
+
+    fn edge_grab(&mut self, id: &'static str, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         div()
-            .id("notes-bar-edge")
+            .id(id)
             .absolute()
             .top_0()
             .bottom_0()
-            .right(px(-1.))
-            .w(px(BAR_EDGE))
+            .occlude()
             .cursor_col_resize()
-            .hover(move |s| s.bg(accent.opacity(0.5)))
-            .child(probe("notes-bar-edge", 0))
             .on_drag(BarDrag, |_, _, _, cx| cx.new(|_| EdgeGhost))
-            .cursor_pointer()
             .on_click(cx.listener(|page, event: &ClickEvent, _, cx| {
                 if event.click_count() == 2 {
                     page.workspace
@@ -1118,7 +1530,6 @@ impl SpacesPage {
                     cx.notify();
                 }
             }))
-            .into_any_element()
     }
 
     /// Clean top bar: inline search (`Search notes or #tag…`), original Flumen
@@ -1134,29 +1545,48 @@ impl SpacesPage {
             || self.changed_by_ai.is_some();
         let query_non_empty = !self.filter.query.is_empty();
         let search_focused = self.search.focus_handle(cx).is_focused(window);
-        let (hover, accent) = (theme.hover, theme.accent);
+        let (hover, accent, ink) = (theme.hover, theme.accent, theme.ink);
 
+        // The finder over every note is `Ctrl K` and the rail's Find; the
+        // field's tooltip names its key.
         let search_box = div()
             .id("notes-search")
+            .key_context(NOTES_SEARCH)
+            .on_action(cx.listener(|page, _: &SearchNext, _, cx| page.move_search(1, cx)))
+            .on_action(cx.listener(|page, _: &SearchPrev, _, cx| page.move_search(-1, cx)))
+            .on_action(
+                cx.listener(|page, _: &SearchPageNext, _, cx| page.move_search(SEARCH_PAGE, cx)),
+            )
+            .on_action(
+                cx.listener(|page, _: &SearchPagePrev, _, cx| page.move_search(-SEARCH_PAGE, cx)),
+            )
             .relative()
             .flex()
-            .flex_1()
+            .flex_none()
+            .w_full()
             .min_w_0()
-            .h(px(28.))
-            .px(px(7.))
-            .rounded(px(7.))
-            .bg(theme.surface)
+            .h(px(crate::ui::H + 2.))
+            .px(px(9.))
+            .rounded(px(crate::ui::R3))
+            .bg(theme.raised)
             .border_1()
-            .border_color(if search_focused { accent } else { theme.border })
+            .border_color(if search_focused { accent } else { theme.line })
+            .when(search_focused, |field| field.shadow(theme.focus_ring()))
+            .text_size(px(crate::ui::TEXT))
             .items_center()
-            .gap(px(5.))
+            .gap(px(7.))
+            .when(!query_non_empty && !search_focused, |box_el| {
+                use crate::key_sheet::{self, ANYWHERE, Way, boxed};
+                box_el.tooltip(key_sheet::tooltip(
+                    tr("Filter the notes; find any note"),
+                    &[Way::Bound(boxed::<crate::search::ToggleSearch>, ANYWHERE)],
+                ))
+            })
             .child(
                 div()
                     .flex_none()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .text_color(theme.faint)
-                    .child(GLYPH_SEARCH),
+                    .text_color(theme.ink_3)
+                    .child(crate::ui::glyph(icon::SEARCH, crate::ui::ICON_SM)),
             )
             .child(
                 div()
@@ -1166,88 +1596,27 @@ impl SpacesPage {
                     .child(self.search.clone())
                     .child(probe("notes-search-field", 0)),
             )
-            // A faint cap for the finder, `Ctrl K` read from the keymap. A
-            // press on it opens the finder; one anywhere else in the field
-            // still filters the bar. It goes while the field holds text.
-            .when(!query_non_empty, |box_el| {
-                use crate::key_sheet::{self, ANYWHERE, Way, boxed};
-                use crate::search::ToggleSearch;
-                let (text, edge) = (theme.text, theme.edge);
-                box_el.children(
-                    key_sheet::cap_text(boxed::<ToggleSearch>, ANYWHERE, cx).map(|keys| {
-                        crate::settings::small_cap(keys, theme)
-                            .id("notes-search-cap")
-                            .relative()
-                            .h(px(16.))
-                            .px(px(4.))
-                            .text_size(px(10.5))
-                            .cursor_pointer()
-                            .hover(move |s| s.text_color(text).border_color(edge))
-                            .tooltip(key_sheet::tooltip(
-                                "Find any note",
-                                &[Way::Bound(boxed::<ToggleSearch>, ANYWHERE)],
-                            ))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(ToggleSearch), cx)
-                            })
-                            .child(probe("notes-search-cap", 0))
-                    }),
-                )
-            })
-            .when(query_non_empty, |box_el| {
-                box_el.child(
-                    div()
-                        .id("notes-search-clear")
-                        .role(Role::Button)
-                        .aria_label("Clear search")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(18.))
-                        .rounded(px(4.))
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(8.))
-                        .text_color(theme.muted)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
-                        .child(GLYPH_CLOSE)
-                        .on_click(cx.listener(|page, _, window, cx| {
-                            page.filter.query.clear();
-                            page.search.update(cx, |field, cx| field.set_text("", cx));
-                            window.focus(&page.list_focus, cx);
-                            cx.notify();
-                        })),
-                )
-            })
+            // The design keeps no x in the field: the hint line under the
+            // top row clears the search with the filters.
             .child(probe("notes-search", 0));
 
-        // Original Flumen Funnel Filter Icon (`GLYPH_FILTER`)
         let filter = self
             .bar_button(
                 Control::Filter,
                 "notes-filter",
-                "Filter & saved filters",
-                GLYPH_FILTER,
+                tr("Filter & saved filters"),
+                icon::FILTER,
                 theme,
                 cx,
             )
             .aria_expanded(self.filter_open)
-            .tooltip(crate::key_sheet::tooltip("Filter & saved filters", &[]))
-            .hover(move |s| s.bg(hover))
+            .tooltip(crate::key_sheet::tooltip(tr("Filter & saved filters"), &[]))
+            .hover(move |s| s.bg(hover).text_color(ink))
             .when(has_filter, |b| {
-                b.bg(theme.accent_soft)
-                    .text_color(accent)
-                    .border_color(accent.opacity(0.32))
+                b.bg(theme.accent_soft).text_color(theme.accent_ink)
             })
             .when(!has_filter && self.filter_open, |b| {
-                b.bg(theme.selected)
-                    .text_color(theme.text)
-                    .border_color(theme.edge)
+                b.bg(theme.press).text_color(theme.ink)
             })
             .when(has_filter, |b| {
                 b.child(
@@ -1270,22 +1639,30 @@ impl SpacesPage {
         // Convenient `+` button to create notes
         let plus_menu = plus_open.then(|| self.plus_menu(theme, cx));
         let plus = self
-            .bar_button(Control::Plus, "notes-new", "New note", GLYPH_ADD, theme, cx)
+            .bar_button(
+                Control::Plus,
+                "notes-new",
+                tr("New note"),
+                icon::PLUS,
+                theme,
+                cx,
+            )
             .aria_expanded(plus_open)
             // Ctrl+1 and Ctrl+N make a note page, as the menu's first item does.
             .tooltip(crate::key_sheet::tooltip(
-                "New note",
+                tr("New note"),
                 &[crate::key_sheet::Way::Bound(
                     crate::key_sheet::boxed::<crate::shell::NewScratch>,
                     crate::key_sheet::ANYWHERE,
                 )],
             ))
-            .text_size(px(11.))
-            .bg(theme.surface)
-            .border_color(if plus_open { accent } else { theme.border })
-            .text_color(if plus_open { accent } else { theme.text })
+            .text_color(if plus_open {
+                theme.accent_ink
+            } else {
+                theme.ink_3
+            })
             .when(plus_open, |b| b.bg(theme.accent_soft))
-            .hover(move |s| s.border_color(accent).text_color(accent))
+            .hover(move |s| s.bg(hover).text_color(ink))
             .capture_any_mouse_down(cx.listener(|page, _, _, _| {
                 page.pressed_open = matches!(page.popover, Some(Popover::Plus));
             }))
@@ -1308,14 +1685,35 @@ impl SpacesPage {
         div()
             .flex()
             .flex_none()
-            .items_center()
-            .gap(px(4.))
+            .flex_col()
             .px(px(8.))
-            .pt(px(8.))
-            .pb(px(6.))
+            .pb(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .h(px(crate::titlebar::MAIN_HEIGHT))
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .id("notes-bar-head")
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .pl(px(4.))
+                            .window_control_area(gpui::WindowControlArea::Drag)
+                            .font_family(crate::ui::display_face())
+                            .text_size(px(crate::ui::TEXT_MD))
+                            .font_weight(crate::ui::SEMIBOLD)
+                            .text_color(theme.ink)
+                            .child(tr("Notes")),
+                    )
+                    .child(filter)
+                    .child(div().relative().child(plus).children(plus_popup)),
+            )
             .child(search_box)
-            .child(filter)
-            .child(div().relative().child(plus).children(plus_popup))
             .into_any_element()
     }
 
@@ -1324,13 +1722,9 @@ impl SpacesPage {
     fn list_head(&mut self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let active_saved = self.active_saved_filter(cx);
         let summary = if self.filter.trash {
-            "Deleted notes".to_owned()
+            tr("Deleted notes").to_owned()
         } else {
-            let base = if count == 1 {
-                "1 note".to_owned()
-            } else {
-                format!("{count} notes")
-            };
+            let base = trn!("{count} note", "{count} notes", count);
             if let Some(sv) = active_saved {
                 format!("{base} \u{b7} {}", sv.name)
             } else if !self.filter.tags.is_empty() {
@@ -1382,7 +1776,7 @@ impl SpacesPage {
     pub(super) fn sort_button(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let sort_open = matches!(self.popover, Some(Popover::Sort));
         let sort_handle = self.controls.handle(Control::Sort, cx);
-        let (hover, accent) = (theme.hover, theme.accent);
+        let (hover, ink, ring) = (theme.hover, theme.ink, theme.focus_ring());
         let sort_menu = sort_open.then(|| self.sort_menu(theme, cx));
         let sort_popup = sort_menu.map(|body| {
             div().absolute().top_full().right_0().child(popup_frame(
@@ -1397,31 +1791,24 @@ impl SpacesPage {
             .id("notes-sort")
             .track_focus(&sort_handle)
             .role(Role::Button)
-            .aria_label("Sort notes")
+            .aria_label(tr("Sort notes"))
             .aria_expanded(sort_open)
             .relative()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .h(px(20.))
+            .h(px(crate::ui::H_SM))
             .px(px(6.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .text_size(px(10.5))
-            .text_color(theme.muted)
+            .rounded(px(crate::ui::R2))
+            .text_size(px(crate::ui::TEXT_SM))
+            .text_color(theme.ink_3)
             .cursor_pointer()
-            .when(sort_open, |b| b.bg(theme.selected).text_color(theme.text))
-            .hover(move |s| s.bg(hover))
-            .focus_visible(move |s| s.border_color(accent))
-            .child(self.filter.sort.label())
-            .child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(8.))
-                    .child(platform::GLYPH_DOWN),
-            )
+            .when(sort_open, |b| b.bg(theme.press).text_color(theme.ink))
+            .hover(move |s| s.bg(hover).text_color(ink))
+            .focus_visible(move |s| s.shadow(ring.clone()))
+            .child(tr(self.filter.sort.label()))
+            .child(crate::ui::glyph(icon::DOWN, crate::ui::ICON_SM))
             .child(probe("notes-sort", 0))
             .capture_any_mouse_down(cx.listener(|page, _, _, _| {
                 page.pressed_open = matches!(page.popover, Some(Popover::Sort));
@@ -1443,12 +1830,12 @@ impl SpacesPage {
         control: Control,
         id: &'static str,
         label: &'static str,
-        glyph: &'static str,
+        glyph: Glyph,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let handle = self.controls.handle(control, cx);
-        let accent = theme.accent;
+        let ring = theme.focus_ring();
         div()
             .id(id)
             .track_focus(&handle)
@@ -1460,15 +1847,11 @@ impl SpacesPage {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(28.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .font_family(CAPTION_FONT)
-            .text_size(px(13.))
-            .text_color(theme.muted)
-            .focus_visible(move |s| s.border_color(accent))
-            .child(glyph)
+            .size(px(crate::ui::H))
+            .rounded(px(crate::ui::R3))
+            .text_color(theme.ink_3)
+            .focus_visible(move |s| s.shadow(ring.clone()))
+            .child(crate::ui::glyph(glyph, crate::ui::ICON))
             .child(probe(id, 0))
     }
 
@@ -1504,19 +1887,20 @@ impl SpacesPage {
             .map(|(k, each)| {
                 let handle = self.controls.handle(Control::MenuItem(k), cx);
                 let id = SharedString::from(format!("notes-sort-{}", each.key()));
-                tags::menu_item(id, each.label(), &handle, theme)
-                    .aria_selected(each == sort)
-                    .gap(px(8.))
-                    .child(probe("notes-sort-item", k))
-                    .when(each == sort, |item| {
-                        item.child(
+                // As the shared menus mark the choice in use: the order in
+                // the accent's ink, with its check at the right.
+                let on = each == sort;
+                tags::menu_item_icon(id, tr(each.label()), None, &handle, theme)
+                    .aria_selected(on)
+                    .when(on, |item| {
+                        item.text_color(theme.accent_ink).child(
                             div()
-                                .font_family(CAPTION_FONT)
-                                .text_size(px(10.))
-                                .text_color(theme.accent)
-                                .child(platform::GLYPH_CHECK),
+                                .flex_none()
+                                .ml_auto()
+                                .child(crate::ui::glyph(icon::CHECK, crate::ui::ICON)),
                         )
                     })
+                    .child(probe("notes-sort-item", k))
                     .cursor_pointer()
                     .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                         page.filter.sort = each;
@@ -1529,7 +1913,7 @@ impl SpacesPage {
         div()
             .id("notes-sort-menu")
             .role(Role::Menu)
-            .aria_label("Sort")
+            .aria_label(tr("Sort"))
             .flex()
             .flex_col()
             .w(px(170.))
@@ -1539,38 +1923,49 @@ impl SpacesPage {
     }
 
     fn plus_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        use crate::editor::icons::menu;
         let item =
             |page: &mut Self, k: usize, id: &'static str, label, layout, cx: &mut Context<Self>| {
                 let handle = page.controls.handle(Control::MenuItem(k), cx);
-                tags::menu_item(id, label, &handle, theme)
+                let glyph = layout_icon(layout);
+                tags::menu_item_icon(id, label, Some(glyph), &handle, theme)
                     .child(probe(id, 0))
                     .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| page.create(layout, cx)))
                     .into_any_element()
             };
-        let space = item(self, 0, "new-canvas", "New note space", Layout::Canvas, cx);
-        let page = item(self, 1, "new-pages", "New note page", Layout::Pages, cx);
+        let space = item(
+            self,
+            0,
+            "new-canvas",
+            tr("New note space"),
+            Layout::Canvas,
+            cx,
+        );
+        let page = item(self, 1, "new-pages", tr("New note page"), Layout::Pages, cx);
         let pdf = {
-            let handle = self.controls.handle(Control::MenuItem(2), cx);
-            tags::menu_item("new-open", "Open a file\u{2026}", &handle, theme)
+            let handle = self.controls.handle(Control::MenuItem(3), cx);
+            let label = tr("Open a file\u{2026}");
+            tags::menu_item_icon("new-open", label, Some(menu::FILE), &handle, theme)
                 .child(probe("new-open", 0))
                 .cursor_pointer()
                 .on_click(cx.listener(move |page, _, window, cx| {
                     page.popover = None;
-                    page.filter.trash = false;
+                    page.leave_trash();
                     crate::open_file::pick_and_open(page.library.clone(), window, cx);
                     cx.notify();
                 }))
                 .into_any_element()
         };
         let open_folder = {
-            let handle = self.controls.handle(Control::MenuItem(3), cx);
-            tags::menu_item("new-open-folder", "Open a folder\u{2026}", &handle, theme)
+            let handle = self.controls.handle(Control::MenuItem(4), cx);
+            let label = tr("Open a folder\u{2026}");
+            tags::menu_item_icon("new-open-folder", label, Some(menu::FOLDER), &handle, theme)
                 .child(probe("new-open-folder", 0))
                 .cursor_pointer()
                 .on_click(cx.listener(move |page, _, window, cx| {
                     page.popover = None;
-                    page.filter.trash = false;
+                    page.leave_trash();
                     crate::open_file::pick_folder_and_open(page.library.clone(), window, cx);
                     cx.notify();
                 }))
@@ -1578,18 +1973,26 @@ impl SpacesPage {
         };
 
         let folder = {
-            let handle = self.controls.handle(Control::MenuItem(4), cx);
-            tags::menu_item("new-folder", "New folder", &handle, theme)
-                .child(probe("new-folder", 0))
-                .cursor_pointer()
-                .on_click(cx.listener(|page, _, window, cx| page.new_folder(None, window, cx)))
-                .into_any_element()
+            // Keys walk the items in the order they show, as the design
+            // lists them: space, page, folder, then the two opens.
+            let handle = self.controls.handle(Control::MenuItem(2), cx);
+            tags::menu_item_icon(
+                "new-folder",
+                tr("New folder"),
+                Some(menu::FOLDER),
+                &handle,
+                theme,
+            )
+            .child(probe("new-folder", 0))
+            .cursor_pointer()
+            .on_click(cx.listener(|page, _, window, cx| page.new_folder(None, window, cx)))
+            .into_any_element()
         };
 
         div()
             .id("notes-new-menu")
             .role(Role::Menu)
-            .aria_label("New note")
+            .aria_label(tr("New note"))
             .flex()
             .flex_col()
             .w(px(184.))
@@ -1641,29 +2044,19 @@ impl SpacesPage {
         let text = notice.text().to_owned();
         let dismiss = self.controls.handle(Control::NoticeDismiss, cx);
         let undo = self.controls.handle(Control::Undo, cx);
-        let (hover, accent) = (theme.hover, theme.accent);
+        let ring = theme.focus_ring();
         let undo = undoes.then(|| {
-            div()
+            let button = div()
                 .id("notice-undo")
                 .track_focus(&undo)
                 .role(Role::Button)
-                .aria_label("Undo")
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(28.))
-                .px(px(10.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .text_size(px(13.))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.accent)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .focus_visible(move |s| s.border_color(accent))
-                .child("Undo")
+                .aria_label(tr("Undo"));
+            crate::ui::toast_action(button, theme)
+                .focus_visible({
+                    let ring = ring.clone();
+                    move |s| s.shadow(ring.clone())
+                })
+                .child(tr("Undo"))
                 .child(probe("notice-undo", 0))
                 .on_click(cx.listener(|page, _, window, cx| {
                     if let Some(Notice::Undo { undo, .. }) = page.notice.take() {
@@ -1679,23 +2072,13 @@ impl SpacesPage {
             .id("notice-dismiss")
             .track_focus(&dismiss)
             .role(Role::Button)
-            .aria_label("Dismiss")
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
+            .aria_label(tr("Dismiss"));
+        let close = crate::ui::toast_action(close, theme)
             .justify_center()
-            .size(px(28.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .font_family(CAPTION_FONT)
-            .text_size(px(9.))
-            .text_color(theme.muted)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .focus_visible(move |s| s.border_color(accent))
-            .child(GLYPH_CLOSE)
+            .w(px(26.))
+            .px_0()
+            .focus_visible(move |s| s.shadow(ring.clone()))
+            .child(crate::ui::glyph(icon::CLOSE, crate::ui::ICON_SM))
             .child(probe("notice-dismiss", 0))
             .on_click(cx.listener(|page, _, window, cx| {
                 if page.controls.focused(window) == Some(Control::NoticeDismiss) {
@@ -1703,27 +2086,17 @@ impl SpacesPage {
                 }
                 page.clear_notice(cx);
             }));
-        let card = div()
+        let card = crate::ui::toast(theme)
             .id("notes-toast")
             .cursor_pointer()
             .on_click(|_, _, cx| cx.stop_propagation())
             .occlude()
             .relative()
-            .flex()
-            .items_center()
             .gap(px(4.))
             .max_w(px(460.))
-            .min_h(px(40.))
+            .h_auto()
+            .min_h(px(38.))
             .py(px(4.))
-            .pl(px(14.))
-            .pr(px(6.))
-            .rounded(px(8.))
-            .bg(theme.raised)
-            .border_1()
-            .border_color(theme.border)
-            .shadow_md()
-            .text_size(px(13.))
-            .text_color(theme.text)
             .child(probe("filter-notice", 0))
             .child(div().flex_1().min_w_0().mr(px(8.)).child(text))
             .children(undo)
@@ -1747,13 +2120,13 @@ impl SpacesPage {
     /// What the bar says when it lists nothing.
     fn empty_text(&self, library: &AppLibrary) -> &'static str {
         if self.filter.trash && !self.filter.narrows_beyond_trash() {
-            "The Trash is empty."
+            tr("The Trash is empty.")
         } else if library.notes(&NoteFilter::default()).is_empty() && !self.filter.trash {
-            "No notes yet. Make one with +."
+            tr("No notes yet. Make one with +.")
         } else if !self.filter.query.trim().is_empty() {
-            "No note's name holds that."
+            tr("No note’s name holds that.")
         } else {
-            "No notes match the filters."
+            tr("No notes match the filters.")
         }
     }
 
@@ -1777,7 +2150,7 @@ impl SpacesPage {
     /// The Trash's line over its list: its name and count, and Empty…,
     /// which asks on the same line.
     fn trash_header(&mut self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let (hover, accent, red) = (theme.hover, theme.accent, theme.ink_red);
+        let (hover, accent, red) = (theme.hover, theme.accent, theme.danger);
         let empty_handle = self.controls.handle(Control::EmptyTrash, cx);
         let cancel_handle = self.controls.handle(Control::EmptyTrashCancel, cx);
         let armed = self.empty_trash_armed && count > 0;
@@ -1810,11 +2183,12 @@ impl SpacesPage {
                 .flex()
                 .flex_none()
                 .items_center()
-                .h(px(22.))
+                .h(px(crate::ui::H_SM))
                 .px(px(8.))
-                .rounded(px(5.))
+                .rounded(px(crate::ui::R2))
                 .border_1()
-                .text_size(px(11.5))
+                .text_size(px(crate::ui::TEXT_SM))
+                .font_weight(crate::ui::MEDIUM)
                 .cursor_pointer()
         };
         let line = div()
@@ -1826,83 +2200,110 @@ impl SpacesPage {
             .pl(px(12.))
             .pr(px(8.))
             .border_b_1()
-            .border_color(theme.edge);
+            .border_color(theme.line);
         if armed {
+            // The question on its own line, so it reads whole at any bar
+            // width, and its two buttons under it at the right.
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(6.))
+                .pt(px(8.))
+                .pb(px(8.))
+                .pl(px(12.))
+                .pr(px(8.))
+                .border_b_1()
+                .border_color(theme.line)
+                .bg(red.opacity(0.06))
+                .child(
+                    div()
+                        .text_size(px(crate::ui::TEXT_SM))
+                        .line_height(gpui::relative(1.35))
+                        .font_weight(crate::ui::SEMIBOLD)
+                        .text_color(red)
+                        .child(trn!(
+                            "Delete {count} note for good?",
+                            "Delete {count} notes for good?",
+                            count
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(4.))
+                        .child(
+                            small("trash-empty-cancel")
+                                .track_focus(&cancel_handle)
+                                .role(Role::Button)
+                                .aria_label(tr("Cancel emptying Trash"))
+                                .border_color(theme.line_2)
+                                .bg(theme.raised)
+                                .text_color(theme.ink)
+                                .hover(move |s| s.bg(hover))
+                                .focus_visible(move |s| s.border_color(accent))
+                                .child(tr("Cancel"))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|page, _, _, cx| {
+                                    page.empty_trash_armed = false;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            small("trash-empty")
+                                .track_focus(&empty_handle)
+                                .role(Role::Button)
+                                .aria_label(trn!(
+                                    "Delete {count} note for good",
+                                    "Delete {count} notes for good",
+                                    count
+                                ))
+                                .border_color(red)
+                                .bg(red)
+                                .text_color(theme.sheet)
+                                .font_weight(crate::ui::SEMIBOLD)
+                                .hover(|s| s.opacity(0.9))
+                                .focus_visible(move |s| s.border_color(theme.ink))
+                                .child(tr("Delete"))
+                                .child(probe("trash-empty", 0))
+                                .cursor_pointer()
+                                .on_click(empty_all),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            // The design's Trash heads its list with the count line and
+            // the sort, as the other views do; Empty... stays beside them.
+            let summary = trn!("{count} note", "{count} notes", count);
             line.child(
                 div()
+                    .id("trash-count")
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(red)
-                    .child(format!("Delete all {count} for good?")),
-            )
-            .child(
-                small("trash-empty-cancel")
-                    .track_focus(&cancel_handle)
-                    .role(Role::Button)
-                    .aria_label("Cancel emptying Trash")
-                    .border_color(theme.border)
-                    .bg(theme.surface)
-                    .text_color(theme.text)
-                    .hover(move |s| s.bg(hover))
-                    .focus_visible(move |s| s.border_color(accent))
-                    .child("Cancel")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.empty_trash_armed = false;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                small("trash-empty")
-                    .track_focus(&empty_handle)
-                    .role(Role::Button)
-                    .aria_label(format!("Delete all {count} for good"))
-                    .border_color(red)
-                    .bg(red)
-                    .text_color(theme.background)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .hover(|s| s.opacity(0.9))
-                    .focus_visible(move |s| s.border_color(theme.text))
-                    .child("Delete")
-                    .child(probe("trash-empty", 0))
-                    .cursor_pointer()
-                    .on_click(empty_all),
-            )
-            .into_any_element()
-        } else {
-            line.child(
-                div()
-                    .text_size(px(12.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child("Trash"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(12.))
-                    .text_color(theme.faint)
-                    .child(count.to_string()),
+                    .text_size(px(crate::ui::TEXT_XS))
+                    .text_color(theme.ink_3)
+                    .tooltip(|_, cx| cx.new(|_| bar_tree::IconTip(TRASH_RETENTION_TIP)).into())
+                    .child(summary),
             )
             .when(count > 0, |line| {
                 line.child(
                     small("trash-empty")
                         .track_focus(&empty_handle)
                         .role(Role::Button)
-                        .aria_label("Empty Trash")
+                        .aria_label(tr("Empty Trash"))
                         .border_color(gpui::transparent_black())
-                        .text_color(theme.muted)
+                        .text_color(theme.ink_3)
                         .hover(move |s| s.bg(red.opacity(0.12)).text_color(red))
                         .focus_visible(move |s| s.border_color(accent))
-                        .child("Empty\u{2026}")
+                        .child(tr("Empty\u{2026}"))
                         .child(probe("trash-empty", 0))
                         .cursor_pointer()
                         .on_click(empty_all),
                 )
             })
+            .child(self.sort_button(theme, cx))
             .into_any_element()
         }
     }
@@ -1934,71 +2335,76 @@ impl SpacesPage {
     /// The bar's foot: one line with Study due cards, for someone who has
     /// cards, and the Trash, which shows and leaves the Trash.
     fn bar_foot(&mut self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let (hover, accent) = (theme.hover, theme.accent);
         let in_trash = self.filter.trash;
-        let foot_button = |id: &'static str, handle: &FocusHandle, label: String| {
-            div()
-                .id(id)
-                .track_focus(handle)
-                .role(Role::Button)
-                .aria_label(label)
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .h(px(26.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .text_size(px(12.))
-                .text_color(theme.muted)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover).text_color(theme.text))
-                .focus_visible(move |s| s.border_color(accent))
+        // The design's quiet small buttons: 28 px, 12 px words in `ink_2`,
+        // a 14 px icon in `ink_3`.
+        let foot_button = |id: &'static str, handle: &FocusHandle, label: String, on: bool| {
+            let ring = theme.focus_ring();
+            crate::ui::button_frame(
+                div()
+                    .id(id)
+                    .track_focus(handle)
+                    .role(Role::Button)
+                    .aria_label(label),
+                crate::ui::Kind::Quiet,
+                crate::ui::Size::Small,
+                true,
+                theme,
+            )
+            .gap(px(6.))
+            .when(on, |b| b.bg(theme.accent_soft).text_color(theme.accent_ink))
+            .focus_visible(move |s| s.shadow(ring.clone()))
         };
-        let glyph = |glyph: &'static str| {
+        let glyph = |glyph: Glyph, on: bool| {
             div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(12.))
-                .child(glyph)
+                .text_color(if on { theme.accent_ink } else { theme.ink_3 })
+                .child(crate::ui::glyph(glyph, crate::ui::ICON_SM))
         };
-        let study = self.library.read(cx).has_cards().then(|| {
+        // Only for someone who has flashcards.
+        let has_cards = self.library.read(cx).has_cards();
+        let study = has_cards.then(|| {
             let handle = self.controls.handle(Control::StudyDue, cx);
-            foot_button("notes-study-due", &handle, "Study due cards".to_owned())
-                .child(glyph(GLYPH_STUDY))
-                .child("Study")
-                .child(probe("notes-study-due", 0))
-                .cursor_pointer()
-                .on_click(cx.listener(|page, _, window, cx| {
-                    page.popover = None;
-                    page.start_due_review(window, cx);
-                }))
+            foot_button(
+                "notes-study-due",
+                &handle,
+                tr("Study due cards").to_owned(),
+                false,
+            )
+            .child(glyph(icon::CARDS, false))
+            .child(tr("Study"))
+            .child(probe("notes-study-due", 0))
+            .cursor_pointer()
+            .on_click(cx.listener(|page, _, window, cx| {
+                page.popover = None;
+                page.start_due_review(window, cx);
+            }))
         });
         let trash = {
             let handle = self.controls.handle(Control::TrashToggle, cx);
             let label = if count > 0 {
-                format!("Trash, {count}")
+                trf!("Trash, {count}", count = count)
             } else {
-                "Trash".to_owned()
+                tr("Trash").to_owned()
             };
-            foot_button("notes-trash-toggle", &handle, label)
-                .when(in_trash, |b| b.bg(theme.selected).text_color(theme.text))
-                .child(glyph(GLYPH_TRASH))
-                .child("Trash")
+            foot_button("notes-trash-toggle", &handle, label, in_trash)
+                .child(glyph(icon::TRASH, in_trash))
+                .child(tr("Trash"))
                 .when(count > 0, |b| {
                     b.child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(theme.faint)
+                            .font_weight(crate::ui::REGULAR)
+                            .text_color(if in_trash {
+                                theme.accent_ink
+                            } else {
+                                theme.ink_3
+                            })
                             .child(count.to_string()),
                     )
                 })
                 .child(probe("notes-trash-toggle", 0))
                 .cursor_pointer()
                 .on_click(cx.listener(|page, _, _, cx| {
-                    page.filter.trash = !page.filter.trash;
+                    page.quick_view(Quick::Trash, cx);
                     page.delete_armed = None;
                     page.empty_trash_armed = false;
                     page.clear_notice(cx);
@@ -2006,17 +2412,17 @@ impl SpacesPage {
                     cx.notify();
                 }))
         };
-        let both = study.is_some();
+
         div()
             .flex()
             .flex_none()
             .items_center()
+            .h(px(40.))
             .px(px(6.))
-            .py(px(4.))
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(theme.line)
             .children(study)
-            .when(both, |foot| foot.child(div().flex_1()))
+            .child(div().flex_1())
             .child(trash)
             .into_any_element()
     }
@@ -2051,7 +2457,7 @@ impl SpacesPage {
         }
         if let Some(empty) = empty {
             let clear = self.narrows().then(|| {
-                text_button("filter-clear", "Clear the filters".to_owned(), theme)
+                text_button("filter-clear", tr("Clear the filters").to_owned(), theme)
                     .relative()
                     .child(probe("filter-clear", 0))
                     .cursor_pointer()
@@ -2108,16 +2514,52 @@ impl SpacesPage {
         .track_scroll(&self.list_scroll)
         .key_context(keys::ITEMS)
         .flex_1();
-        crate::autoscroll::list(
+        let list = crate::autoscroll::list(
             list,
             |page: &mut Self| &mut page.auto,
             |page| page.list_scroll.0.borrow().base_handle.clone(),
             cx,
-        )
-        .into_any_element()
+        );
+        let handle = self.list_scroll.0.borrow().base_handle.clone();
+        crate::scrollbar::over(list, handle, self.list_bar.clone())
+    }
+
+    /// The search's lit result, while the field holds words and the keys.
+    pub(super) fn lit_result(&self) -> Option<BarHit> {
+        let last = self.bar_results.len().checked_sub(1)?;
+        self.searching
+            .then(|| self.bar_results[self.search_at.min(last)].0)
+    }
+
+    /// Lights the result `by` places on, within the list, and scrolls its
+    /// line into view.
+    fn move_search(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(last) = self.bar_results.len().checked_sub(1) else {
+            return;
+        };
+        let at = (self.search_at.min(last) as isize + by).clamp(0, last as isize) as usize;
+        self.search_at = at;
+        self.tree_scroll
+            .scroll_to_item(self.bar_results[at].1, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// Lights `hit` as the pointer passes over it while the search holds
+    /// the keys, so the pointer and the keys share one lit result.
+    pub(super) fn point_at_result(&mut self, hit: BarHit, cx: &mut Context<Self>) {
+        if !self.searching {
+            return;
+        }
+        if let Some(at) = self.bar_results.iter().position(|(each, _)| *each == hit)
+            && at != self.search_at
+        {
+            self.search_at = at;
+            cx.notify();
+        }
     }
 
     pub(crate) fn clear_filters(&mut self) {
+        self.places = Places::default();
         let sort = self.filter.sort;
         let query = std::mem::take(&mut self.filter.query);
         self.filter = NoteFilter {
@@ -2142,11 +2584,12 @@ impl SpacesPage {
         if trash {
             let keys = self.row_keys(id, cx);
             let kind = layout_label(row.layout);
-            let name = format!("{}, {kind}", row.title);
+            let name = trf!("{title}, {kind}", title = row.title, kind = kind);
             let today = Clock::today(cx);
             let left = row.trashed_at.map(|at| days_left(at, today));
             let armed = self.delete_armed == Some(id);
-            let (accent, red, green) = (theme.accent, theme.ink_red, theme.ink_green);
+            let red = theme.danger;
+            let ring = theme.focus_ring();
             let place = {
                 let library = self.library.read(cx);
                 library
@@ -2161,7 +2604,7 @@ impl SpacesPage {
                 left,
             };
             let icon_button = |key: &'static str,
-                               glyph: &'static str,
+                               glyph: Glyph,
                                label: &'static str,
                                tint: gpui::Hsla| {
                 keys::keep_keys_on_click(keys::tab_stop(div().id(key), Role::Button, label, theme))
@@ -2170,18 +2613,13 @@ impl SpacesPage {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .size(px(22.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
+                    .size(px(crate::ui::H_SM))
+                    .rounded(px(crate::ui::R2))
+                    .text_color(theme.ink_3)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(tint.opacity(0.16)).text_color(tint))
-                    .focus_visible(move |s| s.border_color(accent))
+                    .hover(move |s| s.bg(tint.opacity(0.11)).text_color(tint))
                     .tooltip(move |_, cx| cx.new(|_| bar_tree::IconTip(label)).into())
-                    .child(glyph)
+                    .child(crate::ui::glyph(glyph, crate::ui::ICON_SM))
             };
             let line = self
                 .row_stop(
@@ -2204,8 +2642,8 @@ impl SpacesPage {
                 .w_full()
                 .pl(px(8.))
                 .pr(px(4.))
-                .rounded(px(6.))
-                .text_size(px(13.));
+                .rounded(px(crate::ui::R2))
+                .text_size(px(crate::ui::TEXT));
             let line = if armed {
                 line.bg(red.opacity(0.1))
                     .child(
@@ -2214,9 +2652,9 @@ impl SpacesPage {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(px(crate::ui::TEXT_SM))
                             .text_color(red)
-                            .child("Delete for good?")
+                            .child(tr("Delete for good?"))
                             .child(probe("row-title", ix)),
                     )
                     .child(
@@ -2225,14 +2663,15 @@ impl SpacesPage {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .h(px(22.))
-                            .px(px(7.))
-                            .rounded(px(5.))
-                            .text_size(px(11.5))
-                            .text_color(theme.muted)
+                            .h(px(crate::ui::H_SM))
+                            .px(px(8.))
+                            .rounded(px(crate::ui::R2))
+                            .text_size(px(crate::ui::TEXT_SM))
+                            .font_weight(crate::ui::MEDIUM)
+                            .text_color(theme.ink_2)
                             .cursor_pointer()
-                            .hover(move |s| s.bg(hover).text_color(theme.text))
-                            .child("Cancel")
+                            .hover(move |s| s.bg(hover).text_color(theme.ink))
+                            .child(tr("Cancel"))
                             .on_click(cx.listener(|page, _, _, cx| {
                                 cx.stop_propagation();
                                 page.delete_armed = None;
@@ -2243,25 +2682,23 @@ impl SpacesPage {
                         keys::keep_keys_on_click(keys::tab_stop(
                             div().id("delete-for-good"),
                             Role::Button,
-                            "Delete for good",
+                            tr("Delete for good"),
                             theme,
                         ))
                         .relative()
                         .flex()
                         .flex_none()
                         .items_center()
-                        .h(px(22.))
+                        .h(px(crate::ui::H_SM))
                         .px(px(8.))
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(red)
+                        .rounded(px(crate::ui::R2))
                         .bg(red)
-                        .text_size(px(11.5))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.background)
+                        .text_size(px(crate::ui::TEXT_SM))
+                        .font_weight(crate::ui::SEMIBOLD)
+                        .text_color(theme.sheet)
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
-                        .child("Delete")
+                        .child(tr("Delete"))
                         .child(probe("row-delete", ix))
                         .on_click(cx.listener(move |page, _, _, cx| {
                             cx.stop_propagation();
@@ -2269,58 +2706,68 @@ impl SpacesPage {
                         })),
                     )
             } else {
-                // Its last days show beside the name; Restore and Delete
-                // show over the row's end under the pointer or the keys.
+                // The design's Trash row: "Restore <name>" after the undo
+                // mark, which puts the note back in one click. Its last
+                // days show beside it; Delete for good shows over the
+                // row's end under the pointer or the keys.
                 let soon = left.filter(|left| *left <= 3).map(|left| {
                     div()
                         .flex_none()
-                        .text_size(px(11.))
-                        .text_color(theme.warning_text)
+                        .text_size(px(crate::ui::TEXT_SM))
+                        .text_color(theme.warn)
                         .child(if left <= 0 {
-                            "today".to_owned()
+                            tr("today").to_owned()
                         } else {
-                            format!("{left}d")
+                            trf!("{count}d", count = left)
                         })
                 });
                 let shown = keys.contains_focused(window, cx);
-                let restore = icon_button("restore", GLYPH_RESTORE, "Restore", green)
-                    .child(probe("row-restore", ix))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        cx.stop_propagation();
-                        page.delete_armed = None;
-                        page.edit(cx, |library, now| library.restore_space(id, now));
-                        page.restored(id, cx);
-                    }));
-                let delete = icon_button("delete-for-good", GLYPH_TRASH, "Delete for good", red)
-                    .child(probe("row-delete", ix))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        cx.stop_propagation();
-                        page.trash_delete_click(id, cx);
-                    }));
+                let restore_label = trf!("Restore {title}", title = row.title);
+                let restore = keys::keep_keys_on_click(keys::tab_stop(
+                    div().id("trash-title"),
+                    Role::Button,
+                    restore_label.clone(),
+                    theme,
+                ))
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(8.))
+                .h_full()
+                .rounded(px(crate::ui::R2))
+                .focus_visible(move |s| s.shadow(ring.clone()))
+                .text_color(theme.ink)
+                .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+                .child(bar_tree::row_icon(icon::UNDO, false, theme))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(restore_label)
+                        .child(probe("row-title", ix)),
+                )
+                .child(probe("row-restore", ix))
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    cx.stop_propagation();
+                    page.delete_armed = None;
+                    page.edit(cx, |library, now| library.restore_space(id, now));
+                    page.restored(id, cx);
+                }));
+                let delete =
+                    icon_button("delete-for-good", icon::TRASH, tr("Delete for good"), red)
+                        .child(probe("row-delete", ix))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            cx.stop_propagation();
+                            page.trash_delete_click(id, cx);
+                        }));
                 line.hover(move |s| s.bg(hover))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(14.))
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(12.))
-                            .text_color(theme.faint)
-                            .child(layout_glyph(row.layout)),
-                    )
-                    .child(
-                        div()
-                            .id("trash-title")
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.muted)
-                            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-                            .child(row.title)
-                            .child(probe("row-title", ix)),
-                    )
+                    .child(restore)
                     .children(soon)
                     .child(
                         div()
@@ -2333,20 +2780,19 @@ impl SpacesPage {
                             .opacity(if shown { 1. } else { 0. })
                             .group_hover(TRASH_ROW, |s| s.opacity(1.))
                             .child(
-                                div().rounded(px(5.)).bg(theme.background).child(
+                                div().rounded(px(crate::ui::R2)).bg(theme.chrome).child(
                                     div()
                                         .flex()
                                         .gap(px(2.))
                                         .pl(px(6.))
-                                        .rounded(px(5.))
+                                        .rounded(px(crate::ui::R2))
                                         .bg(hover)
-                                        .child(restore)
                                         .child(delete),
                                 ),
                             ),
                     )
             };
-            return div().px(px(6.)).py(px(1.)).child(line).into_any_element();
+            return div().px(px(6.)).child(line).into_any_element();
         }
         let shown = row.tags.len().min(ROW_CHIPS);
         let more = row.tags.len() - shown;
@@ -2386,88 +2832,92 @@ impl SpacesPage {
             div()
                 .flex()
                 .items_center()
-                .pl(px(20.))
-                .text_size(px(10.))
-                .text_color(theme.faint)
+                .pl(px(ROW_TEXT_AT))
+                .text_size(px(crate::ui::TEXT_XS))
+                .text_color(theme.ink_3)
                 .child(kind)
                 .into_any_element()
         } else {
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .pl(px(20.))
+                .gap(px(8.))
+                .pl(px(ROW_TEXT_AT))
                 .overflow_hidden()
+                .text_size(px(crate::ui::TEXT_XS))
+                .text_color(theme.ink_3)
+                // Each tag as the shared chip draws its name: the `#` alone
+                // in the tag's colour.
                 .children(row.tags.into_iter().take(ROW_CHIPS).map(|(name, color)| {
-                    let (fill, text) = theme.tag(color);
                     div()
+                        .flex()
                         .flex_none()
                         .max_w(px(74.))
-                        .h(px(16.))
-                        .px(px(6.))
-                        .rounded(px(7.))
-                        .bg(fill)
-                        .text_size(px(9.5))
-                        .line_height(px(16.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(text)
-                        .truncate()
-                        .child(format!("#{name}"))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(crate::ui::SEMIBOLD)
+                                .text_color(theme.tag_dot(color))
+                                .child("#"),
+                        )
+                        .child(div().min_w_0().truncate().child(name))
                 }))
                 .when(more > 0, |chips| {
                     chips.child(
                         div()
                             .flex_none()
-                            .text_size(px(9.5))
-                            .text_color(theme.faint)
+                            .text_color(theme.ink_3)
                             .child(format!("+{more}")),
                     )
                 })
                 .into_any_element()
         };
-        let renaming = self.row_rename_field(id);
         let drag_name = row.title.clone();
-        let name = format!("{}, {kind}", row.title);
-        let title = match renaming.clone() {
-            Some(field) => self.row_rename(field, cx),
-            None => div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(12.5))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .truncate()
-                .child(row.title)
-                .child(probe("row-title", ix))
-                .into_any_element(),
-        };
+        let name = trf!("{title}, {kind}", title = row.title, kind = kind);
+        let title = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .child(row.title)
+            .child(probe("row-title", ix))
+            .into_any_element();
         let keys = self.row_keys(id, cx);
         let open = self.library.read(cx).ui().open_space() == Some(id)
             && self.library.read(cx).ui().page() == Page::Spaces;
         let star = row.star;
-        let muted = theme.muted;
+        let muted = theme.ink_3;
         let row_star = div()
             .id(SharedString::from(format!("star-{id}")))
             .role(Role::Button)
-            .aria_label(if star { "Unstar" } else { "Star" })
+            .aria_label(if star { tr("Unstar") } else { tr("Star") })
             .relative()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(20.))
-            .rounded(px(4.))
-            .font_family(CAPTION_FONT)
-            .text_size(px(10.))
+            .size(px(crate::ui::H_SM))
+            .rounded(px(crate::ui::R2))
             .text_color(if star {
-                theme.accent
+                theme.accent_ink
             } else {
                 gpui::transparent_black()
             })
             .when(!star, |s| {
                 s.group_hover(row_menu::ROW_GROUP, move |s| s.text_color(muted))
             })
-            .child(if star { GLYPH_STAR_FILLED } else { GLYPH_STAR })
+            .child(match star {
+                true => crate::editor::icons::drawn(
+                    Glyph {
+                        stroke: icon::STAR.stroke,
+                        fill: icon::STAR.stroke,
+                    },
+                    crate::editor::icons::Pen::sized(crate::ui::ICON_SM),
+                    theme.accent_ink,
+                ),
+                false => crate::ui::glyph(icon::STAR, crate::ui::ICON_SM),
+            })
             .hover(move |s| s.bg(hover))
             .child(probe("row-star", ix))
             .cursor_pointer()
@@ -2482,17 +2932,9 @@ impl SpacesPage {
         let top_line = div()
             .flex()
             .items_center()
-            .gap(px(5.))
+            .gap(px(8.))
             .min_w_0()
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(15.))
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.5))
-                    .text_color(theme.faint)
-                    .child(layout_glyph(row.layout)),
-            )
+            .child(bar_tree::row_icon(layout_icon(row.layout), open, theme))
             .child(title)
             .when(self.library.read(cx).pdf_behind(id), |line| {
                 line.child(
@@ -2510,15 +2952,13 @@ impl SpacesPage {
                     div()
                         .relative()
                         .flex_none()
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(10.5))
-                        .text_color(theme.muted)
-                        .child(GLYPH_LINK)
+                        .text_color(theme.ink_3)
+                        .child(crate::ui::glyph(icon::LINK, crate::ui::ICON_SM))
                         .child(probe("row-linked", ix)),
                 )
             })
             .child(row_star)
-            .child(self.row_more(ix, id, row.star, theme, window, cx));
+            .child(self.row_more(ix, id, theme, window, cx));
 
         let line = self
             .row_stop(
@@ -2537,22 +2977,22 @@ impl SpacesPage {
             .flex()
             .flex_col()
             .justify_center()
-            .gap(px(2.5))
+            .gap(px(2.))
             .h(px(ROW_HEIGHT))
             .w_full()
-            .pl(px(12.))
+            .pl(px(8.))
             .pr(px(4.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .when(open, |line| line.bg(theme.selected))
-            .when(renaming.is_none(), |line| {
-                line.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
+            .rounded(px(crate::ui::R2))
+            .text_size(px(crate::ui::TEXT))
+            .text_color(theme.ink)
+            .when(open, |line| {
+                line.bg(theme.accent_soft).font_weight(crate::ui::SEMIBOLD)
             })
+            .tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
             .children(spine)
             .child(top_line)
             .child(second_line)
-            .hover(move |s| s.bg(hover))
+            .when(!open, |line| line.hover(move |s| s.bg(hover)))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |page, _, window, cx| {
@@ -2561,7 +3001,7 @@ impl SpacesPage {
                     page.open_row_menu(id, window, cx)
                 }),
             )
-            .when(renaming.is_none(), |line| {
+            .map(|line| {
                 let workspace = self.workspace.downgrade();
                 let drag = crate::tabs::NoteDrag {
                     tab: crate::tabs::Tab::Note(id),
@@ -2576,7 +3016,7 @@ impl SpacesPage {
                     crate::tabs::start_drag(&workspace, drag, cx)
                 })
             });
-        div().px(px(6.)).py(px(1.)).child(line).into_any_element()
+        div().px(px(6.)).child(line).into_any_element()
     }
 
     /// A pane's note, with the same look in either pane. The pane with the
@@ -2598,6 +3038,33 @@ impl SpacesPage {
         let pane = self.open_space_panel(&space, &theme, window, cx);
         self.passive = false;
         pane
+    }
+
+    /// The keyed note's Study and `...`, which the Ribbon shows at its right
+    /// end, taken once a frame by the shell. Taking it before the panes are
+    /// drawn drops what an earlier frame left.
+    pub fn take_ribbon_corner(&mut self) -> Option<crate::editor::RibbonEnd> {
+        self.ribbon_corner.take()
+    }
+
+    /// How far up the page bar of the pane last drawn has slid.
+    pub fn bar_shift(&self) -> f32 {
+        self.bar_shift
+    }
+
+    /// Whether the page bar of the pane last drawn lies on its cover, and
+    /// if so whether the picture behind its right end is light.
+    pub fn bar_glass(&self) -> Option<bool> {
+        self.bar_glass
+    }
+
+    /// The palette for a control in the page bar of the pane being drawn:
+    /// drawn for a picture while the bar lies on the note's cover.
+    fn bar_theme(&self, theme: &Theme) -> Theme {
+        match self.bar_glass {
+            Some(light) => theme.over_picture(light),
+            None => *theme,
+        }
     }
 
     /// Which of two probes of one name this pane's are: 0 in the pane with
@@ -2665,6 +3132,14 @@ impl SpacesPage {
         }
         let workspace = self.workspace.read(cx);
         let pdf = workspace.pdf_view(id);
+        let workspace_editor = matches!(space.layout(), Layout::Pages | Layout::Canvas)
+            .then(|| workspace.editor(id))
+            .flatten();
+        self.bar_glass = workspace_editor
+            .as_ref()
+            .and_then(|editor| editor.read(cx).bar_glass())
+            .map(|tone| tone.right);
+        let bar_theme = self.bar_theme(theme);
         let head = match space.layout() {
             Layout::Pages => workspace.editor(id).and_then(|editor| {
                 let (_, width, zoom) = editor.read(cx).sheet_head()?;
@@ -2672,6 +3147,11 @@ impl SpacesPage {
             }),
             Layout::Canvas | Layout::Pdf => None,
         };
+        // A note page's name sits under its bar, cut off where it scrolls up
+        // beneath it, as the text is, and the note's corner sits in the bar.
+        let bar = head
+            .as_ref()
+            .and_then(|(editor, _, _)| editor.read(cx).page_bar_height());
         // A new editor lays its sheet out in its first frame, and the name
         // over the sheet needs that, so the page draws again next frame.
         if head.is_some() || space.layout() != Layout::Pages || workspace.editor(id).is_none() {
@@ -2686,7 +3166,7 @@ impl SpacesPage {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .children(pdf)
+                .children(pdf.clone())
                 .into_any_element(),
             (Some(editor), _) => div()
                 .flex()
@@ -2697,21 +3177,25 @@ impl SpacesPage {
                 .child(editor)
                 .into_any_element(),
             (None, Some(reason)) => card(
-                "This document can't be opened",
+                tr("This note can’t be opened"),
                 reason.to_owned().into(),
                 theme,
             ),
             (None, None) => card(
                 layout_label(space.layout()),
-                "Opening the document.".into(),
+                tr("Opening the note.").into(),
                 theme,
             ),
         };
         let title = display_title(space).to_string();
-        let study = self.review_button(id, title, theme, window, cx);
-        let (study_keys, study_face) = match study {
-            Some(study) => (Some(study.keys), study.face),
-            None => (None, None),
+        // In the Ribbon style the pane keeps no corner of its own: the
+        // keyed note's controls sit at the Ribbon's right end, and the
+        // other pane shows none of them.
+        let ribbon = crate::theme::ribbon();
+        let study = self.review_button(id, title, ribbon && !passive, &bar_theme, window, cx);
+        let (study_keys, study_face, study_bare, study_number) = match study {
+            Some(study) => (Some(study.keys), study.face, study.bare, Some(study.number)),
+            None => (None, None, None, None),
         };
         let overlay = if passive {
             None
@@ -2726,60 +3210,91 @@ impl SpacesPage {
             .then(|| self.notice_line(theme, window, cx))
             .flatten();
         let in_session = self.library.read(cx).timer().run().is_some();
-        let chips_right = CHIPS_RIGHT
-            + match in_session {
-                true => crate::session::TIMER_WIDTH + 6.,
-                false => 0.,
-            };
+        // The session's timer floats left of the `...`; the row keeps its
+        // room there. With the Ribbon the timer sits in the Ribbon.
+        let timer_room = (in_session && !ribbon)
+            .then(|| div().flex_none().w(px(crate::session::TIMER_WIDTH + 6.)));
+        let compact = compact_bar(self.pane_width.get());
         // The notes that link here, beside the tasks and sessions that do.
         let from_count = linked_from.len();
-        let from_chip = (from_count > 0).then(|| {
-            let label = match from_count {
-                1 => "Linked from 1 note".to_owned(),
-                n => format!("Linked from {n} notes"),
-            };
-            button("linked-from", label, theme)
-                .relative()
-                .flex()
-                .items_center()
-                .h(px(28.))
-                .py(px(0.))
-                .rounded(px(8.))
-                .bg(theme.raised)
-                .text_color(theme.muted)
-                .when(from_open, |button| button.bg(theme.selected))
-                .child(probe("linked-from", usize::from(passive)))
-                .cursor_pointer()
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    if !page.linked_from_open.remove(&id) {
-                        page.linked_from_open.insert(id);
-                        page.linked_open.remove(&id);
+        // A quiet control as Study is: the link icon, "Links" and the
+        // count, with no frame; the tooltip says it in full. `large` at
+        // the Ribbon's size.
+        let from_label: SharedString = trn!(
+            "Linked from {count} note",
+            "Linked from {count} notes",
+            from_count
+        )
+        .into();
+        let from_chip = |compact: bool, large: bool, cx: &mut Context<Self>| {
+            crate::ui::count_frame_sized(
+                keys::keep_keys_on_click(keys::tab_stop(
+                    div().id("linked-from"),
+                    Role::Button,
+                    from_label.clone(),
+                    &bar_theme,
+                )),
+                icon::LINK,
+                tr("Links"),
+                from_count.to_string(),
+                false,
+                compact,
+                large,
+                &bar_theme,
+            )
+            .when(from_open, |button| {
+                button.bg(bar_theme.press).text_color(bar_theme.ink)
+            })
+            .tooltip(crate::key_sheet::tooltip(
+                from_label.clone(),
+                &[crate::key_sheet::PRESS],
+            ))
+            .child(probe("linked-from", usize::from(passive)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |page, _, _, cx| {
+                if !page.linked_from_open.remove(&id) {
+                    page.linked_from_open.insert(id);
+                    page.linked_open.remove(&id);
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+        };
+        let linked_chip = |compact: bool, large: bool, cx: &mut Context<Self>| {
+            crate::ui::count_frame_sized(
+                keys::keep_keys_on_click(keys::tab_stop(
+                    div().id("linked"),
+                    Role::Button,
+                    tr("Linked"),
+                    &bar_theme,
+                )),
+                icon::TASKS,
+                tr("Linked"),
+                count.to_string(),
+                false,
+                compact,
+                large,
+                &bar_theme,
+            )
+            .when(open, |button| {
+                button.bg(bar_theme.press).text_color(bar_theme.ink)
+            })
+            .child(probe("space-linked", usize::from(passive)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                if !page.linked_open.remove(&id) {
+                    page.linked_open.insert(id);
+                    page.linked_from_open.remove(&id);
+                    // Opened by the keys, the panel takes them, as it
+                    // sits past the note's text, which keeps `Tab`.
+                    if matches!(event, ClickEvent::Keyboard(_)) {
+                        window.focus(&page.linked_keys, cx);
                     }
-                    cx.notify();
-                }))
-        });
-        let linked_chip = (count > 0).then(|| {
-            button("linked", "Linked", theme)
-                .relative()
-                .flex()
-                .items_center()
-                .h(px(28.))
-                .py(px(0.))
-                .gap(px(6.))
-                .rounded(px(8.))
-                .bg(theme.raised)
-                .when(open, |button| button.bg(theme.selected))
-                .child(div().text_color(theme.muted).child(count.to_string()))
-                .child(probe("space-linked", usize::from(passive)))
-                .cursor_pointer()
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    if !page.linked_open.remove(&id) {
-                        page.linked_open.insert(id);
-                        page.linked_from_open.remove(&id);
-                    }
-                    cx.notify();
-                }))
-        });
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+        };
         let controls = |element: gpui::Div, cx: &mut Context<Self>| {
             element
                 .key_context(tags::CONTROLS)
@@ -2791,32 +3306,177 @@ impl SpacesPage {
                 )
                 .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.dismiss(window, cx)))
         };
-        let corner = controls(
-            div()
+        // A PDF's Find, between Study and the `...`, as in the design.
+        let find = (!passive && space.layout() == Layout::Pdf)
+            .then(|| pdf.clone())
+            .flatten()
+            .map(|view| pdf_find_button(view, ribbon, theme));
+        // A page bar slides away as the page scrolls down, unless something
+        // from it is open or has the keys; the pane's controls go with it.
+        let held = open
+            || from_open
+            || (!passive
+                && (self.timer_keys
+                    || self.corner_keys.contains_focused(window, cx)
+                    || match &self.popover {
+                        Some(Popover::NoteMenu(at)) => *at == id,
+                        Some(Popover::Link {
+                            space, row: false, ..
+                        }) => *space == id,
+                        _ => false,
+                    }));
+        let shift = match (&workspace_editor, &pdf) {
+            (_, Some(view)) => view.update(cx, |view, cx| {
+                view.settle_bar(held, window, cx);
+                view.bar_shift()
+            }),
+            (Some(editor), None) => editor.update(cx, |editor, cx| {
+                editor.settle_bar(held, window, cx);
+                editor.bar_shift()
+            }),
+            (None, None) => 0.,
+        };
+        self.bar_shift = shift;
+        let mut corner = None;
+        if ribbon {
+            // The Ribbon's right end, in the design's order: Study, Links,
+            // Linked, then the session's timer, which the shell adds, a
+            // PDF's Find and the `...`. Each count in both its forms, as
+            // the Ribbon's line decides which one shows.
+            if !passive {
+                let mut counts = Vec::new();
+                if let (Some(worded), Some(bare), Some(number)) =
+                    (study_face, study_bare, study_number)
+                {
+                    counts.push(crate::editor::RibbonCount {
+                        word: tr("Study"),
+                        number,
+                        worded,
+                        bare,
+                    });
+                }
+                if from_count > 0 {
+                    counts.push(crate::editor::RibbonCount {
+                        word: tr("Links"),
+                        number: from_count.to_string().into(),
+                        worded: from_chip(false, true, cx),
+                        bare: from_chip(true, true, cx),
+                    });
+                }
+                if count > 0 {
+                    counts.push(crate::editor::RibbonCount {
+                        word: tr("Linked"),
+                        number: count.to_string().into(),
+                        worded: linked_chip(false, true, cx),
+                        bare: linked_chip(true, true, cx),
+                    });
+                }
+                let buttons = usize::from(find.is_some()) + 1;
+                self.ribbon_corner = Some(crate::editor::RibbonEnd {
+                    counts,
+                    timer: None,
+                    rest: find.into_iter().chain(Some(more)).collect(),
+                    buttons,
+                    frame: Some(controls(div(), cx)),
+                });
+            }
+        } else {
+            // The note's own corner, in one row: Study, Links, Linked, the
+            // timer's room and the `...`. The pane's zoom sits left of it,
+            // or under it in a pane too narrow for one row, so the page
+            // learns how wide it is; undo and redo sit at the bar's left
+            // end. A PDF's zoom sits left of the corner too.
+            let measured_pdf = pdf.clone().map(|view| {
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        let now = f32::from(bounds.size.width);
+                        if (view.read(cx).corner_width() - now).abs() > 0.5 {
+                            let view = view.clone();
+                            window.on_next_frame(move |_, cx| {
+                                view.update(cx, |view, cx| {
+                                    if view.set_corner_width(now) {
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        }
+                    },
+                )
                 .absolute()
-                .top(px(CORNER_TOP))
-                .right(px(chips_right))
-                .flex()
-                .items_center()
-                .gap(px(6.)),
-            cx,
-        )
-        .children(study_keys)
-        .children(study_face)
-        .children(from_chip)
-        .children(linked_chip);
-        let more = controls(
-            div().absolute().top(px(CORNER_TOP)).right(px(MORE_RIGHT)),
-            cx,
-        )
-        .child(more);
+                .top_0()
+                .left_0()
+                .size_full()
+            });
+            let measured = workspace_editor.clone().map(|editor| {
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        let now = f32::from(bounds.size.width);
+                        if (editor.read(cx).corner_width() - now).abs() > 0.5 {
+                            let editor = editor.clone();
+                            window.on_next_frame(move |_, cx| {
+                                editor.update(cx, |editor, cx| {
+                                    if editor.set_corner_width(now) {
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+            });
+            let from = (from_count > 0).then(|| from_chip(compact, false, cx));
+            let linked = (count > 0).then(|| linked_chip(compact, false, cx));
+            corner = Some(
+                controls(div(), cx)
+                    .absolute()
+                    .top(px(match bar {
+                        Some(_) => crate::editor::PAGE_BAR_ROW_TOP,
+                        None => CORNER_TOP,
+                    } - shift))
+                    .right(px(MORE_RIGHT))
+                    .h(px(crate::editor::CLUSTER_ROW))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .children(measured)
+                    .children(measured_pdf)
+                    .when(!passive, |corner| {
+                        keys::keep_keys_on_click(corner.track_focus(&self.corner_keys))
+                    })
+                    // The divider after the zoom, which sits just left of
+                    // here.
+                    .child(crate::ui::divider(&bar_theme).ml(px(0.)))
+                    .children(study_keys)
+                    .children(study_face)
+                    .children(from)
+                    .children(linked)
+                    .children(timer_room)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(2.))
+                            .children(find)
+                            .child(more),
+                    ),
+            );
+        }
         // A single-note review covers the sheet, and its name with it.
         let heading = match &self.reviewing {
             Some(reviewing) if !passive && !reviewing.is_multi() => None,
             _ => self.heading(space, head, theme, window, cx),
         };
         // Over the whole pane, whose top left is the body's, so the heading
-        // places itself from there, as the editor's own floating parts do.
+        // places itself from there, as the editor's own floating parts do;
+        // on a note page, over the page under its bar, whose top left is
+        // the text's.
         let heading = heading.map(|heading| {
             let width = self.pane_width.clone();
             let measure = gpui::canvas(
@@ -2833,9 +3493,32 @@ impl SpacesPage {
             .top_0()
             .left_0()
             .size_full();
-            controls(div().absolute().top_0().left_0().size_full(), cx)
-                .child(measure)
-                .child(heading)
+            // The page lies under its bar, from the pane's top: the name
+            // is cut off at the bar's foot as it slides, as the text is.
+            match bar {
+                Some(bar) => {
+                    let clip = bar - shift;
+                    let place = div()
+                        .absolute()
+                        .top(px(clip))
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .overflow_hidden();
+                    controls(place, cx).child(measure).child(
+                        div()
+                            .absolute()
+                            .top(px(-clip))
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .child(heading),
+                    )
+                }
+                None => controls(div().absolute().top_0().left_0().size_full(), cx)
+                    .child(measure)
+                    .child(heading),
+            }
         });
         div()
             .relative()
@@ -2874,7 +3557,11 @@ impl SpacesPage {
                         row.child(
                             div()
                                 .absolute()
-                                .top(px(CORNER_TOP + 32.))
+                                .top(px(if crate::theme::ribbon() {
+                                    RIBBON_PANEL_TOP
+                                } else {
+                                    90.
+                                }))
                                 .bottom_0()
                                 .right(px(44.))
                                 .flex()
@@ -2887,7 +3574,11 @@ impl SpacesPage {
                         row.child(
                             div()
                                 .absolute()
-                                .top(px(CORNER_TOP + 32.))
+                                .top(px(if crate::theme::ribbon() {
+                                    RIBBON_PANEL_TOP
+                                } else {
+                                    90.
+                                }))
                                 .bottom_0()
                                 .right(px(44.))
                                 .flex()
@@ -2909,8 +3600,7 @@ impl SpacesPage {
                     .child(probe("note-name", usize::from(passive))),
             )
             .children(heading)
-            .child(corner)
-            .child(more)
+            .children(corner)
             .children(toast)
             .into_any_element()
     }
@@ -2931,16 +3621,58 @@ impl SpacesPage {
         let named = !space.auto_title() && space.title().is_some();
         // Only the pane with the keys renames; the other keeps its name.
         let renaming = self.renaming && !self.passive;
+        // The field takes the name's own place, size and weight, with no
+        // frame, so renaming is typing into the title itself: a page's
+        // 42 px name at its zoom, a space's 18 px chip, a PDF's hero.
+        // With the Ribbon a space's name sits in its floating label, at
+        // 14 px.
+        let in_label = crate::theme::ribbon() && space.layout() == Layout::Canvas;
+        let (size, line) = match (space.layout(), &head) {
+            (Layout::Canvas, _) if in_label => (crate::ui::TEXT_MD, LABEL_ROW),
+            (Layout::Canvas, _) => (18., 32.),
+            (_, Some((_, _, zoom))) => {
+                (HEADING_SIZE * zoom, crate::editor::FLOW_TITLE_ROW_PX * zoom)
+            }
+            (_, None) => (crate::pdf::HERO_TITLE, crate::pdf::HERO_TITLE_LINE),
+        };
         let field = renaming.then(|| {
-            // As wide as the name, and no wider than the room there is,
-            // where a longer name scrolls.
-            let wide = rename_width(self.title.read(cx).text(), window);
-            div()
+            self.title
+                .update(cx, |field, cx| field.set_in_bar(size, line, cx));
+            let text = theme.text;
+            let selected = theme.hover;
+            // It takes every press on it, so none reaches the note, the
+            // canvas, or the PDF under it: the second press of a
+            // double-click that started the rename lands here, and a
+            // press anywhere in it keeps the rename going.
+            keys::keep_keys_on_click(div().id("note-rename-field"))
+                .occlude()
                 .relative()
                 .flex_shrink(1.)
-                .min_w(px(160.))
+                .min_w(px(120.))
                 .max_w_full()
-                .w(wide)
+                .map(|field| match space.layout() {
+                    // As wide as the name on a space's chip, where a
+                    // longer name scrolls.
+                    Layout::Canvas => field
+                        .w(rename_width(self.title.read(cx).text(), size, window))
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .bg(selected),
+                    // In a PDF's hero, in the name's place.
+                    Layout::Pdf => field.w_full().font_family(crate::ui::display_face()),
+                    // A page's whole title row, every line of a wrapped
+                    // title included, so a press on any of them stays in
+                    // the field.
+                    _ => field
+                        .flex_1()
+                        .h_full()
+                        .font_family(crate::ui::display_face()),
+                })
+                .font_weight(match in_label {
+                    true => crate::ui::SEMIBOLD,
+                    false => gpui::FontWeight::BOLD,
+                })
+                .text_color(text)
                 .child(self.title.clone())
                 .child(probe("note-rename", 0))
                 .into_any_element()
@@ -2948,18 +3680,21 @@ impl SpacesPage {
         let Some((editor, width, zoom)) = head else {
             // A note space or a PDF, or a page still opening.
             if space.layout() == Layout::Canvas {
+                // The name the notes bar lists, as the design heads a space
+                // with it, whether typed or taken from the first line.
+                let named = space.title().is_some();
                 let title_row = if let Some(field) = field {
                     field
                 } else {
                     let title: SharedString = if named {
                         display_title(space)
                     } else {
-                        "Untitled".into()
+                        tr("Untitled").into()
                     };
                     let label = if named {
-                        format!("{title}. Click to rename")
+                        trf!("{title}. Click to rename", title = title)
                     } else {
-                        "Untitled. Click to add a title".to_owned()
+                        tr("Untitled. Click to add a title").to_owned()
                     };
                     let hover = theme.hover;
                     let muted = theme.muted;
@@ -2971,18 +3706,37 @@ impl SpacesPage {
                         .relative()
                         .flex()
                         .items_center()
-                        .h(px(32.))
                         .min_w_0()
-                        .max_w(px(360.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .text_size(px(16.5))
-                        .font_weight(if named {
-                            gpui::FontWeight::SEMIBOLD
-                        } else {
-                            gpui::FontWeight::NORMAL
+                        .map(|name| match in_label {
+                            // In the label: 14 px semibold, cut with an
+                            // ellipsis before the label reaches the pane's
+                            // right edge.
+                            true => name
+                                .flex_shrink(1.)
+                                .min_w(px(40.))
+                                .h(px(LABEL_ROW))
+                                .px(px(4.))
+                                .rounded(px(crate::ui::R2))
+                                .text_size(px(crate::ui::TEXT_MD))
+                                .font_weight(if named {
+                                    crate::ui::SEMIBOLD
+                                } else {
+                                    crate::ui::REGULAR
+                                })
+                                .text_color(if named { theme.ink } else { theme.faint }),
+                            false => name
+                                .h(px(32.))
+                                .max_w(px(360.))
+                                .px(px(6.))
+                                .rounded(px(6.))
+                                .text_size(px(18.))
+                                .font_weight(if named {
+                                    gpui::FontWeight::BOLD
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .text_color(if named { theme.text } else { theme.faint }),
                         })
-                        .text_color(if named { theme.text } else { theme.faint })
                         .hover(move |s| {
                             let s = s.bg(hover);
                             if named { s } else { s.text_color(muted) }
@@ -2992,63 +3746,90 @@ impl SpacesPage {
                         .child(title)
                         .child(probe("note-heading", self.nth()))
                         .on_click(cx.listener(move |page, _, window, cx| {
-                            page.rename_from_heading(space_id, window, cx)
+                            page.rename_from_heading(space_id, None, window, cx)
                         }))
                         .into_any_element()
                 };
-                let renaming_now = renaming;
-                let (top, room) = self.canvas_head_room();
-                if !self.canvas_head_open && !renaming_now {
-                    return Some(self.folded_canvas_head(space, named, top, room, theme, cx));
+                // Right of undo and redo, which start the head strip.
+                let (history, corner) =
+                    self.workspace
+                        .read(cx)
+                        .editor(space.id())
+                        .map_or((0., 0.), |editor| {
+                            let editor = editor.read(cx);
+                            (editor.history_room(), editor.corner_width())
+                        });
+                let (top, room) = self.canvas_head_room(history, corner);
+                // As on a note page: the name, then in the same row the tags
+                // as chips, the `+`, and the `v` that shows the details.
+                // The details open in their dialog, from the row's `v`.
+                let details_shown = false;
+                let head_row = match renaming {
+                    true => None,
+                    false => {
+                        self.head_row(space, 1.0, true, in_label, details_shown, theme, window, cx)
+                    }
+                };
+                if in_label {
+                    // With the Ribbon, one small label floating over the
+                    // canvas's top left: the name, the tags, the `+` and
+                    // the `v`, on the sheet's ground with a hairline and
+                    // the small shadow. It takes every press on it, so
+                    // none reaches the canvas under it, and it stops short
+                    // of the pane's right edge, the name giving way first.
+                    let widest = self.pane_width.get() - 2. * LABEL_INSET;
+                    return Some(
+                        div()
+                            .id("space-label")
+                            .occlude()
+                            .absolute()
+                            .top(px(LABEL_INSET))
+                            .left(px(LABEL_INSET))
+                            .when(widest > 0., |label| label.max_w(px(widest)))
+                            .h(px(LABEL_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .pl(px(9.))
+                            .pr(px(5.))
+                            .overflow_hidden()
+                            .bg(theme.sheet)
+                            .border_1()
+                            .border_color(theme.line)
+                            .rounded(px(crate::ui::R3))
+                            .shadow(theme.shadow(1))
+                            .child(title_row)
+                            .children(head_row.map(|row| div().flex_none().ml(px(4.)).child(row)))
+                            .into_any_element(),
+                    );
                 }
-                // The same quiet row as a note page's, in the title chip.
-                let head_row = self.head_row(space, 1.0, false, true, theme, window, cx);
-                let fold = (!renaming_now).then(|| {
-                    let hover = theme.hover;
-                    keys::keep_keys_on_click(div().id("canvas-head-fold"))
-                        .occlude()
-                        .role(Role::Button)
-                        .aria_label("Fold the title and tags")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(24.))
-                        .rounded(px(6.))
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(10.))
-                        .text_color(theme.muted)
-                        .hover(move |s| s.bg(hover))
-                        .cursor_pointer()
-                        .child("\u{E70E}")
-                        .child(probe("canvas-head-fold", self.nth()))
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            page.canvas_head_open = false;
-                            cx.notify();
-                        }))
-                });
+                // The row's chips sit 14 px under a page's name; here they
+                // sit beside it, centred on its 32 px row.
+                let head_row =
+                    head_row.map(|row| div().mt(px(-11.)).ml(px(4.)).min_w_0().child(row));
                 return Some(
                     div()
                         .absolute()
                         .top(px(top))
-                        .left(px(12.))
+                        .left(px(match history > 0. {
+                            true => history + 4.,
+                            false => 12.,
+                        }))
                         .flex()
-                        .flex_col()
                         .items_start()
-                        .gap(px(5.))
-                        .w(px(room))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .max_w_full()
-                                .min_w_0()
-                                .gap(px(2.))
-                                .child(title_row)
-                                .children(fold),
-                        )
+                        .gap(px(6.))
+                        .max_w(px(room))
+                        .child(title_row)
                         .children(head_row)
                         .into_any_element(),
                 );
+            }
+            // A PDF renames in its hero, in the name's place, so the second
+            // press of a double-click lands in the field.
+            if space.layout() == Layout::Pdf
+                && let Some(view) = self.workspace.read(cx).pdf_view(space.id())
+            {
+                return Some(self.pdf_hero(space, view, field, theme, window, cx));
             }
             if let Some(field) = field {
                 // Across the pane, so a long name stops at its far side.
@@ -3066,17 +3847,32 @@ impl SpacesPage {
             return None;
         };
         let space_id = space.id();
-        let has_tags = !space.tags().is_empty();
+        let left = Rc::new(std::cell::Cell::new(gpui::Point::<f32>::default()));
+        let clicked_left = left.clone();
+        let shown_title: SharedString = if named {
+            display_title(space)
+        } else {
+            tr("Untitled").into()
+        };
+        // The title wraps to as many lines as it needs, and the page keeps
+        // room for each. While it is renamed, the field takes its first
+        // line and the room stays as it was.
+        let title_lines = match renaming {
+            true => None,
+            false => Some(title_lines(
+                &shown_title,
+                HEADING_SIZE * zoom,
+                width,
+                window,
+            )),
+        };
+        let lines_shown = title_lines.unwrap_or_else(|| editor.read(cx).head_title_lines());
         let name = (!renaming).then(|| {
-            let title: SharedString = if named {
-                display_title(space)
-            } else {
-                "Untitled".into()
-            };
+            let title = shown_title.clone();
             let label = if named {
-                format!("{title}. Click to rename")
+                trf!("{title}. Click to rename", title = title)
             } else {
-                "Untitled. Click to add a title".to_owned()
+                tr("Untitled. Click to add a title").to_owned()
             };
             let muted = theme.muted;
             keys::keep_keys_on_click(div().id("note-heading"))
@@ -3086,19 +3882,55 @@ impl SpacesPage {
                 .relative()
                 .flex_shrink(1.)
                 .min_w_0()
-                .truncate()
+                .font_family(crate::ui::display_face())
                 .text_size(px(HEADING_SIZE * zoom))
-                .line_height(px(32. * zoom))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(if named { theme.text } else { theme.faint })
+                .line_height(px(crate::editor::FLOW_TITLE_ROW_PX * zoom))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(theme.text)
                 .when(!named, |heading| {
                     heading.hover(move |s| s.text_color(muted))
                 })
                 .cursor_text()
-                .child(title)
+                .child(title.clone())
                 .child(probe("note-heading", self.nth()))
-                .on_click(cx.listener(move |page, _, window, cx| {
-                    page.rename_from_heading(space_id, window, cx)
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| {
+                            left.set(gpui::point(
+                                f32::from(bounds.left()),
+                                f32::from(bounds.top()),
+                            ))
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+                // The caret goes where the click was, as in any text, on
+                // whichever line of the title it was. A double-click the
+                // title still heard selects the whole title, as one on
+                // the field does.
+                .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                    let caret = match (named, event) {
+                        (true, ClickEvent::Mouse(_)) if event.click_count() < 2 => {
+                            let at = clicked_left.get();
+                            let x = (f32::from(event.position().x) - at.x).max(0.);
+                            let y = (f32::from(event.position().y) - at.y).max(0.);
+                            let line_height = px(crate::editor::FLOW_TITLE_ROW_PX * zoom);
+                            title_wrapped(&title, HEADING_SIZE * zoom, width, window).map(|line| {
+                                match line.closest_index_for_position(
+                                    gpui::point(px(x), px(y)),
+                                    line_height,
+                                ) {
+                                    Ok(ix) | Err(ix) => ix,
+                                }
+                            })
+                        }
+                        _ => None,
+                    };
+                    page.rename_from_heading(space_id, caret, window, cx)
                 }))
                 .into_any_element()
         });
@@ -3118,25 +3950,23 @@ impl SpacesPage {
         .top_0()
         .left_0()
         .size_0();
-        // A note with no name keeps `+ Tag` beside it until it has tags.
-        let inline_add_tag = (!has_tags && !named)
-            .then(|| self.heading_add_tag_button(space_id, zoom, true, None, theme, cx))
-            .flatten();
-        // Under the name: the tags with the `+`, then a titled note's
-        // details line on a row of its own (`DETAILS_ROOM`).
-        let head_row = (has_tags || named)
-            .then(|| self.head_row(space, zoom, true, named, theme, window, cx))
-            .flatten();
-        let head_height = 32. + 28. + 29. * 5. + 28.;
+        // Under the name: the tags as chips with the `+` and the `v`, then
+        // the details line on a row of its own (`DETAILS_ROOM`) while the
+        // `v` shows it.
+        // Its panel opens under the line, so an open panel shows it too.
+        // The details open in their dialog, from the row's `v`.
+        let details_shown = false;
+        let head_row = self.head_row(space, zoom, true, false, details_shown, theme, window, cx);
+        let title_height = crate::editor::FLOW_TITLE_ROW_PX * lines_shown as f32;
+        let head_height = title_height + 14. + 26. + 30. * 5. + 28.;
         let title_row = div()
             .w(width)
-            .h(px(32. * zoom))
+            .h(px(title_height * zoom))
             .flex()
-            .items_center()
+            .items_start()
             .gap(px(6.))
             .children(field)
             .children(name)
-            .children(inline_add_tag)
             .child(painted);
         let row = div()
             .w(width)
@@ -3151,8 +3981,10 @@ impl SpacesPage {
                 editor,
                 row,
                 head_height,
-                tag_scale: has_tags.then_some(head_scale(zoom)),
-                details: named,
+                title_lines,
+                lines_shown,
+                tag_scale: Some(head_scale(zoom)),
+                details: details_shown,
                 drawn: (width, zoom),
                 page: cx.weak_entity(),
             }
@@ -3160,102 +3992,90 @@ impl SpacesPage {
         )
     }
 
-    /// A note space's corner, folded: one small pill with its title and
-    /// how many tags it has. A press opens the title and tags in full.
     /// Where a note space's title sits and how wide it may be: in the top
     /// left corner, as wide as it needs short of the note's own corner at
     /// the top right. Nothing floats over the top of the note any more.
-    fn canvas_head_room(&self) -> (f32, f32) {
+    /// `history` is the room undo and redo take at its left, and `corner`
+    /// the corner's width as last drawn, 0 before it has been.
+    fn canvas_head_room(&self, history: f32, corner: f32) -> (f32, f32) {
         const LEFT: f32 = 12.;
         const WIDEST: f32 = 520.;
-        // The note's corner: Study, Linked from, Linked, the timer, `...`.
-        const CORNER: f32 = 300.;
+        // The note's corner before it has been drawn: the zoom, Study,
+        // Linked from, Linked, the timer, `...`.
+        const CORNER: f32 = 420.;
+        // The zoom left of the corner, with the gaps either side.
+        const ZOOM: f32 = 64.;
         let pane = self.pane_width.get();
         if pane <= 0. {
             return (CORNER_TOP, WIDEST);
         }
-        (CORNER_TOP, (pane - 2. * LEFT - CORNER).clamp(120., WIDEST))
+        let corner = match corner > 0. {
+            true => corner + ZOOM,
+            false => CORNER,
+        };
+        (
+            CORNER_TOP,
+            (pane - 2. * LEFT - history - corner).clamp(120., WIDEST),
+        )
     }
 
-    fn folded_canvas_head(
+    /// A PDF's hero, as a note page's head in the design: the file's name
+    /// with its extension, which a click renames, then the tags, `+` and
+    /// `v`, and a rule.
+    fn pdf_hero(
         &mut self,
         space: &Space,
-        named: bool,
-        top: f32,
-        room: f32,
+        view: Entity<crate::pdf::PdfView>,
+        field: Option<AnyElement>,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let title: SharedString = if named {
-            display_title(space)
-        } else {
-            "Untitled".into()
+        let space_id = space.id();
+        let title = shown_title(space);
+        let muted = theme.muted;
+        // While renamed, the field takes the name's place.
+        let name = match field {
+            Some(field) => field,
+            None => keys::keep_keys_on_click(div().id("pdf-heading"))
+                .occlude()
+                .role(Role::Heading)
+                .aria_label(SharedString::from(trf!(
+                    "{title}. Click to rename",
+                    title = title
+                )))
+                .relative()
+                .min_w_0()
+                .font_family(crate::ui::display_face())
+                .text_size(px(crate::pdf::HERO_TITLE))
+                .line_height(px(crate::pdf::HERO_TITLE_LINE))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(theme.text)
+                .hover(move |s| s.text_color(muted))
+                .cursor_text()
+                .truncate()
+                .child(title)
+                .child(probe("note-heading", self.nth()))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.rename_from_heading(space_id, None, window, cx)
+                }))
+                .into_any_element(),
         };
-        let tags = space.tags().len();
-        let hover = theme.hover;
-        let label = match tags {
-            0 => format!("{title}. Show the title"),
-            1 => format!("{title}, 1 tag. Show the title and tags"),
-            n => format!("{title}, {n} tags. Show the title and tags"),
-        };
-        // The details line shows folded too, under the chip, as a note
-        // page's shows under its name.
-        let details = (!self.passive).then(|| self.details_line(space, 1.0, theme, cx));
-        div()
-            .absolute()
-            .top(px(top))
-            .left(px(12.))
+        let row = self.head_row(space, 1.0, true, false, false, theme, window, cx);
+        let hero = div()
             .flex()
             .flex_col()
+            .justify_end()
+            // Each part as wide as it is, so the hero never covers the
+            // pane's corner beside the name.
             .items_start()
-            .gap(px(4.))
-            .max_w(px(room))
-            .child(
-                keys::keep_keys_on_click(div().id("canvas-head-open"))
-                    .occlude()
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(26.))
-                    .max_w(px(room.min(300.)))
-                    .px(px(9.))
-                    .rounded(px(13.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.raised)
-                    .text_size(px(12.5))
-                    .text_color(theme.muted)
-                    .hover(move |s| s.bg(hover))
-                    .cursor_pointer()
-                    .child(div().min_w_0().truncate().child(title))
-                    .when(tags > 0, |pill| {
-                        pill.child(
-                            div()
-                                .flex_none()
-                                .px(px(5.))
-                                .rounded(px(7.))
-                                .bg(theme.hover)
-                                .text_size(px(11.))
-                                .child(format!("#{tags}")),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(9.))
-                            .child(platform::GLYPH_DOWN),
-                    )
-                    .child(probe("canvas-head-open", self.nth()))
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.canvas_head_open = true;
-                        cx.notify();
-                    })),
-            )
-            .children(details)
-            .into_any_element()
+            .w_full()
+            .h(px(crate::pdf::HERO))
+            .pb(px(4.))
+            .child(name)
+            .children(row.map(|row| div().mt(px(4.)).child(row)))
+            .into_any_element();
+        PdfHead { view, row: hero }.into_any_element()
     }
 
     /// What sits under a note's title. On a page: its tags and the `+` that
@@ -3273,6 +4093,7 @@ impl SpacesPage {
         space: &Space,
         zoom: f32,
         on_page: bool,
+        label: bool,
         details: bool,
         theme: &Theme,
         window: &Window,
@@ -3317,33 +4138,36 @@ impl SpacesPage {
             .map(|(ix, (tag_id, name, color))| {
                 let tag_id = *tag_id;
                 let (fill_bg, fg) = theme.tag(*color);
-                let dot = div()
-                    .flex_none()
-                    .size(px(dot_sz))
-                    .rounded(px(dot_sz * 0.5))
-                    .bg(theme.tag_dot(*color))
-                    .when(!passive && awake, |dot| dot.opacity(0.))
-                    .when(!passive && !awake, |dot| {
-                        dot.group_hover(HEAD_ROW_GROUP, |s| s.opacity(0.))
-                    });
+                let dot = (!on_page).then(|| {
+                    div()
+                        .flex_none()
+                        .size(px(dot_sz))
+                        .rounded(px(dot_sz * 0.5))
+                        .bg(theme.tag_dot(*color))
+                        .when(!passive && awake, |dot| dot.opacity(0.))
+                        .when(!passive && !awake, |dot| {
+                            dot.group_hover(HEAD_ROW_GROUP, |s| s.opacity(0.))
+                        })
+                });
                 // The `×` takes the dot's place, so the tag keeps its size.
                 // It is only as big as its glyph, and it takes a press only
                 // while it shows, so a press on the tag's edge filters.
-                let untag = (!passive).then(|| {
+                let untag = (!passive && !on_page).then(|| {
                     let glyph = div()
                         .id(SharedString::from(format!("note-head-untag-{tag_id}")))
                         .role(Role::Button)
-                        .aria_label(SharedString::from(format!("Remove #{name}")))
+                        .aria_label(SharedString::from(trf!("Remove #{name}", name = name)))
                         .flex()
                         .flex_none()
                         .items_center()
                         .justify_center()
                         .size(px(UNTAG_SIZE * scale))
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(8. * scale))
                         .opacity(if awake { 1. } else { 0. })
                         .when(!awake, |x| x.group_hover(HEAD_ROW_GROUP, |s| s.opacity(1.)))
-                        .child(GLYPH_CLOSE);
+                        .child(crate::ui::glyph(
+                            crate::editor::icons::CLOSE,
+                            (UNTAG_SIZE + 3.) * scale,
+                        ));
                     let glyph = match shown {
                         false => glyph,
                         true => glyph
@@ -3377,10 +4201,36 @@ impl SpacesPage {
                         .justify_center()
                         .child(glyph)
                 });
+                if on_page {
+                    // The shared tag chip, at the page's zoom: round on the
+                    // well, its `#` in the tag's colour. A press opens the
+                    // Tags dialog, which takes tags off and puts them on.
+                    return crate::ui::tag_chip(name.clone(), theme.tag_dot(*color), theme)
+                        .id(SharedString::from(format!("note-head-tag-{tag_id}")))
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(trf!("#{name}. Tags", name = name)))
+                        .relative()
+                        .h(px(22. * scale))
+                        .pl(px(7. * scale))
+                        .pr(px(8. * scale))
+                        .rounded(px(11. * scale))
+                        .text_size(px(crate::ui::TEXT_SM * scale))
+                        .child(probe("note-heading-tag", ix))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                            window.prevent_default();
+                        })
+                        .cursor_pointer()
+                        .when(!passive, |chip| {
+                            chip.on_click(cx.listener(move |page, _, window, cx| {
+                                page.open_tag_picker(space_id, PickerFrom::Heading, window, cx)
+                            }))
+                        })
+                        .into_any_element();
+                }
                 div()
                     .id(SharedString::from(format!("note-head-tag-{tag_id}")))
                     .role(Role::Button)
-                    .aria_label(SharedString::from(format!("Filter by #{name}")))
+                    .aria_label(SharedString::from(trf!("Filter by #{name}", name = name)))
                     .relative()
                     .flex()
                     .flex_none()
@@ -3403,7 +4253,7 @@ impl SpacesPage {
                             .items_center()
                             .justify_center()
                             .size(px(slot))
-                            .child(dot)
+                            .children(dot)
                             .children(untag),
                     )
                     .child(format!("#{name}"))
@@ -3412,23 +4262,34 @@ impl SpacesPage {
                         window.prevent_default();
                     })
                     .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.workspace
-                            .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
-                        page.filter.trash = false;
-                        page.filter.favorites = false;
-                        page.filter.scratch = false;
-                        page.filter.tags.clear();
-                        page.filter.tags.insert(tag_id);
-                        page.clear_notice(cx);
-                        cx.notify();
-                    }))
+                    .on_click(
+                        cx.listener(move |page, _, _, cx| page.filter_by_head_tag(tag_id, cx)),
+                    )
                     .into_any_element()
             })
             .collect();
         let details = details.then(|| self.details_line(space, scale, theme, cx));
-        let add =
-            self.heading_add_tag_button(space_id, zoom, tags.is_empty(), Some(awake), theme, cx);
+        // On a page the `+` always shows, round, as in the design.
+        let add = match on_page {
+            true => self.heading_add_tag_button(
+                space_id,
+                zoom,
+                false,
+                Some(true),
+                label.then_some(LABEL_BUTTON),
+                theme,
+                cx,
+            ),
+            false => self.heading_add_tag_button(
+                space_id,
+                zoom,
+                tags.is_empty(),
+                Some(awake),
+                None,
+                theme,
+                cx,
+            ),
+        };
         // The row whose pointer wakes the `×`s and the `+`: the tags' row,
         // or with no tags the row the `+` sits in.
         let wakes = |row: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>| {
@@ -3448,53 +4309,97 @@ impl SpacesPage {
             })
         };
         if on_page {
-            // On a page the tags and the `+` wrap in their row, and the
-            // details line has a row of its own under them, with the `+`
-            // after it when there are no tags.
-            let has_tags = !tags.is_empty();
-            let tag_row = has_tags.then(|| {
-                wakes(div().id("note-heading-tags"), cx)
+            // On a page the chips, the `+`, and the `v` wrap in one row, as
+            // in the design, and the details line, which the `v` shows,
+            // has a row of its own under them.
+            let open = details.is_some();
+            let (hover, ink) = (theme.hover, theme.ink);
+            let details_keys = self.controls.handle(Control::DetailsLine, cx);
+            let accent = theme.accent;
+            let toggle = (!passive).then(|| {
+                div()
+                    .id("note-details-toggle")
+                    .track_focus(&details_keys)
+                    .focus_visible(move |s| s.border_1().border_color(accent))
+                    .role(Role::Button)
+                    .aria_label(if open {
+                        tr("Hide note details")
+                    } else {
+                        tr("Note details")
+                    })
+                    .aria_expanded(open)
                     .relative()
                     .flex()
-                    .flex_wrap()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(match label {
+                        true => LABEL_BUTTON,
+                        false => crate::ui::H_SM * scale,
+                    }))
+                    .rounded(px(crate::ui::R2 * scale))
+                    .text_color(theme.ink_3)
+                    .hover(move |s| s.bg(hover).text_color(ink))
+                    .child(crate::ui::glyph(
+                        if open {
+                            crate::editor::icons::CHEVRON_UP
+                        } else {
+                            crate::editor::icons::CHEVRON_DOWN
+                        },
+                        crate::ui::ICON * scale,
+                    ))
+                    .child(probe("note-details-toggle", 0))
+                    .child(probe("note-details", 0))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
+                    })
+                    .cursor_pointer()
+                    .tooltip(crate::key_sheet::tooltip(
+                        tr("Note details"),
+                        &[crate::key_sheet::PRESS],
+                    ))
+                    .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                        let by_key = matches!(event, ClickEvent::Keyboard(_));
+                        page.open_details(space_id, by_key, window, cx);
+                    }))
+            });
+            // In a space's floating label the row stays one line, beside
+            // the name.
+            let tag_row = wakes(div().id("note-heading-tags"), cx)
+                .relative()
+                .flex()
+                .when(!label, |row| row.flex_wrap().mt(px(14. * scale)))
+                .items_center()
+                .max_w_full()
+                .gap_x(px(4. * scale))
+                .gap_y(px(6. * scale))
+                .min_h(px(26. * scale))
+                .child(probe("note-heading-tags", tags.len()))
+                .children(pills)
+                .children(add)
+                .children(toggle);
+            let details_row = details.map(|details| {
+                div()
+                    .id("note-details-row")
+                    .occlude()
+                    .relative()
+                    .flex()
                     .items_center()
                     .max_w_full()
-                    .gap_x(px(6. * scale))
-                    .gap_y(px(5. * scale))
-                    .mt(px(4. * scale))
-                    .child(probe("note-heading-tags", tags.len()))
-                    .children(pills)
+                    .min_w_0()
+                    .mt(px(6. * scale))
+                    .h(px(22. * scale))
+                    // The chevron lines up with the title's left edge.
+                    .child(div().flex().min_w_0().ml(px(-4. * scale)).child(details))
             });
-            let (tag_row, details_add) = match tag_row {
-                Some(row) => (Some(row.children(add)), None),
-                None => (None, add),
-            };
-            let details_row = div().id("note-details-row");
-            let details_row = match has_tags {
-                true => details_row.occlude(),
-                false => wakes(details_row, cx).child(probe("note-heading-tags", 0)),
-            }
-            .relative()
-            .flex()
-            .items_center()
-            .max_w_full()
-            .min_w_0()
-            .gap(px(4. * scale))
-            .mt(px(6. * scale))
-            .h(px(22. * scale))
-            .children(details.map(|details| {
-                // The chevron lines up with the title's left edge.
-                div().flex().min_w_0().ml(px(-4. * scale)).child(details)
-            }))
-            .children(details_add);
             return Some(
                 div()
                     .flex()
                     .flex_col()
                     .items_start()
                     .max_w_full()
-                    .children(tag_row)
-                    .child(details_row)
+                    .child(tag_row)
+                    .children(details_row)
                     .into_any_element(),
             );
         }
@@ -3524,6 +4429,21 @@ impl SpacesPage {
         )
     }
 
+    /// A press on a tag in a note's head: the notes bar shows the notes
+    /// with it.
+    fn filter_by_head_tag(&mut self, tag_id: TagId, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
+        // The AI view stays; another place goes.
+        if !self.ai_only() {
+            self.set_place(None);
+        }
+        self.filter.tags.clear();
+        self.filter.tags.insert(tag_id);
+        self.clear_notice(cx);
+        cx.notify();
+    }
+
     /// Takes `tag` off `space` from its head row's `×`, and says so with
     /// Undo, which puts the tag back, made again with its colour when that
     /// was its last use.
@@ -3541,7 +4461,7 @@ impl SpacesPage {
             removed = library.untag_space(space, tag).is_ok();
         });
         if removed {
-            let text = format!("Removed #{}.", name.as_str());
+            let text = trf!("Removed #{name}.", name = name.as_str());
             self.offer_undo(text, bar_tree::TreeUndo::Untag { space, name, color }, cx);
             let rev = self.library.read(cx).shown(space).map(|doc| doc.rev());
             self.untagged = Some((space, rev));
@@ -3583,12 +4503,14 @@ impl SpacesPage {
     /// is awake: asleep, the button shows only while the pointer is on the
     /// row or it has the keys by the keyboard. `None` beside an unnamed
     /// note's name, where it always shows.
+    #[allow(clippy::too_many_arguments)]
     fn heading_add_tag_button(
         &mut self,
         space: SpaceId,
         zoom: f32,
         show_label: bool,
         quiet: Option<bool>,
+        side: Option<f32>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -3601,14 +4523,13 @@ impl SpacesPage {
             .as_ref()
             .and_then(|p| p.heading_picker(space))
             .cloned();
-        let typed = picker.as_ref().map(|p| tags::typed_probe(p, cx));
-        let (hover, accent) = (theme.hover, theme.accent);
+        let (hover, accent, ink) = (theme.hover, theme.accent, theme.ink);
         let handle = self.controls.handle(Control::HeadingTagAdd, cx);
         // After the last tag it is a round `+` as tall as a tag. After the
         // details line, with no tags, it is a little lower, so the line
         // keeps its height when it shows.
         let round = quiet.is_some() && !show_label;
-        let tall = if quiet.is_some() && !round { 20. } else { 24. } * scale;
+        let tall = side.unwrap_or(if quiet.is_some() && !round { 20. } else { 24. } * scale);
         let btn = div()
             .id("note-heading-add-tag")
             // In the head row, the row blocks the mouse, so the pointer on
@@ -3616,7 +4537,7 @@ impl SpacesPage {
             .when(quiet.is_none(), |btn| btn.occlude())
             .track_focus(&handle)
             .role(Role::Button)
-            .aria_label("Add tag")
+            .aria_label(tr("Add tag"))
             .aria_expanded(picker.is_some())
             .relative()
             .flex()
@@ -3629,7 +4550,11 @@ impl SpacesPage {
             .when(!round, |btn| {
                 btn.px(px(if show_label { 8. } else { 6. } * scale))
             })
-            .rounded(px(tall * 0.5))
+            .rounded(px(if round {
+                crate::ui::R2 * scale
+            } else {
+                tall * 0.5
+            }))
             .when(quiet == Some(false), |btn| {
                 btn.opacity(0.)
                     .group_hover(HEAD_ROW_GROUP, |s| s.opacity(1.))
@@ -3639,7 +4564,7 @@ impl SpacesPage {
             // thin ring after the tags, bare after the details line.
             .border_color(match (picker.is_some(), quiet.is_some(), round) {
                 (true, _, _) => accent,
-                (false, true, true) => theme.border,
+                (false, true, true) => gpui::transparent_black(),
                 (false, true, false) => gpui::transparent_black(),
                 (false, false, _) => theme.border.opacity(0.65),
             })
@@ -3649,9 +4574,9 @@ impl SpacesPage {
                 (false, false) => theme.surface.opacity(0.72),
             })
             .text_size(px(12. * scale))
-            .text_color(theme.muted)
+            .text_color(theme.ink_3)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover).text_color(theme.text))
+            .hover(move |s| s.bg(hover).text_color(ink))
             .focus_visible(move |s| s.border_color(accent).opacity(1.))
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                 window.prevent_default();
@@ -3662,45 +4587,18 @@ impl SpacesPage {
                     .as_ref()
                     .is_some_and(|p| p.heading_picker(space).is_some());
             }))
-            .child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(9.5 * scale))
-                    .child(GLYPH_ADD),
-            )
-            .when(show_label, |b| b.child("Tag"))
+            .child(crate::ui::glyph(
+                crate::editor::icons::PLUS,
+                crate::ui::ICON * scale,
+            ))
+            .when(show_label, |b| b.child(tr("Tag")))
             .child(probe("note-heading-add-tag", 0))
             .cursor_pointer()
-            .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
-                let by_key = matches!(event, ClickEvent::Keyboard(_));
-                if page
-                    .popover
-                    .as_ref()
-                    .is_some_and(|p| p.heading_picker(space).is_some())
-                {
-                    page.close_popover(true, window, cx);
-                } else if by_key || !page.pressed_open {
-                    page.open_tag_picker(space, PickerFrom::Heading, window, cx);
-                }
+            // The Tags dialog, centred over the window.
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.open_tag_picker(space, PickerFrom::Heading, window, cx);
             }));
-        let popup = picker.map(|picker| {
-            div().absolute().top_full().left_0().child(popup_frame(
-                picker.into_any_element(),
-                Anchor::TopLeft,
-                theme,
-                cx,
-                |page, window, cx| page.close_popover(false, window, cx),
-            ))
-        });
-        Some(
-            div()
-                .relative()
-                .flex_none()
-                .child(btn)
-                .children(typed)
-                .children(popup)
-                .into_any_element(),
-        )
+        Some(div().relative().flex_none().child(btn).into_any_element())
     }
 
     /// The task picker the link button opens: "New task named after this
@@ -3712,11 +4610,23 @@ impl SpacesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_link_picker_at(space, false, by_key, window, cx);
+    }
+
+    /// `open_link_picker`, at the note's row in the bar when `row`.
+    pub(crate) fn open_link_picker_at(
+        &mut self,
+        space: SpaceId,
+        row: bool,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let library = self.library.clone();
         let picker = cx.new(|cx| {
             Picker::new(
-                "Find a task",
-                "No open task matches.",
+                tr("Find a task"),
+                tr("No open task matches."),
                 ("link-picker-field", "link-picker-item"),
                 move |query, cx| {
                     let library = library.read(cx);
@@ -3727,7 +4637,7 @@ impl SpacesPage {
                         .collect();
                     let new = PickRow {
                         key: PickKey::NewTask,
-                        title: "New task named after this note".into(),
+                        title: tr("New task named after this note").into(),
                         detail: None,
                         checked: false,
                     };
@@ -3782,6 +4692,8 @@ impl SpacesPage {
             picker,
             space,
             by_key,
+            folders: false,
+            row,
         });
         cx.notify();
     }
@@ -3797,194 +4709,65 @@ impl SpacesPage {
         let passive = self.passive;
         let open_menu = !passive && matches!(self.popover, Some(Popover::NoteMenu(at)) if at == id);
         let open = open_menu;
-        let (hover, accent) = (theme.hover, theme.accent);
-        let pdf = space.layout() == Layout::Pdf;
+        let ring = theme.focus_ring();
         // Link to a task from the menu opens its picker here.
         let picker = match &self.popover {
             Some(Popover::Link {
-                picker, space: at, ..
+                picker,
+                space: at,
+                row: false,
+                ..
             }) if *at == id && !passive => Some(picker.clone()),
             _ => None,
         };
         let menu = open_menu.then(|| {
-            let starred = space.is_favorite();
-            let (total_cards, due_cards) = self.note_card_counts(id, cx);
-            let cards = total_cards > 0;
-            let show_study_all = due_cards > 0 && due_cards < total_cards;
-            let library = self.library.read(cx);
-            let linked_file = library.pdf(id).is_some_and(|file| !file.is_kept());
-            let behind = library.pdf_behind(id);
-            let file_items: &[(NoteItem, &'static str)] = &[
-                (NoteItem::Save, "note-menu-save"),
-                (NoteItem::SaveCopy, "note-menu-save-copy"),
-                (NoteItem::KeepCopy, "note-menu-keep-copy"),
-                (NoteItem::OpenWith, "note-menu-open-with"),
-                (NoteItem::Locate, "note-menu-locate"),
-            ];
-            let split = self.workspace.read(cx).tabs().is_split();
-            let callout_cards = space.layout() == Layout::Pages
-                && library
-                    .document(id)
-                    .is_some_and(|doc| !flumen_model::callout_cards_of(doc).is_empty());
-            let keep = |item: NoteItem| match item {
-                NoteItem::Study => cards,
-                NoteItem::MakeCards => callout_cards,
-                NoteItem::StudyAll => show_study_all,
-                NoteItem::Export => !pdf,
-                NoteItem::Outline => space.layout() == Layout::Pages,
-                NoteItem::ClosePane => split,
-                // Keep a copy, Open with, and Locate act on the linked file,
-                // which a kept PDF no longer has.
-                NoteItem::KeepCopy | NoteItem::OpenWith | NoteItem::Locate => linked_file,
-                NoteItem::Save => behind,
-                _ => true,
-            };
-            // The items in groups, a rule between two: the note, its cards,
-            // Export and where it shows, and the Trash.
-            let groups: [&[(NoteItem, &'static str)]; 5] = [
-                if pdf { file_items } else { &[] },
-                &[
-                    (NoteItem::Star, "note-menu-star"),
-                    (NoteItem::Rename, "note-menu-rename"),
-                    (NoteItem::Tags, "note-menu-tags"),
-                    (NoteItem::Link, "note-menu-link"),
-                    (NoteItem::History, "note-menu-history"),
-                ],
-                &[
-                    (NoteItem::Study, "note-menu-study"),
-                    (NoteItem::StudyAll, "note-menu-study-all"),
-                    (NoteItem::MakeCards, "note-menu-make-cards"),
-                ],
-                &[
-                    (NoteItem::Outline, "note-menu-outline"),
-                    (NoteItem::Export, "note-menu-export"),
-                    (NoteItem::Beside, "note-menu-beside"),
-                    (NoteItem::ClosePane, "note-menu-close-pane"),
-                    (NoteItem::Keys, "note-menu-keys"),
-                ],
-                &[(NoteItem::Trash, "note-menu-trash")],
-            ];
-            let mut rows: Vec<row_menu::MenuLine> = vec![];
-            for group in groups {
-                let part: Vec<row_menu::MenuLine> = group
-                    .iter()
-                    .filter(|(item, _)| keep(*item))
-                    .map(|&(item, probe)| row_menu::MenuLine::Item(item, probe))
-                    .collect();
-                if part.is_empty() {
-                    continue;
-                }
-                if !rows.is_empty() {
-                    rows.push(row_menu::MenuLine::Rule);
-                }
-                rows.extend(part);
-            }
-            // A note page's menu ends with its counts, and the selection's
-            // while there is one.
-            if space.layout() == Layout::Pages {
-                let editor = self.workspace.read(cx).editor(id);
-                let selected = editor.and_then(|editor| editor.read(cx).selected_text(cx));
-                let all = self.library.read(cx).document(id).map(|doc| {
-                    doc.iter()
-                        .map(|(block, _)| block.text())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                });
-                if let Some(all) = all {
-                    rows.push(row_menu::MenuLine::Rule);
-                    rows.push(row_menu::MenuLine::Text(
-                        count_line(&all),
-                        "note-menu-count",
-                    ));
-                    if let Some(selected) = selected {
-                        let line = format!("Selected: {}", count_line(&selected));
-                        rows.push(row_menu::MenuLine::Text(line, "note-menu-count-selected"));
-                    }
-                }
-            }
-            let mut k = 0;
-            let items: Vec<AnyElement> = rows
-                .into_iter()
-                .map(|row| match row {
-                    row_menu::MenuLine::Rule => row_menu::menu_rule(theme),
-                    row_menu::MenuLine::Text(text, probe_name) => {
-                        row_menu::menu_text(text, probe_name, theme)
-                    }
-                    row_menu::MenuLine::Item(item, probe_name) => {
-                        let handle = self.controls.handle(Control::NoteMenuItem(k), cx);
-                        k += 1;
-                        let label = item.label(starred);
-                        tags::menu_item(probe_name, label, &handle, theme)
-                            .child(probe(probe_name, 0))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |page, _, window, cx| {
-                                // The keys go back to the `...`, unless the
-                                // item sends them somewhere itself.
-                                page.close_popover(true, window, cx);
-                                page.pick_note_item(id, item, window, cx);
-                            }))
-                            .into_any_element()
-                    }
-                })
-                .collect();
+            let body = self.note_menu(id, row_menu::MenuFrom::Corner, theme, cx);
             div().absolute().top_full().right_0().child(popup_frame(
-                div()
-                    .id("note-menu")
-                    .role(Role::Menu)
-                    .aria_label("Note")
-                    .flex()
-                    .flex_col()
-                    .w(px(200.))
-                    .gap(px(2.))
-                    .children(items)
-                    .into_any_element(),
+                body,
                 Anchor::TopRight,
                 theme,
                 cx,
                 |page, window, cx| page.close_popover(false, window, cx),
             ))
         });
-        let button = div()
-            .id("note-more")
-            .occlude()
-            .when(!passive, |button| button.track_focus(&handle))
-            .role(Role::Button)
-            .aria_label("Note menu")
-            .aria_expanded(open)
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .w(px(30.))
-            .h(px(28.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .font_family(CAPTION_FONT)
-            .text_size(px(14.))
-            .text_color(theme.muted)
-            .hover(move |s| s.bg(hover))
-            .focus_visible(move |s| s.border_color(accent))
-            .when(open, |b| b.bg(theme.selected))
-            .child(platform::GLYPH_MORE)
-            .child(probe("note-more", self.nth()))
-            .capture_any_mouse_down(cx.listener(move |page, _, _, _| {
-                page.pressed_open = matches!(page.popover, Some(Popover::NoteMenu(at)) if at == id);
-            }))
-            .cursor_pointer()
-            .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
-                if matches!(page.popover, Some(Popover::NoteMenu(_))) {
-                    page.close_popover(true, window, cx);
-                    return;
-                }
-                if page.pressed_open && !matches!(event, ClickEvent::Keyboard(_)) {
-                    return;
-                }
-                page.popover = Some(Popover::NoteMenu(id));
-                page.controls.focus(Control::NoteMenuItem(0), window, cx);
-                cx.notify();
-            }));
+        // At the Ribbon's size where the Ribbon holds it.
+        let (side, corner, glyph) = ribbon_or_bar(crate::theme::ribbon() && !passive);
+        let button = crate::ui::icon_frame(
+            div()
+                .id("note-more")
+                .occlude()
+                .when(!passive, |button| button.track_focus(&handle))
+                .role(Role::Button)
+                .aria_label(tr("Note menu"))
+                .aria_expanded(open),
+            side,
+            if open {
+                crate::ui::Lit::Open
+            } else {
+                crate::ui::Lit::Off
+            },
+            &self.bar_theme(theme),
+        )
+        .rounded(px(corner))
+        .focus_visible(move |s| s.shadow(ring.clone()))
+        .child(crate::ui::glyph(icon::MORE, glyph))
+        .child(probe("note-more", self.nth()))
+        .capture_any_mouse_down(cx.listener(move |page, _, _, _| {
+            page.pressed_open = matches!(page.popover, Some(Popover::NoteMenu(at)) if at == id);
+        }))
+        .cursor_pointer()
+        .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+            if matches!(page.popover, Some(Popover::NoteMenu(_))) {
+                page.close_popover(true, window, cx);
+                return;
+            }
+            if page.pressed_open && !matches!(event, ClickEvent::Keyboard(_)) {
+                return;
+            }
+            page.popover = Some(Popover::NoteMenu(id));
+            page.controls.focus(Control::NoteMenuItem(0), window, cx);
+            cx.notify();
+        }));
         let popup = picker.map(|picker| {
             div().absolute().top_full().right_0().child(popup_frame(
                 picker.into_any_element(),
@@ -4081,7 +4864,7 @@ impl SpacesPage {
                     None => div()
                         .text_size(px(13.))
                         .text_color(theme.muted)
-                        .child("No task"),
+                        .child(tr("No task")),
                 })
                 .child(
                     div()
@@ -4156,6 +4939,7 @@ impl SpacesPage {
             .collect::<Vec<_>>();
         crate::motion::popover_enter(
             div()
+                .track_focus(&self.linked_keys)
                 .occlude()
                 .flex()
                 .flex_col()
@@ -4175,25 +4959,26 @@ impl SpacesPage {
                         .justify_between()
                         .px(px(8.))
                         .pb(px(6.))
-                        .child(div().text_size(px(14.)).child("Linked"))
+                        .child(div().text_size(px(14.)).child(tr("Linked")))
                         .child(
                             keys::keep_keys_on_click(keys::tab_stop(
                                 div().id("linked-close"),
                                 Role::Button,
-                                "Close Linked",
+                                tr("Close Linked"),
                                 theme,
                             ))
                             .relative()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(24.))
-                            .rounded(px(6.))
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(10.))
-                            .text_color(theme.muted)
+                            .size(px(crate::ui::H_SM))
+                            .rounded(px(crate::ui::R2))
+                            .text_color(theme.ink_3)
                             .hover(move |s| s.bg(hover))
-                            .child(GLYPH_CLOSE)
+                            .child(crate::ui::glyph(
+                                crate::editor::icons::CLOSE,
+                                crate::ui::ICON_SM,
+                            ))
                             .child(probe("linked-close", 0))
                             .cursor_pointer()
                             .on_click(cx.listener(
@@ -4213,10 +4998,10 @@ impl SpacesPage {
                         .min_h_0()
                         .gap(px(2.))
                         .overflow_y_scroll()
-                        .when(has_tasks, |list| list.child(heading("Tasks")))
+                        .when(has_tasks, |list| list.child(heading(tr("Tasks"))))
                         .children(rows)
                         .when(has_sessions, |list| {
-                            list.child(heading("Sessions").when(has_tasks, |h| h.pt(px(10.))))
+                            list.child(heading(tr("Sessions")).when(has_tasks, |h| h.pt(px(10.))))
                         })
                         .children(session_rows),
                 ),
@@ -4245,7 +5030,7 @@ impl SpacesPage {
             .map(|(k, from)| {
                 let title: SharedString = library
                     .space(from.space)
-                    .map_or("Untitled".into(), display_title);
+                    .map_or(tr("Untitled").into(), display_title);
                 let (note, block) = (from.space, from.block);
                 keys::keep_keys_on_click(keys::tab_stop(
                     div().id(SharedString::from(format!("linked-from-{note}"))),
@@ -4297,25 +5082,26 @@ impl SpacesPage {
                         .justify_between()
                         .px(px(8.))
                         .pb(px(6.))
-                        .child(div().text_size(px(14.)).child("Linked from"))
+                        .child(div().text_size(px(14.)).child(tr("Linked from")))
                         .child(
                             keys::keep_keys_on_click(keys::tab_stop(
                                 div().id("linked-from-close"),
                                 Role::Button,
-                                "Close Linked from",
+                                tr("Close Linked from"),
                                 theme,
                             ))
                             .relative()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(24.))
-                            .rounded(px(6.))
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(10.))
-                            .text_color(theme.muted)
+                            .size(px(crate::ui::H_SM))
+                            .rounded(px(crate::ui::R2))
+                            .text_color(theme.ink_3)
                             .hover(move |s| s.bg(hover))
-                            .child(GLYPH_CLOSE)
+                            .child(crate::ui::glyph(
+                                crate::editor::icons::CLOSE,
+                                crate::ui::ICON_SM,
+                            ))
                             .child(probe("linked-from-close", 0))
                             .cursor_pointer()
                             .on_click(cx.listener(
@@ -4433,15 +5219,19 @@ fn count_line(text: &str) -> String {
     use unicode_segmentation::UnicodeSegmentation;
     let words = text.unicode_words().count();
     let chars = text.chars().filter(|c| *c != '\n').count();
-    let noun = |n: usize, one: &str, many: &str| match n {
-        1 => format!("1 {one}"),
-        n => format!("{} {many}", thousands(n)),
-    };
-    format!(
-        "{} \u{b7} {}",
-        noun(words, "word", "words"),
-        noun(chars, "character", "characters")
-    )
+    let words = trn!(
+        "{count} word",
+        "{count} words",
+        words,
+        count = thousands(words)
+    );
+    let chars = trn!(
+        "{count} character",
+        "{count} characters",
+        chars,
+        count = thousands(chars)
+    );
+    format!("{words} \u{b7} {chars}")
 }
 
 fn days_left(at: Timestamp, today: flumen_model::Day) -> i64 {
@@ -4464,44 +5254,42 @@ impl Render for TrashTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
         let what = match &self.place {
-            Some(place) => format!("{} \u{b7} was in {place}", self.kind),
+            Some(place) => trf!(
+                "{kind} \u{b7} was in {place}",
+                kind = self.kind,
+                place = place
+            ),
             None => self.kind.to_string(),
         };
         let when = self.deleted.zip(self.left).map(|(day, left)| {
             let gone = day.plus(TRASH_RETENTION_DAYS as i32);
             div()
-                .text_color(if left <= 3 {
-                    theme.warning_text
-                } else {
-                    theme.muted
-                })
-                .child(format!(
-                    "Deleted {} \u{b7} goes for good {}",
-                    dates::short(day),
-                    dates::short(gone)
+                .text_color(if left <= 3 { theme.warn } else { theme.ink_3 })
+                .child(trf!(
+                    "Deleted {deleted} \u{b7} goes for good {gone}",
+                    deleted = dates::short(day),
+                    gone = dates::short(gone)
                 ))
         });
         div()
             .max_w(px(280.))
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme.border)
+            .px(px(12.))
+            .py(px(11.))
+            .rounded(px(crate::ui::R_POP))
             .bg(theme.raised)
-            .shadow_md()
+            .shadow(theme.shadow(2))
             .flex()
             .flex_col()
             .gap(px(3.))
-            .text_size(px(12.))
+            .text_size(px(crate::ui::TEXT_XS))
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
+                    .text_size(px(crate::ui::TEXT))
+                    .font_weight(crate::ui::SEMIBOLD)
+                    .text_color(theme.ink)
                     .child(self.title.clone()),
             )
-            .child(div().text_color(theme.muted).child(what))
+            .child(div().text_color(theme.ink_3).child(what))
             .children(when)
     }
 }
@@ -4520,29 +5308,33 @@ impl Render for RowTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
         let sub = if self.star {
-            format!("{} \u{b7} \u{2605} Starred", self.kind)
+            trf!("{kind} \u{b7} \u{2605} Starred", kind = self.kind)
         } else {
             self.kind.to_owned()
         };
         div()
             .max_w(px(290.))
-            .p(px(9.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(theme.border)
+            .px(px(12.))
+            .py(px(11.))
+            .rounded(px(crate::ui::R_POP))
             .bg(theme.raised)
-            .shadow_md()
+            .shadow(theme.shadow(2))
             .flex()
             .flex_col()
             .gap(px(4.))
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
+                    .text_size(px(crate::ui::TEXT))
+                    .font_weight(crate::ui::SEMIBOLD)
+                    .text_color(theme.ink)
                     .child(self.title.clone()),
             )
-            .child(div().text_size(px(10.)).text_color(theme.faint).child(sub))
+            .child(
+                div()
+                    .text_size(px(crate::ui::TEXT_XS))
+                    .text_color(theme.ink_3)
+                    .child(sub),
+            )
             .when(!self.tags.is_empty(), |tip| {
                 tip.child(
                     // Rows of three tags of a fixed height, not a wrapping
@@ -4560,18 +5352,7 @@ impl Render for RowTip {
                                 .flex()
                                 .gap(px(4.))
                                 .children(line.iter().map(|(name, color)| {
-                                    let dot = theme.tag_dot(*color);
-                                    div()
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .gap(px(4.))
-                                        .h(px(18.))
-                                        .pr(px(6.))
-                                        .text_size(px(10.5))
-                                        .text_color(theme.muted)
-                                        .child(div().size(px(6.)).rounded(px(3.)).bg(dot))
-                                        .child(format!("#{name}"))
+                                    crate::ui::tag_chip(name.clone(), theme.tag_dot(*color), theme)
                                 }))
                         })),
                 )
@@ -4598,7 +5379,7 @@ impl RowData {
     fn read(space: &Space, library: &AppLibrary, picked: &BTreeSet<TagId>) -> RowData {
         RowData {
             id: space.id(),
-            title: display_title(space),
+            title: shown_title(space),
             layout: space.layout(),
             star: space.is_favorite(),
             tags: tags::tag_names(library, space, picked)
@@ -4636,8 +5417,45 @@ fn listed<P: flumen_model::Persist>(
 }
 
 impl SpacesPage {
-    /// The notes the bar lists now.
+    /// The notes the bar lists now. Scratch notes outside any folder have
+    /// their own place, Scratch, beside Starred, so the whole list leaves
+    /// them out, all but the open one, while nothing narrows it.
     fn listed(&self, library: &AppLibrary) -> Rc<[SpaceId]> {
+        let ids = self.listed_all(library);
+        let Some(scratch) = library.scratch_tag() else {
+            return ids;
+        };
+        if self.narrows() {
+            return ids;
+        }
+        let open = library.ui().open_space();
+        let loose_scratch = |id: &SpaceId| {
+            Some(*id) != open
+                && library
+                    .space(*id)
+                    .is_some_and(|s| s.folder().is_none() && s.tags().contains(&scratch))
+        };
+        if !ids.iter().any(loose_scratch) {
+            return ids;
+        }
+        ids.iter()
+            .copied()
+            .filter(|id| !loose_scratch(id))
+            .collect()
+    }
+
+    /// How many notes Scratch holds: every scratch note.
+    fn scratch_count(&self, library: &AppLibrary) -> usize {
+        let Some(scratch) = library.scratch_tag() else {
+            return 0;
+        };
+        library
+            .active()
+            .filter(|space| !space.is_inbox() && space.tags().contains(&scratch))
+            .count()
+    }
+
+    fn listed_all(&self, library: &AppLibrary) -> Rc<[SpaceId]> {
         let ids = listed(&self.filter, self.changed_by_ai.as_ref(), library);
         // A note that went to the Trash with its folder is in that
         // folder's row, unless a search or filter looks for notes.
@@ -4648,12 +5466,26 @@ impl SpacesPage {
                 .filter(|id| library.trash_folder_of(*id).is_none())
                 .collect();
         }
+        if !self.filter.trash
+            && !self.filter.favorites
+            && self.changed_by_ai.is_none()
+            && !self.managed.is_empty()
+        {
+            return ids
+                .iter()
+                .copied()
+                .filter(|id| self.managed.contains(id) == self.ai_only())
+                .collect();
+        }
+        if self.ai_only() && self.managed.is_empty() {
+            return Rc::from([]);
+        }
         ids
     }
 
     /// Whether anything but the order narrows what the bar lists.
     fn narrows(&self) -> bool {
-        self.filter.narrows() || self.changed_by_ai.is_some()
+        self.ai_only() || self.filter.narrows() || self.changed_by_ai.is_some()
     }
 
     /// Turns **Changed by AI** on or off; on, it asks the store which notes
@@ -4745,14 +5577,8 @@ impl SpacesPage {
         ) {
             return;
         }
-        // The tree's rows are not the list's, so its walk stays on the rows
-        // that draw.
         if self.shows_tree() {
-            if forward {
-                window.focus_next(cx);
-            } else {
-                window.focus_prev(cx);
-            }
+            self.walk_tree(forward, window, cx);
             return;
         }
         let edge = match forward {
@@ -4997,6 +5823,11 @@ struct SheetHead {
     editor: Entity<DocumentEditor>,
     row: AnyElement,
     head_height: f32,
+    /// How many lines the title wrapped to, which the editor keeps room
+    /// for; `None` while the title is renamed, when the room stays.
+    title_lines: Option<usize>,
+    /// How many lines the title row is drawn tall.
+    lines_shown: usize,
     /// While the note has tags, the scale its head row's tags are drawn
     /// at, so the row's height tells how many lines they wrapped to.
     tag_scale: Option<f32>,
@@ -5077,19 +5908,32 @@ impl gpui::Element for SheetHead {
         // each further one 5 apart and 24 tall, at the tags' scale, with the
         // details line's 28 under them. The first sheet keeps room for as
         // many lines as there are.
+        // Under the name's row, the chips' first line is 12 below and 26
+        // tall, and each further one 30 more, with the details line's 28
+        // under them while it shows. The page keeps room for as many lines
+        // as there are, and for the details line.
         if let Some(scale) = self.tag_scale {
             let details = if self.details {
                 f32::from(crate::editor::DETAILS_ROOM)
             } else {
                 0.
             };
-            let below = (f32::from(size.height) - 32. * zoom) / scale - details;
-            let rows = ((below + 1.) / 29.).round().max(1.) as usize;
-            if rows != self.editor.read(cx).head_rows() {
+            let title = crate::editor::FLOW_TITLE_ROW_PX * self.lines_shown as f32 * zoom;
+            let below = (f32::from(size.height) - title) / scale - details - 14. - 26.;
+            let rows = 1 + (below / 30.).round().max(0.) as usize;
+            let editor = self.editor.read(cx);
+            let lines = self.title_lines.unwrap_or(editor.head_title_lines());
+            if rows != editor.head_rows()
+                || self.details != editor.head_details()
+                || lines != editor.head_title_lines()
+            {
                 let editor = self.editor.clone();
+                let details = self.details;
                 window.on_next_frame(move |_, cx| {
                     editor.update(cx, |editor, cx| {
-                        if editor.set_head_rows(rows) {
+                        let rows = editor.set_head_rows(rows);
+                        let lines = editor.set_head_title_lines(lines);
+                        if editor.set_head_details(details) || rows || lines {
                             cx.notify();
                         }
                     });
@@ -5097,6 +5941,86 @@ impl gpui::Element for SheetHead {
             }
         }
         self.row.prepaint_at(bounds.origin + at, window, cx);
+        true
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        placed: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if *placed {
+            self.row.paint(window, cx);
+        }
+    }
+}
+
+/// A PDF's hero, placed over its first page in the frame that draws the
+/// pages, so it moves with them as they scroll.
+struct PdfHead {
+    view: Entity<crate::pdf::PdfView>,
+    row: AnyElement,
+}
+
+impl IntoElement for PdfHead {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl gpui::Element for PdfHead {
+    type RequestLayoutState = ();
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        let mut style = gpui::Style {
+            position: gpui::Position::Absolute,
+            ..Default::default()
+        };
+        style.inset.top = px(0.).into();
+        style.inset.left = px(0.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let Some((at, width)) = self.view.read(cx).hero() else {
+            return false;
+        };
+        let space = gpui::size(
+            gpui::AvailableSpace::Definite(width),
+            gpui::AvailableSpace::Definite(px(crate::pdf::HERO)),
+        );
+        self.row.layout_as_root(space, window, cx);
+        self.row.prepaint_at(at, window, cx);
         true
     }
 
@@ -5230,5 +6154,35 @@ mod count_tests {
         );
         let none = listed(&filter, Some(&HashSet::new()), &library);
         assert!(none.is_empty(), "while it loads, it lists nothing");
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::{PlacePress, Places, Quick};
+
+    #[test]
+    fn places_are_one_choice() {
+        let mut places: Places<&str> = Places::default();
+        assert_eq!(
+            places.press(Quick::Ai, || "tree"),
+            PlacePress::Show(Quick::Ai)
+        );
+        // Starred in place of AI: the view from before AI stays kept.
+        assert_eq!(
+            places.press(Quick::Starred, || "ai view"),
+            PlacePress::Show(Quick::Starred)
+        );
+        assert_eq!(places.on, Some(Quick::Starred));
+        // Starred off: the tree, not the AI view.
+        assert_eq!(
+            places.press(Quick::Starred, || "starred view"),
+            PlacePress::Back(Some("tree"))
+        );
+        assert_eq!(places.on, None);
+        // A place on from the filter card goes off to the tree as it is.
+        places.set(Some(Quick::Scratch));
+        assert_eq!(places.press(Quick::Scratch, || "x"), PlacePress::Back(None));
+        assert_eq!(places.on, None);
     }
 }

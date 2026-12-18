@@ -9,10 +9,11 @@
 //! Copilot) with one click, each by the `flumen` command or by MCP, with
 //! its project folder and Strict.
 
+use crate::i18n::{tr, trc, tx};
 use flumen_model::{AiScope, parse_allowlist_tag};
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, Focusable, Role, SharedString, Subscription, Toggled,
-    Window, div, prelude::*, px,
+    Anchor, AnyElement, App, ClickEvent, Context, Entity, Focusable, Pixels, Point, Role,
+    SharedString, Subscription, Toggled, Window, div, prelude::*, px,
 };
 
 use super::clients::{ClientKind, ClientStatus, DetectedClient, detect_clients, wanted_way};
@@ -20,19 +21,38 @@ use super::settings::{ConnectionSettings, WayIn};
 use super::{AskLevel, McpBridge, NotesAccess, mcp_command};
 use crate::keys;
 use crate::picker::{Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::CAPTION_FONT;
 use crate::replay::probe;
 use crate::settings::{
-    button_frame, detail_text, detail_tip, group_heading, group_rule, nested, segment, segments,
+    button_frame, detail_text, detail_tip, dropdown, group_box, group_heading, group_rule, nested,
     setting_row,
 };
 use crate::text_field::{Submitted, TextField};
 use crate::theme::Theme;
 
-const GLYPH_REFRESH: &str = "\u{E72C}";
 /// The project row's choice that takes the project from the folder an app
 /// works in.
-const FROM_REPO: &str = "From the repo folder name";
+const FROM_REPO: &str = tx("From the repo folder name");
+
+/// A choice the page shows as a dropdown, whose menu is open.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Choice {
+    Notes,
+    Ask,
+    Way(ClientKind),
+}
+
+/// The menu rows' ids and probes, one for each option.
+const NOTES_ROWS: [&str; 3] = [
+    "settings-mcp-notes-off",
+    "settings-mcp-notes-read",
+    "settings-mcp-notes-write",
+];
+const ASK_ROWS: [&str; 3] = [
+    "settings-mcp-ask-tell",
+    "settings-mcp-ask-crucial",
+    "settings-mcp-ask-every",
+];
+const WAY_ROWS: [&str; 2] = ["settings-mcp-way-command", "settings-mcp-way-mcp"];
 
 pub struct LocalAiSettings {
     mcp: Entity<McpBridge>,
@@ -52,6 +72,8 @@ pub struct LocalAiSettings {
     opened_change: Option<u64>,
     /// Whether Recent AI changes lists all it keeps, not the newest few.
     all_changes: bool,
+    /// The dropdown whose menu is open, and where it opened.
+    choice_menu: Option<(Choice, Point<Pixels>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -92,8 +114,84 @@ impl LocalAiSettings {
             project_picker: None,
             opened_change: None,
             all_changes: false,
+            choice_menu: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Opens `choice`'s menu at the click, or closes it when it is open.
+    fn toggle_choice(&mut self, choice: Choice, event: &ClickEvent, cx: &mut Context<Self>) {
+        self.choice_menu = match self.choice_menu {
+            Some((open, _)) if open == choice => None,
+            _ => Some((choice, event.position())),
+        };
+        cx.notify();
+    }
+
+    /// The open dropdown's menu: its options, the one in use checked.
+    fn choice_menu_element(
+        &self,
+        choice: Choice,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::context_menu::{MenuRow, menu};
+        let theme = *cx.global::<Theme>();
+        let settings = self.mcp.read(cx).settings().clone();
+        let rows: Vec<MenuRow<Self>> = match choice {
+            Choice::Notes => NotesAccess::ALL
+                .into_iter()
+                .zip(NOTES_ROWS)
+                .map(|(each, id)| {
+                    MenuRow::new(id, each.label(), move |this: &mut Self, _, cx| {
+                        this.set_notes_access(each, cx)
+                    })
+                    .checked(each == settings.notes_access)
+                })
+                .collect(),
+            Choice::Ask => AskLevel::ALL
+                .into_iter()
+                .zip(ASK_ROWS)
+                .map(|(each, id)| {
+                    MenuRow::new(id, each.label(), move |this: &mut Self, _, cx| {
+                        this.set_ask_level(each, cx)
+                    })
+                    .checked(each == settings.ask_level)
+                })
+                .collect(),
+            Choice::Way(kind) => {
+                let way = self.way_for(kind, cx);
+                kind.ways()
+                    .iter()
+                    .copied()
+                    .map(|each| {
+                        let (id, label) = match each {
+                            WayIn::Command => (WAY_ROWS[0], tx("Command")),
+                            WayIn::Mcp => (WAY_ROWS[1], "MCP"),
+                        };
+                        MenuRow::new(id, label, move |this: &mut Self, _, cx| {
+                            if this.way_for(kind, cx) != each {
+                                this.set_way(kind, each, cx)
+                            }
+                        })
+                        .enabled(each == WayIn::Mcp || self.command_ready)
+                        .checked(each == way)
+                    })
+                    .collect()
+            }
+        };
+        menu(
+            "settings-mcp-choice",
+            tr("Options"),
+            at,
+            rows,
+            &theme,
+            |this: &mut Self, cx| {
+                this.choice_menu = None;
+                cx.notify();
+            },
+            cx,
+        )
     }
 
     fn redetect(&mut self, cx: &App) {
@@ -127,8 +225,12 @@ impl LocalAiSettings {
             self.mcp
                 .update(cx, |bridge, cx| bridge.disconnect_apps(&registered, cx));
             let names: Vec<&str> = registered.iter().map(|k| k.name()).collect();
-            self.client_notice =
-                (!names.is_empty()).then(|| format!("Removed Flumen from {}.", names.join(", ")));
+            self.client_notice = (!names.is_empty()).then(|| {
+                trf!(
+                    "Removed Flumen from {apps}.",
+                    apps = names.join(trc("list separator", ", "))
+                )
+            });
         } else {
             self.client_notice = None;
         }
@@ -188,7 +290,7 @@ impl LocalAiSettings {
         }
         let raw = self.tag_field.read(cx).text().to_owned();
         let Some(parsed) = parse_allowlist_tag(&raw) else {
-            self.tag_error = Some("Enter a tag name of 1 to 40 characters.");
+            self.tag_error = Some(tr("Enter a tag name of 1 to 40 characters."));
             cx.notify();
             return;
         };
@@ -300,8 +402,8 @@ impl LocalAiSettings {
         let mcp = self.mcp.clone();
         let picker = cx.new(|cx| {
             Picker::new(
-                "Find a folder",
-                "No shared folder matches.",
+                tr("Find a folder"),
+                tr("No shared folder matches."),
                 ("settings-mcp-project-field", "settings-mcp-project-item"),
                 move |query, cx| {
                     let bridge = mcp.read(cx);
@@ -313,9 +415,10 @@ impl LocalAiSettings {
                     let query = query.trim().to_lowercase();
                     let mut rows = vec![PickRow {
                         key: PickKey::Command(0),
-                        title: FROM_REPO.into(),
+                        title: tr(FROM_REPO).into(),
                         detail: Some(
-                            "A folder in a top-level folder, named like the app's folder".into(),
+                            tr("A folder in a top-level folder, named like the app’s folder")
+                                .into(),
                         ),
                         checked: current.is_none(),
                     }];
@@ -376,10 +479,10 @@ impl LocalAiSettings {
         self.mcp
             .update(cx, |bridge, cx| bridge.connect_app(kind, way, cx));
         self.client_error = None;
-        self.client_notice = Some(format!(
-            "Connected {}. {}",
-            kind.name(),
-            client.restart_hint()
+        self.client_notice = Some(trf!(
+            "Connected {app}. {restart}",
+            app = kind.name(),
+            restart = client.restart_hint()
         ));
         cx.notify();
     }
@@ -389,7 +492,7 @@ impl LocalAiSettings {
             .update(cx, |bridge, cx| bridge.disconnect_apps(&[kind], cx));
         self.redetect(cx);
         self.client_error = None;
-        self.client_notice = Some(format!("Disconnected {}.", kind.name()));
+        self.client_notice = Some(trf!("Disconnected {app}.", app = kind.name()));
         cx.notify();
     }
 
@@ -411,16 +514,20 @@ impl LocalAiSettings {
                 .update(cx, |bridge, cx| bridge.connect_app(*kind, way, cx));
         }
         let names: Vec<&str> = targets.iter().map(|k| k.name()).collect();
-        let chat = match targets.contains(&ClientKind::ClaudeDesktop) {
-            true => " Quit the Claude app from the tray and reopen it to use Flumen in Chat.",
-            false => "",
-        };
+        let chat = targets.contains(&ClientKind::ClaudeDesktop);
         self.client_error = None;
         self.client_notice = (!names.is_empty()).then(|| {
-            format!(
-                "Connected {}. Restart those apps (or open a new thread) to use Flumen.{chat}",
-                names.join(", ")
-            )
+            let apps = names.join(trc("list separator", ", "));
+            match chat {
+                true => trf!(
+                    "Connected {apps}. Restart those apps (or open a new thread) to use Flumen. Quit the Claude app from the tray and reopen it to use Flumen in Chat.",
+                    apps = apps
+                ),
+                false => trf!(
+                    "Connected {apps}. Restart those apps (or open a new thread) to use Flumen.",
+                    apps = apps
+                ),
+            }
         });
         cx.notify();
     }
@@ -437,16 +544,24 @@ fn project_paths(bridge: &McpBridge, cx: &App) -> Vec<String> {
         .collect()
 }
 
-/// A row with its line under the name, dimmed while `dim`.
+/// A row with its line under the name. While `dim`, only its control
+/// fades, as the design's disabled controls do; the words stay.
 fn row(
     title: &'static str,
     detail: AnyElement,
     control: impl IntoElement,
     dim: bool,
 ) -> AnyElement {
-    setting_row(title, Some(detail), control)
-        .when(dim, |row| row.opacity(0.45))
-        .into_any_element()
+    setting_row(title, Some(detail), faded(control, dim)).into_any_element()
+}
+
+/// A control at the design's disabled 42%, while `dim`.
+fn faded(control: impl IntoElement, dim: bool) -> gpui::Div {
+    div()
+        .flex()
+        .flex_none()
+        .when(dim, |control| control.opacity(0.42))
+        .child(control)
 }
 
 /// Settings' one button, here at one width so a column of them lines up.
@@ -473,22 +588,12 @@ fn row_button(
 
 fn icon_button(
     id: &'static str,
-    glyph: &'static str,
+    glyph: crate::editor::icons::Glyph,
     label: &'static str,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let (hover, text) = (theme.hover, theme.text);
-    button_frame(
-        keys::tab_stop(div().id(id), Role::Button, label, theme),
-        false,
-        theme,
-    )
-    .w(px(30.))
-    .px_0()
-    .font_family(CAPTION_FONT)
-    .text_size(px(12.))
-    .hover(move |s| s.bg(hover).text_color(text))
-    .child(glyph)
+    crate::ui::icon_button(id, glyph, label, crate::ui::H, crate::ui::Lit::Off, theme)
+        .tooltip(crate::key_sheet::tooltip(label, &[]))
 }
 
 /// A line under the rows: a problem, or what the last connect did.
@@ -503,13 +608,11 @@ fn joining_line<P: flumen_model::Persist>(
     let name = parse_allowlist_tag(typed)?;
     match count {
         0 => None,
-        1 => Some(format!(
-            "1 note already has #{} and will be shared when you save.",
-            name.as_str()
-        )),
-        n => Some(format!(
-            "{n} notes already have #{} and will be shared when you save.",
-            name.as_str()
+        n => Some(trn!(
+            "{count} note already has #{tag} and will be shared when you save.",
+            "{count} notes already have #{tag} and will be shared when you save.",
+            n,
+            tag = name.as_str()
         )),
     }
 }
@@ -540,26 +643,31 @@ impl LocalAiSettings {
             return None;
         }
         let now = crate::clock::Clock::now(cx);
-        let mut group = div()
-            .flex()
-            .flex_col()
-            .child(group_heading("Recent AI changes", theme));
+        let mut rows: Vec<AnyElement> = vec![];
         for (idx, change) in changes.iter().enumerate() {
             let id = change.id;
             let open = self.opened_change == Some(id);
-            let when = crate::tabs::history::version_label(change.at, now);
-            let asked = match change.confirmed {
-                true => ", confirmed in chat",
-                false => "",
+            let when = crate::tabs::history::version_label_in_sentence(change.at, now);
+            let when = match change.confirmed {
+                true => trf!("{when}, confirmed in chat", when = when),
+                false => when,
             };
-            let short = format!("{}, {when}{asked}: {}", change.app, change.summary);
-            let long = format!(
-                "{} {} ({when}{asked}): {}. These notes become the AI apps' instructions and skills. Undo puts the note back as it was just before, as History's restore does.",
-                change.app, change.what, change.summary
+            let short = trf!(
+                "{app}, {when}: {summary}",
+                app = change.app,
+                when = when,
+                summary = change.summary
+            );
+            let long = trf!(
+                "{app} {what} ({when}): {summary}. These notes become the AI apps’ instructions and skills. Undo puts the note back as it was just before, as History’s restore does.",
+                app = change.app,
+                what = change.what,
+                when = when,
+                summary = change.summary
             );
             let show = row_button(
                 ("settings-mcp-change-show", idx),
-                if open { "Close" } else { "Show" },
+                if open { tr("Close") } else { tr("Show") },
                 true,
                 theme,
             )
@@ -572,8 +680,8 @@ impl LocalAiSettings {
                 cx.notify();
             }));
             let undo = match change.undone {
-                true => row_button(("settings-mcp-change-undo", idx), "Undone", true, theme),
-                false => row_button(("settings-mcp-change-undo", idx), "Undo", true, theme)
+                true => row_button(("settings-mcp-change-undo", idx), tr("Undone"), true, theme),
+                false => row_button(("settings-mcp-change-undo", idx), tr("Undo"), true, theme)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.mcp.update(cx, |bridge, cx| {
@@ -582,27 +690,36 @@ impl LocalAiSettings {
                     })),
             };
             let title = match change.undone {
-                true => format!("{} (undone)", change.path),
+                true => trf!("{path} (undone)", path = change.path),
                 false => change.path.clone(),
             };
-            group = group.child(setting_row(
-                div().child(title),
-                Some(detail_tip(
-                    ("settings-mcp-change-detail", idx),
-                    short,
-                    long,
-                    theme,
-                )),
-                div().flex().flex_none().gap(px(8.)).child(show).child(undo),
-            ));
+            rows.push(
+                setting_row(
+                    div().child(title),
+                    Some(detail_tip(
+                        ("settings-mcp-change-detail", idx),
+                        short,
+                        long,
+                        theme,
+                    )),
+                    div().flex().flex_none().gap(px(8.)).child(show).child(undo),
+                )
+                .into_any_element(),
+            );
             if open {
-                group = group.child(change_lines(idx, change, theme));
+                rows.push(
+                    div()
+                        .px(px(16.))
+                        .pt(px(8.))
+                        .child(change_lines(idx, change, theme))
+                        .into_any_element(),
+                );
             }
         }
         if total > RECENT_SHOWN {
             let label = match self.all_changes {
-                true => "Show fewer",
-                false => "Show all",
+                true => tr("Show fewer"),
+                false => tr("Show all"),
             };
             let more = row_button("settings-mcp-changes-all", label, true, theme)
                 .cursor_pointer()
@@ -610,27 +727,46 @@ impl LocalAiSettings {
                     this.all_changes = !this.all_changes;
                     cx.notify();
                 }));
-            group = group.child(setting_row(
-                div().child(format!("{} of {total} shown", shown.min(total))),
-                None,
-                more,
-            ));
+            rows.push(
+                setting_row(
+                    div().child(trf!(
+                        "{shown} of {total} shown",
+                        shown = shown.min(total),
+                        total = total
+                    )),
+                    None,
+                    more,
+                )
+                .into_any_element(),
+            );
         }
+        let mut group = div()
+            .flex()
+            .flex_col()
+            .child(group_heading(tr("Recent AI changes"), theme))
+            .child(group_box(rows, theme));
         if let Some((text, note)) = said {
             group = group.child(message(text, true, theme));
             if let Some(note) = note {
-                let history =
-                    row_button("settings-mcp-change-history", "Open History", false, theme)
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| {
-                            window.dispatch_action(Box::new(crate::shell::OpenHistory(note)), cx);
-                        });
+                let history = row_button(
+                    "settings-mcp-change-history",
+                    tr("Open History"),
+                    false,
+                    theme,
+                )
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(Box::new(crate::shell::OpenHistory(note)), cx);
+                });
                 group = group.child(div().pt(px(8.)).child(history));
             }
         }
         if let Some(why) = unsaved {
             group = group.child(message(
-                format!("Flumen couldn't save this list ({why}); it lasts until Flumen closes."),
+                trf!(
+                    "Flumen couldn’t save this list ({why}); it lasts until Flumen closes.",
+                    why = why
+                ),
                 true,
                 theme,
             ));
@@ -642,13 +778,18 @@ impl LocalAiSettings {
 /// The lines of `change`: each one it added or removed, with one line
 /// around each run.
 fn change_lines(idx: usize, change: &super::changes::Change, theme: &Theme) -> AnyElement {
-    let line = |text: String| div().text_size(px(12.)).text_color(theme.muted).child(text);
+    let line = |text: String| {
+        div()
+            .text_size(px(crate::ui::TEXT_SM))
+            .text_color(theme.ink_3)
+            .child(text)
+    };
     let mut col = div().flex().flex_col().gap(px(6.)).pb(px(8.));
     col = col.child(line(format!("{} {}.", change.app, change.what)));
     if !change.lines.is_empty() {
         let rows = change.lines.iter().map(|(side, text)| {
             let (mark, color) = match side {
-                super::shared::Side::Same => (" ", theme.faint),
+                super::shared::Side::Same => (" ", theme.ink_3),
                 super::shared::Side::Removed => ("\u{2212}", theme.warning_text),
                 super::shared::Side::Added => ("+", theme.accent),
             };
@@ -664,9 +805,10 @@ fn change_lines(idx: usize, change: &super::changes::Change, theme: &Theme) -> A
                 .id(("settings-mcp-change-lines", idx))
                 .max_h(px(260.))
                 .overflow_y_scroll()
-                .rounded(px(6.))
+                .rounded(px(crate::ui::R2))
                 .border_1()
-                .border_color(theme.border)
+                .border_color(theme.line)
+                .bg(theme.well_2)
                 .px(px(8.))
                 .py(px(6.))
                 .font_family(crate::platform::MONO_FONT)
@@ -681,13 +823,13 @@ fn change_lines(idx: usize, change: &super::changes::Change, theme: &Theme) -> A
 fn message(text: impl Into<SharedString>, problem: bool, theme: &Theme) -> AnyElement {
     div()
         .mt(px(10.))
-        .px(px(8.))
-        .py(px(6.))
-        .rounded(px(6.))
-        .text_size(px(12.))
+        .px(px(10.))
+        .py(px(7.))
+        .rounded(px(crate::ui::R2))
+        .text_size(px(crate::ui::TEXT_SM))
         .map(|line| match problem {
             true => line.bg(theme.warning).text_color(theme.warning_text),
-            false => line.bg(theme.selected).text_color(theme.text),
+            false => line.bg(theme.accent_soft).text_color(theme.ink),
         })
         .child(text.into())
         .into_any_element()
@@ -711,7 +853,7 @@ impl Render for LocalAiSettings {
         let master_switch = keys::tab_stop(
             div().id("settings-mcp-enabled"),
             Role::Switch,
-            "Enable Local AI (MCP)",
+            tr("Enable Local AI (MCP)"),
             &theme,
         )
         .aria_toggled(if enabled {
@@ -727,65 +869,71 @@ impl Render for LocalAiSettings {
         .on_click(cx.listener(|this, _, _, cx| this.toggle_enabled(cx)));
 
         let master_detail = if enabled && listening {
-            "Listening on a user-private local pipe. No network ports open."
+            tr("Listening on a user-private local pipe. No network ports open.")
         } else if enabled {
-            "Enabled. Waiting for local pipe server."
+            tr("Enabled. Waiting for local pipe server.")
         } else {
-            "Off by default with zero background threads. Lets local AI apps talk to Flumen."
+            tr("Off by default with zero background threads. Lets local AI apps talk to Flumen.")
         };
 
-        // 2. Notes access radio group (Off / Read only / Read & Edit/Create).
-        let note_modes = NotesAccess::ALL.into_iter().enumerate().map(|(k, each)| {
-            let on = each == settings.notes_access;
-            segment(
-                keys::disabled(
-                    keys::tab_stop(
-                        div().id(("settings-mcp-notes", k)),
-                        Role::RadioButton,
-                        each.label(),
-                        &theme,
+        // 2. Notes access as a dropdown (Off / Read only / Read &
+        // Edit/Create).
+        let notes_open = matches!(self.choice_menu, Some((Choice::Notes, _)));
+        let notes_group = dropdown(
+            keys::disabled(
+                keys::tab_stop(
+                    div().id("settings-mcp-notes"),
+                    Role::Button,
+                    trf!(
+                        "AI note access, {access}",
+                        access = settings.notes_access.label()
                     ),
-                    !enabled,
+                    &theme,
                 ),
-                on,
-                enabled,
-                &theme,
-            )
-            .child(probe("settings-mcp-notes", k))
-            .child(each.label())
-            .when(enabled, |el| {
-                el.on_click(cx.listener(move |this, _, _, cx| this.set_notes_access(each, cx)))
-            })
+                !enabled,
+            ),
+            settings.notes_access.label(),
+            notes_open,
+            enabled,
+            &theme,
+        )
+        .aria_expanded(notes_open)
+        .child(probe("settings-mcp-notes", 0))
+        .when(enabled, |el| {
+            el.on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                this.toggle_choice(Choice::Notes, event, cx)
+            }))
         });
-        let notes_group =
-            segments("settings-mcp-notes", "AI note access", &theme).children(note_modes);
 
         // 2a. When a change to the notes Connect copies asks first: only
         // with Read & Edit/Create.
         let can_ask = enabled && settings.notes_access.can_write();
-        let ask_modes = AskLevel::ALL.into_iter().enumerate().map(|(k, each)| {
-            segment(
-                keys::disabled(
-                    keys::tab_stop(
-                        div().id(("settings-mcp-ask", k)),
-                        Role::RadioButton,
-                        each.label(),
-                        &theme,
+        let ask_open = matches!(self.choice_menu, Some((Choice::Ask, _)));
+        let ask_group = dropdown(
+            keys::disabled(
+                keys::tab_stop(
+                    div().id("settings-mcp-ask"),
+                    Role::Button,
+                    trf!(
+                        "AI changes to shared notes, {level}",
+                        level = settings.ask_level.label()
                     ),
-                    !can_ask,
+                    &theme,
                 ),
-                each == settings.ask_level,
-                can_ask,
-                &theme,
-            )
-            .child(probe("settings-mcp-ask", k))
-            .child(each.label())
-            .when(can_ask, |el| {
-                el.on_click(cx.listener(move |this, _, _, cx| this.set_ask_level(each, cx)))
-            })
+                !can_ask,
+            ),
+            settings.ask_level.label(),
+            ask_open,
+            can_ask,
+            &theme,
+        )
+        .aria_expanded(ask_open)
+        .child(probe("settings-mcp-ask", 0))
+        .when(can_ask, |el| {
+            el.on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                this.toggle_choice(Choice::Ask, event, cx)
+            }))
         });
-        let ask_group =
-            segments("settings-mcp-ask", "AI changes to shared notes", &theme).children(ask_modes);
 
         // 2b. Trash switch: only with Read & Edit/Create.
         let can_trash = enabled && settings.notes_access.can_write();
@@ -794,7 +942,7 @@ impl Render for LocalAiSettings {
             keys::tab_stop(
                 div().id("settings-mcp-trash"),
                 Role::Switch,
-                "Let AI apps move notes to the Trash and back",
+                tr("Let AI apps move notes to the Trash and back"),
                 &theme,
             ),
             !can_trash,
@@ -818,7 +966,7 @@ impl Render for LocalAiSettings {
                 keys::tab_stop(
                     div().id("settings-mcp-tag-apply"),
                     Role::Button,
-                    "Save",
+                    tr("Save"),
                     &theme,
                 ),
                 !enabled,
@@ -827,7 +975,7 @@ impl Render for LocalAiSettings {
             &theme,
         )
         .child(probe("settings-mcp-tag-apply", 0))
-        .child("Save")
+        .child(tr("Save"))
         .when(enabled, |el| {
             el.on_click(cx.listener(|this, _, _, cx| this.apply_tag(cx)))
         });
@@ -841,15 +989,15 @@ impl Render for LocalAiSettings {
         } else {
             div()
                 .w(px(128.))
-                .h(px(28.))
+                .h(px(crate::ui::H))
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(crate::ui::R2))
                 .border_1()
-                .border_color(theme.border)
+                .border_color(theme.line_2)
                 .flex()
                 .items_center()
-                .text_size(px(13.))
-                .text_color(theme.muted)
+                .text_size(px(crate::ui::TEXT))
+                .text_color(theme.ink_3)
                 .child(tag.clone())
                 .into_any_element()
         };
@@ -858,7 +1006,12 @@ impl Render for LocalAiSettings {
             .flex_none()
             .items_center()
             .gap(px(6.))
-            .child(div().text_size(px(13.)).text_color(theme.muted).child("#"))
+            .child(
+                div()
+                    .text_size(px(crate::ui::TEXT))
+                    .text_color(theme.ink_3)
+                    .child("#"),
+            )
             .child(tag_box)
             .child(apply_btn);
 
@@ -867,7 +1020,7 @@ impl Render for LocalAiSettings {
             keys::tab_stop(
                 div().id("settings-mcp-tasks"),
                 Role::Switch,
-                "Allow Tasks access",
+                tr("Allow Tasks access"),
                 &theme,
             ),
             !enabled,
@@ -893,7 +1046,7 @@ impl Render for LocalAiSettings {
             keys::tab_stop(
                 div().id("settings-mcp-timer"),
                 Role::Switch,
-                "Allow Focus timer access",
+                tr("Allow Focus timer access"),
                 &theme,
             ),
             !enabled,
@@ -929,7 +1082,7 @@ impl Render for LocalAiSettings {
         let mut header_actions = div().flex().items_center().gap(px(6.)).flex_none();
         if pending_count >= 2 {
             header_actions = header_actions.child(
-                row_button("settings-mcp-connect-all", "Connect all", false, &theme)
+                row_button("settings-mcp-connect-all", tr("Connect all"), false, &theme)
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.connect_all(cx))),
             );
@@ -937,8 +1090,8 @@ impl Render for LocalAiSettings {
         header_actions = header_actions.child(
             icon_button(
                 "settings-mcp-refresh",
-                GLYPH_REFRESH,
-                "Refresh detected AI apps",
+                crate::editor::icons::RESTART,
+                tr("Refresh detected AI apps"),
                 &theme,
             )
             .cursor_pointer()
@@ -955,11 +1108,11 @@ impl Render for LocalAiSettings {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(group_heading("Connected AI apps", &theme))
+                    .child(group_heading(tr("Connected AI apps"), &theme))
                     .child(detail_tip(
                         "settings-mcp-apps-detail",
-                        "Detected on this PC. One click adds Flumen, other servers untouched.",
-                        "Detected on this PC. One click registers Flumen safely without touching other servers.",
+                        tr("Detected on this PC. One click adds Flumen, other servers untouched."),
+                        tr("Detected on this PC. One click registers Flumen safely without touching other servers."),
                         &theme,
                     )),
             )
@@ -979,30 +1132,41 @@ impl Render for LocalAiSettings {
                 self.way_for(kind, cx)
             };
             let way_word = match way {
-                WayIn::Command => "Command",
+                WayIn::Command => tr("Command"),
                 WayIn::Mcp => "MCP",
             };
             let detail: SharedString = match &client.status {
-                ClientStatus::Connected | ClientStatus::NotConnected => {
-                    format!("{way_word} · {}", client.detail()).into()
-                }
-                ClientStatus::NeedsUpdate => {
-                    format!("Needs an update · {way_word} · {}", client.detail()).into()
-                }
+                ClientStatus::Connected | ClientStatus::NotConnected => trf!(
+                    "{way} \u{b7} {detail}",
+                    way = way_word,
+                    detail = client.detail()
+                )
+                .into(),
+                ClientStatus::NeedsUpdate => trf!(
+                    "Needs an update \u{b7} {way} \u{b7} {detail}",
+                    way = way_word,
+                    detail = client.detail()
+                )
+                .into(),
                 ClientStatus::ConfigError(msg) => msg.clone().into(),
             };
+            let (hover, danger) = (theme.hover, theme.danger);
             let action_el: AnyElement = match &client.status {
-                ClientStatus::Connected => {
-                    row_button(("settings-mcp-disconnect", idx), "Disconnect", true, &theme)
-                        .child(probe("settings-mcp-disconnect", idx))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.disconnect_one(kind, cx);
-                        }))
-                        .into_any_element()
-                }
+                ClientStatus::Connected => row_button(
+                    ("settings-mcp-disconnect", idx),
+                    tr("Disconnect"),
+                    true,
+                    &theme,
+                )
+                .hover(move |s| s.bg(hover).text_color(danger))
+                .child(probe("settings-mcp-disconnect", idx))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.disconnect_one(kind, cx);
+                }))
+                .into_any_element(),
                 ClientStatus::NotConnected => {
-                    row_button(("settings-mcp-connect", idx), "Connect", false, &theme)
+                    row_button(("settings-mcp-connect", idx), tr("Connect"), false, &theme)
                         .child(probe("settings-mcp-connect", idx))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1011,7 +1175,7 @@ impl Render for LocalAiSettings {
                         .into_any_element()
                 }
                 ClientStatus::NeedsUpdate => {
-                    row_button(("settings-mcp-update", idx), "Update", false, &theme)
+                    row_button(("settings-mcp-update", idx), tr("Update"), false, &theme)
                         .child(probe("settings-mcp-update", idx))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1025,49 +1189,48 @@ impl Render for LocalAiSettings {
                     .items_center()
                     .justify_center()
                     .min_w(px(88.))
-                    .h(px(30.))
+                    .h(px(crate::ui::H))
                     .px(px(12.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::ui::R2))
                     .bg(theme.warning)
-                    .text_size(px(12.5))
+                    .text_size(px(crate::ui::TEXT_SM))
                     .text_color(theme.warning_text)
-                    .child("Fix config")
+                    .child(tr("Fix config"))
                     .into_any_element(),
             };
             // The way-in switch, for an app that can use both.
             let ways = kind.ways();
             let mut way_switch = None;
             if ways.len() > 1 {
-                let mut group = segments("settings-mcp-ways", "Way in", &theme);
-                for (k, each) in ways.iter().copied().enumerate() {
-                    let label = match each {
-                        WayIn::Command => "Command",
-                        WayIn::Mcp => "MCP",
-                    };
-                    let live = enabled && (each == WayIn::Mcp || self.command_ready);
-                    let option = segment(
+                let label = match way {
+                    WayIn::Command => tr("Command"),
+                    WayIn::Mcp => "MCP",
+                };
+                let open = matches!(self.choice_menu, Some((Choice::Way(k), _)) if k == kind);
+                way_switch = Some(
+                    dropdown(
                         keys::disabled(
                             keys::tab_stop(
-                                div().id(("settings-mcp-way", idx * 2 + k)),
-                                Role::RadioButton,
-                                label,
+                                div().id(("settings-mcp-way", idx)),
+                                Role::Button,
+                                trf!("Way in, {label}", label = label),
                                 &theme,
                             ),
-                            !live,
+                            !enabled,
                         ),
-                        each == way,
-                        live,
+                        label,
+                        open,
+                        enabled,
                         &theme,
                     )
-                    .child(label)
-                    .when(live && each != way, |el| {
-                        el.cursor_pointer().on_click(
-                            cx.listener(move |this, _, _, cx| this.set_way(kind, each, cx)),
-                        )
-                    });
-                    group = group.child(option);
-                }
-                way_switch = Some(group);
+                    .min_w(px(118.))
+                    .aria_expanded(open)
+                    .when(enabled, |el| {
+                        el.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                            this.toggle_choice(Choice::Way(kind), event, cx)
+                        }))
+                    }),
+                );
             }
             let controls = div()
                 .flex()
@@ -1088,10 +1251,10 @@ impl Render for LocalAiSettings {
                             .flex()
                             .items_center()
                             .gap(px(5.))
-                            .text_size(px(11.5))
-                            .text_color(theme.muted)
-                            .child(div().size(px(6.)).rounded(px(999.)).bg(theme.accent))
-                            .child("Connected"),
+                            .text_size(px(crate::ui::TEXT_XS))
+                            .text_color(theme.ink_3)
+                            .child(div().size(px(6.)).rounded_full().bg(theme.ok))
+                            .child(tr("Connected")),
                     )
                 });
             let lines = div()
@@ -1107,7 +1270,7 @@ impl Render for LocalAiSettings {
                     div()
                         .text_size(px(11.))
                         .truncate()
-                        .text_color(theme.faint)
+                        .text_color(theme.ink_3)
                         .child(client.files_for(way)),
                 );
             client_rows.push(
@@ -1127,7 +1290,7 @@ impl Render for LocalAiSettings {
             let project_label: SharedString = connection
                 .project
                 .clone()
-                .unwrap_or_else(|| FROM_REPO.to_owned())
+                .unwrap_or_else(|| tr(FROM_REPO).to_owned())
                 .into();
             let picker_open = self
                 .project_picker
@@ -1138,7 +1301,7 @@ impl Render for LocalAiSettings {
                 keys::tab_stop(
                     div().id(("settings-mcp-project", idx)),
                     Role::Button,
-                    "Project folder",
+                    tr("Project folder"),
                     &theme,
                 ),
                 true,
@@ -1165,11 +1328,11 @@ impl Render for LocalAiSettings {
             }
             client_rows.push(nested(
                 setting_row(
-                    "Project",
+                    tr("Project"),
                     Some(detail_tip(
                         ("settings-mcp-project-detail", idx),
-                        "New notes go here; browse and search start here.",
-                        "The folder this app works in. New notes go there, and browse and search start there. From the repo folder name: the shared folder named like the folder the app works in, such as Projects/Flumen for a repo named Flumen.",
+                        tr("New notes go here; browse and search start here."),
+                        tr("The folder this app works in. New notes go there, and browse and search start there. From the repo folder name: the shared folder named like the folder the app works in, such as Projects/Flumen for a repo named Flumen."),
                         &theme,
                     )),
                     project_control,
@@ -1181,7 +1344,7 @@ impl Render for LocalAiSettings {
             let strict_switch = keys::tab_stop(
                 div().id(("settings-mcp-strict", idx)),
                 Role::Switch,
-                "Strict: nothing outside the project",
+                tr("Strict: nothing outside the project"),
                 &theme,
             )
             .aria_toggled(if connection.strict {
@@ -1200,29 +1363,29 @@ impl Render for LocalAiSettings {
             let strict_detail = match unproven && settings.any_strict() {
                 true => detail_tip(
                     ("settings-mcp-strict-detail", idx),
-                    "Sees nothing while any app is Strict. Use MCP for it.",
-                    "Flumen tells apps apart by a code Connect writes into each app's own config. This app's commands have no place for one, so Flumen can't tell them from another program that names this app. While any app is Strict, a call that can't prove its app sees nothing. Switch this app to MCP to give it its project.",
+                    tr("Sees nothing while any app is Strict. Use MCP for it."),
+                    tr("Flumen tells apps apart by a code Connect writes into each app’s own config. This app’s commands have no place for one, so Flumen can’t tell them from another program that names this app. While any app is Strict, a call that can’t prove its app sees nothing. Switch this app to MCP to give it its project."),
                     &theme,
                 ),
                 false if connection.strict && connection.project.is_none() => detail_text(
-                    "Sees nothing until you allow the project its first call asks for, or pick one.",
+                    tr("Sees nothing until you allow the project its first call asks for, or pick one."),
                     &theme,
                 )
                 .into_any_element(),
                 // Set up before connection codes: it proves nothing until
                 // Update writes its code.
                 false if settings.adopted.contains(kind.key()) => detail_text(
-                    "Click Update so its calls carry a code; until then it sees nothing while any app is Strict.",
+                    tr("Click Update so its calls carry a code; until then it sees nothing while any app is Strict."),
                     &theme,
                 )
                 .into_any_element(),
                 // Claude Code reads its env when it starts.
                 false if way == WayIn::Command && client.files.code_env.is_some() => detail_text(
-                    "The app sees nothing outside its project. Restart it after connecting, so its commands carry the code.",
+                    tr("The app sees nothing outside its project. Restart it after connecting, so its commands carry the code."),
                     &theme,
                 )
                 .into_any_element(),
-                false => detail_text("The app sees nothing outside its project.", &theme)
+                false => detail_text(tr("The app sees nothing outside its project."), &theme)
                     .into_any_element(),
             };
             // A strict app with no project asked for its folder's: it sees
@@ -1232,28 +1395,29 @@ impl Render for LocalAiSettings {
                 .clone()
                 .filter(|_| connection.strict && connection.project.is_none());
             client_rows.push(nested(
-                setting_row("Strict", Some(strict_detail), strict_switch),
+                setting_row(tr("Strict"), Some(strict_detail), strict_switch),
                 false,
                 asked.is_some(),
                 &theme,
             ));
             if let Some(asks) = asked {
-                let allow = row_button(("settings-mcp-allow", idx), "Allow", false, &theme)
+                let allow = row_button(("settings-mcp-allow", idx), tr("Allow"), false, &theme)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.allow_asked_project(kind, cx);
                     }));
-                let other = row_button(("settings-mcp-pick", idx), "Pick another", true, &theme)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_project_picker(kind, window, cx);
-                    }));
+                let other =
+                    row_button(("settings-mcp-pick", idx), tr("Pick another"), true, &theme)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_project_picker(kind, window, cx);
+                        }));
                 client_rows.push(nested(
                     setting_row(
-                        div().child(format!("{} asks for {asks}", kind.name())),
+                        div().child(trf!("{app} asks for {asks}", app = kind.name(), asks = asks)),
                         Some(
                             detail_text(
-                                "Its first call worked in a folder named like this project. It sees nothing until you choose.",
+                                tr("Its first call worked in a folder named like this project. It sees nothing until you choose."),
                                 &theme,
                             )
                             .into_any_element(),
@@ -1273,21 +1437,24 @@ impl Render for LocalAiSettings {
             .flex_col()
             .w_full()
             .children(self.recent_changes(&theme, cx))
-            .child(group_heading("Connection", &theme))
-            .child(row(
-                "Enable Local AI (MCP)",
-                if enabled {
-                    detail_text(master_detail, &theme).into_any_element()
-                } else {
-                    detail_tip(
-                        "settings-mcp-enabled-detail",
-                        "Lets local AI apps talk to Flumen. Off by default.",
-                        master_detail,
-                        &theme,
-                    )
-                },
-                master_switch,
-                false,
+            .child(group_heading(tr("Connection"), &theme))
+            .child(group_box(
+                [row(
+                    tr("Enable Local AI (MCP)"),
+                    if enabled {
+                        detail_text(master_detail, &theme).into_any_element()
+                    } else {
+                        detail_tip(
+                            "settings-mcp-enabled-detail",
+                            tr("Lets local AI apps talk to Flumen. Off by default."),
+                            master_detail,
+                            &theme,
+                        )
+                    },
+                    master_switch,
+                    false,
+                )],
+                &theme,
             ));
 
         if let Some(err) = error {
@@ -1296,64 +1463,53 @@ impl Render for LocalAiSettings {
 
         container = container
             .child(group_rule(&theme))
-            .child(group_heading("Notes", &theme))
-            .child(row(
-                "Tagged notes",
+            .child(group_heading(tr("Notes"), &theme))
+            .child(group_box([row(
+                tr("Tagged notes"),
                 detail_text(
-                    format!(
-                        "Only notes carrying #{tag} are visible. Permanent delete is never allowed."
-                    ),
+                    trf!("Only #{tag} notes are visible.", tag = tag),
                     &theme,
                 )
                 .into_any_element(),
+                // A dropdown mutes its own words while disabled.
                 notes_group,
-                !enabled,
-            ))
-            .child(nested(
+                false,
+            ),
                 setting_row(
-                    "Changes to Preferences and Skills",
+                    tr("Changes to Preferences and Skills"),
                     Some(detail_tip(
                         "settings-mcp-ask-detail",
-                        "Every change is told, with Undo. Asking waits for your yes in the app's chat.",
-                        "Preferences, Skills, and each project's Index become the AI apps' instructions. Every change an AI app makes to them is told in its reply and here, with Undo. Ask for crucial ones (a rewrite or delete of lines, a Skill, risky text such as a push to main or a secret, a move or Trash) or every change: the app shows you the change in its chat and goes on only on your yes. The app passes that yes on itself, so the notice and Undo stay the check.",
+                        tr("Also applies to project Index notes. Decisions happen in the AI app\u{2019}s chat."),
+                        tr("Preferences, Skills, and each project’s Index become the AI apps’ instructions. Every change an AI app makes to them is told in its reply and here, with Undo. Ask for crucial ones (a rewrite or delete of lines, a Skill, risky text such as a push to main or a secret, a move or Trash) or every change: the app shows you the change in its chat and goes on only on your yes. The app passes that yes on itself, so the notice and Undo stay the check."),
                         &theme,
                     )),
                     ask_group,
-                ),
-                !can_ask,
-                false,
-                &theme,
-            ))
-            .child(nested(
+                ).into_any_element(),
                 setting_row(
-                    "Move to Trash",
+                    tr("Move to Trash"),
                     Some(detail_tip(
                         "settings-mcp-trash-detail",
-                        format!("Move #{tag} notes to the Trash and back. Needs Read & Edit/Create."),
-                        format!(
-                            "Let AI apps move #{tag} notes to the Trash, see them there, and restore them; you can restore them too. Needs Read & Edit/Create."
+                        tr("Requires edit access. Permanent deletion is unavailable."),
+                        trf!(
+                            "Let AI apps move #{tag} notes to the Trash, see them there, and restore them; you can restore them too. Needs Read & Edit/Create.", tag = tag
                         ),
                         &theme,
                     )),
-                    trash_switch,
-                ),
-                !can_trash,
-                false,
-                &theme,
-            ))
-            .child(row(
-                "Allowlist tag",
+                    faded(trash_switch, !can_trash),
+                ).into_any_element(),
+            row(
+                tr("Allowlist tag"),
                 detail_tip(
                     "settings-mcp-tag-detail",
-                    format!("Notes without #{tag} stay hidden, even by ID. Removing it revokes access."),
-                    format!(
-                        "Notes without #{tag} are completely hidden, even by ID. Removing #{tag} revokes access immediately."
+                    tr("Removing this tag revokes access."),
+                    trf!(
+                        "Notes without #{tag} are completely hidden, even by ID. Removing #{tag} revokes access immediately.", tag = tag
                     ),
                     &theme,
                 ),
                 tag_control,
                 !enabled,
-            ));
+            )], &theme));
 
         if let Some(msg) = self.tag_error {
             container = container.child(message(msg, true, &theme));
@@ -1365,7 +1521,10 @@ impl Render for LocalAiSettings {
                     .is_some_and(|t| self.tag_asked.as_deref() == Some(t.as_str()));
                 let line = match asked {
                     true => {
-                        format!("{line} Press Enter again to share them, or type another name.")
+                        trf!(
+                            "{line} Press Enter again to share them, or type another name.",
+                            line = line
+                        )
                     }
                     false => line,
                 };
@@ -1375,26 +1534,25 @@ impl Render for LocalAiSettings {
 
         container = container
             .child(group_rule(&theme))
-            .child(group_heading("Other tools", &theme))
-            .child(row(
-                "Tasks",
-                detail_text(
-                    "Allow listing, creating, and updating Flumen tasks.",
-                    &theme,
-                )
-                .into_any_element(),
-                tasks_switch,
-                !enabled,
-            ))
-            .child(row(
-                "Focus timer",
-                detail_text(
-                    "Allow reading timer status and starting, pausing, or stopping sessions.",
-                    &theme,
-                )
-                .into_any_element(),
-                timer_switch,
-                !enabled,
+            .child(group_heading(tr("Other tools"), &theme))
+            .child(group_box(
+                [
+                    row(
+                        tr("Tasks"),
+                        detail_text(tr("List, create and update tasks."), &theme)
+                            .into_any_element(),
+                        tasks_switch,
+                        !enabled,
+                    ),
+                    row(
+                        tr("Focus timer"),
+                        detail_text(tr("Read, start, pause or stop a session."), &theme)
+                            .into_any_element(),
+                        timer_switch,
+                        !enabled,
+                    ),
+                ],
+                &theme,
             ))
             .child(group_rule(&theme))
             .child(apps_header);
@@ -1404,11 +1562,11 @@ impl Render for LocalAiSettings {
                 div()
                     .py(px(12.))
                     .text_size(px(12.))
-                    .text_color(theme.faint)
-                    .child("No supported AI apps detected yet (Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code Copilot)."),
+                    .text_color(theme.ink_3)
+                    .child(tr("No supported AI apps detected yet (Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code Copilot).")),
             );
         } else {
-            container = container.child(div().h(px(6.))).children(client_rows);
+            container = container.child(group_box(client_rows, &theme).mt(px(8.)));
         }
 
         if !enabled {
@@ -1416,10 +1574,10 @@ impl Render for LocalAiSettings {
                 div()
                     .mt(px(10.))
                     .text_size(px(12.))
-                    .text_color(theme.faint)
-                    .child(
+                    .text_color(theme.ink_3)
+                    .child(tr(
                         "Turn on Enable Local AI (MCP) above so connected apps can reach Flumen.",
-                    ),
+                    )),
             );
         }
 
@@ -1444,7 +1602,10 @@ impl Render for LocalAiSettings {
             container = container.child(message(notes.join(" · "), false, &theme));
         }
 
-        container
+        let menu = self
+            .choice_menu
+            .map(|(choice, at)| self.choice_menu_element(choice, at, cx));
+        container.children(menu)
     }
 }
 

@@ -52,7 +52,7 @@ function Check([bool]$ok, [string]$what) {
 # The spec's buttons, in order, with the tooltip each must show. The main
 # row has the hand only on a canvas.
 $mainRow = [ordered]@{
-    'bar-select' = 'Select · Esc'; 'bar-text-tool' = 'Text'; 'bar-new-card' = 'Flashcard: click to place one · type ?? and a space'
+    'bar-select' = 'Select · Esc'; 'bar-text-tool' = 'Text'; 'bar-new-card' = 'Flashcard · type ?? and a space'
     'bar-draw' = 'Draw · Ctrl+D'; 'bar-image' = 'Image: paste or drag one in · Ctrl+V'
 }
 # A note space's main row adds the hand before and the note card after.
@@ -148,6 +148,22 @@ function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
 
 function Click([string]$probe, [int]$nth = 0) { @{ click = $probe; nth = $nth; clicks = 1 } }
 function Hover([string]$probe) { @{ hover = $probe; nth = 0 } }
+# The Ribbon's text row scrolls sideways when the pane is too narrow for it,
+# as the design's does. In the narrow run its first button is pointed at,
+# the row is scrolled to its end with Shift and the wheel, and its last
+# button and the pinned Done are pointed at; in a wide pane every button.
+function Text-Hovers([int]$rest = 0, [switch]$Narrow) {
+    $ids = @($textRow.Keys)
+    # The Dock's text row is the Ribbon's, and scrolls the same.
+    if ($Narrow) {
+        $ids = @('bar-text', 'scroll', 'bar-code', 'bar-done')
+    }
+    foreach ($id in $ids) {
+        if ($id -eq 'scroll') { @{ scroll = 'bar-text'; nth = 0; notches = 40; shift = $true }; continue }
+        Hover $id
+        if ($rest) { Pause $rest }
+    }
+}
 function Wait([string]$probe, [int]$nth = 0) { @{ wait = $probe; nth = $nth } }
 function Key([string]$key) { @{ key = $key } }
 function Text([string]$text) { @{ text = $text } }
@@ -210,7 +226,7 @@ $pages = @(
     Pause 200
     foreach ($id in $mainRow.Keys) { Hover $id; Pause 700 }
     Click 'bar-text-tool'; Pause 200
-    foreach ($id in $textRow.Keys) { Hover $id; Pause 700 }
+    Text-Hovers 700
     Key 'ctrl-home'
     foreach ($k in $kinds.Keys) { Press $k; Key 'down'; Press $k; Text "$k new"; Key 'down' }
     Click 'bar-checklist'; Click 'bar-checklist'; Key 'end'; Text '!'
@@ -234,7 +250,10 @@ $pages = @(
     Key 'ctrl-d'; Pause 200; Key 'escape'; Pause 200; Key 'ctrl-d'; Pause 200; Key 'ctrl-d'; Pause 300
     Click 'bar-text-tool'; Pause 200; Key 'escape'; Pause 300
 )
-$run = Invoke-Flumen $dir (Save-Replay 'pages' $pages)
+# The Ribbon's whole text row shows from a pane about 800 px wide; the
+# narrow run below scrolls it.
+$wide = if ($Toolbar -eq 'ribbon') { @('--window-size', '1400x860') } else { @() }
+$run = Invoke-Flumen $dir (Save-Replay 'pages' $pages) $wide
 Check (Ran $run $pages) "the Pages replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 Check (Test-Rows $run) "every bar drawn shows its row's buttons in order with the table's tooltips ($($run.Bars.Count) bars)"
 
@@ -252,7 +271,7 @@ $blocks = @($lines | Where-Object { $_ -notlike 'stroke *' })
 Check (($blocks -join "`n") -ceq ($expected -join "`n")) "every block button turns a line with text and an empty line into its kind, the keys stay with the editor after each press, a lit button gives a paragraph back, heading and list step through their kinds, one press turns three selected lines, undo takes a press back, and marks by button style the text typed next ($($blocks.Count) blocks)"
 if (($blocks -join "`n") -cne ($expected -join "`n")) { Compare-Object $expected $blocks -SyncWindow 0 | ForEach-Object { "  $($_.SideIndicator) $($_.InputObject)" } }
 $strokes = @($lines | Where-Object { $_ -like 'stroke *' })
-Check ($strokes.Count -eq 1 -and $strokes[0] -cmatch '^stroke \d+ (text|margin) \d+ \d+ bold tag-red ') "a pen stroke after Draw takes the thick width and red picked on the bar ($($strokes -join ' | '))"
+Check ($strokes.Count -eq 1 -and $strokes[0] -cmatch '^stroke \d+ (text|margin) \d+ \d+ bold #e05255 ') "a pen stroke after Draw takes the thick width and red picked on the bar ($($strokes -join ' | '))"
 
 $text = @($run.Bars | Where-Object Row -eq 'text')
 Check (@($text | Where-Object { $_.Items['bar-heading'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-code'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-callout'].Lit }).Count -ge 1 -and @($text | Where-Object { $_.Items['bar-list'].Lit }).Count -ge 1) 'the button of the caret line''s kind is lit'
@@ -288,7 +307,7 @@ $canvas = @(
     Text 'boxed'; Click 'bar-heading'; Text '!'; Pause 200; Key 'escape'; Pause 200
     Click 'bar-done'; Pause 200; Click 'bar-hand'; Pause 200; Click 'bar-select'; Pause 200
 )
-$board = Invoke-Flumen $dir (Save-Replay 'canvas' $canvas)
+$board = Invoke-Flumen $dir (Save-Replay 'canvas' $canvas) $wide
 Check (Ran $board $canvas) "the canvas replay ran all its steps and quit ($($board.Steps.Count) step lines)"
 Check (Test-Rows $board -Canvas) "every bar on the canvas shows the table's buttons and tooltips ($($board.Bars.Count) bars)"
 $preLit = @($board.Bars | Where-Object { $_.Row -eq 'text' -and $_.Items['bar-heading'] -and $_.Items['bar-heading'].Lit -and $_.Items['bar-bold'].Lit -and -not $_.Items['bar-heading'].Inert })
@@ -307,7 +326,7 @@ $code = @(
     Click 'bar-bold'; Text ' x'; Key 'ctrl-i'; Text 'y'; Key 'shift-home'; Hover 'bar-italic'; Pause 700
 )
 $codeDir = Join-Path $Data 'code'
-$inCode = Invoke-Flumen $codeDir (Save-Replay 'code' $code)
+$inCode = Invoke-Flumen $codeDir (Save-Replay 'code' $code) $wide
 Check (Ran $inCode $code) "the code replay ran all its steps and quit ($($inCode.Steps.Count) step lines)"
 $codeBars = @($inCode.Bars | Where-Object { $_.Row -eq 'text' -and $_.Items['bar-code'].Lit })
 $awake = @($codeBars | Where-Object { $b = $_; @($marks | Where-Object { $b.Items[$_].Lit -or -not $b.Items[$_].Inert }).Count -gt 0 })
@@ -321,7 +340,7 @@ Check (($codeLines -join ' | ') -ceq 'p [] "" | p [] "" | code:plain [] "let xy"
 $allRows = @(
     foreach ($id in $mainRow.Keys) { Hover $id }
     Click 'bar-text-tool'; Pause 200
-    foreach ($id in $textRow.Keys) { Hover $id }
+    Text-Hovers -Narrow
     Click 'bar-done'; Pause 200; Click 'bar-draw'; Pause 200
     foreach ($id in $drawRow.Keys) { Hover $id }
     Click 'bar-done'; Pause 200
@@ -350,7 +369,7 @@ $ime = @(
     Pause 200; Click 'bar-heading'; Pause 200
 )
 $imeDir = Join-Path $Data 'ime'
-$composed = Invoke-Flumen $imeDir (Save-Replay 'ime' $ime)
+$composed = Invoke-Flumen $imeDir (Save-Replay 'ime' $ime) $wide
 Check (Ran $composed $ime) "the IME replay ran all its steps and quit ($($composed.Steps.Count) step lines)"
 $imeLines = @(Space-Lines (Get-Dump $imeDir) 'Ime')
 $wantIme = "h1 [] `"ab$([char]0x304B)$([char]0x306A)`""
@@ -378,6 +397,9 @@ function Run-Lines([string]$dir, [string]$name, [object[]]$steps, [string[]]$Ext
     @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 $over = Join-Path $Data 'over'
+# The Ribbon has only the zoom's percent, which opens the Zoom dialog, where
+# 100% is picked; the Dock's pill zooms in and out.
+$zoomPresses = if ($Toolbar -eq 'ribbon') { @(Click 'zoom-percent'; Wait 'zoom-step' 3; Click 'zoom-step' 3; Pause 200) } else { @(Click 'pane-zoom-in'; Pause 200; Click 'pane-zoom-out'; Pause 200) }
 $spaceSteps = @(
     Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
     Key 'f2'; Text 'Tools'; Pause 300; Key 'enter'; Pause 300; @{ blur = $true }; Pause 200
@@ -386,7 +408,7 @@ $spaceSteps = @(
     # A shape leaves the draw row unless the tool is kept, so it opens again.
     Click 'bar-draw'; Pause 200; Click 'bar-pen'; Pause 200
     @{ down = @{ x = 200; y = 360 } }; @{ move = @{ x = 260; y = 380 } }; @{ up = @{ x = 330; y = 370 } }; Pause 300
-    Click 'bar-done'; Pause 200; Click 'pane-zoom-in'; Pause 200; Click 'pane-zoom-out'; Pause 200
+    Click 'bar-done'; Pause 200; $zoomPresses
 )
 $spaceRun = Run-Lines $over 'over-space' $spaceSteps
 $spaceDump = @(All-Lines (Get-Dump $over) 'Tools')
@@ -399,7 +421,7 @@ $pageSteps = @(
     Click 'bar-draw'; Pause 200; Click 'bar-ellipse'; Pause 200
     @{ down = @{ page = 1; x = 300; y = 300 } }; @{ move = @{ page = 1; x = 350; y = 330 } }; @{ up = @{ page = 1; x = 420; y = 360 } }; Pause 300
     Click 'bar-done'; Pause 200; @{ blur = $true }; Click 'bar-text-tool'; Pause 200; Click 'bar-heading'; Text 'Head'; Pause 200
-    Click 'pane-zoom-in'; Pause 200; Click 'pane-zoom-out'; Pause 200
+    $zoomPresses
 )
 $pageRun = Run-Lines $over 'over-page' $pageSteps
 $pageDump = @(All-Lines (Get-Dump $over) 'Paged')
@@ -411,7 +433,7 @@ $overPdf = Join-Path $Data 'over.pdf'
 if ($LASTEXITCODE -ne 0) { throw 'make_pdf failed' }
 $pdfSteps = @(
     Wait 'note-name'; @{ pdf = 'open'; path = $overPdf }; Wait 'pdf-ready'; Pause 400
-    Click 'bar-draw'; Pause 200; Click 'bar-rectangle'; Pause 200; Click 'pdf-zoom-in'; Pause 200; Click 'pdf-zoom-out'; Pause 300
+    Click 'bar-draw'; Pause 200; Click 'bar-rectangle'; Pause 200; $(if ($Toolbar -eq 'ribbon') { Click 'zoom-percent'; Wait 'zoom-step' 3; Click 'zoom-step' 3; Pause 300 } else { Click 'pdf-zoom-in'; Pause 200; Click 'pdf-zoom-out'; Pause 300 })
     @{ pdf = 'drag'; page = 0; from = @(320, 240); to = @(420, 300) }; Pause 400
 )
 $pdfRun = Run-Lines $over 'over-pdf' $pdfSteps @('--report-pdf')

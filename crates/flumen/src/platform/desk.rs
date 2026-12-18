@@ -701,6 +701,18 @@ fn centred_in(rect: PhysRect, work: PhysRect) -> PhysRect {
     }
 }
 
+/// The side of a small icon, as the taskbar's tray draws one, in pixels at
+/// the main display's scale. 16 when Windows won't say.
+pub fn small_icon_px() -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics;
+    // SAFETY: `GetSystemMetrics` takes no pointers and only reads a setting.
+    let side = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    u32::try_from(side)
+        .ok()
+        .filter(|side| *side > 0)
+        .unwrap_or(16)
+}
+
 /// Switches `hwnd`'s taskbar, Alt+Tab, and window-class icons among the
 /// four embedded icons (resource IDs `1` to `4`, `Theme::icon_index` plus one) so the
 /// Windows app icon follows the selected Light/Dark theme and Accent.

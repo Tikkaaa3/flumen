@@ -556,6 +556,7 @@ cd", "ef",
                     stops: (start..=end)
                         .map(|b| (b, px(10. * (b - start) as f32)))
                         .collect(),
+                    cells: vec![],
                 })
                 .collect(),
             BlockStyle::of(BlockKind::Paragraph),

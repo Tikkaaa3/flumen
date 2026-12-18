@@ -218,7 +218,7 @@ fn a_1_0_data_folder_opens_with_every_capture_as_a_note_and_backs_up_whole() {
         .expect("2.0 backs up the upgraded folder");
     drop(writer);
     let info = read_backup_info(&zip).unwrap();
-    assert_eq!(info.schema, 42);
+    assert_eq!(info.schema, 44);
     let restored = temp.path().join("Restored");
     prepare_restore(&zip, &restored).unwrap();
     assert!(finish_pending_restore(&restored).unwrap().is_some());

@@ -9,6 +9,7 @@
 //! there it changes the address, or Remove takes the link off. With a caret
 //! and no link, the address goes in as its own linked text.
 
+use crate::i18n::{tr, tx};
 use flumen_model::{
     Document, Edit, LinkTarget, NoteLinkState, Selection, SpaceId, TextRange, WebUrl, link_title,
 };
@@ -80,7 +81,7 @@ pub struct HoverLink {
     pub at: Point<Pixels>,
 }
 
-const HINT: &str = "A web page, like example.com, or a mail address";
+const HINT: &str = tx("A web page, like example.com, or a mail address");
 
 impl DocumentEditor {
     /// Whether the link field holds the keys.
@@ -134,8 +135,8 @@ impl DocumentEditor {
             return;
         };
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Paste or type a web address", cx)
-                .named("Link address")
+            let mut field = TextField::new(tx("Paste or type a web address"), cx)
+                .named(tx("Link address"))
                 .compact();
             if let Some(url) = &url {
                 field.set_text(url, cx);
@@ -324,9 +325,16 @@ impl DocumentEditor {
             false => at.y + px(6.),
         };
         let remove = edit.existing.then(|| {
-            text_button("link-remove", 0, "Remove", "Remove link", false, theme)
-                .cursor_pointer()
-                .on_click(cx.listener(|editor, _, window, cx| editor.remove_link(window, cx)))
+            text_button(
+                "link-remove",
+                0,
+                tr("Remove"),
+                tr("Remove link"),
+                false,
+                theme,
+            )
+            .cursor_pointer()
+            .on_click(cx.listener(|editor, _, window, cx| editor.remove_link(window, cx)))
         });
         Some(
             div()
@@ -359,7 +367,7 @@ impl DocumentEditor {
                         .font_family(UI_FONT)
                         .text_size(px(11.))
                         .text_color(theme.muted)
-                        .child(HINT),
+                        .child(tr(HINT)),
                 )
                 .child(crate::replay::probe("link-field", 0))
                 .into_any_element(),
@@ -448,9 +456,14 @@ impl DocumentEditor {
     /// The offer to restore a note in the Trash, by the link that asked.
     pub(super) fn restore_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let offer = self.restore_offer.as_ref()?;
-        let title = self.library.read(cx).space(offer.note).map_or_else(
-            || "This note".to_owned(),
-            |space| format!("\u{201c}{}\u{201d}", link_title(space)),
+        let said = self.library.read(cx).space(offer.note).map_or_else(
+            || tr("This note is in the Trash.").to_owned(),
+            |space| {
+                trf!(
+                    "\u{201c}{title}\u{201d} is in the Trash.",
+                    title = link_title(space)
+                )
+            },
         );
         let view = self.view.viewport();
         let width = px(260.);
@@ -465,8 +478,8 @@ impl DocumentEditor {
         let restore = text_button(
             "note-restore",
             0,
-            "Restore",
-            "Restore the note and open it",
+            tr("Restore"),
+            tr("Restore the note and open it"),
             false,
             theme,
         )
@@ -475,8 +488,8 @@ impl DocumentEditor {
         let close = text_button(
             "note-restore-close",
             0,
-            "Not now",
-            "Leave it in the Trash",
+            tr("Not now"),
+            tr("Leave it in the Trash"),
             false,
             theme,
         )
@@ -505,7 +518,7 @@ impl DocumentEditor {
                 .font_family(UI_FONT)
                 .text_size(px(12.))
                 .text_color(theme.text)
-                .child(format!("{title} is in the Trash."))
+                .child(said)
                 .child(
                     div()
                         .flex()
@@ -549,16 +562,17 @@ impl DocumentEditor {
             .as_ref()
             .filter(|_| self.link_edit.is_none() && self.restore_offer.is_none())?;
         let (named, how) = match &hover.target {
-            LinkTarget::Web(url) => (url.as_str().to_owned(), "Ctrl+click to open"),
+            LinkTarget::Web(url) => (url.as_str().to_owned(), tr("Ctrl+click to open")),
             LinkTarget::Note(note) => {
                 let library = self.library.read(cx);
                 let title = library.space(*note).map(link_title).unwrap_or_default();
                 match library.note_link_state(*note) {
-                    NoteLinkState::Live => (title, "Ctrl+click to open the note"),
-                    NoteLinkState::Trashed => (title, "In the Trash. Ctrl+click to restore it"),
-                    NoteLinkState::Gone => {
-                        ("A note deleted for good".to_owned(), "It can't be opened")
-                    }
+                    NoteLinkState::Live => (title, tr("Ctrl+click to open the note")),
+                    NoteLinkState::Trashed => (title, tr("In the Trash. Ctrl+click to restore it")),
+                    NoteLinkState::Gone => (
+                        tr("A note deleted for good").to_owned(),
+                        tr("It can’t be opened"),
+                    ),
                 }
             }
         };

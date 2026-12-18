@@ -25,46 +25,42 @@ const fn filled(stroke: &'static str, fill: &'static str) -> Glyph {
     Glyph { stroke, fill }
 }
 
-/// The stroke weight, in the icon's 24 units.
-pub const WEIGHT: f32 = 1.7;
+/// The stroke weight, in the icon's 24 units: 1.6, so about 1.07 px at
+/// 16 px, growing with the icon.
+pub const WEIGHT: f32 = 1.6;
 
 pub const HAND: Glyph = glyph(
-    "M8 12V6.5a1.5 1.5 0 0 1 3 0V11M11 11V5a1.5 1.5 0 0 1 3 0v6M14 11V6.5a1.5 1.5 0 0 1 3 0V14c0 3.9-2.7 6-6 6-2.4 0-3.7-1.2-5-3l-2-3.2a1.4 1.4 0 0 1 2.3-1.6L8 14",
+    "M8 12V6.5a1.5 1.5 0 0 1 3 0V11M11 10.5V5a1.5 1.5 0 0 1 3 0v5.5M14 10.5V6.5a1.5 1.5 0 0 1 3 0V13M17 10a1.5 1.5 0 0 1 3 0v5a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-4.8-2.4L4.6 15a1.5 1.5 0 0 1 2.4-1.8l1 1.3",
 );
-pub const SELECT: Glyph = glyph("M6.5 4.5l11 6.3-5 1.4-2.3 4.8z");
-pub const TEXT: Glyph = glyph("M6 6.5h12M12 6.5V19M9.5 19h5");
+pub const SELECT: Glyph = glyph("M5 4l5.5 15 2.3-6.2L19 10.5z");
+pub const TEXT: Glyph = glyph("M5 6.5V4.5h14v2M12 4.5v15M9 19.5h6");
 pub const CARD: Glyph = glyph(
-    "M6.5 9h10a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 17.5v-7A1.5 1.5 0 0 1 6.5 9zM8.5 6h10A1.5 1.5 0 0 1 20 7.5V15",
+    "M5.5 8.5h10a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-6.5a2 2 0 0 1 2-2zM7 8.5V7a2 2 0 0 1 2-2h9.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2h-1",
 );
-pub const DRAW: Glyph = glyph(
-    "M3.5 18.5c2.5-2 4-2 5.5 0s3 2 5.5 0M12.5 11.5l5.8-5.8a1.6 1.6 0 0 1 2.3 2.3l-5.8 5.8-3.1.8z",
-);
+pub const DRAW: Glyph =
+    glyph("M4 20c2.5-.2 3.3-2 5-2M12 17l-3.5 1 1-3.5L18 6a1.8 1.8 0 0 1 2.5 2.5z");
 pub const IMAGE: Glyph = glyph(
-    "M5 5.5h14a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM4 16l4.5-4.5 4 4 2.5-2.5L20 18M14 9.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0",
+    "M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM9 8.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4 17l4.5-4.5 3.5 3.5 3-3 5 5",
 );
-pub const PARAGRAPH: Glyph = glyph("M11 19V5M15 19V5M17.5 5H9.5a4 4 0 0 0 0 8H11");
+pub const PARAGRAPH: Glyph = glyph("M17 4h-7a4 4 0 0 0 0 8h3M13 4v16M17 4v16");
 /// A note card: a page with its corner turned down and two lines on it.
 pub const NOTE_CARD: Glyph =
-    glyph("M6 4.5h8.5l3.5 3.5v11.5H6zM14.5 4.5V8H18M8.5 12h7M8.5 15.5h4.5");
+    glyph("M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5M9 13h6M9 17h4");
 /// Opens what a card shows: an arrow out of a box.
 pub const OPEN: Glyph = glyph(
     "M13 5h6v6M19 5l-8 8M17 14v4.5a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5v-11a.5.5 0 0 1 .5-.5H10",
 );
-pub const HEADING: Glyph = glyph("M7 5.5v13M17 5.5v13M7 12h10");
-pub const LIST: Glyph = filled(
-    "M10 7h10M10 12h10M10 17h10",
-    "M4 7a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0M4 12a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0M4 17a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0",
-);
-pub const CHECK: Glyph = glyph("M4 7.5l1.8 1.8L9 6M4 16.5l1.8 1.8L9 15M12.5 8h7.5M12.5 17h7.5");
-pub const QUOTE: Glyph =
-    glyph("M5 17.5c2.2-1 3.5-3 3.5-6.5V7H5v4.5h3.5M13.5 17.5c2.2-1 3.5-3 3.5-6.5V7h-3.5v4.5H17");
+pub const HEADING: Glyph = glyph("M6 5v14M18 5v14M6 12h12");
+pub const LIST: Glyph = glyph("M9 6h11M9 12h11M9 18h11M4.5 6h.2M4.5 12h.2M4.5 18h.2");
+pub const CHECK: Glyph = glyph("M3.5 6l1.5 1.5L8 4.5M3.5 16.5L5 18l3-3M12 6h8.5M12 17h8.5");
+pub const QUOTE: Glyph = glyph("M5 17v-4a5 5 0 0 1 5-5M14 17v-4a5 5 0 0 1 5-5");
 pub const BOLD: Glyph =
     glyph("M7.5 5h5.5a3.5 3.5 0 0 1 0 7H7.5zM7.5 12h6.5a3.5 3.5 0 0 1 0 7H7.5z");
 pub const ITALIC: Glyph = glyph("M10.5 5H18M6 19h7.5M14.5 5l-5 14");
 pub const LINK: Glyph = glyph(
-    "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+    "M10.5 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M13.5 10.5a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2",
 );
-pub const CODE: Glyph = glyph("M9 7.5L4.5 12 9 16.5M15 7.5l4.5 4.5-4.5 4.5");
+pub const CODE: Glyph = glyph("M8.5 7l-5 5 5 5M15.5 7l5 5-5 5");
 /// Highlight: a letter over a marker's band, apart from the highlighter pen.
 pub const HIGHLIGHT: Glyph = filled("M7.5 15.5L12 4.5l4.5 11M9.2 11.5h5.6", "M4 17.5h16V21H4z");
 pub const STRIKE: Glyph = glyph(
@@ -88,22 +84,24 @@ pub const RECTANGLE: Glyph = glyph(
 );
 pub const DIAMOND: Glyph = glyph("M12 3.8l8.2 8.2-8.2 8.2L3.8 12z");
 pub const ELLIPSE: Glyph = glyph("M4 12a8 6 0 1 0 16 0a8 6 0 1 0-16 0");
-pub const FRAME: Glyph = glyph("M4 8.5h16v11H4zM4 5h6");
+pub const FRAME: Glyph = glyph("M8 3v18M16 3v18M3 8h18M3 16h18");
 pub const LINE: Glyph = glyph("M5 19L19 5");
 pub const ARROW: Glyph = glyph("M5 19L19 5M10.5 5H19v8.5");
-pub const UNDO: Glyph = glyph("M9 14.5L4.5 10 9 5.5M4.5 10H14a5.5 5.5 0 0 1 0 11h-3");
-pub const REDO: Glyph = glyph("M15 14.5l4.5-4.5L15 5.5M19.5 10H10a5.5 5.5 0 0 0 0 11h3");
-pub const ZOOM_IN: Glyph =
-    glyph("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.3 15.3L20 20M8 10.5h5M10.5 8v5");
-pub const ZOOM_OUT: Glyph =
-    glyph("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.3 15.3L20 20M8 10.5h5");
-pub const FIT: Glyph = glyph("M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4");
+pub const UNDO: Glyph = glyph("M8 5L4 9l4 4M4 9h10a6 6 0 0 1 0 12h-3");
+pub const REDO: Glyph = glyph("M16 5l4 4-4 4M20 9H10a6 6 0 0 0 0 12h3");
 /// Zoom to what is picked: a lens over a box.
 pub const ZOOM_TO: Glyph =
     glyph("M4 10.5a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M15.3 15.3L20 20M8.5 8.5h4v4h-4z");
-pub const TRASH: Glyph = glyph("M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 10.5v5.5M13.5 10.5v5.5");
-pub const PLUS: Glyph = glyph("M12 6v12M6 12h12");
-pub const NONE: Glyph = glyph("M5 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0M7.1 16.9l9.8-9.8");
+pub const TRASH: Glyph = glyph(
+    "M4.5 7h15M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M6.5 7l.8 11.2a2 2 0 0 0 2 1.8h5.4a2 2 0 0 0 2-1.8L17.5 7M10 11v5M14 11v5",
+);
+pub const PLUS: Glyph = glyph("M12 5v14M5 12h14");
+/// A close or remove `×`.
+pub const CLOSE: Glyph = glyph("M6 6l12 12M18 6L6 18");
+/// Two arrows round a circle: turn a card over.
+pub const FLIP: Glyph =
+    glyph("M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5");
+pub const NONE: Glyph = glyph("M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM6.4 17.6L17.6 6.4");
 pub const HATCH: Glyph = glyph("M5 5h14v14H5zM5 11l6-6M5 17L17 5M11 19l8-8");
 pub const CROSS: Glyph =
     glyph("M5 5h14v14H5zM5 11l6-6M5 17L17 5M11 19l8-8M13 5l6 6M5 7l12 12M5 13l6 6");
@@ -145,9 +143,11 @@ pub const TEXT_CENTRE: Glyph = glyph("M4 6h16M7 10h10M4 14h16M7 18h10");
 pub const TEXT_RIGHT: Glyph = glyph("M4 6h16M10 10h10M4 14h16M10 18h10");
 /// The pen's speed switch: a gauge.
 pub const SPEED: Glyph = glyph("M5 16a7 7 0 1 1 14 0M12 16l3.5-4.5");
-pub const CHEVRON_DOWN: Glyph = glyph("M7 10l5 5 5-5");
-pub const CHEVRON_UP: Glyph = glyph("M7 14l5-5 5 5");
-pub const CHEVRON_RIGHT: Glyph = glyph("M10 7l5 5-5 5");
+pub const CHEVRON_DOWN: Glyph = glyph("M6 9.5l6 6 6-6");
+pub const CHEVRON_UP: Glyph = glyph("M6 14.5l6-6 6 6");
+pub const CHEVRON_RIGHT: Glyph = glyph("M9.5 6l6 6-6 6");
+/// The design's back chevron, before the text row's Done.
+pub const CHEVRON_LEFT: Glyph = glyph("M14.5 6l-6 6 6 6");
 /// The Callout button: a band with a mark before its title line.
 pub const CALLOUT: Glyph = filled(
     "M6 5.5h12A1.5 1.5 0 0 1 19.5 7v10a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 17V7A1.5 1.5 0 0 1 6 5.5zM11 10h5.5M8 14.5h8.5",
@@ -156,7 +156,7 @@ pub const CALLOUT: Glyph = filled(
 /// The Table button: a frame with a header line, a row line, and a
 /// column line.
 pub const TABLE: Glyph = glyph(
-    "M5.5 5h13A1.5 1.5 0 0 1 20 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5v-11A1.5 1.5 0 0 1 5.5 5zM4 9.5h16M4 14.2h16M10 9.5V19",
+    "M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM3.5 10h17M3.5 15h17M10 4.5v15",
 );
 /// A callout's icon for each look: a note, a tip, a warning, danger, and
 /// a question.
@@ -172,6 +172,218 @@ pub const CALLOUT_QUESTION: Glyph = glyph(
 );
 /// A callout a file names `success`, `check`, or `done`: a check.
 pub const CALLOUT_CHECK: Glyph = glyph("M4.5 12.8l4.8 4.7L19.5 7.5");
+
+// The Focus, Study, Tasks and Settings views' icons, as the design draws
+// them.
+/// Start and Resume: a filled triangle.
+pub const PLAY: Glyph = filled("M8 5.5v13l10.5-6.5z", "M8 5.5v13l10.5-6.5z");
+pub const PAUSE: Glyph = glyph("M8 5.5v13M16 5.5v13");
+/// End session: a filled square.
+pub const STOP: Glyph = filled("M7 7h10v10H7z", "M7 7h10v10H7z");
+/// Reset the interval: an arrow round to its start.
+pub const RESTART: Glyph = glyph("M3 11a9 9 0 1 1 2 7M3 4v7h7");
+/// Quiet view: four corners.
+pub const EXPAND: Glyph = glyph(
+    "M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3",
+);
+/// The timer's settings: a gear.
+pub const GEAR: Glyph = glyph(
+    "M21.19 10.55L21.19 13.45L18.75 13.87L18.09 15.45L19.52 17.47L17.47 19.52L15.45 18.09L13.87 18.75L13.45 21.19L10.55 21.19L10.13 18.75L8.55 18.09L6.53 19.52L4.48 17.47L5.91 15.45L5.25 13.87L2.81 13.45L2.81 10.55L5.25 10.13L5.91 8.55L4.48 6.53L6.53 4.48L8.55 5.91L10.13 5.25L10.55 2.81L13.45 2.81L13.87 5.25L15.45 5.91L17.47 4.48L19.52 6.53L18.09 8.55L18.75 10.13ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+);
+/// A task: a box with a tick out of it.
+pub const TASK: Glyph = glyph(
+    "M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zM8.3 12.2l2.5 2.5 4.9-5.2",
+);
+/// A note page with a folded corner.
+pub const NOTE_PAGE: Glyph =
+    glyph("M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5M9 13h6M9 17h4");
+/// Study: a card over another.
+pub const STUDY: Glyph = glyph(
+    "M5.5 8.5h10a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-6.5a2 2 0 0 1 2-2zM7 8.5V7a2 2 0 0 1 2-2h9.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2h-1",
+);
+/// What AI apps see: a sparkle.
+pub const SPARKLE: Glyph =
+    glyph("M11 3.5l1.9 5.6L18.5 11l-5.6 1.9L11 18.5l-1.9-5.6L3.5 11l5.6-1.9zM18.5 16v4M16.5 18h4");
+pub const MORE: Glyph = glyph("M6 12h.2M12 12h.2M18 12h.2");
+/// Edit: a pencil.
+pub const EDIT: Glyph = glyph("M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19zM14.5 6.5l3 3");
+pub const CALENDAR: Glyph = glyph(
+    "M6 5h12a2.5 2.5 0 0 1 2.5 2.5V18a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 18V7.5A2.5 2.5 0 0 1 6 5zM3.5 10h17M8 3v4M16 3v4",
+);
+/// The Focus timer: a stopwatch.
+pub const STOPWATCH: Glyph =
+    glyph("M12 5.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM12 9v4l2.5 1.5M9.5 2.5h5");
+pub const FOLDER: Glyph =
+    glyph("M3.5 7a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z");
+/// Storage: stacked layers.
+pub const LAYERS: Glyph =
+    glyph("M12 3.5l8.5 4.5-8.5 4.5L3.5 8zM3.5 12.5l8.5 4.5 8.5-4.5M3.5 16.5L12 21l8.5-4.5");
+
+/// The menus' icons, as the design draws each menu item's: the note,
+/// tab, folder, sort, New and filter menus. The paths are the design's own.
+/// Some wait for the views that draw the design's icons next.
+#[allow(dead_code)]
+pub mod menu {
+    use super::{Glyph, glyph};
+
+    pub const NOTE: Glyph = glyph(
+        "M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5M9 13h6M9 17h4",
+    );
+    pub const CANVAS: Glyph = glyph(
+        "M5 4h5a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM16 4h3a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM5 13h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM16 17h3a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1a1 1 0 0 1 1-1z",
+    );
+    pub const FILE: Glyph = glyph(
+        "M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5M8.5 13.5h7v4h-7z",
+    );
+    pub const PANEL: Glyph = glyph(
+        "M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM9.5 4.5v15",
+    );
+    pub const SPLIT: Glyph = glyph(
+        "M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM12 4.5v15",
+    );
+    pub const TASKS: Glyph = glyph(
+        "M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zM8.3 12.2l2.5 2.5 4.9-5.2",
+    );
+    pub const SEARCH: Glyph = glyph("M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM16 16l4.5 4.5");
+    pub const PLUS: Glyph = glyph("M12 5v14M5 12h14");
+    pub const MINUS: Glyph = glyph("M5 12h14");
+    pub const CLOSE: Glyph = glyph("M6 6l12 12M18 6L6 18");
+    pub const MORE: Glyph = glyph("M6 12h.2M12 12h.2M18 12h.2");
+    pub const FOLDER: Glyph =
+        glyph("M3.5 7a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z");
+    pub const PEN: Glyph = glyph("M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19zM14.5 6.5l3 3");
+    pub const CHECK: Glyph = glyph("M5 12.5l4.5 4.5L19 7.5");
+    pub const STAR: Glyph = glyph(
+        "M12.00 3.80L14.29 9.44L20.37 9.88L15.71 13.81L17.17 19.72L12.00 16.50L6.83 19.72L8.29 13.81L3.63 9.88L9.71 9.44Z",
+    );
+    pub const EXPAND: Glyph = glyph(
+        "M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3",
+    );
+    /// The dot grid, nine dots drawn as `MORE`'s are.
+    pub const DOTS: Glyph =
+        glyph("M5 5h.2M12 5h.2M19 5h.2M5 12h.2M12 12h.2M19 12h.2M5 19h.2M12 19h.2M19 19h.2");
+    pub const TRASH: Glyph = glyph(
+        "M4.5 7h15M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M6.5 7l.8 11.2a2 2 0 0 0 2 1.8h5.4a2 2 0 0 0 2-1.8L17.5 7M10 11v5M14 11v5",
+    );
+    pub const LAYERS: Glyph =
+        glyph("M12 3.5l8.5 4.5-8.5 4.5L3.5 8zM3.5 12.5l8.5 4.5 8.5-4.5M3.5 16.5L12 21l8.5-4.5");
+    pub const FILTER: Glyph = glyph("M4 5.5h16l-6.2 7.3v5.2l-3.6 1.8v-7z");
+    pub const UNDO: Glyph = glyph("M8 5L4 9l4 4M4 9h10a6 6 0 0 1 0 12h-3");
+    pub const TAG: Glyph = glyph(
+        "M3.5 12.2V5.5a2 2 0 0 1 2-2h6.7l8 8a2 2 0 0 1 0 2.8l-5.7 5.7a2 2 0 0 1-2.8 0zM8 8h.2",
+    );
+    pub const AI: Glyph = glyph(
+        "M11 3.5l1.9 5.6L18.5 11l-5.6 1.9L11 18.5l-1.9-5.6L3.5 11l5.6-1.9zM18.5 16v4M16.5 18h4",
+    );
+    pub const STUDY: Glyph = glyph(
+        "M5.5 8.5h10a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-6.5a2 2 0 0 1 2-2zM7 8.5V7a2 2 0 0 1 2-2h9.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2h-1",
+    );
+    pub const FLASH: Glyph =
+        glyph("M4 5H20Q22 5 22 7V17Q22 19 20 19H4Q2 19 2 17V7Q2 5 4 5Z M9 12H15 M12 9V15");
+    pub const DOWN: Glyph = glyph("M6 9.5l6 6 6-6");
+    pub const RIGHT: Glyph = glyph("M9.5 6l6 6-6 6");
+    pub const BACK: Glyph = glyph("M14.5 6l-6 6 6 6");
+    pub const SETTINGS: Glyph = glyph(
+        "M21.19 10.55L21.19 13.45L18.75 13.87L18.09 15.45L19.52 17.47L17.47 19.52L15.45 18.09L13.87 18.75L13.45 21.19L10.55 21.19L10.13 18.75L8.55 18.09L6.53 19.52L4.48 17.47L5.91 15.45L5.25 13.87L2.81 13.45L2.81 10.55L5.25 10.13L5.91 8.55L4.48 6.53L6.53 4.48L8.55 5.91L10.13 5.25L10.55 2.81L13.45 2.81L13.87 5.25L15.45 5.91L17.47 4.48L19.52 6.53L18.09 8.55L18.75 10.13ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+    );
+    pub const FOCUS: Glyph =
+        glyph("M12 5.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM12 9v4l2.5 1.5M9.5 2.5h5");
+    pub const CALENDAR: Glyph = glyph(
+        "M6 5h12a2.5 2.5 0 0 1 2.5 2.5V18a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 18V7.5A2.5 2.5 0 0 1 6 5zM3.5 10h17M8 3v4M16 3v4",
+    );
+    pub const IMAGE: Glyph = glyph(
+        "M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM9 8.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM4 17l4.5-4.5 3.5 3.5 3-3 5 5",
+    );
+
+    // The redesign's further icons, one style with the rest.
+    pub const DOC: Glyph =
+        glyph("M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5");
+    pub const REDO: Glyph = glyph("M16 5l4 4-4 4M20 9H10a6 6 0 0 0 0 12h3");
+    pub const LINK: Glyph = glyph(
+        "M10.5 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M13.5 10.5a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2",
+    );
+    pub const INFO: Glyph = glyph("M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 11v5M12 8h.2");
+    pub const BELL: Glyph = glyph("M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0");
+    pub const KEYBOARD: Glyph = glyph(
+        "M5 6h14a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 19 18H5a2.5 2.5 0 0 1-2.5-2.5v-7A2.5 2.5 0 0 1 5 6zM6.5 10h.2M10 10h.2M13.5 10h.2M17 10h.2M7.5 14h9",
+    );
+    pub const EXPORT: Glyph =
+        glyph("M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4");
+    pub const HISTORY: Glyph = glyph("M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4l3 2");
+    pub const CLOCK: Glyph = glyph("M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 7.5V12l3 2");
+    pub const SUN: Glyph = glyph(
+        "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM18.60 12.00L21.00 12.00M16.67 16.67L18.36 18.36M12.00 18.60L12.00 21.00M7.33 16.67L5.64 18.36M5.40 12.00L3.00 12.00M7.33 7.33L5.64 5.64M12.00 5.40L12.00 3.00M16.67 7.33L18.36 5.64",
+    );
+    pub const MOON: Glyph = glyph("M20 14.5A8.5 8.5 0 1 1 9.5 4 7 7 0 0 0 20 14.5z");
+    pub const EYE_OFF: Glyph = glyph(
+        "M4 4l16 16M9.9 6.3A9.8 9.8 0 0 1 12 6c5 0 8.5 6 8.5 6a15 15 0 0 1-2.6 3.3M14.5 14.6A3.5 3.5 0 0 1 9.4 9.5M6.5 8.3A15 15 0 0 0 3.5 12s3.5 6 8.5 6c.8 0 1.6-.1 2.3-.4",
+    );
+    pub const SAVE: Glyph = glyph("M5 4h11l3 3v13H5zM8 4v5h7M8 20v-6h8v6");
+    pub const ARROW_RIGHT: Glyph = glyph("M5 12h14M13 6l6 6-6 6");
+    pub const FOLDER_PLUS: Glyph = glyph(
+        "M3.5 7a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2zM12 10.5v5M9.5 13h5",
+    );
+    pub const SIDEBAR: Glyph = glyph(
+        "M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM9.5 4.5v15",
+    );
+    pub const SKIP: Glyph = glyph("M6.5 6v12l8.5-6zM18 6v12");
+    pub const STOP: Glyph = glyph("M7 7h10v10H7z");
+    pub const PAUSE: Glyph = glyph("M8 5.5v13M16 5.5v13");
+    pub const REPEAT: Glyph =
+        glyph("M17 3l3 3-3 3M4 11V9a3 3 0 0 1 3-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 0 1-3 3H4");
+    pub const UP: Glyph = glyph("M6 14.5l6-6 6 6");
+    /// Two chevrons meeting: fold every folder.
+    pub const COLLAPSE: Glyph = glyph("M7 4.5l5 5 5-5M7 19.5l5-5 5 5");
+    pub const HAND: Glyph = glyph(
+        "M8 12V6.5a1.5 1.5 0 0 1 3 0V11M11 10.5V5a1.5 1.5 0 0 1 3 0v5.5M14 10.5V6.5a1.5 1.5 0 0 1 3 0V13M17 10a1.5 1.5 0 0 1 3 0v5a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-4.8-2.4L4.6 15a1.5 1.5 0 0 1 2.4-1.8l1 1.3",
+    );
+    pub const CURSOR: Glyph = glyph("M5 4l5.5 15 2.3-6.2L19 10.5z");
+    pub const TEXT: Glyph = glyph("M5 6.5V4.5h14v2M12 4.5v15M9 19.5h6");
+    pub const DRAW: Glyph =
+        glyph("M4 20c2.5-.2 3.3-2 5-2M12 17l-3.5 1 1-3.5L18 6a1.8 1.8 0 0 1 2.5 2.5z");
+    pub const PAGE: Glyph = glyph(
+        "M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5M9 13h6M9 17h4",
+    );
+    pub const SPACE: Glyph = glyph(
+        "M5 4h5a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM16 4h3a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM5 13h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1zM16 17h3a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1a1 1 0 0 1 1-1z",
+    );
+    pub const PDF: Glyph = glyph(
+        "M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5M8.5 13.5h7v4h-7z",
+    );
+    pub const TIMER: Glyph =
+        glyph("M12 5.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM12 9v4l2.5 1.5M9.5 2.5h5");
+    pub const GEAR: Glyph = glyph(
+        "M21.19 10.55L21.19 13.45L18.75 13.87L18.09 15.45L19.52 17.47L17.47 19.52L15.45 18.09L13.87 18.75L13.45 21.19L10.55 21.19L10.13 18.75L8.55 18.09L6.53 19.52L4.48 17.47L5.91 15.45L5.25 13.87L2.81 13.45L2.81 10.55L5.25 10.13L5.91 8.55L4.48 6.53L6.53 4.48L8.55 5.91L10.13 5.25L10.55 2.81L13.45 2.81L13.87 5.25L15.45 5.91L17.47 4.48L19.52 6.53L18.09 8.55L18.75 10.13ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+    );
+    pub const CARDS: Glyph = glyph(
+        "M5.5 8.5h10a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-6.5a2 2 0 0 1 2-2zM7 8.5V7a2 2 0 0 1 2-2h9.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2h-1",
+    );
+    pub const FIT: Glyph = glyph(
+        "M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3",
+    );
+    pub const QUOTE: Glyph = glyph("M5 17v-4a5 5 0 0 1 5-5M14 17v-4a5 5 0 0 1 5-5");
+    pub const LIST: Glyph = glyph("M9 6h11M9 12h11M9 18h11M4.5 6h.2M4.5 12h.2M4.5 18h.2");
+    pub const CHECKLIST: Glyph = glyph("M3.5 6l1.5 1.5L8 4.5M3.5 16.5L5 18l3-3M12 6h8.5M12 17h8.5");
+    pub const TABLE: Glyph = glyph(
+        "M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM3.5 10h17M3.5 15h17M10 4.5v15",
+    );
+    pub const CODE: Glyph = glyph("M8.5 7l-5 5 5 5M15.5 7l5 5-5 5");
+    pub const HEADING: Glyph = glyph("M6 5v14M18 5v14M6 12h12");
+    pub const PILCROW: Glyph = glyph("M17 4h-7a4 4 0 0 0 0 8h3M13 4v16M17 4v16");
+    pub const FLIP: Glyph =
+        glyph("M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5");
+    pub const SPARKLE: Glyph = glyph(
+        "M11 3.5l1.9 5.6L18.5 11l-5.6 1.9L11 18.5l-1.9-5.6L3.5 11l5.6-1.9zM18.5 16v4M16.5 18h4",
+    );
+    pub const MINUS_ZOOM: Glyph =
+        glyph("M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM16 16l4.5 4.5M11 8.5v5M8.5 11h5");
+    pub const PLAY: Glyph = super::filled("M8 5.5v13l10.5-6.5z", "M8 5.5v13l10.5-6.5z");
+
+    /// The design's stroke weight for its menu icons, in 24 units; the
+    /// `...` is drawn heavier, as dots.
+    pub const WEIGHT: f32 = super::WEIGHT;
+    pub const MORE_WEIGHT: f32 = 2.6;
+}
 
 /// How one icon is drawn: its size in pixels, its weight in its 24 units,
 /// and a dash in those units.
@@ -205,6 +417,32 @@ pub fn drawn(glyph: Glyph, pen: Pen, color: Hsla) -> AnyElement {
     )
     .flex_none()
     .size(px(pen.size))
+    .into_any_element()
+}
+
+/// `glyph`, `size` pixels square, in the text colour of the element it
+/// is drawn in, read as it paints: a control's hover and selected text
+/// colours reach the icon too.
+pub fn inked(glyph: Glyph, size: f32) -> AnyElement {
+    // The `...` and the dot grid's dots are drawn heavier, so they read.
+    let weight = match glyph == MORE || glyph == menu::MORE || glyph == menu::DOTS {
+        true => menu::MORE_WEIGHT,
+        false => WEIGHT,
+    };
+    let pen = Pen {
+        size,
+        weight,
+        dash: None,
+    };
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            let color = window.text_style().color;
+            paint(glyph, pen, color, bounds, window)
+        },
+    )
+    .flex_none()
+    .size(px(size))
     .into_any_element()
 }
 
@@ -526,9 +764,6 @@ mod tests {
             ARROW,
             UNDO,
             REDO,
-            ZOOM_IN,
-            ZOOM_OUT,
-            FIT,
             PLUS,
             NONE,
             HATCH,

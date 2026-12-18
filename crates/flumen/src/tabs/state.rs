@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use flumen_model::SpaceId;
+use flumen_model::{FolderId, SpaceId};
 use serde_json::{Value, json};
 
 /// The left pane's share of the width while split, when nothing set it,
@@ -152,6 +152,11 @@ impl Tabs {
 
     pub fn keyed(&self) -> Pane {
         self.keyed
+    }
+
+    /// Whether a note closed this session waits to reopen.
+    pub fn has_closed(&self) -> bool {
+        !self.closed.is_empty()
     }
 
     pub fn is_split(&self) -> bool {
@@ -860,6 +865,45 @@ pub fn zooms_from_json(value: Option<&Value>) -> HashMap<SpaceId, f32> {
         .filter_map(|(id, zoom)| {
             let zoom = zoom.as_f64()? as f32;
             (zoom.is_finite() && zoom > 0.).then_some((parse_hex(id)?, zoom))
+        })
+        .collect()
+}
+
+/// The notes a New action made, as the tabs file holds them: note ids in
+/// hex to the folder each was made in, or null.
+pub fn made_new_to_json(marks: &HashMap<SpaceId, Option<FolderId>>) -> Value {
+    let mut sorted: Vec<(String, Value)> = marks
+        .iter()
+        .map(|(id, folder)| {
+            let folder = folder.map_or(Value::Null, |folder| {
+                Value::String(
+                    folder
+                        .to_bytes()
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect(),
+                )
+            });
+            (hex(*id), folder)
+        })
+        .collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    Value::Object(sorted.into_iter().collect())
+}
+
+/// Reads what `made_new_to_json` wrote, skipping what it can't read.
+pub fn made_new_from_json(value: Option<&Value>) -> Vec<(SpaceId, Option<FolderId>)> {
+    let Some(map) = value.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter_map(|(id, folder)| {
+            let folder = match folder {
+                Value::Null => None,
+                Value::String(text) => Some(FolderId::parse_str(text)?),
+                _ => return None,
+            };
+            Some((parse_hex(id)?, folder))
         })
         .collect()
 }
@@ -1795,6 +1839,19 @@ mod tests {
             json!({ hex(id(3)): 2.0, "nonsense": 1.0, hex(id(4)): "big", hex(id(5)): -1.0 });
         assert_eq!(zooms_from_json(Some(&messy)), HashMap::from([(id(3), 2.0)]));
         assert!(zooms_from_json(None).is_empty());
+    }
+
+    #[test]
+    fn made_new_marks_round_trip_and_skip_what_they_cant_read() {
+        let folder = FolderId::from_bytes(&[9; 16]).unwrap();
+        let marks = HashMap::from([(id(1), None), (id(2), Some(folder))]);
+        let read: HashMap<_, _> = made_new_from_json(Some(&made_new_to_json(&marks)))
+            .into_iter()
+            .collect();
+        assert_eq!(read, marks);
+        let messy = json!({ hex(id(3)): null, "nonsense": null, hex(id(4)): 7, hex(id(5)): "zz" });
+        assert_eq!(made_new_from_json(Some(&messy)), vec![(id(3), None)]);
+        assert!(made_new_from_json(None).is_empty());
     }
 
     #[test]

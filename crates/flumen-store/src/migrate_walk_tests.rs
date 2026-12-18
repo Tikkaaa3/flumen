@@ -785,6 +785,9 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
                 vi(0),
                 // Migration 32: no note is in a folder yet.
                 vn(),
+                // Migration 44: no note has a cover.
+                vn(),
+                vn(),
             ],
             vec![
                 vb(&canvas),
@@ -799,6 +802,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
                 // already at 12 keeps what it holds.
                 if v < 12 { vi(1) } else { vi(0) },
                 vn(),
+                vn(),
+                vn(),
             ],
             vec![
                 vb(&inbox),
@@ -810,6 +815,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
                 vn(),
                 vi(0),
                 vi(0),
+                vn(),
+                vn(),
                 vn(),
             ],
         ],
@@ -828,6 +835,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
                 vn(),
                 vi(0),
                 vi(1),
+                vn(),
+                vn(),
                 vn(),
             ]
         };
@@ -1187,6 +1196,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vn(),
             // Migration 42 gives every box no exact border.
             vn(),
+            // Migration 43 keeps legacy sizing.
+            vn(),
         ]);
         textboxes.push(vec![
             vb(&id(0xd0, 2)),
@@ -1206,6 +1217,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vt("card"),
             vn(),
             // Migration 42 gives every box no exact border.
+            vn(),
+            // Migration 43 keeps legacy sizing.
             vn(),
         ]);
     }
@@ -1228,6 +1241,8 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vt("card"),
             vn(),
             // Migration 42 gives every box no exact border.
+            vn(),
+            // Migration 43 keeps legacy sizing.
             vn(),
         ]);
     }

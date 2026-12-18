@@ -12,7 +12,7 @@ use gpui::{
 use crate::clock::Clock;
 use crate::keys;
 use crate::motion;
-use crate::platform::{self, CAPTION_FONT, GLYPH_CHECK};
+use crate::platform;
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::spaces::{display_title, layout_label};
@@ -25,6 +25,8 @@ actions!(picker, [PickUp, PickDown]);
 const CONTEXT: &str = "Picker";
 /// The most rows a picker lists at once.
 const ROWS: usize = 8;
+/// The most rows a picker in a dialog lists at once.
+const DIALOG_ROWS: usize = 10;
 
 pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([
@@ -81,6 +83,8 @@ impl From<Vec<PickRow>> for Listed {
 }
 
 type Rows = Box<dyn Fn(&str, &App) -> Listed>;
+/// The icon a dialog's row shows for its key, when the caller knows one.
+type Icons = Box<dyn Fn(PickKey, &App) -> Option<crate::editor::icons::Glyph>>;
 
 pub struct Picker {
     field: Entity<TextField>,
@@ -90,6 +94,10 @@ pub struct Picker {
     /// The probes of the field and of each row.
     probes: (&'static str, &'static str),
     width: f32,
+    /// In a centred dialog: the field framed with an Add button, and rows
+    /// as the design's dialogs list them, each with its icon.
+    dialog: Option<&'static str>,
+    icons: Option<Icons>,
 }
 
 impl EventEmitter<Picked> for Picker {}
@@ -130,7 +138,29 @@ impl Picker {
             empty,
             probes,
             width: 280.,
+            dialog: None,
+            icons: None,
         }
+    }
+
+    /// Each dialog row's icon from `icons`, such as a note's kind.
+    pub fn with_icons(
+        mut self,
+        icons: impl Fn(PickKey, &App) -> Option<crate::editor::icons::Glyph> + 'static,
+    ) -> Picker {
+        self.icons = Some(Box::new(icons));
+        self
+    }
+
+    /// The same picker for a centred dialog: its field framed with a
+    /// primary button that says `add` and picks as `Enter` does, or alone
+    /// when `add` is empty, and its rows 39 px tall, each with its icon, a
+    /// tag's name after its `#`.
+    pub fn in_dialog(mut self, add: &'static str, cx: &mut Context<Self>) -> Picker {
+        self.dialog = Some(add);
+        self.field
+            .update(cx, |field, cx| field.set_in_bar(13., 20., cx));
+        self
     }
 
     /// The same picker `width` pixels wide.
@@ -156,8 +186,13 @@ impl Picker {
     /// The rows shown, `ROWS` at most, and how many more match.
     pub fn listed(&self, cx: &App) -> Listed {
         let mut listed = (self.rows)(self.field.read(cx).text(), cx);
-        listed.more += listed.rows.len().saturating_sub(ROWS);
-        listed.rows.truncate(ROWS);
+        let most = if self.dialog.is_some() {
+            DIALOG_ROWS
+        } else {
+            ROWS
+        };
+        listed.more += listed.rows.len().saturating_sub(most);
+        listed.rows.truncate(most);
         listed
     }
 
@@ -177,8 +212,107 @@ impl Picker {
     }
 }
 
+impl Picker {
+    /// The picker as a dialog's body: the framed field with its button,
+    /// then the rows, the highlighted one lit only once something is typed
+    /// or the arrows moved it.
+    fn render_dialog(
+        &mut self,
+        add: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::context_menu::{dialog_field, dialog_item, dialog_primary};
+        use crate::editor::icons::menu as glyphs;
+        let theme = *cx.global::<Theme>();
+        let Listed { rows, more } = self.listed(cx);
+        let (field_probe, item_probe) = self.probes;
+        let lit = self.pick > 0 || !self.field.read(cx).text().is_empty();
+        let selected = theme.accent_soft;
+        let rows = rows.into_iter().enumerate().map(|(k, row)| {
+            let key = row.key;
+            let checked = row.checked;
+            let (icon, title): (_, SharedString) = match key {
+                PickKey::Tag(_) => (
+                    if checked { glyphs::CHECK } else { glyphs::TAG },
+                    format!("#{}", row.title).into(),
+                ),
+                PickKey::NewTag | PickKey::NewTask => (glyphs::PLUS, row.title.clone()),
+                PickKey::Task(_) => (glyphs::TASKS, row.title.clone()),
+                _ if checked => (glyphs::CHECK, row.title.clone()),
+                _ => (
+                    self.icons
+                        .as_ref()
+                        .and_then(|icons| icons(key, cx))
+                        .unwrap_or(glyphs::NOTE),
+                    row.title.clone(),
+                ),
+            };
+            dialog_item(
+                SharedString::from(format!("pick-{key:?}")),
+                title,
+                Some(icon),
+                &theme,
+            )
+            .role(Role::ListBoxOption)
+            .aria_selected(k == self.pick)
+            .when(checked, |item| item.aria_toggled(Toggled::True))
+            .when(lit && k == self.pick, |item| item.bg(selected))
+            .child(probe(item_probe, k))
+            .on_click(cx.listener(move |picker, _, window, cx| {
+                cx.emit(Picked { key, checked });
+                window.focus(&picker.field.focus_handle(cx), cx);
+            }))
+        });
+        let button = dialog_primary("picker-add", add, &theme)
+            .child(probe("picker-add", 0))
+            .on_click(cx.listener(|picker, _, window, cx| {
+                picker.pick_highlighted(cx);
+                window.focus(&picker.field.focus_handle(cx), cx);
+            }));
+        div()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|picker, _: &PickUp, _, cx| picker.move_pick(-1, cx)))
+            .on_action(cx.listener(|picker, _: &PickDown, _, cx| picker.move_pick(1, cx)))
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .mb(px(12.))
+                    .child(dialog_field(&self.field, field_probe, &theme, window, cx))
+                    .when(!add.is_empty(), |row| row.child(button)),
+            )
+            .children(rows)
+            .when(more > 0, |list| {
+                list.child(
+                    div()
+                        .relative()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .text_size(px(crate::ui::TEXT_XS))
+                        .text_color(theme.ink_3)
+                        .child(probe("picker-more", 0))
+                        .child(trn!(
+                            "{count} more. Type to find one.",
+                            "{count} more. Type to find one.",
+                            more
+                        )),
+                )
+            })
+            .into_any_element()
+    }
+}
+
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(add) = self.dialog {
+            return self.render_dialog(add, window, cx);
+        }
         let theme = *cx.global::<Theme>();
         let Listed { rows, more } = self.listed(cx);
         let empty = rows.is_empty();
@@ -197,26 +331,32 @@ impl Render for Picker {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .h(px(28.))
+                .h(px(crate::ui::H))
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(crate::ui::R2))
+                .text_size(px(crate::ui::TEXT))
+                .text_color(theme.ink)
                 .hover(move |s| s.bg(hover))
-                .when(k == self.pick, |item| item.bg(theme.selected))
+                .when(k == self.pick, |item| item.bg(theme.accent_soft))
                 .child(probe(item_probe, k))
                 .child(
                     div()
-                        .w(px(14.))
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(11.))
-                        .text_color(theme.accent)
-                        .when(checked, |mark| mark.child(GLYPH_CHECK)),
+                        .flex_none()
+                        .w(px(crate::ui::ICON_SM))
+                        .text_color(theme.accent_ink)
+                        .when(checked, |mark| {
+                            mark.child(crate::ui::glyph(
+                                crate::editor::icons::menu::CHECK,
+                                crate::ui::ICON_SM,
+                            ))
+                        }),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(row.title))
                 .children(row.detail.map(|detail| {
                     div()
                         .flex_none()
-                        .text_size(px(11.))
-                        .text_color(theme.muted)
+                        .text_size(px(crate::ui::TEXT_XS))
+                        .text_color(theme.ink_3)
                         .child(detail)
                 }))
                 .cursor_pointer()
@@ -239,14 +379,14 @@ impl Render for Picker {
                     .child(self.field.clone())
                     .child(probe(field_probe, 0)),
             )
-            .child(div().h(px(1.)).my(px(4.)).bg(theme.border))
+            .child(div().h(px(1.)).my(px(4.)).bg(theme.line))
             .children(rows)
             .when(empty, |list| {
                 list.child(
                     div()
                         .px(px(8.))
                         .py(px(6.))
-                        .text_color(theme.muted)
+                        .text_color(theme.ink_3)
                         .child(self.empty),
                 )
             })
@@ -256,12 +396,17 @@ impl Render for Picker {
                         .relative()
                         .px(px(8.))
                         .py(px(6.))
-                        .text_size(px(11.))
-                        .text_color(theme.muted)
+                        .text_size(px(crate::ui::TEXT_XS))
+                        .text_color(theme.ink_3)
                         .child(probe("picker-more", 0))
-                        .child(format!("{more} more. Type to find one.")),
+                        .child(trn!(
+                            "{count} more. Type to find one.",
+                            "{count} more. Type to find one.",
+                            more
+                        )),
                 )
             })
+            .into_any_element()
     }
 }
 
@@ -304,13 +449,7 @@ pub fn popup_frame_keyed<V: 'static>(
             true => menu.mb(px(4.)),
             false => menu.mt(px(4.)),
         })
-        .p(px(6.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .shadow_md()
-        .text_size(px(13.))
+        .map(|menu| crate::context_menu::menu_frame(menu, theme))
         .on_mouse_down_out(cx.listener(move |view, _, window, cx| close(view, window, cx)))
         .child(body);
     let settle = if anchor.is_bottom() { 4. } else { -4. };

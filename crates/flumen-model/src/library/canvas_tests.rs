@@ -1664,3 +1664,35 @@ fn a_callout_never_shares_a_card_box_and_a_card_never_turns_into_one() {
     apply_at(&mut lib, caret(at), edit);
     assert_eq!(kinds(&lib), before, "the cards keep their kinds");
 }
+
+#[test]
+fn orbit_fit_to_text_resets_reserved_height_in_one_undoable_step() {
+    let mut lib = canvas_with(&[&[(P, "a")]]);
+    let size = |lib: &Lib| {
+        let b = doc(lib).textbox(bx(1)).unwrap();
+        (b.width(), b.min_height(), b.fixed_width())
+    };
+    apply_at(
+        &mut lib,
+        Selected::Nothing,
+        Edit::ResizeBox {
+            id: bx(1),
+            width: 228.,
+            height: Some(Some(180.)),
+        },
+    );
+    assert_eq!(size(&lib), (228., Some(180.), Some(true)));
+    apply_at(
+        &mut lib,
+        Selected::Nothing,
+        Edit::FitTextBox {
+            id: bx(1),
+            width: 16.,
+        },
+    );
+    assert_eq!(size(&lib), (16., None, Some(false)));
+    lib.undo(space_id(), t(5000));
+    assert_eq!(size(&lib), (228., Some(180.), Some(true)));
+    lib.redo(space_id(), t(5100));
+    assert_eq!(size(&lib), (16., None, Some(false)));
+}

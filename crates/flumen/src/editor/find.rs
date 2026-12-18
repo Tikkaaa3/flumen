@@ -12,6 +12,7 @@
 //! revealed, without its `{{c1::` and `}}`. Handwriting isn't searched:
 //! the app keeps strokes, not the words they make.
 
+use crate::i18n::{tr, tx};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -25,7 +26,6 @@ use super::DocumentEditor;
 use super::layout::Affinity;
 use super::surface::{Frame, Spot};
 use crate::keys;
-use crate::platform::{CAPTION_FONT, GLYPH_CLOSE};
 use crate::replay::probe;
 use crate::text_field::{Cancelled, Edited, Submitted, TextField};
 use crate::theme::Theme;
@@ -315,8 +315,8 @@ impl DocumentEditor {
         let opened = self.find.is_none();
         if opened {
             let field = cx.new(|cx| {
-                TextField::new("Find in the note", cx)
-                    .named("Find")
+                TextField::new(tx("Find in the note"), cx)
+                    .named(tx("Find"))
                     .compact()
             });
             let events = [
@@ -624,10 +624,9 @@ impl DocumentEditor {
         let find = self.find.as_ref()?;
         let count = match (find.hits.len(), find.current) {
             (0, _) if find.query.trim().is_empty() => String::new(),
-            (0, _) => "No matches".to_owned(),
-            (n, Some(at)) => format!("{} of {n}", at + 1),
-            (1, None) => "1 match".to_owned(),
-            (n, None) => format!("{n} matches"),
+            (0, _) => tr("No matches").to_owned(),
+            (n, Some(at)) => trf!("{at} of {count}", at = at + 1, count = n),
+            (n, None) => trn!("{count} match", "{count} matches", n),
         };
         let hover = theme.hover;
         let row = div()
@@ -657,7 +656,7 @@ impl DocumentEditor {
                 keys::tab_stop(
                     div().id("note-find-close"),
                     Role::Button,
-                    "Close find",
+                    tr("Close find"),
                     theme,
                 )
                 .relative()
@@ -665,15 +664,17 @@ impl DocumentEditor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(4.))
-                .font_family(CAPTION_FONT)
-                .text_size(px(9.))
+                .rounded(px(crate::ui::R1))
+                .text_color(theme.ink_3)
                 .hover(move |s| s.bg(hover))
                 .cursor_pointer()
                 .on_click(cx.listener(|editor, _, window, cx| {
                     editor.close_find(window, cx);
                 }))
-                .child(GLYPH_CLOSE)
+                .child(crate::ui::glyph(
+                    crate::editor::icons::CLOSE,
+                    crate::ui::ICON_SM,
+                ))
                 .child(probe("note-find-close", 0)),
             );
         let bottom = self.find_bar_bottom(cx);

@@ -7,13 +7,13 @@
 //! tag from Local AI settings, no project, and not strict: what any
 //! connected AI app could see at most.
 
+use crate::i18n::tr;
 use flumen_model::{AiScope, DEFAULT_AI_TAG, FolderId, Library, Persist, SpaceId};
 use gpui::{AnyElement, App, Context, Role, SharedString, Window, div, prelude::*, px};
 
 use super::SpacesPage;
 use super::bar_tree::TreeUndo;
 use super::tags::{Control, popover_button};
-use crate::platform::{CAPTION_FONT, GLYPH_AI};
 use crate::replay::probe;
 use crate::theme::Theme;
 
@@ -42,11 +42,14 @@ impl Shared {
     /// The mark's tooltip.
     pub(super) fn tip(&self) -> String {
         match self {
-            Shared::Own => "Shared with AI apps".to_owned(),
+            Shared::Own => tr("Shared with AI apps").to_owned(),
             Shared::Through(folder) => {
-                format!("Shared with AI apps, through \u{201c}{folder}\u{201d}")
+                trf!(
+                    "Shared with AI apps, through \u{201c}{folder}\u{201d}",
+                    folder = folder
+                )
             }
-            Shared::Tag(tag) => format!("Shared with AI apps by its #{tag} tag"),
+            Shared::Tag(tag) => trf!("Shared with AI apps by its #{tag} tag", tag = tag),
         }
     }
 }
@@ -185,14 +188,20 @@ pub(super) fn tag_rename_shares<P: Persist>(
 /// The question a move asks before AI apps see what it moves: its title
 /// line and the line under it.
 pub(super) fn question(name: &str, folder: &str, note: bool) -> (String, String) {
-    let what = if note {
-        "this note"
+    let line = if note {
+        trf!(
+            "\u{201c}{folder}\u{201d} is shared, so connected AI apps will see this note.",
+            folder = folder
+        )
     } else {
-        "it and what is in it"
+        trf!(
+            "\u{201c}{folder}\u{201d} is shared, so connected AI apps will see it and what is in it.",
+            folder = folder
+        )
     };
     (
-        format!("Share \u{201c}{name}\u{201d} with AI apps?"),
-        format!("\u{201c}{folder}\u{201d} is shared, so connected AI apps will see {what}."),
+        trf!("Share \u{201c}{name}\u{201d} with AI apps?", name = name),
+        line,
     )
 }
 
@@ -214,6 +223,9 @@ pub(super) enum ShareMove {
         tag: flumen_model::TagId,
         name: flumen_model::TagName,
     },
+    /// Notes and folders `Delete` sends to the Trash, a folder among
+    /// them, which asks first how many notes go with it.
+    Trash(Vec<super::bar_pick::Pick>),
 }
 
 /// A move waiting on the question.
@@ -259,6 +271,7 @@ impl SpacesPage {
                     self.rename_tag_now(tag, name, window, cx);
                     return;
                 }
+                ShareMove::Trash(picks) => self.trash_rows(picks, cx),
             }
         }
         window.focus(&self.list_focus, cx);
@@ -275,6 +288,28 @@ impl SpacesPage {
         let cancel = self.controls.handle(Control::ShareCancel, cx);
         let confirm = self.controls.handle(Control::ShareConfirm, cx);
         let accent = theme.accent;
+        // A delete asks with the Trash's icon and a Delete button.
+        let deletes = matches!(ask.act, ShareMove::Trash(_));
+        let (confirm_label, mark) = if deletes {
+            (
+                tr("Delete"),
+                crate::editor::icons::drawn(
+                    crate::editor::icons::menu::TRASH,
+                    crate::editor::icons::Pen {
+                        size: 14.,
+                        weight: crate::editor::icons::menu::WEIGHT,
+                        dash: None,
+                    },
+                    theme.muted,
+                )
+                .into_any_element(),
+            )
+        } else {
+            (
+                tr("Move and share"),
+                crate::ui::glyph(crate::editor::icons::menu::AI, crate::ui::ICON_SM),
+            )
+        };
         Some(
             div()
                 .flex_none()
@@ -295,6 +330,7 @@ impl SpacesPage {
                         .border_color(theme.border)
                         .bg(theme.raised)
                         .child(probe("share-ask", 0))
+                        .when(deletes, |card| card.child(probe("delete-ask", 0)))
                         .child(
                             div()
                                 .flex()
@@ -303,17 +339,15 @@ impl SpacesPage {
                                 .child(
                                     div()
                                         .flex_none()
-                                        .pt(px(2.))
-                                        .font_family(CAPTION_FONT)
-                                        .text_size(px(11.))
-                                        .text_color(theme.muted)
-                                        .child(GLYPH_AI),
+                                        .pt(px(1.))
+                                        .text_color(theme.ink_3)
+                                        .child(mark),
                                 )
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(12.5))
+                                        .text_size(px(crate::ui::TEXT_SM))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(theme.text)
                                         .child(ask.title.clone()),
@@ -331,7 +365,7 @@ impl SpacesPage {
                                 .justify_end()
                                 .gap(px(6.))
                                 .child(
-                                    popover_button("share-cancel", "Cancel", &cancel, theme)
+                                    popover_button("share-cancel", tr("Cancel"), &cancel, theme)
                                         .text_size(px(12.))
                                         .child(probe("share-cancel", 0))
                                         .on_click(cx.listener(|page, _, window, cx| {
@@ -339,19 +373,14 @@ impl SpacesPage {
                                         })),
                                 )
                                 .child(
-                                    popover_button(
-                                        "share-confirm",
-                                        "Move and share",
-                                        &confirm,
-                                        theme,
-                                    )
-                                    .text_size(px(12.))
-                                    .text_color(accent)
-                                    .border_color(accent)
-                                    .child(probe("share-confirm", 0))
-                                    .on_click(cx.listener(
-                                        |page, _, window, cx| page.answer_share(true, window, cx),
-                                    )),
+                                    popover_button("share-confirm", confirm_label, &confirm, theme)
+                                        .text_size(px(12.))
+                                        .text_color(accent)
+                                        .border_color(accent)
+                                        .child(probe("share-confirm", 0))
+                                        .on_click(cx.listener(|page, _, window, cx| {
+                                            page.answer_share(true, window, cx)
+                                        })),
                                 ),
                         ),
                 )
@@ -379,7 +408,7 @@ impl SpacesPage {
             return;
         };
         if shared {
-            let text = format!("Shared \u{201c}{name}\u{201d} with AI apps.");
+            let text = trf!("Shared \u{201c}{name}\u{201d} with AI apps.", name = name);
             let undo = TreeUndo::Share {
                 folder: id,
                 tagging,
@@ -389,10 +418,15 @@ impl SpacesPage {
         }
         let library = self.library.read(cx);
         let text = match folder_mark(library, id) {
-            Some(Shared::Through(through)) => format!(
-                "\u{201c}{name}\u{201d} is still shared with AI apps, through \u{201c}{through}\u{201d}."
+            Some(Shared::Through(through)) => trf!(
+                "\u{201c}{name}\u{201d} is still shared with AI apps, through \u{201c}{through}\u{201d}.",
+                name = name,
+                through = through
             ),
-            _ => format!("Stopped sharing \u{201c}{name}\u{201d} with AI apps."),
+            _ => trf!(
+                "Stopped sharing \u{201c}{name}\u{201d} with AI apps.",
+                name = name
+            ),
         };
         self.notice = Some(super::Notice::Brief(text));
         cx.notify();
@@ -405,14 +439,15 @@ pub(super) fn mark(id: SharedString, shared: &Shared, theme: &Theme) -> AnyEleme
     div()
         .id(id)
         .flex_none()
-        .font_family(CAPTION_FONT)
-        .text_size(px(10.))
-        .text_color(theme.faint)
+        .text_color(theme.ink_3)
         .tooltip(move |_, cx| {
             let tip = tip.clone();
             cx.new(|_| crate::settings::SettingTip(tip)).into()
         })
-        .child(GLYPH_AI)
+        .child(crate::ui::glyph(
+            crate::editor::icons::menu::AI,
+            crate::ui::ICON_SM,
+        ))
         .into_any_element()
 }
 

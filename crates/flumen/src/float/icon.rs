@@ -1,7 +1,9 @@
 //! The companion's disc: a small round window that stays on top and never
-//! takes the foreground. It shows the logo's f inside a perimeter
-//! progress rim that fills as a session runs; while a session runs it grows
-//! into a pill with the time. When idle and not hovered it sits quietly at
+//! takes the foreground. It shows the logo's f, alone on the glass, inside
+//! a perimeter progress rim that fills in the logo's colours as a session
+//! runs; while a session runs it grows into a pill with the time. The f's
+//! wave carries the state: the logo's colours, grey while paused, one calm
+//! colour on a break. When idle and not hovered it sits quietly at
 //! reduced opacity, brightening smoothly on hover or while active. A click
 //! opens the bar, and a press that moves drags the window.
 //!
@@ -9,6 +11,7 @@
 //! the disc rests on; its region is that shape, so the corners of the
 //! window take no click.
 
+use crate::i18n::tr;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -16,10 +19,10 @@ use std::time::{Duration, Instant};
 use flumen_model::{Phase, State};
 use gpui::{
     App, Context, Entity, FocusHandle, FontWeight, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, Role, Task, TextRun, Window, div, prelude::*, px,
+    MouseMoveEvent, Pixels, Point, Role, Task, TextRun, Window, canvas, div, prelude::*, px,
 };
 
-use super::glass::{self, Glass, Mark, Tween};
+use super::glass::{self, Glass, Hue, Mark, Tween};
 use super::{FloatEvent, FloatSender, Message};
 use crate::clock::Clock;
 use crate::motion;
@@ -42,7 +45,7 @@ const IDLE_ALPHA: f32 = 0.45;
 const RUNNING_IDLE_ALPHA: f32 = 0.62;
 /// How quickly opacity settles between dimmed and active.
 const FADE_DURATION: Duration = Duration::from_millis(140);
-/// How long an unanswered "Time's up" pulses before it holds a steady
+/// How long an unanswered "Time’s up" pulses before it holds a steady
 /// glow, so a pill nobody looks at stops costing frames.
 const PULSE_FOR: Duration = Duration::from_secs(60);
 /// How often a hidden disc with a running or ringing timer looks again,
@@ -406,7 +409,7 @@ impl Render for IconView {
         let text = match face.state {
             FaceState::Idle => None,
             FaceState::Running | FaceState::Paused => Some(face.time()),
-            FaceState::Waiting | FaceState::Finished => Some("Time's up".to_owned()),
+            FaceState::Waiting | FaceState::Finished => Some(tr("Time’s up").to_owned()),
         };
         // When expanded into a pill, the 28 px ringed mark sits 6 px inside
         // the 40 px left endcap so the rim is concentric with the pill's arc.
@@ -490,12 +493,24 @@ impl Render for IconView {
         });
         self.keep_moving(pace, cx);
         let since = self.started.elapsed();
-        let ring_color = if breaks { g.muted } else { g.accent };
-        let mut slash = motion::lerp_hsla(g.faint, ring_color, shown_active);
-        let dot = motion::lerp_hsla(g.faint, g.text, shown_active);
-        if running && animates {
-            slash.a *= glass::breath(since);
-        }
+        // The f dims less than the glass around it, so an idle disc is
+        // still read as Flumen's.
+        let glyph_alpha = alpha.sqrt();
+        let hue = Hue {
+            live: shown_active,
+            calm: breaks.then_some(g.calm),
+            ..g.hue()
+        };
+        let breath = if running && animates {
+            glass::breath(since)
+        } else {
+            1.
+        };
+        let wave = hue.faded(glyph_alpha * breath);
+        let stem = dim_color(
+            motion::lerp_hsla(g.faint, g.text, shown_active),
+            glyph_alpha,
+        );
         let width = if frozen && let Some((sent, _)) = self.sent {
             sent as f32
         } else {
@@ -513,18 +528,15 @@ impl Render for IconView {
             radius: p(DISC / 2.),
         }];
         self.send_shape(width, &parts);
-        // The glass edge, firmer, so the disc holds against a wallpaper of
-        // its own colour.
-        let firm = Hsla {
-            a: (g.edge.a * 2.5).min(0.45),
-            ..g.edge
-        };
-        let edge = dim_color(if up { g.accent } else { firm }, alpha);
-        let mut glow = g.accent_soft;
+        // The glass edge in two tones, a dark line outside and a light one
+        // inside it, so the disc holds against a wallpaper of either kind.
+        let edge = dim_color(g.rim_out, alpha);
+        let inner = dim_color(g.rim_in, alpha);
+        let mut wash = g.wash * alpha;
         if pulse_moves && animates {
-            glow.a *= 0.25 + 0.75 * glass::pulse(since);
+            wash *= 0.25 + 0.75 * glass::pulse(since);
         }
-        glow = dim_color(glow, alpha);
+        let deep = g.deep;
         let idle = text.is_none();
         let mark = if idle {
             // Perimeter Progress Rim: on the 40 px idle disc, the track hugs
@@ -533,11 +545,11 @@ impl Render for IconView {
                 size: DISC,
                 part: 0.,
                 track: dim_color(g.track, alpha),
-                ring: dim_color(ring_color, alpha),
-                slash: dim_color(slash, alpha),
-                dot: dim_color(dot, alpha),
+                ring: hue.faded(alpha),
+                wave,
+                stem,
                 dashed: false,
-                glyph_ratio: 0.50,
+                glyph: 26.,
                 rim_inset: 1.5,
                 rim_width: 1.8,
             }
@@ -546,11 +558,11 @@ impl Render for IconView {
                 size: 28.,
                 part: shown_part,
                 track: dim_color(g.track, alpha),
-                ring: dim_color(motion::lerp_hsla(g.faint, ring_color, shown_active), alpha),
-                slash: dim_color(slash, alpha),
-                dot: dim_color(dot, alpha),
+                ring: hue.faded(alpha),
+                wave,
+                stem,
                 dashed: paused,
-                glyph_ratio: 0.56,
+                glyph: 18.,
                 rim_inset: 1.5,
                 rim_width: 2.0,
             }
@@ -575,15 +587,28 @@ impl Render for IconView {
             .bg(dim_color(g.fill, alpha))
             .when(pulsing, |pill| {
                 pill.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .rounded(px(DISC / 2.))
-                        .bg(glow),
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            glass::paint_wash(bounds, bounds.size.height / 2., wash, deep, window)
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
                 )
             })
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(px(DISC / 2. - 1.))
+                    .border_1()
+                    .border_color(inner),
+            )
             .child(mark.element())
             .when_some(text, |pill, text| {
                 pill.child(
@@ -591,25 +616,17 @@ impl Render for IconView {
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .whitespace_nowrap()
-                        .text_color(dim_color(
-                            if up {
-                                g.accent
-                            } else if paused {
-                                g.muted
-                            } else {
-                                g.text
-                            },
-                            alpha,
-                        ))
+                        .text_color(dim_color(if paused { g.muted } else { g.text }, alpha))
                         .child(text),
                 )
             });
         let name = match face.state {
-            FaceState::Idle => format!("Capture ({hotkey})"),
-            FaceState::Waiting | FaceState::Finished => "Time's up: open the timer".to_owned(),
-            _ => format!("Focus timer {}: open the timer", face.time()),
+            FaceState::Idle => trf!("Capture ({hotkey})", hotkey = hotkey),
+            FaceState::Waiting | FaceState::Finished => tr("Time’s up: open the timer").to_owned(),
+            _ => trf!("Focus timer {time}: open the timer", time = face.time()),
         };
         stop_navigation(div())
+            .map(crate::ui::root_font)
             .id("float-icon-root")
             .role(Role::Button)
             .aria_label(name)

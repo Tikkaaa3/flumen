@@ -4,6 +4,7 @@
 //! what the field says as one undo step, and `Esc` leaves the alt text as
 //! it was.
 
+use crate::i18n::{tr, tx};
 use flumen_model::{BlockId, Edit, clean_alt};
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, Pixels, Subscription, Window, div, prelude::*, px,
@@ -53,8 +54,8 @@ impl DocumentEditor {
             return;
         };
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Describe the image", cx)
-                .named("Image alt text")
+            let mut field = TextField::new(tx("Describe the image"), cx)
+                .named(tx("Image alt text"))
                 .compact();
             field.set_text(&alt, cx);
             field
@@ -141,10 +142,10 @@ impl DocumentEditor {
                     .block(block)
                     .is_some_and(|b| !b.alt().is_empty());
                 let name = match has {
-                    true => "Alt text",
-                    false => "Add alt text",
+                    true => tr("Alt text"),
+                    false => tr("Add alt text"),
                 };
-                text_button("image-alt", 0, name, "Alt text", has, theme)
+                text_button("image-alt", 0, name, tr("Alt text"), has, theme)
                     .cursor_pointer()
                     .on_click(
                         cx.listener(move |editor, _, window, cx| {
@@ -216,6 +217,6 @@ impl DocumentEditor {
         let [x, y] = bounds.origin().coords();
         let at = PagePoint::new(x + f32::from(bounds.width()) / 2., y);
         let row = [self.alt_control(block, theme, cx)].into_iter();
-        Some(self.place_bar(at, BAR_GAP, "Image settings", row, theme))
+        Some(self.place_bar(at, BAR_GAP, tr("Image settings"), row, theme))
     }
 }

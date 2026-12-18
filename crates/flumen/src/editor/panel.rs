@@ -9,6 +9,7 @@
 //! colour, size, and alignment, and its colour, whose More shows its
 //! background, its border, and its frame.
 
+use crate::i18n::{tr, trc, tx};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -40,7 +41,10 @@ use crate::theme::Theme;
 /// colours to a line.
 const POPOVER: gpui::Pixels = px(176.);
 /// The settings row's height, and how far it keeps from what it is near.
-const STRIP_HEIGHT: f32 = 44.;
+const STRIP_HEIGHT: f32 = 34.;
+/// A button on the settings row over a box, as the design's selection bar
+/// has them.
+const BAR_BUTTON: f32 = 26.;
 const STRIP_GAP: f32 = 12.;
 /// The settings row stays under the note's corner and a note space's name.
 const STRIP_TOP: f32 = 48.;
@@ -53,9 +57,8 @@ const GAP: gpui::Pixels = px(4.);
 /// The opacities the panel offers, in percent.
 const OPACITIES: [u8; 5] = [20, 40, 60, 80, 100];
 /// The cells across and down the custom colour square, and along the hues.
-const SQUARE_ACROSS: usize = 12;
-const SQUARE_DOWN: usize = 6;
-const HUES: usize = 16;
+/// The custom picker's colour square, as the design's.
+const SQUARE_HIGH: f32 = 128.;
 /// Which colour the custom picker sets.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Slot {
@@ -67,25 +70,25 @@ pub enum Slot {
 
 /// The gradient buttons: none, then the four ways a gradient runs.
 const GRADIENTS: [(Option<GradientDir>, &str, &str); 5] = [
-    (None, "One colour", "panel-gradient-none"),
+    (None, tx("One colour"), "panel-gradient-none"),
     (
         Some(GradientDir::Down),
-        "Gradient down",
+        tx("Gradient down"),
         "panel-gradient-down",
     ),
     (
         Some(GradientDir::Right),
-        "Gradient to the right",
+        tx("Gradient to the right"),
         "panel-gradient-right",
     ),
     (
         Some(GradientDir::DownRight),
-        "Gradient from the top left",
+        tx("Gradient from the top left"),
         "panel-gradient-down-right",
     ),
     (
         Some(GradientDir::UpRight),
-        "Gradient from the bottom left",
+        tx("Gradient from the bottom left"),
         "panel-gradient-up-right",
     ),
 ];
@@ -184,8 +187,15 @@ struct NextBox {
 struct Custom {
     slot: Slot,
     hue: f32,
+    /// Where the square's handle is: the saturation across, the value up.
+    sat: f32,
+    val: f32,
+    /// Where the square and the hue strip are on screen, for a press or a
+    /// drag on them.
+    square: Rc<Cell<Bounds<Pixels>>>,
+    hues: Rc<Cell<Bounds<Pixels>>>,
     hex: Entity<TextField>,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 /// What the panel shows: the settings of the first thing picked or of the
@@ -212,16 +222,346 @@ struct Shown {
 /// The palette, which follows the theme, in the order it shows.
 fn palette() -> [(Tint, &'static str, &'static str); 9] {
     [
-        (Tint::Text, "bar-ink", "Text colour"),
-        (Tint::Tag(TagColor::Red), "bar-red", "Red"),
-        (Tint::Tag(TagColor::Orange), "panel-orange", "Orange"),
-        (Tint::Tag(TagColor::Yellow), "panel-yellow", "Yellow"),
-        (Tint::Tag(TagColor::Green), "bar-green", "Green"),
-        (Tint::Tag(TagColor::Teal), "panel-teal", "Teal"),
-        (Tint::Tag(TagColor::Blue), "bar-blue", "Blue"),
-        (Tint::Tag(TagColor::Purple), "panel-purple", "Purple"),
-        (Tint::Tag(TagColor::Pink), "panel-pink", "Pink"),
+        (Tint::Text, "bar-ink", tx("Text colour")),
+        (Tint::Tag(TagColor::Red), "bar-red", tx("Red")),
+        (Tint::Tag(TagColor::Orange), "panel-orange", tx("Orange")),
+        (Tint::Tag(TagColor::Yellow), "panel-yellow", tx("Yellow")),
+        (Tint::Tag(TagColor::Green), "bar-green", tx("Green")),
+        (Tint::Tag(TagColor::Teal), "panel-teal", tx("Teal")),
+        (Tint::Tag(TagColor::Blue), "bar-blue", tx("Blue")),
+        (Tint::Tag(TagColor::Purple), "panel-purple", tx("Purple")),
+        (Tint::Tag(TagColor::Pink), "panel-pink", tx("Pink")),
     ]
+}
+
+/// The inks a pen, a shape, or a line picks from, in the design's order:
+/// the text's own colour, which follows the theme, then eight bright inks
+/// that stay the same in both.
+fn ink_palette() -> [(InkColor, &'static str, &'static str); 9] {
+    [
+        (InkColor::Tint(Tint::Text), "bar-ink", tx("Text colour")),
+        (InkColor::Custom([0xe0, 0x52, 0x55]), "bar-red", tx("Red")),
+        (
+            InkColor::Custom([0xf3, 0x88, 0x34]),
+            "panel-orange",
+            tx("Orange"),
+        ),
+        (
+            InkColor::Custom([0xe6, 0xb2, 0x22]),
+            "panel-yellow",
+            tx("Yellow"),
+        ),
+        (
+            InkColor::Custom([0x49, 0xac, 0x66]),
+            "bar-green",
+            tx("Green"),
+        ),
+        (
+            InkColor::Custom([0x19, 0xa6, 0xa0]),
+            "panel-teal",
+            tx("Teal"),
+        ),
+        (InkColor::Custom([0x41, 0x6e, 0xe0]), "bar-blue", tx("Blue")),
+        (
+            InkColor::Custom([0x96, 0x63, 0xdf]),
+            "panel-purple",
+            tx("Purple"),
+        ),
+        (
+            InkColor::Custom([0xdb, 0x5e, 0x9f]),
+            "panel-pink",
+            tx("Pink"),
+        ),
+    ]
+}
+
+/// One ink of the strip: a round swatch, ringed in the accent colour when
+/// it is the colour now.
+fn ink_swatch(
+    id: &'static str,
+    ix: usize,
+    name: &'static str,
+    color: Hsla,
+    lit: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let ring = theme.accent;
+    keys::tab_stop(
+        keys::keep_keys_on_click(div().id((id, ix))),
+        Role::Button,
+        name,
+        theme,
+    )
+    .when(lit, |button| button.aria_toggled(Toggled::True))
+    .relative()
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .w(px(26.))
+    .h(px(30.))
+    .cursor_pointer()
+    .tooltip(move |_, cx| cx.new(|_| PanelTip(name.into())).into())
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(26.))
+            .rounded_full()
+            .border_2()
+            .border_color(if lit { ring } else { gpui::transparent_black() })
+            .hover(move |s| s.border_color(ring.opacity(0.35)))
+            .child(
+                div()
+                    .size(px(18.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.border.opacity(0.6))
+                    .bg(color),
+            ),
+    )
+    .child(probe(
+        id,
+        if matches!(
+            id,
+            "panel-fill-color"
+                | "panel-gradient-color"
+                | "panel-text-color"
+                | "panel-border"
+                | "panel-color"
+        ) {
+            ix
+        } else {
+            0
+        },
+    ))
+}
+
+/// The width slider's wedge, thick at its left.
+const WEDGE: Glyph = Glyph {
+    stroke: "",
+    fill: "M3 10l18 1.6v.8L3 14z",
+};
+/// The opacity slider's disc, half filled.
+const HALF_DISC: Glyph = Glyph {
+    stroke: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16z",
+    fill: "M12 4a8 8 0 0 0 0 16z",
+};
+/// The reset button's turning arrow.
+const RESET: Glyph = Glyph {
+    stroke: "M5 12a7 7 0 1 0 2.1-5L5 9M5 4.5V9h4.5",
+    fill: "",
+};
+
+/// What a press on one of a slider's stops does.
+type StopPick = Rc<dyn Fn(&mut DocumentEditor, &mut Window, &mut Context<DocumentEditor>)>;
+
+/// One stop of a slider: its probe, its name, and what picking it does.
+struct Stop {
+    id: &'static str,
+    ix: usize,
+    name: &'static str,
+    pick: StopPick,
+}
+
+/// How wide a slider's track is.
+const TRACK: f32 = 66.;
+
+/// A slider as the design draws it: `icon`, a thin track filled up to a
+/// round knob `at` along it, from 0 to 1, and `words` beside it. The track
+/// is split into one zone per stop, each named and with its probe, and a
+/// press or a drag over a zone picks its stop.
+#[allow(clippy::too_many_arguments)]
+fn slider(
+    id: &'static str,
+    name: &'static str,
+    icon: AnyElement,
+    stops: Vec<Stop>,
+    at: f32,
+    words: SharedString,
+    theme: &Theme,
+    cx: &mut Context<DocumentEditor>,
+) -> AnyElement {
+    let knob = 14.;
+    let zones: Vec<AnyElement> = stops
+        .into_iter()
+        .map(|stop| {
+            let Stop { id, ix, name, pick } = stop;
+            let drag = pick.clone();
+            keys::tab_stop(
+                keys::keep_keys_on_click(div().id(ElementId::Name(format!("{id}-{ix}").into()))),
+                Role::Button,
+                name,
+                theme,
+            )
+            .relative()
+            .flex_1()
+            .h_full()
+            .cursor_pointer()
+            .tooltip(move |_, cx| cx.new(|_| PanelTip(name.into())).into())
+            .child(probe(id, ix))
+            .on_click(cx.listener(move |editor, _, window, cx| pick(editor, window, cx)))
+            .on_mouse_move(
+                cx.listener(move |editor, event: &gpui::MouseMoveEvent, window, cx| {
+                    if event.pressed_button == Some(gpui::MouseButton::Left) {
+                        drag(editor, window, cx)
+                    }
+                }),
+            )
+            .into_any_element()
+        })
+        .collect();
+    let (accent, line, knob_fill) = (theme.accent, theme.border, theme.raised);
+    let track = div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .w(px(TRACK))
+        .h(px(22.))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(9.))
+                .h(px(4.))
+                .rounded(px(2.))
+                .bg(line),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .w(px(TRACK * at))
+                .top(px(9.))
+                .h(px(4.))
+                .rounded(px(2.))
+                .bg(accent),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(TRACK * at - knob / 2.))
+                .top(px(11. - knob / 2.))
+                .size(px(knob))
+                .rounded_full()
+                .border_2()
+                .border_color(accent)
+                .bg(knob_fill),
+        )
+        .child(div().absolute().inset_0().flex().children(zones))
+        .child(probe(id, 0));
+    div()
+        .id(ElementId::Name(format!("{id}-slider").into()))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .px(px(4.))
+        .role(Role::Group)
+        .aria_label(tr(name))
+        .child(icon)
+        .child(track)
+        .child(
+            div()
+                .flex_none()
+                .min_w(px(36.))
+                .ml(px(4.))
+                .text_size(px(crate::ui::TEXT_SM))
+                .text_color(theme.text)
+                .child(words),
+        )
+        .into_any_element()
+}
+
+/// The strip's last button: a rainbow disc with a `+`, which opens the
+/// custom colour picker.
+fn rainbow_button(lit: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let ring = theme.accent;
+    let disc = canvas(
+        |_, _, _| (),
+        |bounds: Bounds<Pixels>, _, window, _| {
+            // The design's conic sweep, as wedges round the centre.
+            const STOPS: [u32; 6] = [0xfa6767, 0xffe061, 0x52cd89, 0x48bdff, 0x9972ff, 0xfa6767];
+            const WEDGES: usize = 36;
+            let centre = bounds.center();
+            let r = f32::from(bounds.size.width) / 2.;
+            let at = |turn: f32| {
+                let a = turn * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                point(centre.x + px(r * a.cos()), centre.y + px(r * a.sin()))
+            };
+            for ix in 0..WEDGES {
+                let t = ix as f32 / WEDGES as f32;
+                let span = t * (STOPS.len() - 1) as f32;
+                let (lo, f) = (span.floor() as usize, span.fract());
+                let mix = |shift: u32| {
+                    let a = ((STOPS[lo] >> shift) & 0xff) as f32;
+                    let b = ((STOPS[(lo + 1).min(STOPS.len() - 1)] >> shift) & 0xff) as f32;
+                    (a + (b - a) * f).round() as u8
+                };
+                let color = rgb_of([mix(16), mix(8), mix(0)]);
+                let mut path = gpui::PathBuilder::fill();
+                path.move_to(centre);
+                path.line_to(at(t - 0.002));
+                path.line_to(at(t + 1. / WEDGES as f32 + 0.002));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    keys::tab_stop(
+        keys::keep_keys_on_click(div().id("panel-custom-color")),
+        Role::Button,
+        tr("Custom colour"),
+        theme,
+    )
+    .when(lit, |button| button.aria_toggled(Toggled::True))
+    .relative()
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .w(px(28.))
+    .h(px(30.))
+    .cursor_pointer()
+    .tooltip(|_, cx| cx.new(|_| PanelTip(tr("Custom colour").into())).into())
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(27.))
+            .rounded_full()
+            .border_2()
+            .border_color(if lit { ring } else { gpui::transparent_black() })
+            .hover(move |s| s.border_color(ring.opacity(0.35)))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(21.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .child(disc)
+                    .child(icons::drawn(
+                        icons::PLUS,
+                        Pen {
+                            size: 13.,
+                            weight: 2.6,
+                            dash: None,
+                        },
+                        gpui::white(),
+                    )),
+            ),
+    )
+    .child(probe("panel-custom-color", 0))
 }
 
 impl DocumentEditor {
@@ -304,23 +644,10 @@ impl DocumentEditor {
                     frame: false,
                 }
             }
-            Tool::Eraser | Tool::StrokeEraser => Shown {
-                look: Look {
-                    width: style.eraser,
-                    ..Look::default()
-                },
-                heads: None,
-                line: None,
-                shape: false,
-                corners: false,
-                drawn: false,
-                speed: None,
-                width_only: true,
-                frame: false,
-            },
-            // A new frame takes a frame's own look, which the panel sets once
-            // it is drawn.
-            Tool::Lasso | Tool::Frame => return None,
+            // As in the design, the erasers and the lasso have no settings
+            // bar; a new frame takes a frame's own look, which the panel
+            // sets once it is drawn.
+            Tool::Eraser | Tool::StrokeEraser | Tool::Lasso | Tool::Frame => return None,
             Tool::Line | Tool::Arrow => Shown {
                 look: style.look,
                 heads: None,
@@ -445,12 +772,22 @@ impl DocumentEditor {
             cx.notify();
             return;
         }
-        let text = match current {
-            InkColor::Custom(rgb) => flumen_model::hex(rgb),
-            _ => String::new(),
+        // The picker opens on the colour now, as the design's does.
+        let rgb = match current {
+            InkColor::Custom(rgb) => rgb,
+            other => {
+                let shown = Theme::for_appearance(window.appearance())
+                    .ink(other)
+                    .to_rgb();
+                [shown.r, shown.g, shown.b].map(|v| (v * 255.).round() as u8)
+            }
         };
+        let text = flumen_model::hex(rgb);
+        let (hue, sat, val) = hsv_of(rgb);
         let hex = cx.new(|cx| {
-            let mut field = TextField::new("#rrggbb", cx).named("Hex colour").compact();
+            let mut field = TextField::new("#rrggbb", cx)
+                .named(tx("Hex colour"))
+                .compact();
             field.set_text(&text, cx);
             field
         });
@@ -464,6 +801,18 @@ impl DocumentEditor {
                     editor.take_color(slot, InkColor::Custom(rgb), window, cx);
                 }
             }),
+            // The field opens filled with the colour now; a new code typed
+            // into it, from its `#`, takes the old one's place.
+            cx.subscribe(&hex, |_, field, edited: &crate::text_field::Edited, cx| {
+                let text = edited.0.clone();
+                if let Some(at) = text.rfind('#').filter(|at| *at > 0) {
+                    let typed = text[at..].to_owned();
+                    field.update(cx, |field, cx| {
+                        let end = typed.len();
+                        field.set_text_at(&typed, end, cx)
+                    });
+                }
+            }),
             cx.subscribe_in(&hex, window, |editor, _, _: &Cancelled, window, cx| {
                 editor.panel.custom = None;
                 window.focus(&editor.focus.clone(), cx);
@@ -472,7 +821,11 @@ impl DocumentEditor {
         ];
         self.panel.custom = Some(Custom {
             slot,
-            hue: 210.,
+            hue,
+            sat,
+            val,
+            square: Rc::default(),
+            hues: Rc::default(),
             hex,
             _events: events,
         });
@@ -492,8 +845,9 @@ impl DocumentEditor {
         let picked = now.or_else(|| self.typing_pick());
         if picked.is_none() && self.draw.is_none() {
             self.panel.custom = None;
-            if self.text_tool_on() {
-                let of: SharedString = "Next box".into();
+            // The design sets no next box from the Ribbon.
+            if self.text_tool_on() && !crate::theme::ribbon() {
+                let of: SharedString = trc("new box", "Next box").into();
                 let more = self.panel.more.as_ref() == Some(&of);
                 return Some(Settings {
                     of,
@@ -514,9 +868,9 @@ impl DocumentEditor {
         if let Some(shown) = &shown {
             if !shown.width_only {
                 let name = if shown.drawn || shown.frame {
-                    "Stroke"
+                    tx("Stroke")
                 } else {
-                    "Colour"
+                    tx("Colour")
                 };
                 rows.push(self.color_row(name, Slot::Stroke, shown.look.stroke, theme, window, cx));
             }
@@ -524,7 +878,7 @@ impl DocumentEditor {
                 rows.push(self.fill_row(shown.look.fill, theme, cx));
                 if shown.look.fill != Fill::None {
                     rows.push(self.color_row(
-                        "Fill colour",
+                        tx("Fill colour"),
                         Slot::Fill,
                         shown.look.fill_color,
                         theme,
@@ -537,7 +891,7 @@ impl DocumentEditor {
                     rows.push(self.gradient_row(dir, None, theme, cx));
                     if let Some(gradient) = shown.look.gradient {
                         rows.push(self.color_row(
-                            "Second colour",
+                            tx("Second colour"),
                             Slot::GradientTo,
                             gradient.to,
                             theme,
@@ -548,7 +902,14 @@ impl DocumentEditor {
                 }
             }
             if !shown.frame {
-                rows.push(self.width_row(shown.look.width, theme, cx));
+                // A highlighter's band is wider than its width, and its
+                // bar says how wide it draws.
+                let spread =
+                    match picked.is_none() && self.tool_in_hand() == Some(Tool::Highlighter) {
+                        true => flumen_model::PenKind::Highlighter.spread(),
+                        false => 1.,
+                    };
+                rows.push(self.width_row(shown.look.width, spread, theme, cx));
             }
             if shown.drawn {
                 rows.push(self.dash_row(shown.look.dash, theme, cx));
@@ -568,6 +929,10 @@ impl DocumentEditor {
             }
             if let Some(speed) = shown.speed {
                 rows.push(self.speed_row(speed, theme, cx));
+            }
+            // The design's reset sits at the bar's end on a note space only.
+            if picked.is_none() && !shown.width_only && self.canvas.is_some() && !self.pdf {
+                rows.push(self.reset_row(theme, cx));
             }
         }
         if let Some(picked) = &picked {
@@ -596,28 +961,28 @@ impl DocumentEditor {
     /// in, how many things are picked, the one thing picked, or the tool.
     fn settings_of(&self, picked: Option<&Picked>, typing: bool, cx: &App) -> SharedString {
         if typing {
-            return "This box".into();
+            return tr("This box").into();
         }
         let doc = self.document(cx);
         if let Some(picked) = picked {
             if picked.count() > 1 {
-                return format!("{} picked", picked.count()).into();
+                return trn!("{count} picked", "{count} picked", picked.count()).into();
             }
             if let Some(shape) = picked.shapes().iter().find_map(|id| doc.shape(*id)) {
                 return match shape.kind() {
-                    ShapeKind::Rectangle => "Rectangle",
-                    ShapeKind::Diamond => "Diamond",
-                    ShapeKind::Ellipse => "Ellipse",
-                    ShapeKind::Frame => "Frame",
+                    ShapeKind::Rectangle => tr("Rectangle"),
+                    ShapeKind::Diamond => tr("Diamond"),
+                    ShapeKind::Ellipse => tr("Ellipse"),
+                    ShapeKind::Frame => tr("Frame"),
                 }
                 .into();
             }
             if let Some(line) = picked.lines().iter().find_map(|id| doc.connection(*id)) {
                 let arrow = line.from().head == Head::Arrow || line.to().head == Head::Arrow;
-                return if arrow { "Arrow" } else { "Line" }.into();
+                return if arrow { tr("Arrow") } else { tr("Line") }.into();
             }
             if !picked.strokes().is_empty() {
-                return "Ink".into();
+                return tr("Ink").into();
             }
             let card = picked
                 .boxes()
@@ -625,27 +990,27 @@ impl DocumentEditor {
                 .find_map(|id| doc.box_blocks(*id).and_then(|run| doc.get(run.start)))
                 .map(|block| block.kind());
             match card {
-                Some(flumen_model::BlockKind::NoteCard { .. }) => return "Note card".into(),
-                Some(flumen_model::BlockKind::LinkCard) => return "Link card".into(),
+                Some(flumen_model::BlockKind::NoteCard { .. }) => return tr("Note card").into(),
+                Some(flumen_model::BlockKind::LinkCard) => return tr("Link card").into(),
                 _ => {}
             }
             return match self.text_boxes(picked, cx).is_empty() {
-                true => "Image",
-                false => "Text box",
+                true => tr("Image"),
+                false => tr("This box"),
             }
             .into();
         }
         match self.tool_in_hand() {
-            Some(Tool::Pen) => "Pen",
-            Some(Tool::Highlighter) => "Highlighter",
-            Some(Tool::Eraser) => "Eraser",
-            Some(Tool::StrokeEraser) => "Stroke eraser",
-            Some(Tool::Rectangle) => "Rectangle",
-            Some(Tool::Diamond) => "Diamond",
-            Some(Tool::Ellipse) => "Ellipse",
-            Some(Tool::Line) => "Line",
-            Some(Tool::Arrow) => "Arrow",
-            Some(Tool::Frame) => "Frame",
+            Some(Tool::Pen) => tr("Pen"),
+            Some(Tool::Highlighter) => tr("Highlighter"),
+            Some(Tool::Eraser) => tr("Eraser"),
+            Some(Tool::StrokeEraser) => tr("Stroke eraser"),
+            Some(Tool::Rectangle) => tr("Rectangle"),
+            Some(Tool::Diamond) => tr("Diamond"),
+            Some(Tool::Ellipse) => tr("Ellipse"),
+            Some(Tool::Line) => tr("Line"),
+            Some(Tool::Arrow) => tr("Arrow"),
+            Some(Tool::Frame) => tr("Frame"),
             Some(Tool::Lasso) | None => "",
         }
         .into()
@@ -669,7 +1034,7 @@ impl DocumentEditor {
 
     /// The box the caret is in on a note space, which the panel shows the
     /// settings of while you type, as if it were picked.
-    fn typing_pick(&self) -> Option<Picked> {
+    pub(super) fn typing_pick(&self) -> Option<Picked> {
         match self.canvas.as_ref().map(|canvas| &canvas.pointer) {
             Some(&super::pointer::Pointer::Editing { textbox }) => Some(Picked::single(textbox)),
             _ => None,
@@ -688,7 +1053,7 @@ impl DocumentEditor {
     fn next_box_sections(&self, more: bool, theme: &Theme, cx: &mut Context<Self>) -> Vec<Section> {
         let next = self.panel.next;
         let set = |change, cx: &mut Context<Self>| next_click(change, cx);
-        let mut rows = text_rows_with(next.text, &set, theme, cx);
+        let mut rows = text_rows_with(next.text, &set, None, theme, cx);
         let colour = |tint: Option<Tint>, cx: &mut Context<Self>| -> OnClick {
             Box::new(cx.listener(move |editor, _, _, cx| {
                 editor.panel.next.border = tint;
@@ -696,7 +1061,7 @@ impl DocumentEditor {
                 cx.notify();
             }))
         };
-        let more_click = more_click("Next box".into(), more, cx);
+        let more_click = more_click(trc("new box", "Next box").into(), more, cx);
         rows.push(colour_row_with(
             next.border,
             &colour,
@@ -711,7 +1076,7 @@ impl DocumentEditor {
         let none = swatch_button(
             "panel-bg-none",
             0,
-            "No background",
+            tx("No background"),
             theme.raised,
             next.fill.is_none(),
             Some(mark(Mark::Nothing, theme.muted)),
@@ -732,7 +1097,7 @@ impl DocumentEditor {
             colours: true,
             ..section(
                 "chip-bg",
-                "Background",
+                tx("Background"),
                 next.fill.map_or(Chip::Mark(Mark::Nothing), |tint| {
                     Chip::Dot(theme.tint(tint))
                 }),
@@ -800,43 +1165,44 @@ impl DocumentEditor {
             Slot::Fill => "panel-fill-color",
             Slot::GradientTo => "panel-gradient-color",
         };
-        let swatches = palette()
+        // One strip of bright round swatches, as in the design: the text's
+        // colour, then eight bright inks, then the rainbow that opens the
+        // custom picker. A colour a stroke already has keeps showing as it
+        // was saved.
+        let swatches = ink_palette()
             .into_iter()
             .enumerate()
-            .map(|(ix, (tint, id, label))| {
-                let color = InkColor::Tint(tint);
+            .map(|(ix, (color, id, label))| {
                 let lit = same_color(current, color);
-                swatch_button(probes(id), ix, label, theme.tint(tint), lit, None, theme)
+                ink_swatch(probes(id), ix, label, theme.ink(color), lit, theme)
                     .on_click(cx.listener(move |editor, _, window, cx| {
-                        editor.take_color(slot, color, window, cx)
+                        let change = match slot {
+                            Slot::Stroke => LookChange::Stroke(color),
+                            Slot::Fill => LookChange::FillColor(color),
+                            Slot::GradientTo => LookChange::GradientTo(color),
+                        };
+                        editor.take_setting(change, window, cx)
                     }))
                     .into_any_element()
             });
-        let (shows, plus) = match current {
-            InkColor::Custom(rgb_value) => (rgb_of(rgb_value), None),
-            _ => (theme.hover, Some(icons::icon(icons::PLUS, 12., theme.text))),
-        };
-        let custom = matches!(current, InkColor::Custom(_));
-        let more =
-            swatch_button(
-                "panel-custom-color",
-                0,
-                "Custom colour",
-                shows,
-                custom || self.custom_open(slot),
-                plus,
-                theme,
-            )
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                editor.toggle_custom(slot, current, window, cx)
-            }));
+        let custom = matches!(current, InkColor::Custom(rgb) if !ink_palette().iter().any(|(c, ..)| *c == InkColor::Custom(rgb)));
+        let more = rainbow_button(custom || self.custom_open(slot), theme).on_click(cx.listener(
+            move |editor, _, window, cx| editor.toggle_custom(slot, current, window, cx),
+        ));
         let shown = theme.ink(current);
         let (probe, chip) = match slot {
+            Slot::Stroke if name == "Colour" => ("chip-stroke", Chip::Dot(shown)),
             Slot::Stroke => ("chip-stroke", Chip::Ring(shown)),
             Slot::Fill => ("chip-fill-color", Chip::Dot(shown)),
             Slot::GradientTo => ("chip-gradient-color", Chip::Dot(shown)),
         };
-        let body = buttons().children(swatches).child(more);
+        let body = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(1.))
+            .children(swatches)
+            .child(more);
         let custom = self
             .custom_open(slot)
             .then(|| self.custom_picker(theme, window, cx));
@@ -858,101 +1224,246 @@ impl DocumentEditor {
         let Some(custom) = &self.panel.custom else {
             return div().into_any_element();
         };
-        let (slot, hue, hex) = (custom.slot, custom.hue, custom.hex.clone());
-        let hue_cells = (0..HUES).map(|ix| {
-            let cell_hue = 360. * ix as f32 / HUES as f32;
-            let color = hsv(cell_hue, 1., 1.);
+        let (slot, hue, sat, val, hex) = (
+            custom.slot,
+            custom.hue,
+            custom.sat,
+            custom.val,
+            custom.hex.clone(),
+        );
+        let (square_at, hues_at) = (custom.square.clone(), custom.hues.clone());
+        let now = hsv(hue, sat, val);
+        let white = gpui::white();
+        let black = gpui::black();
+        // A smooth square, as the design's: the hue at full, whitened to
+        // the left and darkened downwards, with a round handle.
+        let handle = |left: f32, top: f32, size: f32, fill: Hsla| {
             div()
-                .id(("panel-hue", ix))
-                .flex_1()
-                .h(px(12.))
-                .bg(rgb_of(color))
-                .child(probe("panel-hue", ix))
-                .cursor_pointer()
-                .on_click(cx.listener(move |editor, _, _, cx| {
-                    if let Some(custom) = &mut editor.panel.custom {
-                        custom.hue = cell_hue;
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
-        });
-        let square = (0..SQUARE_DOWN).map(|row| {
-            let cells = (0..SQUARE_ACROSS).map(move |col| {
-                let s = col as f32 / (SQUARE_ACROSS - 1) as f32;
-                let v = 1. - row as f32 / (SQUARE_DOWN - 1) as f32;
-                (col, row, hsv(hue, s, v))
-            });
-            div()
-                .flex()
-                .children(cells.map(|(col, row, color)| {
-                    let ix = row * SQUARE_ACROSS + col;
-                    div()
-                        .id(("panel-square", ix))
-                        .flex_1()
-                        .h(px(12.))
-                        .bg(rgb_of(color))
-                        .child(probe("panel-square", ix))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            editor.take_color(slot, InkColor::Custom(color), window, cx);
-                        }))
-                        .into_any_element()
-                }))
-                .into_any_element()
-        });
-        let recent = draw_prefs::recent(cx);
-        let kept = recent.into_iter().enumerate().map(|(ix, color)| {
-            swatch_button(
-                "panel-recent",
-                ix,
-                "Recent colour",
-                rgb_of(color),
-                false,
-                None,
-                theme,
+                .absolute()
+                .left(px(left - size / 2.))
+                .top(px(top - size / 2.))
+                .size(px(size))
+                .rounded_full()
+                .border_2()
+                .border_color(white)
+                .bg(fill)
+                .shadow_sm()
+        };
+        let [sw, sh] = {
+            let b = square_at.get();
+            [f32::from(b.size.width), f32::from(b.size.height)]
+        };
+        let square = div()
+            .id("panel-square")
+            .relative()
+            .h(px(SQUARE_HIGH))
+            .rounded(px(6.))
+            .bg(rgb_of(hsv(hue, 1., 1.)))
+            .cursor_crosshair()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(6.))
+                    .bg(gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(white, 0.),
+                        gpui::linear_color_stop(white.opacity(0.), 1.),
+                    )),
             )
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                editor.take_color(slot, InkColor::Custom(color), window, cx)
-            }))
-            .into_any_element()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(6.))
+                    .bg(gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(black.opacity(0.), 0.),
+                        gpui::linear_color_stop(black, 1.),
+                    )),
+            )
+            .child(place(square_at))
+            .when(sw > 0., |square| {
+                square.child(handle(sat * sw, (1. - val) * sh, 14., rgb_of(now)))
+            })
+            .child(probe("panel-square", 0))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|editor, event: &gpui::MouseDownEvent, _, cx| {
+                    editor.custom_at(true, event.position, cx)
+                }),
+            )
+            .on_mouse_move(cx.listener(|editor, event: &gpui::MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(gpui::MouseButton::Left) {
+                    editor.custom_at(true, event.position, cx)
+                }
+            }));
+        // The hue strip, smooth from red round to red, in six runs.
+        let runs = (0..6).map(|ix| {
+            let from = rgb_of(hsv(60. * ix as f32, 1., 1.));
+            let to = rgb_of(hsv(60. * (ix + 1) as f32, 1., 1.));
+            div().flex_1().h_full().bg(gpui::linear_gradient(
+                90.,
+                gpui::linear_color_stop(from, 0.),
+                gpui::linear_color_stop(to, 1.),
+            ))
         });
+        let hw = f32::from(hues_at.get().size.width);
+        let hues = div()
+            .id("panel-hue")
+            .relative()
+            .h(px(12.))
+            .my(px(4.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .children(runs),
+            )
+            .child(place(hues_at))
+            .when(hw > 0., |hues| {
+                hues.child(handle(hue / 360. * hw, 6., 16., rgb_of(hsv(hue, 1., 1.))))
+            })
+            .child(probe("panel-hue", 0))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|editor, event: &gpui::MouseDownEvent, _, cx| {
+                    editor.custom_at(false, event.position, cx)
+                }),
+            )
+            .on_mouse_move(cx.listener(|editor, event: &gpui::MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(gpui::MouseButton::Left) {
+                    editor.custom_at(false, event.position, cx)
+                }
+            }));
+        let soft = theme.accent_soft;
+        let apply = keys::tab_stop(
+            keys::keep_keys_on_click(div().id("panel-apply")),
+            Role::Button,
+            tr("Apply"),
+            theme,
+        )
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(34.))
+        .px(px(12.))
+        .rounded(px(8.))
+        .bg(soft)
+        .hover(move |s| s.bg(soft.opacity(0.7)))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.accent)
+        .child(tr("Apply"))
+        .child(probe("panel-apply", 0))
+        .on_click(cx.listener(move |editor, _, window, cx| {
+            let Some(custom) = &editor.panel.custom else {
+                return;
+            };
+            let typed = flumen_model::parse_hex(custom.hex.read(cx).text());
+            let rgb = typed.unwrap_or_else(|| hsv(custom.hue, custom.sat, custom.val));
+            editor.take_color(slot, InkColor::Custom(rgb), window, cx);
+        }));
+        // The colour now, its hex code, and Apply.
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(18.))
+                    .rounded_full()
+                    .bg(rgb_of(now)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .child(hex)
+                    .child(probe("panel-hex", 0)),
+            )
+            .child(apply);
+        let recent = draw_prefs::recent(cx);
+        let kept: Vec<AnyElement> = recent
+            .into_iter()
+            .enumerate()
+            .map(|(ix, color)| {
+                swatch_button(
+                    "panel-recent",
+                    ix,
+                    tx("Recent colour"),
+                    rgb_of(color),
+                    false,
+                    None,
+                    theme,
+                )
+                .on_click(cx.listener(move |editor, _, window, cx| {
+                    editor.take_color(slot, InkColor::Custom(color), window, cx)
+                }))
+                .into_any_element()
+            })
+            .collect();
         let _ = window;
         div()
             .flex()
             .flex_col()
-            .gap(px(5.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(4.))
-                    .overflow_hidden()
-                    .children(square),
-            )
-            .child(
-                div()
-                    .flex()
-                    .rounded(px(4.))
-                    .overflow_hidden()
-                    .children(hue_cells),
-            )
-            .child(div().relative().child(hex).child(probe("panel-hex", 0)))
-            .child(buttons().children(kept))
+            .gap(px(8.))
+            .child(square)
+            .child(hues)
+            .child(row)
+            .when(!kept.is_empty(), |picker| {
+                picker.child(buttons().children(kept))
+            })
             .into_any_element()
+    }
+
+    /// A press or a drag at `at` on the custom picker's square, or on its
+    /// hue strip: the handle moves there, and the hex code follows.
+    fn custom_at(&mut self, square: bool, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(custom) = &mut self.panel.custom else {
+            return;
+        };
+        let bounds = match square {
+            true => custom.square.get(),
+            false => custom.hues.get(),
+        };
+        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        if w <= 0. || h <= 0. {
+            return;
+        }
+        let x = (f32::from(at.x - bounds.origin.x) / w).clamp(0., 1.);
+        let y = (f32::from(at.y - bounds.origin.y) / h).clamp(0., 1.);
+        match square {
+            true => {
+                custom.sat = x;
+                custom.val = 1. - y;
+            }
+            false => custom.hue = (x * 360.).min(359.9),
+        }
+        let text = flumen_model::hex(hsv(custom.hue, custom.sat, custom.val));
+        custom.hex.update(cx, |field, cx| field.set_text(&text, cx));
+        cx.notify();
     }
 
     fn fill_row(&self, fill: Fill, theme: &Theme, cx: &mut Context<Self>) -> Section {
         let options: [(Fill, Mark, &'static str, &'static str); 4] = [
-            (Fill::None, Mark::Nothing, "No fill", "panel-fill-none"),
-            (Fill::Hatch, Mark::Hatch, "Hatched", "panel-fill-hatch"),
+            (Fill::None, Mark::Nothing, tx("No fill"), "panel-fill-none"),
+            (Fill::Hatch, Mark::Hatch, tx("Hatched"), "panel-fill-hatch"),
             (
                 Fill::Cross,
                 Mark::Cross,
-                "Cross-hatched",
+                tx("Cross-hatched"),
                 "panel-fill-cross",
             ),
-            (Fill::Solid, Mark::Solid, "Solid", "panel-fill-solid"),
+            (Fill::Solid, Mark::Solid, tx("Solid"), "panel-fill-solid"),
         ];
         let row = options.into_iter().map(|(each, mark, name, id)| {
             icon_button(id, name, each == fill, mark, theme)
@@ -969,7 +1480,7 @@ impl DocumentEditor {
         };
         section(
             "chip-fill",
-            "Fill",
+            tx("Fill"),
             Chip::Mark(shows),
             buttons().children(row),
         )
@@ -1010,7 +1521,7 @@ impl DocumentEditor {
         let shows = dir.map_or(Mark::Box, Mark::Gradient);
         section(
             probe,
-            "Gradient",
+            tx("Gradient"),
             Chip::Mark(shows),
             buttons().children(row),
         )
@@ -1058,7 +1569,7 @@ impl DocumentEditor {
             swatch_button(
                 "panel-bg-none",
                 0,
-                "No background",
+                tx("No background"),
                 theme.raised,
                 fill.is_none(),
                 Some(mark(Mark::Nothing, theme.muted)),
@@ -1082,7 +1593,7 @@ impl DocumentEditor {
             colours: true,
             ..section(
                 "chip-bg",
-                "Background",
+                tx("Background"),
                 chip,
                 buttons().child(none).children(colours),
             )
@@ -1096,7 +1607,7 @@ impl DocumentEditor {
                     colours: true,
                     ..section(
                         "chip-bg-to",
-                        "Second colour",
+                        tx("Second colour"),
                         Chip::Dot(theme.tint(to)),
                         buttons().children(row),
                     )
@@ -1223,7 +1734,12 @@ impl DocumentEditor {
             return vec![];
         };
         let set = |change, cx: &mut Context<Self>| look_click(boxes.clone(), change, cx);
-        text_rows_with(text, &set, theme, cx)
+        let sized = boxes.clone();
+        let default_box: OnClick =
+            Box::new(cx.listener(move |editor, _, window, cx| {
+                editor.default_box_width(&sized, window, cx)
+            }));
+        text_rows_with(text, &set, Some(default_box), theme, cx)
     }
 
     /// The border of every picked box, image boxes too, lit from the first
@@ -1296,37 +1812,73 @@ impl DocumentEditor {
         self.commit(at, Edit::SetBoxFill { boxes, change }, window, cx);
     }
 
-    fn width_row(&self, width: InkWidth, theme: &Theme, cx: &mut Context<Self>) -> Section {
-        let options: [(InkWidth, f32, &'static str, &'static str); 3] = [
-            (InkWidth::Fine, 1.5, "Thin", "bar-thin"),
-            (InkWidth::Medium, 3., "Medium", "bar-medium"),
-            (InkWidth::Bold, 5., "Thick", "bar-thick"),
+    /// The width as a slider, as in the design: a wedge, a track of three
+    /// stops, and the width in points beside it. A press or a drag on the
+    /// track picks the stop under it.
+    fn width_row(
+        &self,
+        width: InkWidth,
+        spread: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let options: [(InkWidth, &'static str, &'static str); 3] = [
+            (InkWidth::Fine, tx("Thin"), "bar-thin"),
+            (InkWidth::Medium, tx("Medium"), "bar-medium"),
+            (InkWidth::Bold, tx("Thick"), "bar-thick"),
         ];
-        let row = options.into_iter().map(|(each, thick, name, id)| {
-            icon_button(id, name, each == width, Mark::Width(thick), theme)
-                .on_click(cx.listener(move |editor, _, window, cx| {
-                    editor.take_setting(LookChange::Width(each), window, cx)
-                }))
-                .into_any_element()
-        });
-        let thick = match width {
-            InkWidth::Fine => 1.5,
-            InkWidth::Medium => 3.,
-            InkWidth::Bold => 5.,
+        let at = options
+            .iter()
+            .position(|(each, ..)| *each == width)
+            .unwrap_or(1);
+        let stops = options
+            .into_iter()
+            .map(|(each, name, id)| {
+                let pick: StopPick = Rc::new(move |editor, window, cx| {
+                    if each != width {
+                        editor.take_setting(LookChange::Width(each), window, cx)
+                    }
+                });
+                Stop {
+                    id,
+                    ix: 0,
+                    name,
+                    pick,
+                }
+            })
+            .collect();
+        let units = width.page_units();
+        let drawn = units * spread;
+        let words: SharedString = match drawn.fract() == 0. {
+            true => trf!("{width} px", width = format!("{drawn:.0}")).into(),
+            false => trf!("{width} px", width = drawn).into(),
         };
-        section(
+        let body = slider(
             "chip-width",
-            "Width",
-            Chip::Mark(Mark::Width(thick)),
-            buttons().children(row),
-        )
+            tx("Width"),
+            icons::drawn(WEDGE, Pen::sized(18.), theme.text),
+            stops,
+            at as f32 / 2.,
+            words,
+            theme,
+            cx,
+        );
+        Section {
+            switch: true,
+            ..section(
+                "chip-width",
+                tx("Width"),
+                Chip::Mark(Mark::Width(units.min(5.))),
+                body,
+            )
+        }
     }
 
     fn dash_row(&self, dash: Dash, theme: &Theme, cx: &mut Context<Self>) -> Section {
         let options: [(Dash, &'static str, &'static str); 3] = [
-            (Dash::Solid, "Solid line", "panel-dash-solid"),
-            (Dash::Dashed, "Dashed line", "panel-dash-dashed"),
-            (Dash::Dotted, "Dotted line", "panel-dash-dotted"),
+            (Dash::Solid, tx("Solid line"), "panel-dash-solid"),
+            (Dash::Dashed, tx("Dashed line"), "panel-dash-dashed"),
+            (Dash::Dotted, tx("Dotted line"), "panel-dash-dotted"),
         ];
         let row = options.into_iter().map(|(each, name, id)| {
             icon_button(id, name, each == dash, Mark::Dash(each), theme)
@@ -1337,7 +1889,7 @@ impl DocumentEditor {
         });
         section(
             "chip-dash",
-            "Style",
+            tx("Style"),
             Chip::Mark(Mark::Dash(dash)),
             buttons().children(row),
         )
@@ -1345,9 +1897,9 @@ impl DocumentEditor {
 
     fn rough_row(&self, rough: Rough, theme: &Theme, cx: &mut Context<Self>) -> Section {
         let options: [(Rough, &'static str, &'static str); 3] = [
-            (Rough::None, "No hand-drawn look", "panel-rough-none"),
-            (Rough::Some, "Slightly hand-drawn", "panel-rough-some"),
-            (Rough::Full, "Rough", "panel-rough-full"),
+            (Rough::None, tx("No hand-drawn look"), "panel-rough-none"),
+            (Rough::Some, tx("Slightly hand-drawn"), "panel-rough-some"),
+            (Rough::Full, tx("Rough"), "panel-rough-full"),
         ];
         let row = options.into_iter().map(|(each, name, id)| {
             icon_button(id, name, each == rough, Mark::Rough(each), theme)
@@ -1358,7 +1910,7 @@ impl DocumentEditor {
         });
         section(
             "chip-rough",
-            "Hand-drawn",
+            tx("Hand-drawn"),
             Chip::Mark(Mark::Rough(rough)),
             buttons().children(row),
         )
@@ -1366,8 +1918,8 @@ impl DocumentEditor {
 
     fn corner_row(&self, round: bool, theme: &Theme, cx: &mut Context<Self>) -> Section {
         let options: [(bool, &'static str, &'static str); 2] = [
-            (false, "Sharp corners", "panel-corner-sharp"),
-            (true, "Rounded corners", "panel-corner-round"),
+            (false, tx("Sharp corners"), "panel-corner-sharp"),
+            (true, tx("Rounded corners"), "panel-corner-round"),
         ];
         let row = options.into_iter().map(|(each, name, id)| {
             icon_button(id, name, each == round, Mark::Corner(each), theme)
@@ -1378,7 +1930,7 @@ impl DocumentEditor {
         });
         section(
             "chip-corner",
-            "Corners",
+            tx("Corners"),
             Chip::Mark(Mark::Corner(round)),
             buttons().children(row),
         )
@@ -1386,9 +1938,9 @@ impl DocumentEditor {
 
     fn line_row(&self, line: LineStyle, theme: &Theme, cx: &mut Context<Self>) -> Section {
         let options: [(LineStyle, &'static str, &'static str); 3] = [
-            (LineStyle::Straight, "Straight", "panel-line-straight"),
-            (LineStyle::Curve, "Curved", "panel-line-curve"),
-            (LineStyle::Elbow, "Elbowed", "panel-line-elbow"),
+            (LineStyle::Straight, tx("Straight"), "panel-line-straight"),
+            (LineStyle::Curve, tx("Curved"), "panel-line-curve"),
+            (LineStyle::Elbow, tx("Elbowed"), "panel-line-elbow"),
         ];
         let row = options.into_iter().map(|(each, name, id)| {
             icon_button(id, name, each == line, Mark::Path(each), theme)
@@ -1399,7 +1951,7 @@ impl DocumentEditor {
         });
         section(
             "chip-path",
-            "Path",
+            tx("Path"),
             Chip::Mark(Mark::Path(line)),
             buttons().children(row),
         )
@@ -1412,7 +1964,7 @@ impl DocumentEditor {
         };
         let start = icon_button(
             "panel-head-start",
-            "Arrowhead at the start",
+            tx("Arrowhead at the start"),
             from == Head::Arrow,
             Mark::Head { start: true },
             theme,
@@ -1426,7 +1978,7 @@ impl DocumentEditor {
         }));
         let end = icon_button(
             "panel-head-end",
-            "Arrowhead at the end",
+            tx("Arrowhead at the end"),
             to == Head::Arrow,
             Mark::Head { start: false },
             theme,
@@ -1441,75 +1993,70 @@ impl DocumentEditor {
         };
         section(
             "chip-heads",
-            "Arrowheads",
+            tx("Arrowheads"),
             Chip::Mark(shows),
             buttons().child(start).child(end),
         )
     }
 
-    /// The opacity as a stepped slider: a track of five steps, lit up to
-    /// the one it is at, with the number beside its name.
+    /// The opacity as a slider, as in the design: a half-filled disc, a
+    /// track of five stops, and the percent beside it.
     fn opacity_row(&self, opacity: u8, theme: &Theme, cx: &mut Context<Self>) -> Section {
         let names: [&'static str; 5] = [
-            "Opacity 20%",
-            "Opacity 40%",
-            "Opacity 60%",
-            "Opacity 80%",
-            "Opacity 100%",
+            tx("Opacity 20%"),
+            tx("Opacity 40%"),
+            tx("Opacity 60%"),
+            tx("Opacity 80%"),
+            tx("Opacity 100%"),
         ];
-        // Quiet colours, so a full track doesn't shout over the rest.
-        let (on, off) = (theme.muted, theme.border);
-        let steps = OPACITIES
+        let stops = OPACITIES
             .into_iter()
             .zip(names)
             .enumerate()
             .map(|(ix, (each, name))| {
-                let filled = each <= opacity;
-                keys::tab_stop(
-                    keys::keep_keys_on_click(div().id(("panel-opacity", ix))),
-                    Role::Button,
+                let pick: StopPick = Rc::new(move |editor, window, cx| {
+                    if each != opacity {
+                        editor.take_setting(LookChange::Opacity(each), window, cx)
+                    }
+                });
+                Stop {
+                    id: "panel-opacity",
+                    ix,
                     name,
-                    theme,
-                )
-                .when(each == opacity, |step| step.aria_toggled(Toggled::True))
-                .relative()
-                .flex()
-                .flex_1()
-                .items_center()
-                .h(px(16.))
-                .rounded(px(3.))
-                .tooltip(move |_, cx| cx.new(|_| PanelTip(name.into())).into())
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(4.))
-                        .rounded(px(2.))
-                        .bg(if filled { on } else { off })
-                        .hover(move |s| s.h(px(6.))),
-                )
-                .child(probe("panel-opacity", ix))
-                .on_click(cx.listener(move |editor, _, window, cx| {
-                    editor.take_setting(LookChange::Opacity(each), window, cx)
-                }))
-                .into_any_element()
-            });
-        let track = div().flex().w(px(120.)).gap(px(3.)).children(steps);
-        let _ = theme;
-        section(
+                    pick,
+                }
+            })
+            .collect();
+        let at = ((f32::from(opacity) - 20.) / 80.).clamp(0., 1.);
+        let body = slider(
             "chip-opacity",
-            "Opacity",
-            Chip::Words(format!("{opacity}%").into()),
-            track,
-        )
+            tx("Opacity"),
+            icons::drawn(HALF_DISC, Pen::sized(16.), theme.text),
+            stops,
+            at,
+            format!("{opacity}%").into(),
+            theme,
+            cx,
+        );
+        Section {
+            switch: true,
+            ..section(
+                "chip-opacity",
+                tx("Opacity"),
+                Chip::Words(format!("{opacity}%").into()),
+                body,
+            )
+        }
     }
 
-    /// Whether the pen's width follows its speed, as a small switch.
+    /// Whether the pen's width follows its speed: the word and a small
+    /// switch, as in the design.
     fn speed_row(&self, speed: bool, theme: &Theme, cx: &mut Context<Self>) -> Section {
         let hover = theme.hover;
         let switch = keys::tab_stop(
             keys::keep_keys_on_click(div().id("panel-speed")),
             Role::Button,
-            "Vary the pen's width with its speed",
+            tr("Vary the pen’s width with its speed"),
             theme,
         )
         .when(speed, |row| row.aria_toggled(Toggled::True))
@@ -1517,33 +2064,31 @@ impl DocumentEditor {
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.))
+        .gap(px(8.))
         .h(px(30.))
         .px(px(6.))
         .rounded(px(9.))
         .hover(move |s| s.bg(hover))
-        .text_size(px(12.))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text)
         .tooltip(|_, cx| {
-            cx.new(|_| PanelTip("Vary the pen's width with its speed".into()))
+            cx.new(|_| PanelTip(tr("Vary the pen’s width with its speed").into()))
                 .into()
         })
-        .child(mark(
-            Mark::Speed,
-            if speed { theme.text } else { theme.muted },
-        ))
+        .child(tr("Speed"))
         .child(
             div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .when(speed, |track| track.justify_end())
-                .w(px(24.))
-                .h(px(14.))
+                .w(px(26.))
+                .h(px(16.))
                 .p(px(2.))
-                .rounded(px(7.))
+                .rounded(px(8.))
                 .bg(if speed { theme.accent } else { theme.border })
-                .child(div().size(px(10.)).rounded(px(5.)).bg(theme.on_accent)),
+                .child(div().size(px(12.)).rounded(px(6.)).bg(theme.on_accent)),
         )
         .child(probe("panel-speed", 0))
         .on_click(cx.listener(move |editor, _, _, cx| editor.set_speed(!speed, cx)));
@@ -1551,11 +2096,65 @@ impl DocumentEditor {
             switch: true,
             ..section(
                 "panel-speed",
-                "Width follows speed",
+                tx("Width follows speed"),
                 Chip::Mark(Mark::Speed),
                 switch,
             )
         }
+    }
+
+    /// Puts the tool in hand back to how it draws at first, as the
+    /// design's reset button at the row's end does.
+    fn reset_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Section {
+        let soft = theme.accent_soft;
+        let button = keys::tab_stop(
+            keys::keep_keys_on_click(div().id("panel-reset")),
+            Role::Button,
+            tr("Reset to the tool’s first look"),
+            theme,
+        )
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(34.))
+        .rounded(px(10.))
+        .bg(soft)
+        .hover(move |s| s.bg(soft.opacity(0.7)))
+        .cursor_pointer()
+        .tooltip(|_, cx| {
+            cx.new(|_| PanelTip(tr("Reset to the tool’s first look").into()))
+                .into()
+        })
+        .child(icons::icon(RESET, 18., theme.accent))
+        .child(probe("panel-reset", 0))
+        .on_click(cx.listener(|editor, _, _, cx| editor.reset_tool_style(cx)));
+        Section {
+            switch: true,
+            ..section("panel-reset", tx("Reset"), Chip::Mark(Mark::Speed), button)
+        }
+    }
+
+    /// The tool in hand draws as it did at first again.
+    fn reset_tool_style(&mut self, cx: &mut Context<Self>) {
+        let first = super::ink::DrawStyle::default();
+        match self.tool_in_hand() {
+            Some(Tool::Pen) => {
+                self.style.pen = first.pen;
+                self.style.speed = first.speed;
+            }
+            Some(Tool::Highlighter) => self.style.highlighter = first.highlighter,
+            Some(Tool::Eraser | Tool::StrokeEraser) => self.style.eraser = first.eraser,
+            Some(Tool::Line | Tool::Arrow) => {
+                self.style.look = first.look;
+                self.style.line = first.line;
+            }
+            Some(Tool::Rectangle | Tool::Diamond | Tool::Ellipse) => self.style.look = first.look,
+            Some(Tool::Lasso | Tool::Frame) | None => return,
+        }
+        draw_prefs::save_style(self.style, cx);
+        cx.notify();
     }
     /// The commands that act on a pick: its layer, how it lines up when
     /// there is more than one thing, and the rest.
@@ -1573,39 +2172,39 @@ impl DocumentEditor {
         // live keymap.
         use crate::key_sheet::{self, Way};
         let zoom_way = Way::Bound(key_sheet::boxed::<super::ZoomToPick>, key_sheet::SPACE);
-        let zoom = icon_button(
+        let zoom = action_button(
             "panel-zoom-to",
-            key_sheet::tip("Zoom to it", &[zoom_way], cx),
+            key_sheet::tip(tr("Zoom to it"), &[zoom_way], cx),
+            icons::ZOOM_TO,
             false,
-            Mark::ZoomTo,
             theme,
         )
         .on_click(cx.listener(|editor, _, window, cx| editor.zoom_to_pick(window, cx)));
         let write = self.writable_pick(cx).map(|_| {
-            icon_button(
+            action_button(
                 "panel-write",
-                key_sheet::tip("Write", &[key_sheet::ENTER], cx),
+                key_sheet::tip(tr("Write"), &[key_sheet::ENTER], cx),
+                icons::PEN,
                 false,
-                Mark::Write,
                 theme,
             )
             .on_click(cx.listener(|editor, _, window, cx| editor.canvas_enter(window, cx)))
         });
         let open = self.card_pick(cx).map(|_| {
-            icon_button(
+            action_button(
                 "panel-open",
-                key_sheet::tip("Open", &[key_sheet::ENTER], cx),
+                key_sheet::tip(tr("Open"), &[key_sheet::ENTER], cx),
+                icons::OPEN,
                 false,
-                Mark::Open,
                 theme,
             )
             .on_click(cx.listener(|editor, _, window, cx| editor.canvas_enter(window, cx)))
         });
-        let delete = icon_button(
+        let delete = action_button(
             "panel-delete",
-            key_sheet::tip("Delete", &[key_sheet::DELETE], cx),
-            false,
-            Mark::Delete,
+            key_sheet::tip(tr("Delete"), &[key_sheet::DELETE], cx),
+            icons::TRASH,
+            true,
             theme,
         )
         .on_click(cx.listener(|editor, _, window, cx| {
@@ -1615,14 +2214,14 @@ impl DocumentEditor {
             .flex()
             .flex_none()
             .items_center()
-            .gap(GAP)
+            .gap(px(1.))
             .child(zoom)
             .children(write)
             .children(open)
             .child(delete);
         Some(Section {
             switch: true,
-            ..section("chip-pick", "Pick", Chip::Mark(Mark::ZoomTo), body)
+            ..section("chip-pick", tx("Pick"), Chip::Mark(Mark::ZoomTo), body)
         })
     }
 
@@ -1641,8 +2240,8 @@ impl DocumentEditor {
         };
         let spread = |across: bool, cx: &mut Context<Self>| {
             let (name, id) = match across {
-                true => ("Spread across", "panel-spread-across"),
-                false => ("Spread down", "panel-spread-down"),
+                true => (tx("Spread across"), "panel-spread-across"),
+                false => (tx("Spread down"), "panel-spread-down"),
             };
             (count > 2).then(|| {
                 icon_button(id, name, false, Mark::Spread { across }, theme).on_click(
@@ -1655,23 +2254,23 @@ impl DocumentEditor {
         (count > 1).then(|| {
             let across = aligns(
                 [
-                    (Align::Left, "Align left", "panel-align-left"),
-                    (Align::Centre, "Align centre", "panel-align-centre"),
-                    (Align::Right, "Align right", "panel-align-right"),
+                    (Align::Left, tx("Align left"), "panel-align-left"),
+                    (Align::Centre, tx("Align centre"), "panel-align-centre"),
+                    (Align::Right, tx("Align right"), "panel-align-right"),
                 ],
                 cx,
             );
             let down = aligns(
                 [
-                    (Align::Top, "Align top", "panel-align-top"),
-                    (Align::Middle, "Align middle", "panel-align-middle"),
-                    (Align::Bottom, "Align bottom", "panel-align-bottom"),
+                    (Align::Top, tx("Align top"), "panel-align-top"),
+                    (Align::Middle, tx("Align middle"), "panel-align-middle"),
+                    (Align::Bottom, tx("Align bottom"), "panel-align-bottom"),
                 ],
                 cx,
             );
             section(
                 "chip-align",
-                "Align",
+                tx("Align"),
                 Chip::Mark(Mark::Align(Align::Left)),
                 div()
                     .flex()
@@ -1693,6 +2292,7 @@ type OnClick = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
 fn text_rows_with(
     text: BoxText,
     set: &dyn Fn(BoxLookChange, &mut Context<DocumentEditor>) -> OnClick,
+    default_box: Option<OnClick>,
     theme: &Theme,
     cx: &mut Context<DocumentEditor>,
 ) -> Vec<Section> {
@@ -1702,24 +2302,22 @@ fn text_rows_with(
         .map(|(ix, (tint, _, label))| {
             let lit = text.color == tint;
             let click = set(BoxLookChange::TextColor(tint), cx);
-            swatch_button(
-                "panel-text-color",
-                ix,
-                label,
-                theme.tint(tint),
-                lit,
-                None,
-                theme,
-            )
-            .on_click(click)
-            .into_any_element()
+            ink_swatch("panel-text-color", ix, label, theme.tint(tint), lit, theme)
+                .on_click(click)
+                .into_any_element()
         })
         .collect();
+    let colours = colour_card(
+        colours,
+        "panel-text-color-reset",
+        set(BoxLookChange::TextColor(Tint::Text), cx),
+        theme,
+    );
     let sizes: [(&'static str, &'static str, &'static str); 4] = [
-        ("S", "Small text", "panel-size-s"),
-        ("M", "Medium text", "panel-size-m"),
-        ("L", "Large text", "panel-size-l"),
-        ("XL", "Extra large text", "panel-size-xl"),
+        ("S", tx("Small text"), "panel-size-s"),
+        ("M", tx("Medium text"), "panel-size-m"),
+        ("L", tx("Large text"), "panel-size-l"),
+        ("XL", tx("Extra large text"), "panel-size-xl"),
     ];
     let sizes: Vec<AnyElement> = TextSize::ALL
         .into_iter()
@@ -1731,10 +2329,37 @@ fn text_rows_with(
                 .into_any_element()
         })
         .collect();
+    // As in the design, the sizes and Default box, which puts a box back
+    // to a new box's width, in one row.
+    let default_box = default_box.map(|click| {
+        let hover = theme.hover;
+        keys::tab_stop(
+            keys::keep_keys_on_click(div().id("panel-default-box")),
+            Role::Button,
+            tr("Default box"),
+            theme,
+        )
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(BUTTON)
+        .px(px(7.))
+        .rounded(px(crate::ui::R2))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text)
+        .hover(move |s| s.bg(hover))
+        .cursor_pointer()
+        .child(tr("Default box"))
+        .child(probe("panel-default-box", 0))
+        .on_click(click)
+        .into_any_element()
+    });
     let aligns: [(&'static str, &'static str); 3] = [
-        ("Text on the left", "panel-text-left"),
-        ("Text in the centre", "panel-text-centre"),
-        ("Text on the right", "panel-text-right"),
+        (tx("Text on the left"), "panel-text-left"),
+        (tx("Text in the centre"), "panel-text-centre"),
+        (tx("Text on the right"), "panel-text-right"),
     ];
     let aligns: Vec<AnyElement> = TextAlign::ALL
         .into_iter()
@@ -1757,24 +2382,67 @@ fn text_rows_with(
             colours: true,
             ..section(
                 "chip-text-color",
-                "Text colour",
+                tx("Text colour"),
                 Chip::Square(theme.tint(text.color)),
-                buttons().children(colours),
+                colours,
             )
         },
-        section(
-            "chip-size",
-            "Size",
-            Chip::Mark(Mark::Letters(letters)),
-            buttons().children(sizes),
-        ),
-        section(
-            "chip-text-align",
-            "Text align",
-            Chip::Mark(Mark::TextAlign(text.align)),
-            buttons().children(aligns),
-        ),
+        Section {
+            colours: true,
+            ..section(
+                "chip-size",
+                tx("Size"),
+                Chip::Mark(Mark::Letters(letters)),
+                buttons().children(sizes).children(default_box),
+            )
+        },
+        Section {
+            colours: true,
+            ..section(
+                "chip-text-align",
+                tx("Text align"),
+                Chip::Mark(Mark::TextAlign(text.align)),
+                buttons().children(aligns),
+            )
+        },
     ]
+}
+
+/// The design's colour card: one row of round swatches, then Reset color
+/// under it, with `reset_probe` and `reset`.
+fn colour_card(
+    swatches: Vec<AnyElement>,
+    reset_probe: &'static str,
+    reset: OnClick,
+    theme: &Theme,
+) -> gpui::Div {
+    let hover = theme.text;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(div().flex().items_center().gap(px(1.)).children(swatches))
+        .child(
+            div().flex().child(
+                keys::tab_stop(
+                    keys::keep_keys_on_click(div().id(reset_probe)),
+                    Role::Button,
+                    tr("Reset colour"),
+                    theme,
+                )
+                .relative()
+                .px(px(4.))
+                .py(px(3.))
+                .text_size(px(crate::ui::TEXT_SM))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted)
+                .hover(move |s| s.text_color(hover))
+                .cursor_pointer()
+                .child(tr("Reset colour"))
+                .child(probe(reset_probe, 0))
+                .on_click(reset),
+            ),
+        )
 }
 
 /// The border row: none, or a colour, lit at `border`, each button handing
@@ -1785,46 +2453,29 @@ fn border_row_with(
     theme: &Theme,
     cx: &mut Context<DocumentEditor>,
 ) -> Section {
-    let none = swatch_button(
-        "panel-border-none",
-        0,
-        "No border",
-        theme.raised,
-        border.is_none(),
-        Some(mark(Mark::Nothing, theme.muted)),
-        theme,
-    )
-    .on_click(set(BoxLookChange::Border(None), cx))
-    .into_any_element();
     let colours: Vec<AnyElement> = palette()
         .into_iter()
         .enumerate()
         .map(|(ix, (tint, _, label))| {
             let lit = border == Some(tint);
-            swatch_button(
-                "panel-border",
-                ix,
-                label,
-                theme.tint(tint),
-                lit,
-                None,
-                theme,
-            )
-            .on_click(set(BoxLookChange::Border(Some(tint)), cx))
-            .into_any_element()
+            ink_swatch("panel-border", ix, label, theme.tint(tint), lit, theme)
+                .on_click(set(BoxLookChange::Border(Some(tint)), cx))
+                .into_any_element()
         })
         .collect();
+    // Reset color takes the border off, as the design's does.
+    let card = colour_card(
+        colours,
+        "panel-border-none",
+        set(BoxLookChange::Border(None), cx),
+        theme,
+    );
     let chip = border.map_or(Chip::Mark(Mark::Nothing), |tint| {
         Chip::Frame(theme.tint(tint))
     });
     Section {
         colours: true,
-        ..section(
-            "chip-border",
-            "Border",
-            chip,
-            buttons().child(none).children(colours),
-        )
+        ..section("chip-border", tx("Border"), chip, card)
     }
 }
 
@@ -1860,47 +2511,84 @@ fn colour_row_with(
     theme: &Theme,
     cx: &mut Context<DocumentEditor>,
 ) -> Section {
-    let none = swatch_button(
-        "panel-color-none",
-        0,
-        "No colour",
-        theme.raised,
-        border.is_none(),
-        Some(mark(Mark::Nothing, theme.muted)),
-        theme,
-    )
-    .on_click(colour(None, cx))
-    .into_any_element();
-    let colours: Vec<AnyElement> = palette()
+    let mut colours: Vec<AnyElement> = palette()
         .into_iter()
         .enumerate()
         .map(|(ix, (tint, _, label))| {
             let lit = border == Some(tint);
-            swatch_button("panel-color", ix, label, theme.tint(tint), lit, None, theme)
+            ink_swatch("panel-color", ix, label, theme.tint(tint), lit, theme)
                 .on_click(colour(Some(tint), cx))
                 .into_any_element()
         })
         .collect();
     let (name, icon) = match more {
-        true => ("Less", Mark::More { open: true }),
+        true => (tx("Less"), Mark::More { open: true }),
         false => (
-            "More: background, border, and frame",
+            tx("More: background, border, and frame"),
             Mark::More { open: false },
         ),
     };
-    let more = icon_button("panel-color-more", name, more, icon, theme).on_click(more_click);
+    // The design's card ends its row of swatches with a small round button;
+    // here it shows or hides the rest of a box's look.
+    colours.push(
+        round_more(name, more, icon, theme)
+            .on_click(more_click)
+            .into_any_element(),
+    );
+    // As the design's colour card: round swatches, then Reset color, which
+    // takes the colour off. Its chip shows the colour as a rounded square,
+    // as the design's Border chip does.
+    let card = colour_card(colours, "panel-color-none", colour(None, cx), theme);
     let chip = border.map_or(Chip::Mark(Mark::Nothing), |tint| {
-        Chip::Dot(theme.tint(tint))
+        Chip::Square(theme.tint(tint))
     });
     Section {
         colours: true,
-        ..section(
-            "chip-color",
-            "Colour",
-            chip,
-            buttons().child(none).children(colours).child(more),
-        )
+        ..section("chip-color", tx("Colour"), chip, card)
     }
+}
+
+/// The colour card's last button, round and as small as the design's
+/// custom-colour button at the end of its swatches: More, or Less while the
+/// rest of a box's look shows.
+fn round_more(
+    name: &'static str,
+    open: bool,
+    icon: Mark,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let ring = theme.accent;
+    let color = if open { theme.accent } else { theme.muted };
+    keys::tab_stop(
+        keys::keep_keys_on_click(div().id("panel-color-more")),
+        Role::Button,
+        name,
+        theme,
+    )
+    .when(open, |button| button.aria_toggled(Toggled::True))
+    .relative()
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .w(px(26.))
+    .h(px(30.))
+    .cursor_pointer()
+    .tooltip(move |_, cx| cx.new(|_| PanelTip(name.into())).into())
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(21.))
+            .rounded_full()
+            .border_1()
+            .border_color(if open { ring } else { theme.border })
+            .when(open, |inner| inner.bg(theme.accent_soft))
+            .hover(move |s| s.border_color(ring.opacity(0.6)))
+            .child(div().size(px(14.)).child(mark(icon, color))),
+    )
+    .child(probe("panel-color-more", 0))
 }
 
 /// A box's frame: a card or plain, lit at `frame`, each button handing its
@@ -1912,8 +2600,8 @@ fn frame_row_with(
     cx: &mut Context<DocumentEditor>,
 ) -> Section {
     let options: [(BoxFrame, &'static str, &'static str); 2] = [
-        (BoxFrame::Card, "Card", "panel-frame-card"),
-        (BoxFrame::Plain, "Plain", "panel-frame-plain"),
+        (BoxFrame::Card, tx("Card"), "panel-frame-card"),
+        (BoxFrame::Plain, tx("Plain"), "panel-frame-plain"),
     ];
     let row: Vec<AnyElement> = options
         .into_iter()
@@ -1925,7 +2613,7 @@ fn frame_row_with(
         .collect();
     section(
         "chip-frame",
-        "Frame",
+        tx("Frame"),
         Chip::Mark(Mark::Frame(frame)),
         buttons().children(row),
     )
@@ -1957,6 +2645,57 @@ fn look_click(
 /// `bar` says a floating bar is over the pick already, so the row goes
 /// under it.
 impl DocumentEditor {
+    fn fit_control(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let &super::pointer::Pointer::Editing { textbox } =
+            self.canvas.as_ref().map(|canvas| &canvas.pointer)?
+        else {
+            return None;
+        };
+        let doc = self.document(cx);
+        if self.pdf
+            || flumen_model::label_shape(doc, textbox).is_some()
+            || !doc
+                .box_blocks(textbox)?
+                .all(|ix| doc.get(ix).is_some_and(|b| super::fit::fits_kind(b.kind())))
+        {
+            return None;
+        }
+        // A switch: on while the box follows its text's width, and a press
+        // turns it off, back to the width the box had.
+        let on = self.fits_text(textbox, cx);
+        let hover = theme.hover;
+        Some(
+            keys::tab_stop(
+                div().id("box-fit-text"),
+                Role::Button,
+                tr("Fit to text"),
+                theme,
+            )
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(BAR_BUTTON))
+            .px(px(7.))
+            .rounded(px(crate::ui::R2))
+            .text_size(px(crate::ui::TEXT_SM))
+            .font_weight(FontWeight::MEDIUM)
+            .when(on, |b| b.bg(theme.accent_soft).text_color(theme.accent_ink))
+            .when(!on, |b| {
+                b.text_color(theme.ink_3).hover(move |s| s.bg(hover))
+            })
+            .cursor_pointer()
+            .child(tr("Fit to text"))
+            .child(probe("box-fit-text", 0))
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus.clone(), cx);
+                editor.toggle_fit(textbox, window, cx);
+            }))
+            .into_any_element(),
+        )
+    }
+
     pub(super) fn settings_dock(
         &mut self,
         settings: Settings,
@@ -1967,15 +2706,24 @@ impl DocumentEditor {
         self.settle_open(&settings);
         let Settings { of, sections, near } = settings;
         let open = self.panel.open;
+        let tool = self.draw.is_some() && self.pick_now().is_none() && self.typing_pick().is_none();
         let mut popover = None;
         let mut chips: Vec<AnyElement> = vec![];
         for each in sections {
             if each.switch {
+                // As in the design, a line before the actions.
+                if each.probe == "chip-pick" && !chips.is_empty() {
+                    chips.push(toolbar::separator(px(16.), px(4.), theme).into_any_element());
+                }
                 chips.push(each.body);
                 continue;
             }
             let lit = open == Some(each.probe);
             chips.push(self.chip(&each, lit, false, theme, cx));
+            // As in the design, a line after the ink's colour.
+            if each.colours && each.probe == "chip-stroke" {
+                chips.push(toolbar::separator(px(20.), px(4.), theme).into_any_element());
+            }
             if lit {
                 popover = Some(each);
             }
@@ -1983,72 +2731,100 @@ impl DocumentEditor {
         let strip = div()
             .id("settings-row")
             .role(Role::Toolbar)
-            .aria_label(SharedString::from(format!("{of} settings")))
+            .aria_label(SharedString::from(trf!("{of} settings", of = of)))
             .occlude()
             .relative()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(2.))
+            .gap(px(1.))
             .p(px(4.))
-            .rounded(px(14.))
-            .border_1()
-            .border_color(theme.border)
+            .rounded(px(crate::ui::R_POP))
             .bg(theme.raised)
-            .shadow_md()
+            .shadow(theme.shadow(2))
             .cursor_default()
-            .font_family(UI_FONT)
-            .when(!of.is_empty(), |strip| {
-                strip
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(8.))
-                            .text_size(px(12.))
-                            .text_color(theme.faint)
-                            .child(of.clone()),
-                    )
-                    .child(toolbar::separator(px(20.), px(1.), theme))
+            .font_family(crate::ui::text_face())
+            // As in the design, a tool's bar starts with its name in bold
+            // ink.
+            .when(!of.is_empty() && tool, |strip| {
+                strip.child(
+                    div()
+                        .flex_none()
+                        .pl(px(9.))
+                        .pr(px(6.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(of.clone()),
+                )
+            })
+            // As the design's tray over a box: what it is of, small and
+            // dim, then a hairline.
+            .when(!of.is_empty() && !tool, |strip| {
+                strip.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(px(BAR_BUTTON))
+                        .pl(px(8.))
+                        .pr(px(8.))
+                        .mr(px(3.))
+                        .border_r_1()
+                        .border_color(theme.line)
+                        .text_size(px(crate::ui::TEXT_SM))
+                        .text_color(theme.ink_3)
+                        .child(of.clone()),
+                )
             })
             .children(chips)
+            .children(self.fit_control(theme, cx))
             .child(measure(self.panel.strip.clone()));
         let popover = popover.map(|open| {
             let value = match &open.chip {
                 Chip::Words(words) => Some(words.clone()),
                 _ => None,
             };
+            // A colour's choices are the design's one strip of swatches,
+            // with no title over them.
+            let strip = open.colours;
             div()
                 .id("settings-popover")
                 .role(Role::Dialog)
-                .aria_label(open.title)
+                .aria_label(tr(open.title))
                 .occlude()
                 .relative()
                 .flex()
                 .flex_col()
                 .flex_none()
                 .gap(px(8.))
-                .p(px(12.))
-                .rounded(px(14.))
+                .p(px(if strip { 8. } else { 12. }))
+                .rounded(px(15.))
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.raised)
                 .shadow_lg()
                 .cursor_default()
                 .font_family(UI_FONT)
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .gap(px(16.))
-                        .text_size(px(12.))
-                        .text_color(theme.muted)
-                        .child(open.title)
-                        .children(value.map(|value| div().text_color(theme.text).child(value))),
-                )
-                .child(div().max_w(POPOVER).child(open.body))
+                .when(!strip, |pop| {
+                    pop.child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .gap(px(16.))
+                            .text_size(px(12.))
+                            .text_color(theme.muted)
+                            .child(tr(open.title))
+                            .children(value.map(|value| div().text_color(theme.text).child(value))),
+                    )
+                })
+                .child(match strip {
+                    true => div().child(open.body),
+                    false => div().max_w(POPOVER).child(open.body),
+                })
                 .children(open.custom.map(|custom| {
                     div()
-                        .w(POPOVER)
+                        .w(px(260.))
                         .pt(px(10.))
                         .border_t_1()
                         .border_color(theme.border)
@@ -2063,12 +2839,7 @@ impl DocumentEditor {
             size => size,
         };
         let [_, pop_h] = self.panel.popover.get();
-        let corner = self.corner();
-        let foot = match self.cluster_lifts(&corner, cx) {
-            true => toolbar::cluster_room(true, self.dock_two.get()),
-            false => self.foot_room(),
-        };
-        let foot = f32::from(foot);
+        let foot = f32::from(self.foot_clear(cx));
         let placed = match near {
             Some(near) => {
                 // Beside what is picked: above it, or under it when there is
@@ -2137,16 +2908,19 @@ impl DocumentEditor {
         gpui::deferred(div().absolute().inset_0().child(row).children(pop)).into_any_element()
     }
 
-    /// The Ribbon's third line: what the settings are of, then each setting
-    /// with its name, its choices in the line, a colour folded into one
-    /// swatch that opens its colours in the line, and the line wraps when
-    /// the pane is narrow.
+    /// The Ribbon's draw settings, as the design has them while drawing:
+    /// at the draw row's right end in a pane `width` points across from
+    /// `RIBBON_DRAW_PAIRED`, else on a line of their own under it. What is
+    /// picked, and the box typed in, take their settings in a row beside
+    /// them instead, as in the Dock.
     pub fn settings_line(
         &mut self,
+        width: f32,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.draw.as_ref()?;
         let settings = self.settings(theme, window, cx);
         let Some(settings) = settings else {
             self.panel.open = None;
@@ -2155,28 +2929,66 @@ impl DocumentEditor {
         self.settle_open(&settings);
         let Settings { of, sections, .. } = settings;
         let open = self.panel.open;
+        let drawing = self.is_drawing();
         let mut line: Vec<AnyElement> = vec![];
         for each in sections {
             let lit = open == Some(each.probe);
             // A setting shown in the line has its name where the Dock has its
             // button, so a replay that opens the button first works here too.
-            let inline = !each.switch && !each.colours;
+            let compact = self.is_drawing() && !each.switch;
+            let inline = !each.switch && !each.colours && !compact;
             let title = div()
                 .relative()
                 .flex_none()
                 .text_size(px(12.))
                 .text_color(theme.faint)
-                .child(each.title)
+                .child(tr(each.title))
                 .when(inline, |title| title.child(probe(each.probe, 0)));
             let mut group = div()
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap(px(6.))
-                .child(title);
+                .when(!compact && !(drawing && each.switch), |g| g.child(title));
             if each.switch {
                 group = group.child(each.body);
             } else if each.colours {
+                // A colour's strip opens under its chip, over the note, as
+                // in the design, so the line keeps its height.
+                group = group.child(self.chip(&each, lit, true, theme, cx));
+                if lit {
+                    let pop = div()
+                        .id("ribbon-colours")
+                        .occlude()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .mt(px(8.))
+                        .p(px(8.))
+                        .rounded(px(15.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.raised)
+                        .shadow_lg()
+                        .child(each.body)
+                        .children(each.custom.map(|custom| {
+                            div()
+                                .w(px(260.))
+                                .pt(px(10.))
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .child(custom)
+                        }));
+                    group = group.child(
+                        div().absolute().top_full().left_0().child(gpui::deferred(
+                            gpui::anchored()
+                                .snap_to_window_with_margin(px(8.))
+                                .child(pop),
+                        )),
+                    );
+                }
+            } else if compact {
                 group = group.child(self.chip(&each, lit, true, theme, cx));
                 if lit {
                     group = group.child(each.body).children(
@@ -2200,25 +3012,42 @@ impl DocumentEditor {
             }
             line.push(group.into_any_element());
         }
-        Some(
-            div()
+        // The design's settings: a soft pill at the draw row's right end,
+        // with the tool's name only in a wide pane, or a line of their own
+        // under the draw row, with the name.
+        let paired = width >= super::toolbar::RIBBON_DRAW_PAIRED;
+        let named = !paired || width >= 1050.;
+        let line_box = match paired {
+            true => div()
                 .id("ribbon-settings")
-                .role(Role::Toolbar)
-                .aria_label(SharedString::from(format!("{of} settings")))
                 .flex()
                 .flex_none()
-                .flex_wrap()
                 .items_center()
-                .gap_x(px(18.))
-                .gap_y(px(6.))
-                .min_h(px(42.))
-                .py(px(7.))
+                .gap_x(px(6.))
+                .h(px(38.))
+                .pl(px(10.))
+                .pr(px(4.))
+                .rounded(px(9.))
+                .bg(theme.chrome),
+            false => div()
+                .id("ribbon-settings")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_x(px(8.))
+                .bg(theme.chrome)
+                .h(px(43.))
                 .px(px(12.))
                 .border_b_1()
-                .border_color(theme.border)
+                .border_color(theme.border),
+        };
+        Some(
+            line_box
+                .role(Role::Toolbar)
+                .aria_label(SharedString::from(trf!("{of} settings", of = of)))
                 .font_family(UI_FONT)
                 .cursor_default()
-                .when(!of.is_empty(), |line| {
+                .when(!of.is_empty() && (named || !drawing), |line| {
                     line.child(
                         div()
                             .flex_none()
@@ -2229,6 +3058,7 @@ impl DocumentEditor {
                     )
                 })
                 .children(line)
+                .children(self.fit_control(theme, cx))
                 .into_any_element(),
         )
     }
@@ -2273,7 +3103,7 @@ impl DocumentEditor {
     ) -> AnyElement {
         let probe_name = each.probe;
         let hover = theme.hover;
-        let side = if ribbon { 14. } else { 16. };
+        let side = if ribbon { 14. } else { 15. };
         let shows = match &each.chip {
             Chip::Ring(color) => div()
                 .size(px(side))
@@ -2282,10 +3112,10 @@ impl DocumentEditor {
                 .border_color(*color)
                 .into_any_element(),
             Chip::Dot(color) => div()
-                .size(px(side))
+                .size(px(18.))
                 .rounded_full()
                 .border_1()
-                .border_color(theme.border)
+                .border_color(theme.border.opacity(0.6))
                 .bg(*color)
                 .into_any_element(),
             Chip::Frame(color) => div()
@@ -2295,17 +3125,17 @@ impl DocumentEditor {
                 .border_color(*color)
                 .into_any_element(),
             Chip::Square(color) => div()
-                .size(px(side))
-                .rounded(px(4.))
+                .size(px(if ribbon { side } else { 14. }))
+                .rounded(px(crate::ui::R1))
                 .border_1()
-                .border_color(theme.border)
+                .border_color(theme.line_2)
                 .bg(*color)
                 .into_any_element(),
-            Chip::Mark(icon) => mark(*icon, theme.text),
+            Chip::Mark(icon) => mark(*icon, theme.ink_2),
             Chip::Words(words) => div()
-                .text_size(px(12.))
+                .text_size(px(crate::ui::TEXT_SM))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
+                .text_color(theme.ink_2)
                 .child(words.clone())
                 .into_any_element(),
         };
@@ -2328,17 +3158,21 @@ impl DocumentEditor {
         .items_center()
         .gap(px(5.))
         .map(|chip| match ribbon {
-            true => chip
-                .h(px(26.))
-                .px(px(6.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(if lit { theme.tab_stroke } else { theme.border }),
-            false => chip.h(px(34.)).pl(px(9.)).pr(px(7.)).rounded(px(10.)),
+            true => chip.h(px(30.)).px(px(6.)).rounded(px(8.)),
+            false => chip
+                .h(px(BAR_BUTTON))
+                .min_w(px(BAR_BUTTON))
+                .px(px(5.))
+                .gap(px(3.))
+                .rounded(px(crate::ui::R2)),
         })
         .when(lit, |chip| chip.bg(theme.selected))
         .when(!lit, |chip| chip.hover(move |s| s.bg(hover)))
-        .tooltip(move |_, cx| cx.new(|_| PanelTip(tip.clone())).into())
+        // No tooltip while its choices are open: on the Ribbon it covered
+        // the first swatch.
+        .when(!lit, |chip| {
+            chip.tooltip(move |_, cx| cx.new(|_| PanelTip(tip.clone())).into())
+        })
         .child(shows)
         .child(icons::drawn(
             chevron,
@@ -2380,6 +3214,31 @@ fn measure(cell: Rc<Cell<[f32; 2]>>) -> impl IntoElement {
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// Where `cell` is on screen, kept as it paints.
+fn place(cell: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {})
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+}
+
+/// A colour's hue, in degrees, its saturation, and its value.
+fn hsv_of([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
+    let [r, g, b] = [r, g, b].map(|v| f32::from(v) / 255.);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let c = max - min;
+    let hue = match c == 0. {
+        true => 0.,
+        false if max == r => 60. * ((g - b) / c).rem_euclid(6.),
+        false if max == g => 60. * ((b - r) / c + 2.),
+        false => 60. * ((r - g) / c + 4.),
+    };
+    let sat = if max == 0. { 0. } else { c / max };
+    (hue, sat, max)
 }
 
 /// The hexagon of hue, saturation, and value, as red, green, and blue.
@@ -2437,16 +3296,8 @@ struct PanelTip(SharedString);
 impl Render for PanelTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        div()
-            .px(px(6.))
-            .py(px(3.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .text_size(px(12.))
-            .child(self.0.clone())
+        let (text, keys) = crate::ui::split_tip(&crate::i18n::tr_shared(self.0.clone()));
+        crate::ui::tip(text, keys, theme)
     }
 }
 
@@ -2475,7 +3326,7 @@ fn swatch_button(
     .items_center()
     .justify_center()
     .size(BUTTON)
-    .rounded(px(7.))
+    .rounded(px(crate::ui::R2))
     .border_2()
     .border_color(if lit {
         theme.accent
@@ -2490,7 +3341,7 @@ fn swatch_button(
             .items_center()
             .justify_center()
             .size(SWATCH)
-            .rounded(px(5.))
+            .rounded(px(crate::ui::R1))
             .border_1()
             .border_color(theme.border)
             .bg(color)
@@ -2526,7 +3377,7 @@ fn icon_button(
 ) -> gpui::Stateful<gpui::Div> {
     let hover = theme.hover;
     // As the toolbar's: quiet until it is the setting now.
-    let color = if lit { theme.accent } else { theme.muted };
+    let color = if lit { theme.accent_ink } else { theme.ink_3 };
     let name: SharedString = name.into();
     let tip = name.clone();
     keys::tab_stop(
@@ -2547,6 +3398,39 @@ fn icon_button(
     .when(!lit, move |button| button.hover(move |s| s.bg(hover)))
     .tooltip(move |_, cx| cx.new(|_| PanelTip(tip.clone())).into())
     .child(mark(icon, color))
+    .child(probe(id, 0))
+}
+
+/// One of the actions on the settings row over what is picked: a 26 px
+/// button whose icon is in the second ink and takes the ink under the
+/// pointer, or the danger colour when it removes (`danger`).
+fn action_button(
+    id: &'static str,
+    name: impl Into<SharedString>,
+    icon: Glyph,
+    danger: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let (hover, ink) = (theme.hover, if danger { theme.danger } else { theme.ink });
+    let name: SharedString = name.into();
+    let tip = name.clone();
+    keys::tab_stop(
+        keys::keep_keys_on_click(div().id(ElementId::Name(format!("{id}-{name}").into()))),
+        Role::Button,
+        name,
+        theme,
+    )
+    .relative()
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .size(px(BAR_BUTTON))
+    .rounded(px(crate::ui::R2))
+    .text_color(theme.ink_2)
+    .hover(move |s| s.bg(hover).text_color(ink))
+    .tooltip(move |_, cx| cx.new(|_| PanelTip(tip.clone())).into())
+    .child(crate::ui::glyph(icon, crate::ui::ICON_SM + 1.))
     .child(probe(id, 0))
 }
 
@@ -2592,12 +3476,8 @@ enum Mark {
     },
     /// A box's frame.
     Frame(BoxFrame),
-    /// What acts on a pick: zoom to it, write in it, open the card it is,
-    /// delete it.
+    /// What names the actions on a pick.
     ZoomTo,
-    Write,
-    Open,
-    Delete,
 }
 
 /// The drawn icon and pen for `icon`, from the toolbar's one set.
@@ -2659,9 +3539,6 @@ fn glyph_of(icon: Mark) -> Option<(Glyph, Pen)> {
         Mark::Frame(BoxFrame::Card) => (icons::CARD_FRAME, pen),
         Mark::Frame(BoxFrame::Plain) => (icons::PLAIN_FRAME, pen),
         Mark::ZoomTo => (icons::ZOOM_TO, pen),
-        Mark::Write => (icons::PEN, pen),
-        Mark::Open => (icons::OPEN, pen),
-        Mark::Delete => (icons::TRASH, pen),
         Mark::Letters(_) => return None,
     })
 }

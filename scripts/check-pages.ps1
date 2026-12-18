@@ -50,13 +50,15 @@ function Click-Middle($h) {
     Click-Client $h ([int]($c[2] * 0.75)) ([int]($c[3] * 0.5))
 }
 
+# The page's scrollbar shows while the page moves and fades out about
+# 1.3 s after, so each shot waits for it to go.
 function Save-Positions($h, [string]$prefix) {
-    Send-Key $h 'Ctrl+Home'; Start-Sleep -Milliseconds 400
+    Send-Key $h 'Ctrl+Home'; Start-Sleep -Milliseconds 1600
     Save-WindowShot $h "$Out\$prefix-top.png"
     1..60 | ForEach-Object { Send-Key $h 'Down' }
-    Start-Sleep -Milliseconds 400
+    Start-Sleep -Milliseconds 1600
     Save-WindowShot $h "$Out\$prefix-middle.png"
-    Send-Key $h 'Ctrl+End'; Start-Sleep -Milliseconds 400
+    Send-Key $h 'Ctrl+End'; Start-Sleep -Milliseconds 1600
     Save-WindowShot $h "$Out\$prefix-end.png"
 }
 
@@ -80,11 +82,12 @@ function Compare-Shots([string]$a, [string]$b) {
 # with a run of 3 accent pixels, walks up while the box's columns still
 # hold accent, and returns the middle of that box in client pixels.
 function Find-DoneCheckbox([string]$shot) {
-    $accents = @(0xff6b6b, 0xd42f2f)
+    $accents = @(0xff6b6b, 0xd42f2f, 0xe8604c, 0xb8372a, 0x9db4ff, 0x365bd1, 0x3459c7, 0x9ab3ff, 0xbc3f32, 0xf78b7e)
     $bmp = [Drawing.Bitmap]::new($shot)
     $isAccent = { param($x, $y) $accents -contains ($bmp.GetPixel($x, $y).ToArgb() -band 0xffffff) }
     try {
-        for ($y = $bmp.Height - 1; $y -ge 0; $y--) {
+        # The Dock's picked tool is accent too; the search starts above it.
+        for ($y = $bmp.Height - 110; $y -ge 0; $y--) {
             $run = 0
             for ($x = 0; $x -le $bmp.Width; $x++) {
                 if ($x -lt $bmp.Width -and (& $isAccent $x $y)) { $run++; continue }

@@ -2,6 +2,7 @@
 //! Windows toasts for when Flumen is closed, and respects active Flumen
 //! intervals.
 
+use crate::i18n::tr;
 use std::time::Duration;
 
 use flumen_model::{Interval, ReminderMode, State, TaskId, Timestamp};
@@ -62,9 +63,9 @@ fn next_wait(next_at: Option<Timestamp>, now: Timestamp) -> Option<Duration> {
 pub fn reminder_speech_text(title: &str) -> String {
     let clean = title.trim();
     if clean.is_empty() {
-        "Task reminder".into()
+        tr("Task reminder").into()
     } else {
-        format!("Reminder: {clean}")
+        trf!("Reminder: {clean}", clean = clean)
     }
 }
 
@@ -117,7 +118,7 @@ impl ReminderScheduler {
             .into_iter()
             .map(|(task, at)| ScheduledToast {
                 tag: task_toast_tag(task.id()),
-                title: "Task reminder".into(),
+                title: tr("Task reminder").into(),
                 body: task.display_title().trim().to_owned(),
                 at: Timestamp::from_millis(at.as_millis().saturating_add(grace_ms)),
             })
@@ -186,7 +187,7 @@ impl ReminderScheduler {
             FocusReport::toast(cx, "reminder", "Task reminder", "task");
             if !probing {
                 platform::notify_tagged(
-                    "Task reminder",
+                    tr("Task reminder"),
                     title.clone(),
                     task_toast_tag(*id),
                     REMINDER_TOAST_GROUP,

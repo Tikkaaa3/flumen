@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Change, Library, Persist};
 use crate::id::{SpaceId, TagId};
-use crate::space::Space;
+use crate::space::{Cover, Space};
 use crate::tag::{Tag, TagKey, TagName};
 use crate::time::Timestamp;
 
@@ -218,6 +218,22 @@ impl<P: Persist> Library<P> {
         self.check_taggable(space)?;
         let mut batch = vec![];
         self.change(space, &mut batch, |space| space.set_favorite(favorite));
+        self.commit(batch);
+        Ok(())
+    }
+
+    /// Gives a note page a cover, or with `None` takes it off. Only an
+    /// active note page other than the Inbox takes one. It doesn't move
+    /// `updated_at`.
+    pub fn set_cover(&mut self, space: SpaceId, cover: Option<Cover>) -> Result<(), Refused> {
+        let fits = self.spaces.get(&space).is_some_and(|it| {
+            it.layout() == crate::Layout::Pages && it.is_active() && !it.is_inbox()
+        });
+        if !fits {
+            return Err(Refused);
+        }
+        let mut batch = vec![];
+        self.change(space, &mut batch, |space| space.set_cover(cover));
         self.commit(batch);
         Ok(())
     }

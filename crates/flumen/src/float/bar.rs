@@ -8,11 +8,12 @@
 //! region, which the bar sets from its own layout each time that changes,
 //! so a click beside the bar goes to the window under it.
 
+use crate::i18n::{tr, trc, tx};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use flumen_model::{Page, Phase, SpaceId};
+use flumen_model::{Page, Phase, SpaceId, TagName};
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, Role,
     SharedString, TextRun, Window, div, prelude::*, px,
@@ -26,6 +27,7 @@ use super::quick::{
 use super::{Dismiss, FloatEvent, FloatSender, Message, PopupView};
 use crate::capture;
 use crate::clock::Clock;
+use crate::editor::icons;
 use crate::focus_page::{Verb, timer_controls};
 use crate::keys::{self, FocusNext};
 use crate::platform::{self, Effect, Effects, Hwnd, Outline, PhysRect, RoundRect};
@@ -58,25 +60,18 @@ const DEST_W: f32 = 248.;
 const DEST_ROW: f32 = 32.;
 /// The notes the destination list offers besides a new one.
 const DEST_NOTES: usize = 5;
+/// The most rows the tags list shows.
+const TAG_ROWS: usize = 6;
 const HINT_H: f32 = 24.;
 
-const GLYPH_OPEN: &str = "\u{E8A7}";
-/// Solid transport glyphs: the outline stop is a task's checkbox.
-const GLYPH_PLAY_SOLID: &str = "\u{F5B0}";
-const GLYPH_PAUSE: &str = "\u{F8AE}";
-const GLYPH_STOP: &str = "\u{E73B}";
-const GLYPH_EDIT: &str = "\u{E70F}";
-const GLYPH_FORWARD: &str = "\u{E72A}";
-const GLYPH_NOTE: &str = "\u{E8A5}";
-
-fn glyph(kind: Kind) -> &'static str {
+fn glyph(kind: Kind) -> icons::Glyph {
     match kind {
-        Kind::Note => "\u{E70B}",
-        Kind::Card => "\u{E7BC}",
-        Kind::Task => "\u{E73A}",
-        Kind::Checklist => "\u{E762}",
-        Kind::List => "\u{E8FD}",
-        Kind::Code => "\u{E943}",
+        Kind::Note => icons::menu::NOTE,
+        Kind::Card => icons::menu::CARDS,
+        Kind::Task => icons::menu::TASKS,
+        Kind::Checklist => icons::menu::CHECKLIST,
+        Kind::List => icons::menu::LIST,
+        Kind::Code => icons::menu::CODE,
     }
 }
 
@@ -185,6 +180,8 @@ enum Menu {
     /// the text says, not this.
     Types,
     Dest,
+    /// The tags the capture's note gets.
+    Tags,
 }
 
 /// What the confirmation's **Open** opens.
@@ -212,6 +209,11 @@ pub struct Bar {
     question: Entity<TextField>,
     answer: Entity<TextField>,
     dest_field: Entity<TextField>,
+    /// The tags list's filter, which a name not yet a tag makes one.
+    tag_field: Entity<TextField>,
+    /// The tags picked in this bar, which the note the capture lands in
+    /// gets, with the `#word`s typed in it.
+    tags: Vec<TagName>,
     /// The root's keys, in the timer view and the confirmation.
     focus: FocusHandle,
     /// The timer's play or pause, which keeps the keys as its verb changes.
@@ -275,16 +277,21 @@ impl Bar {
                     .in_bar(15., LINE)
             }
         };
-        let main = cx.new(field(Kind::Note.placeholder(), "Capture", MAX_ROWS));
+        let main = cx.new(field(Kind::Note.placeholder(), tx("Capture"), MAX_ROWS));
         let question = cx.new(|cx| {
-            TextField::new("Question", cx)
-                .named("Front of the card")
+            TextField::new(tx("Question"), cx)
+                .named(tx("Front of the card"))
                 .in_bar(15., LINE)
         });
-        let answer = cx.new(field("Answer", "Back of the card", ANSWER_ROWS));
+        let answer = cx.new(field(tx("Answer"), tx("Back of the card"), ANSWER_ROWS));
         let dest_field = cx.new(|cx| {
-            TextField::new("Find a note", cx)
-                .named("Find a note")
+            TextField::new(tx("Find a note"), cx)
+                .named(tx("Find a note"))
+                .in_bar(13., 20.)
+        });
+        let tag_field = cx.new(|cx| {
+            TextField::new(tx("Find or add a tag"), cx)
+                .named(tx("Find or add a tag"))
                 .in_bar(13., 20.)
         });
         // The field's text as it is now, not the event's: keys typed in one
@@ -309,7 +316,7 @@ impl Bar {
             bar.notify_shape(cx);
         })
         .detach();
-        for field in [&answer, &dest_field] {
+        for field in [&answer, &dest_field, &tag_field] {
             cx.subscribe(field, |bar: &mut Bar, _, _: &Edited, cx| {
                 bar.menu_ix = 0;
                 bar.notify_shape(cx)
@@ -373,6 +380,8 @@ impl Bar {
             question,
             answer,
             dest_field,
+            tag_field,
+            tags: vec![],
             focus: cx.focus_handle(),
             primary: cx.focus_handle().tab_stop(true),
             menu: Menu::None,
@@ -408,6 +417,7 @@ impl Bar {
         let focus = match view {
             PopupView::Capture => match (self.kind, self.menu) {
                 (_, Menu::Dest) => self.dest_field.focus_handle(cx),
+                (_, Menu::Tags) => self.tag_field.focus_handle(cx),
                 (Kind::Card, _)
                     if !self.question.read(cx).text().trim().is_empty()
                         && !self.answer.focus_handle(cx).is_focused(window) =>
@@ -507,9 +517,8 @@ impl Bar {
             Dest::New => SpaceId::INBOX,
         });
         let n = self.run;
-        let s = if n == 1 { "" } else { "s" };
         Some(Confirm {
-            head: format!("Saved {n} card{s}").into(),
+            head: trn!("Saved {count} card", "Saved {count} cards", n).into(),
             line: self.name_of(id, cx).into(),
             landed: Landed::Note(id),
         })
@@ -688,14 +697,17 @@ impl Bar {
             .read(cx)
             .space(id)
             .and_then(|space| space.title())
-            .map_or_else(|| "Untitled".to_owned(), |title| title.as_str().to_owned())
+            .map_or_else(
+                || tr("Untitled").to_owned(),
+                |title| title.as_str().to_owned(),
+            )
     }
 
     fn dest_label(&self, cx: &App) -> String {
         let cards = self.kind == Kind::Card || self.pasted(cx).is_some();
         match (self.dest(cx), cards) {
-            (Dest::New, true) => "New card note".into(),
-            (Dest::New, false) => "New scratch note".into(),
+            (Dest::New, true) => tr("New card note").into(),
+            (Dest::New, false) => tr("New scratch note").into(),
             (Dest::Note(id), _) => self.name_of(id, cx),
         }
     }
@@ -757,11 +769,118 @@ impl Bar {
         self.show(PopupView::Capture, window, cx);
     }
 
+    /// Whether what the bar holds now saves as a note that can take tags:
+    /// not a task, and not cards, which go to a card note.
+    fn taggable(&self, cx: &App) -> bool {
+        !matches!(self.kind, Kind::Task | Kind::Card) && self.pasted(cx).is_none()
+    }
+
+    /// The tags the capture's note gets: those picked, then the `#word`s
+    /// typed in a note, checklist or list, each once.
+    fn all_tags(&self, cx: &App) -> Vec<TagName> {
+        if !self.taggable(cx) {
+            return vec![];
+        }
+        let mut tags = self.tags.clone();
+        if self.kind != Kind::Code {
+            let typed = quick::hashtags(self.main.read(cx).text());
+            for name in typed.iter().filter_map(|t| TagName::parse(t).ok()) {
+                if !tags.iter().any(|t| t.key() == name.key()) {
+                    tags.push(name);
+                }
+            }
+        }
+        tags
+    }
+
+    /// The tags list's rows for what is typed in its field: the typed name
+    /// when no tag has it yet, the picked tags, then every other tag whose
+    /// name holds the text. True marks a row that makes a new tag.
+    fn tag_rows(&self, cx: &App) -> Vec<(TagName, bool)> {
+        let typed = self.tag_field.read(cx).text();
+        let typed = typed.trim().trim_start_matches('#');
+        let query = typed.to_lowercase();
+        let holds = |name: &TagName| name.as_str().to_lowercase().contains(&query);
+        let library = self.library.read(cx);
+        let scratch = library.scratch_tag();
+        let mut rows: Vec<(TagName, bool)> = vec![];
+        if let Ok(name) = TagName::parse(typed) {
+            let key = name.key();
+            let known = library.tags().any(|t| t.key() == key);
+            if !known && !self.tags.iter().any(|t| t.key() == key) {
+                rows.push((name, true));
+            }
+        }
+        rows.extend(
+            self.tags
+                .iter()
+                .filter(|name| holds(name))
+                .map(|name| (name.clone(), false)),
+        );
+        rows.extend(
+            library
+                .tags()
+                .filter(|t| {
+                    Some(t.id()) != scratch && !self.tags.iter().any(|p| p.key() == t.key())
+                })
+                .filter(|t| holds(t.name()))
+                .map(|t| (t.name().clone(), false)),
+        );
+        rows.truncate(TAG_ROWS);
+        rows
+    }
+
+    fn open_tags(&mut self, window: &mut Window, cx: &mut Context<Bar>) {
+        if !self.taggable(cx) {
+            return;
+        }
+        if self.menu == Menu::Tags {
+            self.menu = Menu::None;
+        } else {
+            self.menu = Menu::Tags;
+            self.menu_ix = 0;
+            self.tag_field.update(cx, |f, cx| f.set_text("", cx));
+        }
+        self.show(PopupView::Capture, window, cx);
+    }
+
+    /// Picks the tag, or takes it off when picked. The list stays open for
+    /// the next one, its field emptied.
+    fn toggle_tag(&mut self, name: TagName, window: &mut Window, cx: &mut Context<Bar>) {
+        let key = name.key();
+        match self.tags.iter().position(|t| t.key() == key) {
+            Some(ix) => {
+                self.tags.remove(ix);
+            }
+            None => self.tags.push(name),
+        }
+        self.tag_field.update(cx, |f, cx| f.set_text("", cx));
+        self.menu_ix = 0;
+        self.show(PopupView::Capture, window, cx);
+    }
+
+    /// Puts the tags on the note a capture landed in. A tag is put on as the
+    /// notes bar puts one, so a scratch note with a tag is filed.
+    fn apply_tags(&self, id: SpaceId, tags: &[TagName], cx: &mut App) {
+        if tags.is_empty() {
+            return;
+        }
+        let now = Clock::now(cx);
+        self.library.update(cx, |library, cx| {
+            for name in tags {
+                // A note that takes no tags, such as the Inbox, keeps none.
+                let _ = library.tag_space(id, name, now);
+            }
+            cx.notify();
+        });
+    }
+
     /// Saves what the bar holds and empties it. True when something was
     /// kept, and then the confirmation says what and where.
     fn keep(&mut self, by: Save, cx: &mut Context<Bar>) -> bool {
         let main = self.text(Field::Main, cx);
         let (question, answer) = (self.text(Field::Question, cx), self.text(Field::Answer, cx));
+        let tags = self.all_tags(cx);
         let confirm = match self.kind {
             Kind::Task => capture::keep_task(&main, self.due.day(), &self.library, cx).map(|_| {
                 let line = match self.due.due {
@@ -769,7 +888,7 @@ impl Bar {
                     due => format!("{} \u{b7} {}", main.trim(), due.label()),
                 };
                 Confirm {
-                    head: "Added to Tasks".into(),
+                    head: tr("Added to Tasks").into(),
                     line: line.into(),
                     landed: Landed::Tasks,
                 }
@@ -791,36 +910,54 @@ impl Bar {
                 match kept {
                     Some(kept) => {
                         let id = kept.id();
+                        if !cards {
+                            self.apply_tags(id, &tags, cx);
+                        }
                         let named = to == Dest::Note(id);
                         let name = self.name_of(id, cx);
-                        // The note the bar named couldn't take it: say so,
-                        // and where it is.
-                        let name = match (kept, to) {
-                            (Kept::Elsewhere(_), Dest::Note(meant)) => format!(
-                                "{name}, a new note: {} couldn't take it",
-                                self.name_of(meant, cx)
-                            ),
-                            _ => name,
-                        };
-                        let place = if named {
-                            name.clone()
-                        } else {
-                            "a new scratch note".into()
-                        };
                         let (head, line) = match kind {
                             _ if cards => {
                                 let n = self.run + count;
-                                let s = if n == 1 { "" } else { "s" };
-                                (format!("Saved {n} card{s}"), name)
+                                // The note the bar named couldn't take them:
+                                // say so, and where they are.
+                                let line = match (kept, to) {
+                                    (Kept::Elsewhere(_), Dest::Note(meant)) => trf!(
+                                        "In a new note, {name}, since {meant} couldn\u{2019}t take them",
+                                        name = name,
+                                        meant = self.name_of(meant, cx)
+                                    ),
+                                    _ => name,
+                                };
+                                (trn!("Saved {count} card", "Saved {count} cards", n), line)
                             }
-                            Kind::Checklist | Kind::List => {
-                                let s = if count == 1 { "" } else { "s" };
-                                ("Saved".into(), format!("{count} item{s} in {place}"))
+                            Kind::Checklist | Kind::List => (
+                                tr("Saved").into(),
+                                match named {
+                                    true => trn!(
+                                        "{count} item in {place}",
+                                        "{count} items in {place}",
+                                        count,
+                                        place = name
+                                    ),
+                                    false => trn!(
+                                        "{count} item in a new scratch note",
+                                        "{count} items in a new scratch note",
+                                        count
+                                    ),
+                                },
+                            ),
+                            Kind::Code => (
+                                tr("Saved").into(),
+                                match named {
+                                    true => trf!("Code in {place}", place = name),
+                                    false => tr("Code in a new scratch note").into(),
+                                },
+                            ),
+                            _ if named => {
+                                (tr("Saved").into(), trf!("Added to {name}", name = name))
                             }
-                            Kind::Code => ("Saved".into(), format!("Code in {place}")),
-                            _ if named => ("Saved".into(), format!("Added to {name}")),
                             _ => (
-                                "Saved".into(),
+                                tr("Saved").into(),
                                 main.lines()
                                     .find(|l| !l.trim().is_empty())
                                     .unwrap_or("")
@@ -856,6 +993,8 @@ impl Bar {
         self.set_kind_only(Kind::Note, cx);
         self.note_to = Dest::New;
         self.note_picked = false;
+        self.tags.clear();
+        self.tag_field.update(cx, |f, cx| f.set_text("", cx));
         self.due = DueChip::new(Clock::today(cx));
     }
 
@@ -940,6 +1079,7 @@ impl Bar {
     fn move_menu(&mut self, down: bool, cx: &mut Context<Bar>) {
         let len = match self.menu {
             Menu::Dest => 1 + self.dest_notes(cx).len(),
+            Menu::Tags => self.tag_rows(cx).len(),
             _ => self.type_items(cx).len(),
         };
         if len == 0 {
@@ -954,7 +1094,15 @@ impl Bar {
     }
 
     fn pick_highlighted(&mut self, window: &mut Window, cx: &mut Context<Bar>) {
-        if self.menu == Menu::Dest {
+        if self.menu == Menu::Tags {
+            // Enter on an empty field is done picking.
+            if self.tag_field.read(cx).text().trim().is_empty() {
+                return self.close_menu(window, cx);
+            }
+            if let Some((name, _)) = self.tag_rows(cx).into_iter().nth(self.menu_ix) {
+                self.toggle_tag(name, window, cx);
+            }
+        } else if self.menu == Menu::Dest {
             let dest = match self.menu_ix {
                 0 => Dest::New,
                 n => match self.dest_notes(cx).get(n - 1) {
@@ -978,7 +1126,7 @@ impl Bar {
 
     fn on_submit(&mut self, _: &text_field::Submit, window: &mut Window, cx: &mut Context<Bar>) {
         cx.stop_propagation();
-        if self.menu == Menu::Dest || self.types_open(cx) {
+        if self.list_open() || self.types_open(cx) {
             return self.pick_highlighted(window, cx);
         }
         if let Some(field) = self.focused_field(window, cx) {
@@ -997,7 +1145,7 @@ impl Bar {
 
     fn on_done(&mut self, _: &text_field::Done, window: &mut Window, cx: &mut Context<Bar>) {
         cx.stop_propagation();
-        if self.menu == Menu::Dest || self.types_open(cx) {
+        if self.list_open() || self.types_open(cx) {
             return self.close_menu(window, cx);
         }
         (self.dismiss)(Dismiss::Escape, cx);
@@ -1027,15 +1175,21 @@ impl Bar {
         }
     }
 
+    /// Whether a list with its own field shows: where the capture goes, or
+    /// its tags.
+    fn list_open(&self) -> bool {
+        matches!(self.menu, Menu::Dest | Menu::Tags)
+    }
+
     fn on_vertical(&mut self, down: bool, cx: &mut Context<Bar>) {
-        if self.menu == Menu::Dest || self.types_open(cx) {
+        if self.list_open() || self.types_open(cx) {
             cx.stop_propagation();
             self.move_menu(down, cx);
         }
     }
 
     fn on_tab(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Bar>) {
-        if self.view.get() != PopupView::Capture || self.menu == Menu::Dest {
+        if self.view.get() != PopupView::Capture || self.list_open() {
             return;
         }
         if self.types_open(cx) {
@@ -1069,7 +1223,11 @@ impl Bar {
         let mods = event.keystroke.modifiers;
         let field = self.focused_field(window, cx);
         match key {
-            "escape" if field.is_none() && !self.dest_field.focus_handle(cx).is_focused(window) => {
+            "escape"
+                if field.is_none()
+                    && !self.dest_field.focus_handle(cx).is_focused(window)
+                    && !self.tag_field.focus_handle(cx).is_focused(window) =>
+            {
                 cx.stop_propagation();
                 if self.menu != Menu::None {
                     self.close_menu(window, cx);
@@ -1097,8 +1255,7 @@ impl Bar {
                 self.open_dest(window, cx);
             }
             "up" | "down"
-                if self.menu == Menu::Dest
-                    || (self.types_open(cx) && field != Some(Field::Main)) =>
+                if self.list_open() || (self.types_open(cx) && field != Some(Field::Main)) =>
             {
                 cx.stop_propagation();
                 self.move_menu(key == "down", cx);
@@ -1130,57 +1287,56 @@ impl Bar {
     fn hints(&self, cx: &App) -> Vec<String> {
         let mut hints: Vec<String> = match (self.kind, self.pasted(cx)) {
             (Kind::Note, Some(p)) if p.left_out > 0 => vec![
-                format!(
-                    "\u{21b5} make {} cards in {}, leaving out {}",
+                trn!(
+                    "\u{21b5} make {count} card in {note}, leaving out {lines}",
+                    "\u{21b5} make {count} cards in {note}, leaving out {lines}",
                     p.cards.len(),
-                    self.dest_label(cx),
-                    match p.left_out {
-                        1 => "1 line".to_owned(),
-                        n => format!("{n} lines"),
-                    }
+                    note = self.dest_label(cx),
+                    lines = trn!("{count} line", "{count} lines", p.left_out)
                 ),
-                "a click away keeps all of it as a note".into(),
-                "Esc discard".into(),
+                tr("a click away keeps all of it as a note").into(),
+                tr("Esc discard").into(),
             ],
             (Kind::Note, Some(p)) => vec![
-                format!(
-                    "\u{21b5} make {} cards in {}",
+                trn!(
+                    "\u{21b5} make {count} card in {note}",
+                    "\u{21b5} make {count} cards in {note}",
                     p.cards.len(),
-                    self.dest_label(cx)
+                    note = self.dest_label(cx)
                 ),
-                "one card per line: question ?? answer".into(),
-                "Esc discard".into(),
+                tr("one card per line: question ?? answer").into(),
+                tr("Esc discard").into(),
             ],
             (Kind::Note, None) => vec![
                 match self.note_to {
-                    Dest::New => "\u{21b5} save as a scratch note".into(),
-                    Dest::Note(id) => format!("\u{21b5} add to {}", self.name_of(id, cx)),
+                    Dest::New => tr("\u{21b5} save as a scratch note").into(),
+                    Dest::Note(id) => trf!("\u{21b5} add to {note}", note = self.name_of(id, cx)),
                 },
-                "Ctrl+O or /to choose the note".into(),
-                "Shift+\u{21b5} new line".into(),
-                "Tab timer".into(),
-                "Esc discard".into(),
+                tr("Ctrl+O or /to choose the note").into(),
+                tr("Shift+\u{21b5} new line").into(),
+                tr("Tab timer").into(),
+                tr("Esc discard").into(),
             ],
             (Kind::Card, _) => vec![
-                "\u{21b5} question \u{2192} answer".into(),
-                "\u{21b5} on the answer saves, and the next card starts".into(),
-                "Esc done, dropping the card being typed".into(),
+                tr("\u{21b5} question \u{2192} answer").into(),
+                tr("\u{21b5} on the answer saves, and the next card starts").into(),
+                tr("Esc done, dropping the card being typed").into(),
             ],
             (Kind::Task, _) => vec![
-                "\u{21b5} add to Tasks".into(),
-                "click the date to change it".into(),
-                "Esc discard".into(),
+                tr("\u{21b5} add to Tasks").into(),
+                tr("click the date to change it").into(),
+                tr("Esc discard").into(),
             ],
             (Kind::Checklist | Kind::List, _) => vec![
-                "\u{21b5} new item".into(),
-                "\u{21b5} on an empty item saves".into(),
-                "Ctrl+\u{21b5} save".into(),
-                "Backspace on empty: plain note".into(),
+                tr("\u{21b5} new item").into(),
+                tr("\u{21b5} on an empty item saves").into(),
+                tr("Ctrl+\u{21b5} save").into(),
+                tr("Backspace on empty: plain note").into(),
             ],
             (Kind::Code, _) => vec![
-                "\u{21b5} new line".into(),
-                "Ctrl+\u{21b5} save".into(),
-                "Esc discard".into(),
+                tr("\u{21b5} new line").into(),
+                tr("Ctrl+\u{21b5} save").into(),
+                tr("Esc discard").into(),
             ],
         };
         if self.kind == Kind::Note && self.pasted(cx).is_none() && self.hints_seen {
@@ -1204,11 +1360,11 @@ impl Bar {
                             size: 22.,
                             part: 0.,
                             track: g.track,
-                            ring: g.accent,
-                            slash: g.accent,
-                            dot: g.text,
+                            ring: g.hue(),
+                            wave: g.hue(),
+                            stem: g.text,
                             dashed: false,
-                            glyph_ratio: 0.62,
+                            glyph: 14.,
                             rim_inset: 1.4,
                             rim_width: 1.6,
                         }
@@ -1219,7 +1375,7 @@ impl Bar {
                         keys::tab_stop(
                             div().id("float-kind"),
                             Role::Button,
-                            format!("Type: {}. Change it", kind.label()),
+                            trf!("Type: {kind}. Change it", kind = kind.label()),
                             theme,
                         )
                         .relative()
@@ -1237,9 +1393,8 @@ impl Bar {
                         .child(probe("float-kind", 0))
                         .child(
                             div()
-                                .font_family(platform::CAPTION_FONT)
-                                .text_size(px(12.))
-                                .child(glyph(kind)),
+                                .flex()
+                                .child(crate::ui::glyph(glyph(kind), crate::ui::ICON_SM)),
                         )
                         .child(kind.chip())
                         .cursor_pointer()
@@ -1333,7 +1488,7 @@ impl Bar {
             right = right.child(
                 chip(
                     "float-due",
-                    format!("Due {}. Change it", due.label()),
+                    trf!("Due {date}. Change it", date = due.in_sentence()),
                     theme,
                     g,
                 )
@@ -1341,9 +1496,8 @@ impl Bar {
                 .child(probe("float-due", 0))
                 .child(
                     div()
-                        .font_family(platform::CAPTION_FONT)
-                        .text_size(px(12.))
-                        .child(platform::GLYPH_CALENDAR),
+                        .flex()
+                        .child(crate::ui::glyph(icons::menu::CALENDAR, crate::ui::ICON_SM)),
                 )
                 .child(due.label())
                 .cursor_pointer()
@@ -1376,7 +1530,7 @@ impl Bar {
         // Always shown, so where a capture goes can be picked before typing.
         {
             let label = if kind == Kind::Task {
-                "Tasks".to_owned()
+                tr("Tasks").to_owned()
             } else {
                 self.dest_label(cx)
             };
@@ -1386,31 +1540,35 @@ impl Bar {
             });
             let count = count.filter(|n| *n > 0 && self.card_target() != Dest::New);
             let task = kind == Kind::Task;
-            let mut dest = chip("float-dest", format!("Where it goes: {label}"), theme, g)
-                .text_color(g.muted)
-                .max_w(px(220.))
-                .child(probe("float-dest", 0))
-                .child(
+            let mut dest = chip(
+                "float-dest",
+                trf!("Where it goes: {label}", label = label),
+                theme,
+                g,
+            )
+            .text_color(g.muted)
+            .max_w(px(220.))
+            .child(probe("float-dest", 0))
+            .child(
+                div()
+                    .flex()
+                    .child(crate::ui::glyph(icons::menu::ARROW_RIGHT, 12.)),
+            )
+            .when_some(count, |chip, n| {
+                chip.child(
                     div()
-                        .font_family(platform::CAPTION_FONT)
-                        .text_size(px(10.))
-                        .child(GLYPH_FORWARD),
+                        .text_color(g.text)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(trn!("{count} in", "{count} in", n)),
                 )
-                .when_some(count, |chip, n| {
-                    chip.child(
-                        div()
-                            .text_color(g.text)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{n} in")),
-                    )
-                })
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(label),
-                );
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(label),
+            );
             if !task {
                 dest = dest
                     .aria_expanded(self.menu == Menu::Dest)
@@ -1419,34 +1577,76 @@ impl Bar {
             }
             right = right.child(dest);
         }
+        if self.taggable(cx) {
+            let tags = self.all_tags(cx);
+            let label = match tags.as_slice() {
+                [] => tr("Tag").to_owned(),
+                [one] => format!("#{}", one.as_str()),
+                [one, rest @ ..] => format!("#{} +{}", one.as_str(), rest.len()),
+            };
+            let named = tags
+                .iter()
+                .map(|t| t.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let aria = if tags.is_empty() {
+                tr("Add a tag (Ctrl+T)").to_owned()
+            } else {
+                trf!("Tags: {named}. Change them (Ctrl+T)", named = named)
+            };
+            right = right.child(
+                chip("float-tags", aria, theme, g)
+                    .text_color(if tags.is_empty() { g.muted } else { g.text })
+                    .max_w(px(150.))
+                    .child(probe("float-tags", 0))
+                    .child(
+                        div()
+                            .flex()
+                            .child(crate::ui::glyph(icons::menu::TAG, crate::ui::ICON_SM)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(label),
+                    )
+                    .aria_expanded(self.menu == Menu::Tags)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|bar, _, window, cx| bar.open_tags(window, cx))),
+            );
+        }
         if kind == Kind::Note && pasted.is_none() {
             let running = face.state == FaceState::Running;
             let up = matches!(face.state, FaceState::Waiting | FaceState::Finished);
             let active = face.state != FaceState::Idle;
             right = right.child(key_cap("\u{21b5}", g)).child(
-                chip("float-time", format!("Timer {}", face.time()), theme, g)
-                    .h(px(32.))
-                    .rounded(px(16.))
-                    .text_color(if active { g.text } else { g.muted })
-                    .child(probe("float-time", 0))
-                    .when(running, |chip| {
-                        chip.child(div().size(px(4.)).rounded(px(2.)).bg(g.accent))
-                    })
-                    .child(if up {
-                        "Time's up".to_owned()
-                    } else {
-                        face.time()
-                    })
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(|bar, _, window, cx| bar.show(PopupView::Timer, window, cx)),
-                    ),
+                chip(
+                    "float-time",
+                    trf!("Timer {time}", time = face.time()),
+                    theme,
+                    g,
+                )
+                .h(px(32.))
+                .rounded(px(16.))
+                .text_color(if active { g.text } else { g.muted })
+                .child(probe("float-time", 0))
+                .when(running, |chip| {
+                    chip.child(div().size(px(4.)).rounded(px(2.)).bg(g.accent))
+                })
+                .child(if up {
+                    tr("Time’s up").to_owned()
+                } else {
+                    face.time()
+                })
+                .cursor_pointer()
+                .on_click(cx.listener(|bar, _, window, cx| bar.show(PopupView::Timer, window, cx))),
             );
         }
         right = right.child(self.round_button(
             "float-open",
-            "Open Flumen",
-            GLYPH_OPEN,
+            tr("Open Flumen"),
+            icons::OPEN,
             g,
             theme,
             cx,
@@ -1469,27 +1669,26 @@ impl Bar {
         &self,
         id: &'static str,
         label: &'static str,
-        glyph: &'static str,
+        glyph: icons::Glyph,
         g: &Glass,
         theme: &Theme,
         cx: &mut Context<Bar>,
         run: impl Fn(&mut Bar, &mut Window, &mut Context<Bar>) + 'static,
     ) -> impl IntoElement {
-        let hover = g.hover;
+        let (hover, text) = (g.hover, g.text);
         keys::tab_stop(div().id(id), Role::Button, label, theme)
             .relative()
             .flex_none()
             .size(px(32.))
-            .rounded(px(16.))
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
             .text_color(g.muted)
-            .font_family(platform::CAPTION_FONT)
-            .text_size(px(12.))
-            .hover(move |s| s.bg(hover))
+            .hover(move |s| s.bg(hover).text_color(text))
+            .tooltip(crate::key_sheet::tooltip(label, &[]))
             .child(probe(id, 0))
-            .child(glyph)
+            .child(crate::ui::glyph(glyph, crate::ui::ICON))
             .cursor_pointer()
             .on_click(cx.listener(move |bar, _, window, cx| run(bar, window, cx)))
     }
@@ -1536,10 +1735,10 @@ impl Bar {
         );
         let up = matches!(face.state, FaceState::Waiting | FaceState::Finished);
         let phase = match (face.state, face.phase) {
-            (FaceState::Paused, _) => "Paused",
-            (FaceState::Finished, _) | (FaceState::Waiting, _) => "Done",
-            (_, Some(Phase::ShortBreak | Phase::LongBreak)) => "Break",
-            _ => "Focus",
+            (FaceState::Paused, _) => tr("Paused"),
+            (FaceState::Finished, _) | (FaceState::Waiting, _) => trc("state", "Done"),
+            (_, Some(Phase::ShortBreak | Phase::LongBreak)) => tr("Break"),
+            _ => tr("Focus"),
         };
         let controls = timer_controls(&face);
         // The first control is play or pause, Start break, or End session
@@ -1600,23 +1799,25 @@ impl Bar {
             } else {
                 button
                     .size(px(32.))
-                    .rounded(px(16.))
+                    .rounded_full()
                     .bg(g.accent)
                     .text_color(g.on_accent)
-                    .font_family(platform::CAPTION_FONT)
-                    .text_size(px(12.))
-                    .child(match verb {
-                        Verb::Pause => GLYPH_PAUSE,
-                        Verb::Stop | Verb::Reset => GLYPH_STOP,
-                        _ => GLYPH_PLAY_SOLID,
-                    })
+                    .child(crate::ui::glyph(
+                        match verb {
+                            Verb::Pause => icons::PAUSE,
+                            Verb::Stop => icons::STOP,
+                            Verb::Reset => icons::RESTART,
+                            _ => icons::PLAY,
+                        },
+                        crate::ui::ICON,
+                    ))
             });
         }
         if stop {
             buttons = buttons.child(self.round_button(
                 "float-stop",
-                "End session",
-                GLYPH_STOP,
+                tr("End session"),
+                icons::STOP,
                 g,
                 theme,
                 cx,
@@ -1626,8 +1827,8 @@ impl Bar {
         buttons = buttons
             .child(self.round_button(
                 "float-back",
-                "Back to capture",
-                GLYPH_EDIT,
+                tr("Back to capture"),
+                icons::menu::PEN,
                 g,
                 theme,
                 cx,
@@ -1635,8 +1836,8 @@ impl Bar {
             ))
             .child(self.round_button(
                 "float-open",
-                "Open Flumen",
-                GLYPH_OPEN,
+                tr("Open Flumen"),
+                icons::OPEN,
                 g,
                 theme,
                 cx,
@@ -1645,7 +1846,6 @@ impl Bar {
         let active = matches!(face.state, FaceState::Running | FaceState::Paused);
         let paused = face.state == FaceState::Paused;
         let breaks = matches!(face.phase, Some(Phase::ShortBreak | Phase::LongBreak));
-        let ring_color = if breaks { g.muted } else { g.accent };
         let target_part = if up {
             1.
         } else if paused {
@@ -1660,6 +1860,11 @@ impl Bar {
             .retarget(target_active, crate::motion::TIMER_STATE, now_inst);
         let shown_part = self.ring_part.value(now_inst).clamp(0., 1.);
         let shown_active = self.ring_active.value(now_inst).clamp(0., 1.);
+        let hue = super::glass::Hue {
+            live: shown_active,
+            calm: breaks.then_some(g.calm),
+            ..g.hue()
+        };
         div()
             .relative()
             .flex()
@@ -1679,11 +1884,11 @@ impl Bar {
                             size: 26.,
                             part: shown_part,
                             track: g.track,
-                            ring: crate::motion::lerp_hsla(g.faint, ring_color, shown_active),
-                            slash: crate::motion::lerp_hsla(g.faint, ring_color, shown_active),
-                            dot: crate::motion::lerp_hsla(g.faint, g.text, shown_active),
+                            ring: hue,
+                            wave: hue,
+                            stem: crate::motion::lerp_hsla(g.faint, g.text, shown_active),
                             dashed: paused,
-                            glyph_ratio: 0.58,
+                            glyph: 16.,
                             rim_inset: 1.5,
                             rim_width: 1.8,
                         }
@@ -1743,15 +1948,13 @@ impl Bar {
                 div()
                     .size(px(20.))
                     .flex_none()
-                    .rounded(px(10.))
+                    .rounded_full()
                     .bg(g.accent)
                     .text_color(g.on_accent)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .font_family(platform::CAPTION_FONT)
-                    .text_size(px(12.))
-                    .child(platform::GLYPH_CHECK),
+                    .child(crate::ui::glyph(icons::menu::CHECK, 12.)),
             )
             .child(
                 div()
@@ -1775,21 +1978,26 @@ impl Bar {
                     .child(line),
             )
             .child(
-                keys::tab_stop(div().id("float-confirm-open"), Role::Button, "Open", theme)
-                    .relative()
-                    .flex_none()
-                    .h(px(28.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(14.))
-                    .text_size(px(13.))
-                    .text_color(g.accent)
-                    .hover(move |s| s.bg(hover))
-                    .child(probe("float-confirm-open", 0))
-                    .child("Open")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|bar, _, _, cx| bar.open_landed(cx))),
+                keys::tab_stop(
+                    div().id("float-confirm-open"),
+                    Role::Button,
+                    tr("Open"),
+                    theme,
+                )
+                .relative()
+                .flex_none()
+                .h(px(28.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .rounded(px(14.))
+                .text_size(px(13.))
+                .text_color(g.accent)
+                .hover(move |s| s.bg(hover))
+                .child(probe("float-confirm-open", 0))
+                .child(tr("Open"))
+                .cursor_pointer()
+                .on_click(cx.listener(|bar, _, _, cx| bar.open_landed(cx))),
             )
             .into_any_element()
     }
@@ -1840,10 +2048,9 @@ impl Bar {
                     .child(probe(id, 0))
                     .child(
                         div()
-                            .font_family(platform::CAPTION_FONT)
-                            .text_size(px(16.))
+                            .flex()
                             .text_color(if on { g.accent } else { g.faint })
-                            .child(glyph(kind)),
+                            .child(crate::ui::glyph(glyph(kind), crate::ui::ICON_LG)),
                     )
                     .child(div().flex_1().text_size(px(14.)).child(kind.label()))
                     .child(
@@ -1861,7 +2068,7 @@ impl Bar {
         glass_box(at, 16., g)
             .id("float-types")
             .role(Role::Menu)
-            .aria_label("Capture types")
+            .aria_label(tr("Capture types"))
             .p(px(4.))
             .flex()
             .flex_col()
@@ -1875,7 +2082,7 @@ impl Bar {
                         .items_center()
                         .text_size(px(13.))
                         .text_color(g.faint)
-                        .child("No type matches."),
+                        .child(tr("No type matches.")),
                 )
             })
             .children(rows)
@@ -1897,7 +2104,7 @@ impl Bar {
         let row = |n: usize,
                    id: &'static str,
                    label: String,
-                   glyph: &'static str,
+                   glyph: icons::Glyph,
                    on: bool,
                    theme: &Theme| {
             keys::tab_stop(div().id((id, n)), Role::MenuItem, label.clone(), theme)
@@ -1913,10 +2120,9 @@ impl Bar {
                 .child(probe(id, if n == 0 { 0 } else { n - 1 }))
                 .child(
                     div()
-                        .font_family(platform::CAPTION_FONT)
-                        .text_size(px(12.))
+                        .flex()
                         .text_color(g.faint)
-                        .child(glyph),
+                        .child(crate::ui::glyph(glyph, crate::ui::ICON_SM)),
                 )
                 .child(
                     div()
@@ -1931,22 +2137,25 @@ impl Bar {
                 .when(on, |row| {
                     row.child(
                         div()
-                            .font_family(platform::CAPTION_FONT)
-                            .text_size(px(12.))
+                            .flex()
                             .text_color(g.accent)
-                            .child(platform::GLYPH_CHECK),
+                            .child(crate::ui::glyph(icons::menu::CHECK, crate::ui::ICON_SM)),
                     )
                 })
         };
         let new_label = if cards {
-            "New card note"
+            tr("New card note")
         } else {
-            "New scratch note"
+            tr("New scratch note")
         };
         let mut menu = glass_box(at, 16., g)
             .id("float-dest-list")
             .role(Role::Menu)
-            .aria_label(if cards { "Add cards to" } else { "Save to" })
+            .aria_label(if cards {
+                tr("Add cards to")
+            } else {
+                tr("Save to")
+            })
             .p(px(4.))
             .flex()
             .flex_col()
@@ -1959,7 +2168,11 @@ impl Bar {
                     .items_center()
                     .text_size(px(12.))
                     .text_color(g.faint)
-                    .child(if cards { "Add cards to" } else { "Save to" }),
+                    .child(if cards {
+                        tr("Add cards to")
+                    } else {
+                        tr("Save to")
+                    }),
             )
             .child(
                 div()
@@ -1980,7 +2193,7 @@ impl Bar {
                     0,
                     "float-dest-new",
                     new_label.into(),
-                    platform::GLYPH_ADD,
+                    icons::menu::PLUS,
                     current == Dest::New,
                     theme,
                 )
@@ -1994,7 +2207,7 @@ impl Bar {
                         n + 1,
                         "float-dest-note",
                         name,
-                        GLYPH_NOTE,
+                        icons::menu::NOTE,
                         current == Dest::Note(id),
                         theme,
                     )
@@ -2003,6 +2216,129 @@ impl Bar {
                         bar.pick_dest(Dest::Note(id), window, cx)
                     })),
                 );
+        }
+        menu.into_any_element()
+    }
+
+    /// The tags list: a field that filters the tags and names a new one,
+    /// and a row for each, ticked while picked. A click picks or unpicks,
+    /// and the list stays open for the next.
+    fn render_tags(
+        &mut self,
+        at: Rect,
+        g: &Glass,
+        theme: &Theme,
+        cx: &mut Context<Bar>,
+    ) -> AnyElement {
+        let rows = self.tag_rows(cx);
+        let ix = self.menu_ix.min(rows.len().saturating_sub(1));
+        let hover = g.hover;
+        let mut menu = glass_box(at, 16., g)
+            .id("float-tag-list")
+            .role(Role::Menu)
+            .aria_label(tr("Tags"))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .text_color(g.text)
+            .child(
+                div()
+                    .h(px(28.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .text_color(g.faint)
+                    .child(tr("Tags")),
+            )
+            .child(
+                div()
+                    .relative()
+                    .h(px(32.))
+                    .mx(px(4.))
+                    .mb(px(4.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .bg(g.key)
+                    .child(self.tag_field.clone())
+                    .child(probe("float-tag-field", 0)),
+            );
+        if rows.is_empty() {
+            menu = menu.child(
+                div()
+                    .h(px(DEST_ROW))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(13.))
+                    .text_color(g.faint)
+                    .child(tr("Type a name to make a tag")),
+            );
+        }
+        let mut have = 0;
+        for (n, (name, new)) in rows.into_iter().enumerate() {
+            let picked = self.tags.iter().any(|t| t.key() == name.key());
+            let (id, nth) = if new {
+                ("float-tag-new", 0)
+            } else {
+                have += 1;
+                ("float-tag", have - 1)
+            };
+            let label = if new {
+                trf!("Create tag \u{201c}{name}\u{201d}", name = name.as_str())
+            } else {
+                name.as_str().to_owned()
+            };
+            let aria = match (new, picked) {
+                (true, _) => label.clone(),
+                (false, true) => trf!("{label}, picked. Take it off", label = label),
+                (false, false) => label.clone(),
+            };
+            menu = menu.child(
+                keys::tab_stop(div().id((id, n)), Role::MenuItem, aria, theme)
+                    .relative()
+                    .h(px(DEST_ROW))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .when(n == ix, |row| row.bg(g.selected))
+                    .hover(move |s| s.bg(hover))
+                    .child(probe(id, nth))
+                    .child(div().flex().text_color(g.faint).child(crate::ui::glyph(
+                        if new {
+                            icons::menu::PLUS
+                        } else {
+                            icons::menu::TAG
+                        },
+                        crate::ui::ICON_SM,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(13.))
+                            .child(label),
+                    )
+                    .when(picked, |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .text_color(g.accent)
+                                .child(crate::ui::glyph(icons::menu::CHECK, crate::ui::ICON_SM)),
+                        )
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |bar, _, window, cx| {
+                        bar.toggle_tag(name.clone(), window, cx)
+                    })),
+            );
         }
         menu.into_any_element()
     }
@@ -2024,6 +2360,15 @@ impl Bar {
                 y: under_y,
                 w: DEST_W,
                 h: 8. + 28. + 36. + DEST_ROW * (1 + notes) as f32,
+                radius: 16.,
+            })
+        } else if self.menu == Menu::Tags {
+            let rows = self.tag_rows(cx).len().max(1);
+            Some(Rect {
+                x: bar.x + bar.w - DEST_W - 8.,
+                y: under_y,
+                w: DEST_W,
+                h: 8. + 28. + 36. + DEST_ROW * rows as f32,
                 radius: 16.,
             })
         } else if self.types_open(cx) {
@@ -2141,18 +2486,23 @@ impl Render for Bar {
         let view = self.view.get();
         self.width
             .retarget(self.target_width(cx), glass::RESIZE, now);
-        let hints = if view == PopupView::Capture && self.menu == Menu::None && !self.types_open(cx)
-        {
-            self.hints(cx)
-        } else {
-            vec![]
-        };
-        let hints_w = if hints.is_empty() {
-            0.
-        } else {
+        let mut hints =
+            if view == PopupView::Capture && self.menu == Menu::None && !self.types_open(cx) {
+                self.hints(cx)
+            } else {
+                vec![]
+            };
+        let pill_w = |hints: &[String]| {
             let text: f32 = hints.iter().map(|h| text_width(window, h, 12.)).sum();
-            (text + 12. * (hints.len() - 1) as f32 + 24. + 2.).div_euclid(4.) * 4. + 4.
+            (text + 12. * hints.len().saturating_sub(1) as f32 + 24. + 2.).div_euclid(4.) * 4. + 4.
         };
+        // The hints come most useful first. In a longer language the line
+        // can outgrow the window, which would cut both its ends: the last
+        // hints go until it fits.
+        while hints.len() > 1 && pill_w(&hints) > WINDOW_W - 16. {
+            hints.pop();
+        }
+        let hints_w = if hints.is_empty() { 0. } else { pill_w(&hints) };
         let (bar, below) = self.layout(now, hints_w, cx);
         let scale = window.scale_factor();
         let mut parts = vec![bar.round(scale)];
@@ -2170,13 +2520,22 @@ impl Render for Bar {
                 (Kind::Task, _) => self.due.due.key().to_owned(),
                 (Kind::Note, Some(p)) => p.label(),
                 (Kind::Card, _) => match self.card_target() {
-                    Dest::Note(id) => format!(
-                        "{} in",
+                    Dest::Note(id) => trn!(
+                        "{count} in",
+                        "{count} in",
                         self.library.read(cx).card_count(id).unwrap_or(self.run)
                     ),
                     Dest::New => "-".into(),
                 },
-                _ => "-".into(),
+                // A note's tags, picked or typed.
+                _ => match self.all_tags(cx) {
+                    tags if tags.is_empty() => "-".into(),
+                    tags => tags
+                        .iter()
+                        .map(|t| format!("#{}", t.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                },
             };
             let snapshot = BarSnapshot {
                 view: match view {
@@ -2190,13 +2549,14 @@ impl Render for Bar {
                 hints: !hints.is_empty(),
                 menu: match self.menu {
                     Menu::Dest => "dest",
+                    Menu::Tags => "tags",
                     _ if self.types_open(cx) => "types",
                     _ => "none",
                 },
                 dest: if view == PopupView::Capture && self.kind != Kind::Task {
                     self.dest_label(cx)
                 } else if self.kind == Kind::Task {
-                    "Tasks".into()
+                    tr("Tasks").into()
                 } else {
                     "-".into()
                 },
@@ -2218,6 +2578,8 @@ impl Render for Bar {
         let below_el = below.map(|at| {
             if self.menu == Menu::Dest {
                 self.render_dest(at, &g, &theme, cx)
+            } else if self.menu == Menu::Tags {
+                self.render_tags(at, &g, &theme, cx)
             } else if self.types_open(cx) {
                 self.render_types(at, &g, &theme, cx)
             } else {
@@ -2238,9 +2600,10 @@ impl Render for Bar {
         let opacity = self.rise.value(now);
         let in_capture = view == PopupView::Capture;
         keys::walk(stop_navigation(div()))
+            .map(crate::ui::root_font)
             .id("float-popup")
             .role(Role::Dialog)
-            .aria_label("Flumen companion")
+            .aria_label(tr("Flumen companion"))
             .when(!in_capture, |root| {
                 root.track_focus(&self.focus)
                     .capture_any_mouse_down(cx.listener(|bar, _, window, cx| {
@@ -2262,6 +2625,16 @@ impl Render for Bar {
                 cx.listener(|bar: &mut Bar, _: &text_field::Down, _, cx| bar.on_vertical(true, cx)),
             )
             .capture_action(cx.listener(Self::on_tab))
+            // Ctrl+T, a new tab in the main window, is the capture's tags
+            // here.
+            .capture_action(
+                cx.listener(|bar: &mut Bar, _: &crate::tabs::NewTab, window, cx| {
+                    if bar.view.get() == PopupView::Capture && bar.taggable(cx) {
+                        cx.stop_propagation();
+                        bar.open_tags(window, cx);
+                    }
+                }),
+            )
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
             .relative()

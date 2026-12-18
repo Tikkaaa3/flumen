@@ -141,10 +141,10 @@ Copy-Item -Recurse $deck $keysData
 $all = 1..10 | ForEach-Object { "Question $_" }
 
 # Ten cards, thirteen grades: Again on the 2nd, 5th, and 8th card shown.
-# Flips cycle Space, Enter, a click on the card; grades cycle 2, Enter, a
+# Flips cycle Space, Enter, a click on the card; grades cycle 3 (Good), Enter, a
 # click on Got it, and Again is 1 or a click on Again.
 $flips = @((Key 'space'), (Key 'enter'), (Click 'review-card'))
-$gotIts = @((Key '2'), (Key 'enter'), (Click 'review-got-it'))
+$gotIts = @((Key '3'), (Key 'enter'), (Click 'review-got-it'))
 $agains = @{ 2 = (Key '1'); 5 = (Click 'review-again'); 8 = (Key '1') }
 $steps = @((Wait 'space-review'), (Click 'space-review'), (Wait 'review-card'))
 for ($i = 1; $i -le 13; $i++) {
@@ -153,7 +153,7 @@ for ($i = 1; $i -le 13; $i++) {
     $steps += if ($agains.ContainsKey($i)) { $agains[$i].Clone() } else { $gotIts[($i - 1) % 3].Clone() }
 }
 $steps += Wait 'review-restart'; $steps += Key 'enter'; $steps += Wait 'review-card'
-for ($i = 1; $i -le 10; $i++) { $steps += Key 'space'; $steps += Wait 'review-got-it'; $steps += Key '2' }
+for ($i = 1; $i -le 10; $i++) { $steps += Key 'space'; $steps += Wait 'review-got-it'; $steps += Key '3' }
 $steps += Wait 'review-restart'; $steps += Click 'review-restart'; $steps += Wait 'review-card'
 for ($i = 1; $i -le 10; $i++) { $steps += Key 'enter'; $steps += Wait 'review-got-it'; $steps += Key 'enter' }
 $steps += Wait 'review-restart'; $steps += Click 'review-close'
@@ -183,7 +183,8 @@ for ($k = 0; $k -lt $run.Reviews.Count - 1; $k++) {
 }
 Check ($flipped -eq 33) "every card shown flipped to its answer before its grade: Space, Enter, and a click on the card ($flipped of 33)"
 $eleventh = @($run.Reviews | Where-Object State -eq 'question')[10]
-Check ($eleventh.Left -eq 3 -and $eleventh.Again -eq 3 -and $eleventh.Total -eq 10) "after the first pass 3 are left and 3 needed Again ($(Show-Review $eleventh))"
+# Again counts the cards waiting besides the one showing.
+Check ($eleventh.Left -eq 3 -and $eleventh.Again -eq 2 -and $eleventh.Total -eq 10) "after the first pass 3 are left: the first Again card shows and 2 more wait ($(Show-Review $eleventh))"
 $end = $rounds[0].End
 Check ($end.State -eq 'done' -and $end.Total -eq 10 -and $end.Again -eq 3) "the end screen says 10 cards, 3 needed Again ($(Show-Review $end))"
 
@@ -262,7 +263,7 @@ $canvas = Seed 'canvas' @('--canvas', '0')
 $steps = @(
     @{ down = @{ x = 300; y = 200 } }, @{ up = @{ x = 300; y = 200 } }
     (Text '?? Two plus two'), (Key 'enter'), (Text 'Four')
-    (Wait 'space-review'), (Click 'space-review'), (Wait 'review-card'), (Key 'space'), (Wait 'review-got-it'), (Key '2')
+    (Wait 'space-review'), (Click 'space-review'), (Wait 'review-card'), (Key 'space'), (Wait 'review-got-it'), (Key '3')
     (Wait 'review-restart'), (Key 'escape')
 )
 $run = Invoke-Flumen $canvas (Save-Replay 'canvas' $steps)

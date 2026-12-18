@@ -287,9 +287,10 @@ fn glyphs(row: &RowInk, font_size: Pixels, at: Place, ink: &Ink, window: &mut Wi
                 at.origin.y + row.underline_y * zoom,
             ),
             (x.end - x.start) * zoom,
+            // The design's soft underline: the link's colour at 45%.
             &UnderlineStyle {
                 thickness: px(zoom),
-                color: Some(*color),
+                color: Some(color.opacity(0.45)),
                 wavy: false,
             },
         );

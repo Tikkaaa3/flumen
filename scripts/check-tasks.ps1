@@ -264,22 +264,22 @@ $steps = @(
     Click 'tasks-view' 2; Wait 'task-check' 4
     (Mark 'checked' (Click 'task-check' 0)); @{ stray = 'move' }; @{ advance = '1ms' }; @{ stray = 'exit' }; Key 'shift'; @{ stray = 'bounds' }; Pause 3500
     (Mark 'left' (Hover 'task-row' 4)); Pause 3300
-    Hover 'task-row' 0; Wait 'task-more' 0; Click 'task-more' 0; Wait 'task-menu-due'; Click 'task-menu-due'; Wait 'date-monday'; Click 'date-monday'
-    Hover 'task-row' 1; Wait 'task-more' 1; Click 'task-more' 1; Wait 'task-menu-due'; Click 'task-menu-due'; Wait 'date-next'; Click 'date-next'; Click 'date-day' 14
-    Click 'task-due' 2; Wait 'date-clear'; Click 'date-clear'
-    Click 'task-due' 3; Wait 'date-prev'; Click 'date-prev'; Click 'date-day' 0
+    Wait 'task-title' 0; @{ click = 'task-title'; nth = 0; clicks = 1; button = 'right' }; Wait 'task-menu-due'; Click 'task-menu-due'; Wait 'date-monday'; Click 'date-monday'; Click 'inspector-close'
+    Wait 'task-title' 1; @{ click = 'task-title'; nth = 1; clicks = 1; button = 'right' }; Wait 'task-menu-due'; Click 'task-menu-due'; Wait 'date-next'; Click 'date-next'; Click 'date-day' 14; Click 'inspector-close'
+    Click 'task-due' 2; Wait 'date-clear'; Click 'date-clear'; Click 'inspector-close'
+    Click 'task-due' 3; Wait 'date-prev'; Click 'date-prev'; Click 'date-day' 0; Click 'inspector-close'
     Click 'tasks-view' 0; Wait 'tasks-add'; Click 'tasks-view' 1; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-title' 3
     Click 'task-title' 0 2; Wait 'task-rename'; Key 'ctrl-a'; Text 'Call mum and dad'; Key 'enter'
     Click 'task-title' 1; Key 'f2'; Wait 'task-rename'; Key 'ctrl-a'; Text 'Write the report'; Key 'enter'
     Click 'task-title' 2 2; Wait 'task-rename'; Key 'ctrl-a'; Text 'Nope'; Key 'escape'
     Click 'task-title' 2 2; Wait 'task-rename'; Key 'ctrl-a'; Text '   '; Key 'enter'
-    Hover 'task-row' 0; Wait 'task-more' 0; Click 'task-more' 0; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'
+    Wait 'task-title' 0; @{ click = 'task-title'; nth = 0; clicks = 1; button = 'right' }; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'
     Text 'space 1'; Key 'enter'; Key 'ctrl-a'; Text 'SPACE 3'; Wait 'picker-item' 0; Key 'enter'
     Key 'ctrl-a'; Text 'seeded'; Key 'down'; Key 'down'; Key 'up'; Key 'enter'
     Click 'picker-item' 1; Key 'escape'
-    Hover 'task-row' 2; Wait 'task-more' 2; Click 'task-more' 2; Wait 'task-menu-delete'; Click 'task-menu-delete'; Wait 'tasks-undo'; Click 'tasks-undo'
-    Hover 'task-row' 3; Wait 'task-more' 3; Click 'task-more' 3; Wait 'task-menu-delete'; (Mark 'deleted' (Click 'task-menu-delete')); Wait 'tasks-undo'; Pause 8500
-    Click 'tasks-done'; Wait 'task-check' 3; Click 'tasks-view' 1; Wait 'tasks-add'
+    Wait 'task-title' 2; @{ click = 'task-title'; nth = 2; clicks = 1; button = 'right' }; Wait 'task-menu-delete'; Click 'task-menu-delete'; Wait 'tasks-undo'; Click 'tasks-undo'
+    Wait 'task-title' 3; @{ click = 'task-title'; nth = 3; clicks = 1; button = 'right' }; Wait 'task-menu-delete'; (Mark 'deleted' (Click 'task-menu-delete')); Wait 'tasks-undo'; Pause 8500
+    Wait 'task-check' 3; Click 'tasks-view' 1; Wait 'tasks-add'
 )
 $run = Invoke-Flumen $work (Save-Replay 'work' $steps)
 Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') }).Count + 1) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
@@ -296,17 +296,20 @@ $allFive = Find-Snap { $_.View -eq 'all' -and $_.Count -eq 5 -and -not $_.Rows[0
 Check ((Show-Rows $allFive) -eq "Buy milk {} - () | Call mum {} - () | Write report {} - () | Pay rent {} $(Day $today) () | Plan trip {} $(Day $today.AddDays(1)) ()") "All lists all five, oldest first ($(Show-Rows $allFive))"
 
 $checked = Find-Snap { $_.View -eq 'all' -and $_.Count -eq 5 -and $_.Rows[0].Done }
-Check ($checked -and $checked.Rows[0].Title -eq 'Buy milk' -and $checked.Group -eq 'closed:0') "a checked task stays in its place, struck through, while the pointer is on it ($(Show-Row $checked.Rows[0]); done group $($checked.Group))"
-$afterLinger = Find-Snap { $_.View -eq 'all' -and $_.Count -eq 4 -and $_.Group -eq 'closed:1' }
+Check ($checked -and $checked.Rows[0].Title -eq 'Buy milk' -and $checked.Group -eq 'open:0') "a checked task stays in its place, struck through, for its checkmark's beat ($(Show-Row $checked.Rows[0]); done group $($checked.Group))"
+# Done shows its tasks, so the count holds the moved one under it.
+$afterLinger = Find-Snap { $_.View -eq 'all' -and $_.Count -eq 5 -and $_.Group -eq 'open:1' -and $_.Rows[0].Title -eq 'Call mum' }
 $lingerIx = [array]::IndexOf($snaps, $afterLinger)
-Check ($afterLinger -and $lingerIx -eq [array]::IndexOf($snaps, $checked) + 1 -and $afterLinger.Rows[0].Title -eq 'Call mum') "once the pointer left it, it moved into the closed Done group ($($afterLinger.Line))"
+Check ($afterLinger -and $lingerIx -eq [array]::IndexOf($snaps, $checked) + 1 -and $afterLinger.Rows[0].Title -eq 'Call mum') "then it moved into the Done group ($($afterLinger.Line))"
 $sinceCheck = $afterLinger.Time - (Step-Time $run $steps 'checked')
-$sinceLeft = $afterLinger.Time - (Step-Time $run $steps 'left')
-Check ($sinceCheck -ge 6500) "it lingered through the 3.5 s the pointer stayed on it, while the real pointer moved and left the window, a key was pressed, and the window's bounds changed ($sinceCheck ms from the click to the move)"
-Check ($sinceLeft -ge 3000 -and $sinceLeft -le 3500) "it moved between 3 and 3.5 s after the pointer left it ($sinceLeft ms)"
+# As in the design, a checked task goes to Done at once, after only the
+# checkmark's short beat, whatever the pointer does: the real pointer
+# moved and left the window, a key was pressed, and the window's bounds
+# changed in that time.
+Check ($sinceCheck -ge 400 -and $sinceCheck -le 1500) "it moved after the checkmark's short beat, whatever the pointer did ($sinceCheck ms from the click to the move)"
 
-$dated = Find-Snap { $_.View -eq 'all' -and $_.Count -eq 4 -and $_.Rows[3].Overdue }
-$expectDated = "Call mum {} $(Day $nextMonday) () | Write report {} $(Day $nextMonth15) () | Pay rent {} - () | Plan trip {overdue} $(Day $lastMonth1) ()"
+$dated = Find-Snap { $_.View -eq 'all' -and $_.Count -eq 5 -and $_.Rows[3].Overdue }
+$expectDated = "Call mum {} $(Day $nextMonday) () | Write report {} $(Day $nextMonth15) () | Pay rent {} - () | Plan trip {overdue} $(Day $lastMonth1) () | [Done] Buy milk {done} - ()"
 Check ((Show-Rows $dated) -eq $expectDated) "the date menu sets Next Monday, the 15th of next month from the grid, Clear, and the 1st of last month, which shows overdue ($(Show-Rows $dated))"
 $todayView = @($snaps | Where-Object { $_.View -eq 'today' })[-1]
 Check ((Show-Rows $todayView) -eq "[$(Heading $lastMonth1)] Plan trip {overdue} $(Day $lastMonth1) ()") "Today lists what is due today or earlier, under its day's heading ($(Show-Rows $todayView))"
@@ -315,8 +318,8 @@ $expectUp = "[$(Heading $nextMonday)] Call mum {} $(Day $nextMonday) () | [$(Hea
 Check ((Show-Rows $upView) -eq $expectUp) "Upcoming lists later tasks by day under each day's heading ($(Show-Rows $upView))"
 
 $titles = @($snaps | Where-Object { $_.View -eq 'all' } | ForEach-Object { ($_.Rows | ForEach-Object { $_.Title }) -join ',' }) | Select-Object -Unique
-Check ($titles -contains 'Call mum and dad,Write report,Pay rent,Plan trip') 'a double-click renames a task'
-Check ($titles -contains 'Call mum and dad,Write the report,Pay rent,Plan trip') 'F2 renames the selected task'
+Check ($titles -contains 'Call mum and dad,Write report,Pay rent,Plan trip,Buy milk') 'a double-click renames a task'
+Check ($titles -contains 'Call mum and dad,Write the report,Pay rent,Plan trip,Buy milk') 'F2 renames the selected task'
 Check (-not ($titles | Where-Object { $_ -match 'Nope|Untitled' })) 'Escape leaves the title as it was, and a blank title is refused'
 
 # Each change of the first row's chips, in order.
@@ -332,10 +335,10 @@ $final = @($snaps | Where-Object { $_.View -eq 'all' })[-1]
 
 $deleted = Find-Snap { $_.Undo -eq 'Pay rent' }
 $undone = $snaps[[array]::IndexOf($snaps, $deleted) + 1]
-Check ($deleted -and $deleted.Count -eq 3 -and $undone.Undo -eq $null -and $undone.Count -eq 4 -and $undone.Rows[2].Title -eq 'Pay rent') "delete offers Undo in the status line, and Undo brings the task back in its place ($($deleted.Line) -> $($undone.Line))"
+Check ($deleted -and $deleted.Count -eq 4 -and $undone.Undo -eq $null -and $undone.Count -eq 5 -and $undone.Rows[2].Title -eq 'Pay rent') "delete offers Undo in the status line, and Undo brings the task back in its place ($($deleted.Line) -> $($undone.Line))"
 $gone = Find-Snap { $_.Undo -eq 'Plan trip' }
 $expired = $snaps[[array]::IndexOf($snaps, $gone) + 1]
-Check ($gone -and $expired.Undo -eq $null -and $expired.Count -eq 3) "the Undo leaves on its own ($($expired.Line))"
+Check ($gone -and $expired.Undo -eq $null -and $expired.Count -eq 4) "the Undo leaves on its own ($($expired.Line))"
 $undoFor = $expired.Time - (Step-Time $run $steps 'deleted')
 Check ($undoFor -ge 8000 -and $undoFor -le 8500) "the Undo stayed 8 s and was gone by 8.5 s ($undoFor ms from the delete)"
 $doneOpen = Find-Snap { $_.Group -eq 'open:1' }
@@ -361,7 +364,7 @@ $lands = New-Data 'lands' 'spaces'
 $steps = @(
     Open-Tasks
     Click 'tasks-view' 0; Wait 'tasks-add'; Add 'Land today'; Wait 'task-check' 0
-    Click 'task-check' 0; Hover 'tasks-add'; Pause 3500; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-check' 0
+    Click 'task-check' 0; Hover 'tasks-add'; Pause 3500; Wait 'tasks-done'; Wait 'task-check' 0
     (Mark 'today-uncheck' (Click 'task-check' 0)); Pause 300
     Click 'tasks-view' 1; Wait 'tasks-add'; Add 'Land upcoming'; Wait 'task-check' 0
     Click 'task-check' 0; Hover 'tasks-add'; Pause 3500; Wait 'task-check' 0
@@ -398,7 +401,8 @@ $again = Invoke-Flumen $work (Save-Replay 'again' @(
         Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-add'; Click 'tasks-view' 0; Wait 'tasks-add'; Click 'tasks-view' 1; Wait 'tasks-add'))
 Check ($again.Snapshots[0].View -eq 'upcoming') "the page opens on the view it was left on ($($again.Snapshots[0].Line))"
 $expected = @{
-    all      = @((Last-View $run 'all').Rows | Where-Object { $_.Heading -ne 'Done' } | ForEach-Object { Show-Row $_ }) -join ' | '
+    # Done shows its tasks after a restart as before it.
+    all      = Show-Rows (Last-View $run 'all')
     today    = ''
     upcoming = Show-Rows (Last-View $run 'upcoming')
 }
@@ -452,24 +456,28 @@ if ($LASTEXITCODE -ne 0) { throw 'seeding tasks failed' }
 "seed: $seededTasks"
 $line = New-Data 'line' 'tracked'
 Check (@(Get-Dump $line | Where-Object { $_ -ceq 'done [] "Tracked line 0"' }).Count -eq 1) 'the seed has a checked tracked line'
-$look = Invoke-Flumen $line (Save-Replay 'look' @(Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'tasks-add'))
+$look = Invoke-Flumen $line (Save-Replay 'look' @(Key 'ctrl-4'; Wait 'tasks-done'; Wait 'tasks-add'))
 $opened = $look.Snapshots[-1]
 $lineIx = [array]::IndexOf(@($opened.Rows | ForEach-Object { $_.Title }), 'Tracked line 0')
 $openCount = @($opened.Rows | Where-Object { -not $_.Done }).Count
 Check ($lineIx -ge 0 -and $opened.Rows[$lineIx].Line -and $opened.Rows[$lineIx].Done -and $opened.Rows[$lineIx].Links[0].Space -eq '10 tasks') "the tracked line shows done in the Done group, its Space chip first ($(Show-Row $opened.Rows[$lineIx]))"
-$uncheck = Invoke-Flumen $line (Save-Replay 'uncheck' @(Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-check' $lineIx; Click 'task-check' $lineIx; Pause 500; Wait 'task-check' 0))
+$uncheck = Invoke-Flumen $line (Save-Replay 'uncheck' @(Key 'ctrl-4'; Wait 'tasks-done'; Wait 'task-check' $lineIx; Click 'task-check' $lineIx; Pause 500; Wait 'task-check' 0))
 Check (@(Get-Dump $line | Where-Object { $_ -ceq 'check [] "Tracked line 0"' }).Count -eq 1 -and (Last-View $uncheck 'all').Rows[0].Title -eq 'Tracked line 0') 'unchecking it on the Tasks page, with its document not loaded, unchecks the line in the Space'
 $twice = Invoke-Flumen $line (Save-Replay 'twice' @(Key 'ctrl-4'; Wait 'task-check' 0; Click 'task-check' 0 2; Pause 500; Wait 'task-check' 0))
 $twiceRow = (Last-View $twice 'all').Rows[0]
 Check (@(Get-Dump $line | Where-Object { $_ -ceq 'check [] "Tracked line 0"' }).Count -eq 1 -and $twiceRow.Title -eq 'Tracked line 0' -and -not $twiceRow.Done) "two clicks on its box while its document loads check it and uncheck it again ($(Show-Row $twiceRow))"
 $check = Invoke-Flumen $line (Save-Replay 'check' @(
-        Key 'ctrl-4'; Wait 'task-check' 0; Click 'task-check' 0; Pause 500
-        Click 'task-chip' 0; Wait 'note-more'; Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-restore-space' $openCount))
+        Key 'ctrl-4'; Wait 'task-check' 0; Click 'task-check' 0; Pause 8500
+        # After its checkmark's beat the line is first in Done; chips are
+        # numbered ten per row. The check's Undo bar floats over the foot of
+        # the list for 8 seconds, over the Done group's chips, so the click
+        # waits it out.
+        Wait 'task-chip' ($openCount * 10); Click 'task-chip' ($openCount * 10); Wait 'note-more'; Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Key 'ctrl-4'; Wait 'tasks-done'; Wait 'task-restore-space' $openCount))
 $lineDump = Get-Dump $line
 Check (@($lineDump | Where-Object { $_ -ceq 'done [] "Tracked line 0"' }).Count -eq 0) 'the trashed Space leaves the dump of active Spaces'
 $readOnly = @($check.Snapshots | Where-Object { $_.Rows | Where-Object { $_.Title -eq 'Tracked line 0' -and $_.ReadOnly } })[0]
 Check ($readOnly -and @($readOnly.Rows | Where-Object { $_.Title -eq 'Tracked line 0' })[0].Links[0].Trashed) "in a trashed Space the tracked task is read only, its chip in the Trash ($(Show-Rows $readOnly))"
-$restore = Invoke-Flumen $line (Save-Replay 'restore' @(Key 'ctrl-4'; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-restore-space' $openCount; Click 'task-restore-space' $openCount; Pause 300; Wait 'tasks-add'))
+$restore = Invoke-Flumen $line (Save-Replay 'restore' @(Key 'ctrl-4'; Wait 'tasks-done'; Wait 'task-restore-space' $openCount; Click 'task-restore-space' $openCount; Pause 300; Wait 'tasks-add'))
 $back = @($restore.Snapshots[-1].Rows | Where-Object { $_.Title -eq 'Tracked line 0' })[0]
 $lineDump = Get-Dump $line
 Check ($back -and -not $back.ReadOnly -and $back.Done -and @($lineDump | Where-Object { $_ -ceq 'done [] "Tracked line 0"' }).Count -eq 1 -and @($lineDump | Where-Object { $_ -ceq 'task done "Tracked line 0" due - line joined "10 tasks" links ["10 tasks"]' }).Count -eq 1) "checking it after a restart wrote the line done, and Restore the Space brings it back editable ($(Show-Row $back))"
@@ -481,7 +489,7 @@ Check ((Get-Db $line) -eq 'integrity=ok foreign-key-problems=0 task-problems=0')
 $promote = New-Data 'promote' 'spaces'
 $enters = @(1..40 | ForEach-Object { Key 'enter' })
 $steps = @(
-    Wait 'space-row' 2; Click 'space-row' 2; Wait 'note-name'
+    Wait 'tree-note' 2; Click 'tree-note' 2; Wait 'note-name'
     Text '[] Buy bread'; Key 'enter'; Text 'Call the bank'; Key 'enter'; Text 'Water the plants'
     Key 'enter'; Key 'backspace'; $enters; Text '[] Post the letter'; Key 'ctrl-shift-enter'; Key 'ctrl-home'
     Hover 'check-line' 1; Wait 'line-button' 1; Click 'line-button' 1
@@ -513,7 +521,7 @@ Check ($byButton -and $byButton.Buttons -eq '0') "a click on the hover button tr
 $checkedHere = Find-Lines { $_.Marks.Count -eq 3 -and $_.Marks[0].Done }
 Check ((Show-Marks $checkedHere) -eq '0:Buy bread+ | 1:Call the bank | 2:Water the plants') "Ctrl+Shift+Enter tracks two more, and a click on the first line's box checks its task ($(Show-Marks $checkedHere))"
 $tasksFirst = @($run.Snapshots | Where-Object { $_.View -eq 'all' })[0]
-Check ((Show-Rows $tasksFirst) -eq 'Post the letter {line} - (Seeded Space 1) | Call the bank {line} - (Seeded Space 1) | Water the plants {line} - (Seeded Space 1)' -and $tasksFirst.Group -eq 'closed:1') "on Tasks the checked line's task is in the Done group, and the others list with their Space chip ($(Show-Rows $tasksFirst); done group $($tasksFirst.Group))"
+Check ((Show-Rows $tasksFirst) -eq 'Post the letter {line} - (Seeded Space 1) | Call the bank {line} - (Seeded Space 1) | Water the plants {line} - (Seeded Space 1) | [Done] Buy bread {done+line} - (Seeded Space 1)' -and $tasksFirst.Group -eq 'open:1') "on Tasks the checked line's task is in the Done group, and the others list with their Space chip ($(Show-Rows $tasksFirst); done group $($tasksFirst.Group))"
 $chipAt = Step-Time $run $steps 'chip'
 $opened = @($lines | Where-Object { $_.Time -ge $chipAt })[0]
 Check ($opened.Caret -eq '43:15' -and (Show-Marks $opened) -eq '43:Post the letter') "a click on a tracked task's chip opens its Space with the caret at the end of its line, scrolled into view ($($opened.Line))"
@@ -547,7 +555,7 @@ Check (($promoteTasks -join "`n") -ceq (@(
 Check ((Get-Db $promote) -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($(Get-Db $promote))"
 
 $again = Invoke-Flumen $promote (Save-Replay 'promote-again' @(
-        Key 'ctrl-2'; Wait 'line-mark' 0; Wait 'space-linked'; Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-done'; Wait 'task-check' 2))
+        Key 'ctrl-2'; Wait 'line-mark' 0; Wait 'space-linked'; Key 'ctrl-4'; Wait 'tasks-add'; Wait 'task-check' 2))
 $againLines = @($again.Lines | Where-Object { $_.Space -eq 'Seeded Space 1' })[-1]
 $againPanel = @($again.Linked | Where-Object { $_.Space -eq 'Seeded Space 1' })[-1]
 Check ((Show-Marks $againLines) -eq '0:Buy bread+ | 1:Call the bank+' -and $againPanel.Count -eq 3 -and -not $againPanel.Open) "after a restart the Space shows its marks, and Linked counts 3 with its panel closed ($(Show-Marks $againLines); $($againPanel.Line))"
@@ -558,7 +566,7 @@ $marked = @($mark.Snapshots | Where-Object { $_.Highlight -ne '-' })
 $markedTitles = @($marked | ForEach-Object { $_.Rows[[int]$_.Highlight].Title }) | Select-Object -Unique
 Check ($marked.Count -ge 1 -and $marked[0].View -eq 'all' -and $marked[0].Group -eq 'open:3' -and ($markedTitles -join ',') -ceq 'Call the bank') "a click on a tracked line's mark opens Tasks with exactly its task highlighted, in the opened Done group ($($marked[0].Line); highlighted $($markedTitles -join ','))"
 
-$other = Invoke-Flumen (New-Data 'other' 'promote') (Save-Replay 'other' @(Wait 'space-row' 1; Click 'space-row' 1; Wait 'note-name'))
+$other = Invoke-Flumen (New-Data 'other' 'promote') (Save-Replay 'other' @(Wait 'tree-note' 1; Click 'tree-note' 1; Wait 'note-name'))
 $otherPanel = @($other.Linked)[-1]
 Check ($otherPanel.Space -eq 'Seeded Space 2' -and $otherPanel.Count -eq 0) "a Space nothing links to hides Linked ($($otherPanel.Line))"
 
@@ -576,7 +584,8 @@ if ($LASTEXITCODE -ne 0) { throw 'seeding 200 tasks failed' }
 $manyLinked = @(Get-Dump (Join-Path $Data 'many') | Where-Object { $_ -match '^task (open|done) .*"Linked Space 5"\]$' }).Count
 $lastRow = $manyLinked - 1
 $manySessions = @(Get-Dump (Join-Path $Data 'many') | Where-Object { $_ -match '^session \w+ (completed|stopped) .*"Linked Space 5".*\]$' }).Count
-$openPanel = @(Wait 'space-row' 0; Click 'space-row' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-task' 0)
+# Find opens the note by name, as the tree's order follows what was opened.
+$openPanel = @(Key 'ctrl-k'; Wait 'search-field'; Text 'Linked Space 5'; Pause 600; Click 'search-row' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-task' 0)
 $unscrolled = Invoke-Failing (Join-Path $Data 'many') (Save-Replay 'linked-unscrolled' @($openPanel; Wait 'linked-task' $lastRow))
 Check ($manyLinked -ge 15 -and $unscrolled.Code -eq 3 -and $unscrolled.Reason -match "wait failed: linked-task $lastRow did not paint") "the last of Linked Space 5's $manyLinked tasks is past the bottom of its panel (exit $($unscrolled.Code): $($unscrolled.Reason))"
 $scrolled = Invoke-Flumen (Join-Path $Data 'many') (Save-Replay 'linked-scrolled' @($openPanel; @{ scroll = 'linked-task'; nth = 0; notches = 5 }; Wait 'linked-task' $lastRow; Click 'linked-task' $lastRow; Wait 'tasks-view' 2))
@@ -598,7 +607,7 @@ $canvasLines = @($canvasRun.Lines | Where-Object { $_.Space -eq 'Seeded Space 3'
 Check ([bool](@($canvasLines | Where-Object { (Show-Marks $_) -eq '0:Feed the cat' })[0])) 'on a canvas a click on the hover button tracks the line'
 Check ((Show-Marks $canvasLines[-1]) -eq '0:Feed the cat+ | 1:Fix the tap+') "on a canvas Ctrl+Shift+Enter tracks the caret's line, its box checks its task, and a check on Tasks checks the line ($(Show-Marks $canvasLines[-1]))"
 $canvasTasks = @($canvasRun.Snapshots | Where-Object { $_.View -eq 'all' })[0]
-Check ((Show-Rows $canvasTasks) -eq 'Fix the tap {line} - (Seeded Space 3)' -and $canvasTasks.Group -eq 'closed:1') "on Tasks the canvas line checked in its box is done, and the other lists with its chip ($(Show-Rows $canvasTasks); done group $($canvasTasks.Group))"
+Check ((Show-Rows $canvasTasks) -eq 'Fix the tap {line} - (Seeded Space 3) | [Done] Feed the cat {done+line} - (Seeded Space 3)' -and $canvasTasks.Group -eq 'open:1') "on Tasks the canvas line checked in its box is done, and the other lists with its chip ($(Show-Rows $canvasTasks); done group $($canvasTasks.Group))"
 $canvasDump = @(Get-Dump $canvas | Where-Object { $_ -match '^(done|check|task) ' })
 Check (($canvasDump -join "`n") -ceq (@('done [] "Feed the cat"', 'done [] "Fix the tap"', 'task done "Feed the cat" due - line joined "Seeded Space 3" links ["Seeded Space 3"]', 'task done "Fix the tap" due - line joined "Seeded Space 3" links ["Seeded Space 3"]') -join "`n")) "the canvas's file holds both lines and their tasks done ($($canvasDump -join ' / '))"
 
@@ -609,11 +618,11 @@ $reveal = New-Data 'canvas-reveal' 'canvas'
 $null = Invoke-Flumen $reveal (Save-Replay 'canvas-reveal' @(
         Wait 'note-name'; Press-View 240 400; Text 'Box A'; Key 'escape'
         @{ down = [ordered]@{ x = 200; y = 370 } }; @{ move = [ordered]@{ x = 400; y = 405 } }; @{ move = [ordered]@{ x = 600; y = 440 } }; @{ up = [ordered]@{ x = 600; y = 440 } }
-        Click 'rail' 3; Wait 'tasks-done'; Click 'tasks-done'; Wait 'task-chip' 0; Click 'task-chip' 0; Wait 'line-mark' 1; Key 'delete'; Pause 200
+        Click 'rail' 3; Wait 'tasks-done'; Wait 'task-chip' 0; Click 'task-chip' 0; Wait 'line-mark' 1; Key 'delete'; Pause 200
         Press-View 700 560
         Open-Tasks; Wait 'task-chip' 0; Click 'task-chip' 0; Wait 'line-mark' 1; Text ' soon'; Pause 200))
 $revealDump = @(Get-Dump $reveal | Where-Object { $_ -match '^(box|p|done|check) ' -and $_ -cne 'p [] ""' })
-Check (Test-DumpLines $revealDump @('box 0 200,107 320', 'done [] "Feed the cat"', 'done [] "Fix the tap soon"', 'box 1 200,347 320', 'p [] "Box A"')) "opening a canvas line from Tasks after picking another box leaves that box to Delete, and after a click on empty canvas types at the line's end ($($revealDump -join ' / '))"
+Check (Test-DumpLines $revealDump @('box 0 200,107 196', 'done [] "Feed the cat"', 'done [] "Fix the tap soon"', 'box 1 200,347 196', 'p [] "Box A"')) "opening a canvas line from Tasks after picking another box leaves that box to Delete, and after a click on empty canvas types at the line's end ($($revealDump -join ' / '))"
 
 if ($Shots) {
     . "$PSScriptRoot\win.ps1"
@@ -633,11 +642,11 @@ if ($Shots) {
     }
     foreach ($theme in 'light', 'dark') {
         foreach ($shot in @(
-                , @('all', @(Click 'tasks-view' 2; Wait 'tasks-add'; Click 'tasks-done'))
+                , @('all', @(Click 'tasks-view' 2; Wait 'tasks-add'))
                 , @('today', @(Click 'tasks-view' 0; Wait 'tasks-add'))
                 , @('upcoming', @(Click 'tasks-view' 1; Wait 'tasks-add'))
                 , @('date-menu', @(Click 'tasks-view' 2; Wait 'task-due' 0; Click 'task-due' 0; Wait 'date-today'))
-                , @('picker', @(Click 'tasks-view' 2; Hover 'task-row' 0; Wait 'task-more' 0; Click 'task-more' 0; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'; Text 'seeded'))
+                , @('picker', @(Click 'tasks-view' 2; Wait 'task-title' 0; @{ click = 'task-title'; nth = 0; clicks = 1; button = 'right' }; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'; Text 'seeded'))
                 , @('trashed-chip', @(Click 'tasks-view' 2; Wait 'task-chip' 0; Click 'task-chip' 0; Wait 'note-more'; Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Key 'ctrl-4'; Wait 'task-chip-restore' 0; Hover 'tasks-add'))
             )) {
             Save-Shot 'shots' "tasks-$($shot[0])" $theme (@(Key 'ctrl-4'; Wait 'tasks-add') + $shot[1])

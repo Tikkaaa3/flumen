@@ -4,7 +4,7 @@
 //! renames it, shares it with AI apps, and deletes it, which moves what it holds up a level.
 //! A move that would let AI apps see a private note asks first.
 
-use std::collections::BTreeSet;
+use crate::i18n::{tr, tx};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -17,21 +17,88 @@ use gpui::{
 
 use super::ai_share::{self, ShareMove};
 use super::bar_pick::{self, PICK_KEYS, Pick, TogglePick, TrashPicked, Trashed};
+use super::hover_card::{self, HoverCard};
 use super::tags::{self, Control, Popover};
 use super::text_hits::HitRow;
 use super::tree::{self, Row};
-use super::{Notice, RowTip, SpacesPage, layout_glyph, layout_label};
+use super::{BarHit, Notice, SpacesPage, layout_label};
 use crate::picker::popup_frame;
-use crate::platform::{CAPTION_FONT, GLYPH_DOWN, GLYPH_RIGHT, GLYPH_STAR_FILLED};
 use crate::replay::probe;
 use crate::tabs::{NoteDrag, Tab};
 use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
 
-/// A row of the tree: a folder or a note.
-const TREE_ROW: f32 = 30.;
-/// How far each level steps in.
-const INDENT: f32 = 14.;
+/// A row of the tree: a folder or a note, 30 px with a 6 px corner.
+pub(super) const TREE_ROW: f32 = 30.;
+/// How far each level steps in: past the open folder's guide line.
+const INDENT: f32 = 22.;
+/// Where an open folder's guide line runs, from its row's left edge.
+const GUIDE_AT: f32 = 15.;
+/// The row's frame inside the list, either side.
+const ROW_INSET: f32 = 6.;
+/// The group a folder row's count and `...` read the pointer by.
+const FOLDER_GROUP: &str = "tree-folder-row";
+
+/// The guide lines beside a row `depth` levels in: one 1 px `line` per
+/// open folder above it, which meet across the rows into one line down
+/// each open folder's children.
+fn guides(depth: usize, theme: &Theme) -> impl Iterator<Item = gpui::Div> + use<> {
+    let line = theme.line;
+    (0..depth).map(move |level| {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(ROW_INSET + GUIDE_AT + level as f32 * INDENT))
+            .w(px(1.))
+            .bg(line)
+    })
+}
+
+/// A row of the notes bar: `TREE_ROW` tall with a 6 px corner, 8 px
+/// between its icon and its words, the words in `ink` at 13 px, the hover
+/// fill under the pointer; `on`, the selected tint and semibold words.
+pub(super) fn bar_row(
+    row: gpui::Stateful<gpui::Div>,
+    on: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let hover = theme.hover;
+    row.relative()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(TREE_ROW))
+        .pl(px(8.))
+        .pr(px(4.))
+        .rounded(px(crate::ui::R2))
+        .text_size(px(crate::ui::TEXT))
+        .text_color(theme.ink)
+        .cursor_pointer()
+        .map(|row| match on {
+            true => row.bg(theme.accent_soft).font_weight(crate::ui::SEMIBOLD),
+            false => row.hover(move |s| s.bg(hover)),
+        })
+}
+
+/// A bar row's icon: 16 px in `ink_3`, the accent's ink on the row in use.
+pub(super) fn row_icon(glyph: crate::editor::icons::Glyph, on: bool, theme: &Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .text_color(if on { theme.accent_ink } else { theme.ink_3 })
+        .child(crate::ui::glyph(glyph, crate::ui::ICON))
+}
+
+/// A bar row's count: 12 px in `ink_3`, at regular weight.
+pub(super) fn row_count(count: usize, theme: &Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .pr(px(6.))
+        .text_size(px(crate::ui::TEXT_SM))
+        .font_weight(crate::ui::REGULAR)
+        .text_color(theme.ink_3)
+        .child(count.to_string())
+}
 
 /// A row of the bar's list: the tree's, then the search's text hits.
 #[derive(Clone, Copy)]
@@ -43,15 +110,6 @@ enum Line {
 const FLASH_FOR: Duration = Duration::from_millis(2400);
 /// How long the line that offers Undo stays.
 const UNDO_FOR: Duration = Duration::from_secs(10);
-/// The most tags a tree row shows beside its name: fewer deeper in, where
-/// the name has less room.
-fn tree_chips(depth: usize) -> usize {
-    if depth >= 2 { 1 } else { 2 }
-}
-const GLYPH_FOLDER: &str = "\u{E8B7}";
-const GLYPH_FOLDER_OPEN: &str = "\u{E838}";
-const GLYPH_NEW_FOLDER: &str = "\u{E8F4}";
-const GLYPH_COLLAPSE: &str = "\u{F165}";
 
 /// The name an icon button shows under the pointer.
 pub(super) struct IconTip(pub(super) &'static str);
@@ -59,51 +117,34 @@ pub(super) struct IconTip(pub(super) &'static str);
 impl Render for IconTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        div()
-            .px(px(7.))
-            .py(px(3.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.raised)
-            .text_color(theme.text)
-            .text_size(px(11.5))
-            .child(self.0)
+        crate::ui::tip(self.0, None, theme)
     }
 }
 
-/// A small square button with a glyph, named in its tooltip.
+/// A small icon button, `H_SM` square, named in its tooltip, whose keys
+/// are `handle`.
 fn icon_button(
     id: &'static str,
-    glyph: &'static str,
+    glyph: crate::editor::icons::Glyph,
     name: &'static str,
     handle: &gpui::FocusHandle,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let (hover, accent) = (theme.hover, theme.accent);
-    div()
-        .id(id)
-        .track_focus(handle)
-        .role(Role::Button)
-        .aria_label(name)
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(22.))
-        .rounded(px(5.))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .font_family(CAPTION_FONT)
-        .text_size(px(12.))
-        .text_color(theme.muted)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover).text_color(theme.text))
-        .focus_visible(move |s| s.border_color(accent))
-        .tooltip(move |_, cx| cx.new(|_| IconTip(name)).into())
-        .child(glyph)
-        .child(probe(id, 0))
+    let ring = theme.focus_ring();
+    crate::ui::icon_frame(
+        div()
+            .id(id)
+            .track_focus(handle)
+            .role(Role::Button)
+            .aria_label(name),
+        crate::ui::H_SM,
+        crate::ui::Lit::Off,
+        theme,
+    )
+    .focus_visible(move |s| s.shadow(ring.clone()))
+    .tooltip(move |_, cx| cx.new(|_| IconTip(name)).into())
+    .child(crate::ui::glyph(glyph, crate::ui::ICON_SM))
+    .child(probe(id, 0))
 }
 
 /// A folder on its way to another.
@@ -122,22 +163,19 @@ impl Render for FolderGhost {
         div()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(8.))
+            .h(px(TREE_ROW))
             .px(px(10.))
-            .py(px(4.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme.accent)
-            .bg(theme.surface)
-            .text_size(px(12.5))
-            .text_color(theme.text)
-            .child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
-                    .child(GLYPH_FOLDER),
-            )
+            .rounded(px(crate::ui::R2))
+            .bg(theme.raised)
+            .shadow(theme.shadow(2))
+            .text_size(px(crate::ui::TEXT))
+            .font_weight(crate::ui::MEDIUM)
+            .text_color(theme.ink)
+            .child(div().text_color(theme.ink_3).child(crate::ui::glyph(
+                crate::editor::icons::menu::FOLDER,
+                crate::ui::ICON_SM,
+            )))
             .child(self.0.clone())
     }
 }
@@ -205,10 +243,7 @@ pub(super) enum TreeUndo {
 type Target = Option<FolderId>;
 
 fn notes_word(count: usize) -> String {
-    match count {
-        1 => "1 note".to_owned(),
-        n => format!("{n} notes"),
-    }
+    trn!("{count} note", "{count} notes", count)
 }
 
 impl SpacesPage {
@@ -216,6 +251,66 @@ impl SpacesPage {
     /// lists its notes flat.
     pub(super) fn shows_tree(&self) -> bool {
         !self.filter.trash
+    }
+
+    /// Whether the keys are in the tree row at `ix`, its `...` too.
+    fn tree_row_has_keys(&self, ix: usize, window: &Window, cx: &App) -> bool {
+        match self.tree_rows.get(ix) {
+            Some(Row::Note { id, .. }) => self.row_has_keys(*id, window, cx),
+            Some(Row::Folder { id, .. }) => self
+                .folder_keys
+                .get(id)
+                .is_some_and(|keys| keys.contains_focused(window, cx)),
+            None => false,
+        }
+    }
+
+    /// Moves the keys along the tree. The tree draws only the rows in
+    /// view, so a walk off the last drawn row, or the first, scrolls on to
+    /// the row past it.
+    pub(super) fn walk_tree(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let drawn = self.tree_drawn.clone();
+        let edge = match forward {
+            true => drawn.end.checked_sub(1),
+            false => (!drawn.is_empty()).then_some(drawn.start),
+        }
+        .filter(|ix| self.popover.is_none() && self.tree_row_has_keys(*ix, window, cx));
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        let Some(edge) = edge else {
+            return;
+        };
+        if drawn
+            .clone()
+            .any(|ix| self.tree_row_has_keys(ix, window, cx))
+        {
+            return;
+        }
+        let ix = match forward {
+            true => edge.checked_add(1),
+            false => edge.checked_sub(1),
+        };
+        let Some(ix) = ix else {
+            return;
+        };
+        let keys = match self.tree_rows.get(ix).copied() {
+            // Back into a row is onto its last control, its `...`.
+            Some(Row::Note { id, .. }) => match forward {
+                true => self.row_keys(id, cx),
+                false => self.controls.handle(Control::RowMore(id), cx),
+            },
+            Some(Row::Folder { id, .. }) => self
+                .folder_keys
+                .entry(id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .clone(),
+            None => return,
+        };
+        self.tree_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        window.focus(&keys, cx);
     }
 
     fn set_folder_open(&mut self, id: FolderId, open: bool, cx: &mut Context<Self>) {
@@ -323,7 +418,8 @@ impl SpacesPage {
         let listed = self.listed(self.library.read(cx)).contains(&id);
         if self.filter.trash || !listed {
             self.clear_filters();
-            self.filter.trash = false;
+            let ai = self.managed.contains(&id);
+            self.set_place(ai.then_some(super::Quick::Ai));
             self.filter.query.clear();
             self.search.update(cx, |field, cx| field.set_text("", cx));
         }
@@ -359,11 +455,11 @@ impl SpacesPage {
         .detach();
     }
 
-    pub(super) fn place_name(&self, folder: Option<FolderId>, cx: &App) -> String {
-        match folder {
-            Some(id) => self.library.read(cx).folder_path(id).replace('/', " / "),
-            None => "the top level".to_owned(),
-        }
+    /// A folder's path as a message names it, or `None` for the top
+    /// level, which each message says in its own words: a language may need
+    /// another preposition or case for it than for a folder.
+    pub(super) fn folder_place(&self, folder: Option<FolderId>, cx: &App) -> Option<String> {
+        folder.map(|id| self.library.read(cx).folder_path(id).replace('/', " / "))
     }
 
     /// Puts note `id` in `target`, and offers Undo. Into a shared folder,
@@ -396,36 +492,58 @@ impl SpacesPage {
         self.move_note_now(id, target, cx);
     }
 
-    /// `move_note_to` once it may.
+    /// `move_note_to` once it may. A scratch note moved by hand leaves
+    /// Scratch for the tree, even dropped where it already is.
     pub(super) fn move_note_now(&mut self, id: SpaceId, target: Target, cx: &mut Context<Self>) {
         let library = self.library.read(cx);
         let before = library.space_folder(id);
-        if before == target {
+        let scratch = library.is_scratch(id);
+        if before == target && !scratch {
             return;
         }
         let Some(title) = library.space(id).map(super::display_title) else {
             return;
         };
-        let mut moved = None;
+        let mut steps = Vec::new();
         self.edit(cx, |library, _| {
-            moved = library
-                .set_space_folder(id, target)
-                .ok()
-                .map(|()| library.last_ai_tagging());
+            if before != target {
+                match library.set_space_folder(id, target) {
+                    Ok(()) => steps.push(TreeUndo::Note {
+                        space: id,
+                        before,
+                        tagging: library.last_ai_tagging(),
+                    }),
+                    Err(_) => return,
+                }
+            }
+            steps.extend(bar_pick::leave_scratch(library, id));
         });
-        let Some(tagging) = moved else {
+        if steps.is_empty() {
             return;
-        };
+        }
         self.open_down_to(target, cx);
         self.flash(Some(id), None, cx);
-        let text = format!(
-            "Moved \u{201c}{title}\u{201d} to {}.",
-            self.place_name(target, cx)
-        );
-        let undo = TreeUndo::Note {
-            space: id,
-            before,
-            tagging,
+        let text = if before == target {
+            trf!(
+                "Moved \u{201c}{title}\u{201d} out of Scratch.",
+                title = title
+            )
+        } else {
+            match self.folder_place(target, cx) {
+                Some(place) => trf!(
+                    "Moved \u{201c}{title}\u{201d} to {place}.",
+                    title = title,
+                    place = place
+                ),
+                None => trf!(
+                    "Moved \u{201c}{title}\u{201d} to the top level.",
+                    title = title
+                ),
+            }
+        };
+        let undo = match steps.len() {
+            1 => steps.remove(0),
+            _ => TreeUndo::Many(steps),
         };
         self.offer_undo(text, undo, cx);
     }
@@ -491,12 +609,22 @@ impl SpacesPage {
         let Ok(tagging) = moved else {
             let why = match target {
                 Some(t) if self.library.read(cx).folder_within(t, id) => {
-                    format!("\u{201c}{name}\u{201d} can't go into a folder inside it.")
+                    trf!(
+                        "\u{201c}{name}\u{201d} can’t go into a folder inside it.",
+                        name = name
+                    )
                 }
-                _ => format!(
-                    "{} already has a folder named \u{201c}{name}\u{201d}.",
-                    self.place_name(target, cx)
-                ),
+                _ => match self.folder_place(target, cx) {
+                    Some(place) => trf!(
+                        "{place} already has a folder named \u{201c}{name}\u{201d}.",
+                        place = place,
+                        name = name
+                    ),
+                    None => trf!(
+                        "The top level already has a folder named \u{201c}{name}\u{201d}.",
+                        name = name
+                    ),
+                },
             };
             self.notice = Some(Notice::Brief(why));
             cx.notify();
@@ -504,10 +632,17 @@ impl SpacesPage {
         };
         self.open_down_to(target, cx);
         self.flash(None, Some(id), cx);
-        let text = format!(
-            "Moved the folder \u{201c}{name}\u{201d} to {}.",
-            self.place_name(target, cx)
-        );
+        let text = match self.folder_place(target, cx) {
+            Some(place) => trf!(
+                "Moved the folder \u{201c}{name}\u{201d} to {place}.",
+                name = name,
+                place = place
+            ),
+            None => trf!(
+                "Moved the folder \u{201c}{name}\u{201d} to the top level.",
+                name = name
+            ),
+        };
         let undo = TreeUndo::Folder {
             folder: id,
             before,
@@ -523,10 +658,17 @@ impl SpacesPage {
             return;
         };
         let place = library.space_folder(id);
-        let text = format!(
-            "Restored \u{201c}{title}\u{201d} to {}.",
-            self.place_name(place, cx)
-        );
+        let text = match self.folder_place(place, cx) {
+            Some(place) => trf!(
+                "Restored \u{201c}{title}\u{201d} to {place}.",
+                title = title,
+                place = place
+            ),
+            None => trf!(
+                "Restored \u{201c}{title}\u{201d} to the top level.",
+                title = title
+            ),
+        };
         self.offer_undo(text, TreeUndo::Restore { space: id }, cx);
     }
 
@@ -772,7 +914,7 @@ impl SpacesPage {
         let Some(id) = made else {
             return;
         };
-        self.filter.trash = false;
+        self.leave_trash();
         self.open_down_to(parent, cx);
         self.start_folder_rename(id, window, cx);
     }
@@ -780,10 +922,12 @@ impl SpacesPage {
     /// Makes a note in `folder` and opens it, as `+` does.
     fn new_note_in(&mut self, layout: Layout, folder: FolderId, cx: &mut Context<Self>) {
         self.popover = None;
-        self.filter.trash = false;
+        self.leave_trash();
         self.edit(cx, |library, now| {
             if let Some(id) = library.new_note(layout, now) {
                 let _ = library.set_space_folder(id, Some(folder));
+                // Made in the folder: leaving it there is no touch.
+                library.mark_made_new(id);
             }
         });
         // A note made in a shared folder is shared from the start; the line
@@ -798,8 +942,9 @@ impl SpacesPage {
             _ => None,
         };
         if let Some(name) = shared {
-            self.notice = Some(Notice::Brief(format!(
-                "Connected AI apps see the new note, as \u{201c}{name}\u{201d} is shared."
+            self.notice = Some(Notice::Brief(trf!(
+                "Connected AI apps see the new note, as \u{201c}{name}\u{201d} is shared.",
+                name = name
             )));
         }
         self.open_down_to(Some(folder), cx);
@@ -815,8 +960,8 @@ impl SpacesPage {
             return;
         };
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Folder name", cx)
-                .named("Folder name")
+            let mut field = TextField::new(tx("Folder name"), cx)
+                .named(tx("Folder name"))
                 .compact();
             field.set_text(&name, cx);
             field
@@ -835,9 +980,9 @@ impl SpacesPage {
                     done = library.rename_folder_typed(id, &text, now)
                 });
                 if done.is_err() && !text.trim().is_empty() {
-                    page.notice = Some(Notice::Brief(format!(
-                        "A folder beside it is already named \u{201c}{}\u{201d}.",
-                        text.trim()
+                    page.notice = Some(Notice::Brief(trf!(
+                        "A folder beside it is already named \u{201c}{name}\u{201d}.",
+                        name = text.trim()
                     )));
                 }
                 page.close_popover(true, window, cx);
@@ -875,15 +1020,112 @@ impl SpacesPage {
         }
     }
 
+    /// Turns note `id`'s name in its tree row into a field, its name
+    /// selected to type over: `Enter` or a click away keeps what is typed,
+    /// `Esc` keeps the old name. The keys then go back to the row's `...`.
+    pub(super) fn start_row_rename(
+        &mut self,
+        id: SpaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self
+            .library
+            .read(cx)
+            .space(id)
+            .filter(|space| space.is_active())
+            .map(|space| {
+                space
+                    .title()
+                    .map_or(String::new(), |t| t.as_str().to_owned())
+            })
+        else {
+            return;
+        };
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(tx("Untitled"), cx)
+                .named(tx("Note name"))
+                .compact();
+            field.set_text(&name, cx);
+            field
+        });
+        field.update(cx, |field, cx| {
+            let all = name.encode_utf16().count();
+            field.set_selected_text_range(0..all, window, cx);
+        });
+        cx.subscribe_in(&field, window, move |page, _, _: &Submitted, window, cx| {
+            page.end_row_rename(id, true, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&field, window, move |page, _, _: &Cancelled, window, cx| {
+            page.end_row_rename(id, false, window, cx);
+        })
+        .detach();
+        // A click away keeps the name typed, as `Enter` does.
+        let _blur = cx.on_blur(&field.focus_handle(cx), window, move |page, window, cx| {
+            page.end_row_rename(id, true, window, cx);
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.popover = Some(Popover::NoteRename {
+            space: id,
+            field,
+            _blur,
+        });
+        cx.notify();
+    }
+
+    /// Ends the row's rename, keeping what was typed when `keep`.
+    fn end_row_rename(
+        &mut self,
+        id: SpaceId,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = self.row_rename_field(id) else {
+            return;
+        };
+        let text = field.read(cx).text().to_owned();
+        let had_keys = field.focus_handle(cx).is_focused(window);
+        self.popover = None;
+        if keep {
+            self.edit(cx, |library, now| {
+                library.rename_space_typed(id, &text, now)
+            });
+        }
+        // From `Enter` or `Esc` the keys go back to the row's `...`; a
+        // click away leaves them where it put them.
+        if had_keys || window.focused(cx).is_none() {
+            let back = self.controls.handle(Control::RowMore(id), cx);
+            window.focus(&back, cx);
+        }
+        cx.notify();
+    }
+
+    /// Renames tree row `pick` in place: a note's name or a folder's.
+    pub(super) fn rename_row(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        match pick {
+            Pick::Note(id) => self.start_row_rename(id, window, cx),
+            Pick::Folder(id) => self.start_folder_rename(id, window, cx),
+        }
+    }
+
+    fn row_rename_field(&self, id: SpaceId) -> Option<Entity<TextField>> {
+        match &self.popover {
+            Some(Popover::NoteRename { space, field, .. }) if *space == id => Some(field.clone()),
+            _ => None,
+        }
+    }
+
     fn open_folder_menu(&mut self, id: FolderId, window: &mut Window, cx: &mut Context<Self>) {
-        self.folder_delete_armed = None;
         self.popover = Some(Popover::FolderMenu(id));
         self.controls.focus(Control::FolderItem(0), window, cx);
         cx.notify();
     }
 
-    /// A folder's menu: new notes and folders in it, Rename, Share with AI,
-    /// and Delete.
+    /// A folder's menu, as the design's: New note page, New note space,
+    /// Share with AI and Rename folder, each with its icon, then the app's
+    /// New folder inside and Delete folder.
     fn folder_menu(
         &mut self,
         id: FolderId,
@@ -896,53 +1138,75 @@ impl SpacesPage {
             .read(cx)
             .folder(id)
             .map_or(String::new(), |f| f.name().to_owned());
-        let armed = self.folder_delete_armed == Some(id);
+        use crate::editor::icons::menu as icon;
         let item = |page: &mut Self,
                     k: usize,
                     key: &'static str,
                     label: String,
+                    glyph: Option<crate::editor::icons::Glyph>,
                     cx: &mut Context<Self>| {
             let handle = page.controls.handle(Control::FolderItem(k), cx);
-            tags::menu_item(key, label, &handle, theme).child(probe(key, 0))
+            tags::menu_item_icon(key, label, glyph, &handle, theme).child(probe(key, 0))
         };
-        let page_item = item(self, 0, "folder-new-page", "New note page here".into(), cx)
-            .cursor_pointer()
-            .on_click(cx.listener(move |page, _, _, cx| page.new_note_in(Layout::Pages, id, cx)));
+        let page_item = item(
+            self,
+            0,
+            "folder-new-page",
+            tr("New note page").into(),
+            Some(icon::NOTE),
+            cx,
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(move |page, _, _, cx| page.new_note_in(Layout::Pages, id, cx)));
         let space_item = item(
             self,
             1,
             "folder-new-space",
-            "New note space here".into(),
+            tr("New note space").into(),
+            Some(icon::CANVAS),
             cx,
         )
         .cursor_pointer()
         .on_click(cx.listener(move |page, _, _, cx| page.new_note_in(Layout::Canvas, id, cx)));
-        let folder_item = item(self, 2, "folder-new-folder", "New folder inside".into(), cx)
-            .cursor_pointer()
-            .on_click(
-                cx.listener(move |page, _, window, cx| page.new_folder(Some(id), window, cx)),
-            );
-        let rename_item = item(self, 3, "folder-rename", "Rename".into(), cx)
-            .cursor_pointer()
-            .on_click(
-                cx.listener(move |page, _, window, cx| page.start_folder_rename(id, window, cx)),
-            );
+        let folder_item = item(
+            self,
+            2,
+            "folder-new-folder",
+            tr("New folder inside").into(),
+            Some(icon::FOLDER),
+            cx,
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(move |page, _, window, cx| page.new_folder(Some(id), window, cx)));
+        let rename_item = item(
+            self,
+            3,
+            "folder-rename",
+            tr("Rename folder").into(),
+            Some(icon::PEN),
+            cx,
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(move |page, _, window, cx| page.start_folder_rename(id, window, cx)));
         // Share with AI, or Stop sharing for a folder shared itself; a
         // folder shared by one it sits in says so instead.
         let share_item = match ai_share::folder_mark(self.library.read(cx), id) {
             Some(ai_share::Shared::Through(through)) => super::row_menu::menu_text(
-                format!("Shared with AI through \u{201c}{through}\u{201d}"),
+                trf!(
+                    "Shared with AI through \u{201c}{through}\u{201d}",
+                    through = through
+                ),
                 "folder-shared-through",
                 theme,
             ),
             mark => {
                 let shared = mark.is_some();
                 let (key, label) = if shared {
-                    ("folder-unshare", "Stop sharing with AI")
+                    ("folder-unshare", tr("Stop sharing with AI"))
                 } else {
-                    ("folder-share", "Share with AI")
+                    ("folder-share", tr("Share with AI"))
                 };
-                item(self, 5, key, label.into(), cx)
+                item(self, 5, key, label.into(), Some(icon::AI), cx)
                     .cursor_pointer()
                     .on_click(cx.listener(move |page, _, window, cx| {
                         page.close_popover(false, window, cx);
@@ -951,54 +1215,47 @@ impl SpacesPage {
                     .into_any_element()
             }
         };
-        let delete_label = if armed {
-            "Delete? Its notes move up a level".to_owned()
-        } else {
-            "Delete folder\u{2026}".to_owned()
-        };
-        let delete_item = item(self, 4, "folder-delete", delete_label, cx)
-            .when(armed, |item| item.text_color(theme.accent))
-            .cursor_pointer()
-            .on_click(cx.listener(move |page, _, window, cx| {
-                if page.folder_delete_armed != Some(id) {
-                    page.folder_delete_armed = Some(id);
-                    cx.notify();
-                    return;
-                }
-                page.folder_delete_armed = None;
-                page.close_popover(false, window, cx);
-                let parent = page.library.read(cx).folder(id).and_then(|f| f.parent());
-                page.edit(cx, |library, now| {
-                    let _ = library.delete_folder(id, now);
-                });
-                page.open_down_to(parent, cx);
-                page.notice = Some(Notice::Brief(
-                    "Deleted the folder. What it held moved up a level.".to_owned(),
-                ));
-                cx.notify();
-            }));
+        // Delete takes the folder and all it holds to the Trash, once the
+        // question over the tree says how many notes go with it.
+        let delete_item = item(
+            self,
+            4,
+            "folder-delete",
+            tr("Delete folder\u{2026}").to_owned(),
+            Some(icon::TRASH),
+            cx,
+        )
+        .cursor_pointer()
+        .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+            let by_key = matches!(event, ClickEvent::Keyboard(_));
+            page.close_popover(by_key, window, cx);
+            page.delete_rows(vec![Pick::Folder(id)], window, cx);
+        }));
         div()
             .id("folder-menu")
             .role(Role::Menu)
-            .aria_label(format!("{name} menu"))
+            .aria_label(trf!("{name} menu", name = name))
             .flex()
             .flex_col()
             .w(px(230.))
-            .gap(px(2.))
             .child(
-                div()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .text_size(px(11.))
-                    .text_color(theme.faint)
-                    .truncate()
-                    .child(format!("{name} \u{b7} {}", notes_word(count))),
+                crate::context_menu::menu_caption(
+                    trf!(
+                        "{name} \u{b7} {count}",
+                        name = name,
+                        count = notes_word(count)
+                    ),
+                    theme,
+                )
+                .truncate(),
             )
             .child(page_item)
             .child(space_item)
             .child(folder_item)
+            .child(super::row_menu::menu_rule(theme))
             .child(rename_item)
             .child(share_item)
+            .child(super::row_menu::menu_rule(theme))
             .child(delete_item)
             .into_any_element()
     }
@@ -1014,20 +1271,16 @@ impl SpacesPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let summary = {
-            let folders = match folders {
-                1 => "1 folder".to_owned(),
-                n => format!("{n} folders"),
-            };
-            format!("{} \u{b7} {folders}", notes_word(notes))
-        };
+        // The design's count: the notes listed. The folders show as rows.
+        let _ = folders;
+        let summary = notes_word(notes);
         let any_open = !self.workspace.read(cx).tree().open.is_empty();
         let new_folder = {
             let handle = self.controls.handle(Control::NewFolder, cx);
             icon_button(
                 "tree-new-folder",
-                GLYPH_NEW_FOLDER,
-                "New folder",
+                crate::editor::icons::menu::FOLDER_PLUS,
+                tr("New folder"),
                 &handle,
                 theme,
             )
@@ -1038,12 +1291,11 @@ impl SpacesPage {
             let handle = self.controls.handle(Control::Collapse, cx);
             icon_button(
                 "tree-collapse",
-                GLYPH_COLLAPSE,
-                "Collapse all folders",
+                crate::editor::icons::menu::COLLAPSE,
+                tr("Collapse all folders"),
                 &handle,
                 theme,
             )
-            .text_size(px(11.))
             .cursor_pointer()
             .on_click(cx.listener(|page, _, _, cx| {
                 page.workspace.update(cx, |workspace, cx| {
@@ -1058,18 +1310,19 @@ impl SpacesPage {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
-            .h(px(27.))
-            .px(px(10.))
-            .mx(px(4.))
+            .gap(px(2.))
+            .h(px(28.))
+            .pl(px(8.))
+            .pr(px(2.))
+            .mx(px(ROW_INSET))
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(10.5))
-                    .text_color(theme.faint)
+                    .text_size(px(crate::ui::TEXT_SM))
+                    .text_color(theme.ink_3)
                     .child(summary)
                     .child(probe("tree-head", 0)),
             )
@@ -1078,18 +1331,17 @@ impl SpacesPage {
             .child(sort);
         div()
             .flex_none()
+            .pt(px(6.))
             .pb(px(2.))
-            .border_b_1()
-            .border_color(theme.edge)
             .child(head)
             .into_any_element()
     }
 
     /// The Starred row at the top of the bar's list: how many listed notes
     /// are starred, and a click that shows only those, or all again. It is
-    /// the filter's Favorites toggle (toggle 2), moved out of the panel.
+    /// the filter's Starred toggle (toggle 2), moved out of the panel.
     pub(super) fn starred_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.filter.favorites;
+        let on = self.places.on == Some(super::Quick::Starred);
         let count = {
             let filter = NoteFilter {
                 favorites: true,
@@ -1104,69 +1356,90 @@ impl SpacesPage {
                 .count()
         };
         let handle = self.controls.handle(Control::Toggle(2), cx);
-        let (hover, accent) = (theme.hover, theme.accent);
-        let tip = if on {
-            "Show all notes"
-        } else {
-            "Show only starred notes"
-        };
-        let line = div()
-            .id("filter-favorites")
-            .track_focus(&handle)
-            .role(Role::CheckBox)
-            .aria_label("Starred")
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .h(px(TREE_ROW - 2.))
-            .pl(px(8.))
-            .pr(px(8.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .text_size(px(12.5))
-            .text_color(theme.text)
-            .cursor_pointer()
-            .when(on, |line| {
-                line.bg(theme.selected)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+        let ring = theme.focus_ring();
+        let line = bar_row(
+            div()
+                .id("filter-favorites")
+                .flex_1()
+                .track_focus(&handle)
+                .role(Role::CheckBox)
+                .aria_label(tr("Starred"))
+                .aria_toggled(if on { Toggled::True } else { Toggled::False }),
+            on,
+            theme,
+        )
+        .focus_visible(move |s| s.shadow(ring.clone()))
+        .child(probe("filter-toggle", 2))
+        .child(row_icon(crate::editor::icons::menu::STAR, on, theme))
+        .child(div().flex_1().min_w_0().truncate().child(tr("Starred")))
+        // The design shows no count; with no starred note it dims.
+        .when(count == 0 && !on, |line| line.text_color(theme.ink_3))
+        .on_click(cx.listener(|page, _, _, cx| {
+            page.quick_view(super::Quick::Starred, cx);
+            page.clear_notice(cx);
+            page.popover = None;
+            cx.notify();
+        }));
+        // Scratch, the place quick notes land, under Starred, with how many
+        // it holds, so they keep out of the tree. It shows while it holds
+        // any, or while it shows.
+        let scratch = {
+            let on = self.places.on == Some(super::Quick::Scratch);
+            let count = self.scratch_count(self.library.read(cx));
+            (count > 0 || on).then(|| {
+                bar_row(
+                    crate::keys::tab_stop(
+                        div().id("notes-scratch"),
+                        Role::CheckBox,
+                        tr("Scratch"),
+                        theme,
+                    )
+                    .aria_label(trf!("Scratch, {notes}", notes = notes_word(count)))
+                    .aria_toggled(if on {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    }),
+                    on,
+                    theme,
+                )
+                .child(row_icon(crate::editor::icons::menu::PEN, on, theme))
+                .child(div().flex_1().min_w_0().truncate().child(tr("Scratch")))
+                .child(row_count(count, theme))
+                .child(probe("notes-scratch", 0))
+                .tooltip(|_, cx| {
+                    cx.new(|_| IconTip(tr("Quick notes not filed in a folder yet")))
+                        .into()
+                })
+                .on_click(cx.listener(|page, _, _, cx| page.quick_view(super::Quick::Scratch, cx)))
             })
-            .when(!on, |line| line.hover(move |s| s.bg(hover)))
-            .focus_visible(move |s| s.border_color(accent))
-            .tooltip(move |_, cx| cx.new(|_| IconTip(tip)).into())
-            .child(probe("filter-toggle", 2))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(14.))
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
-                    .child(GLYPH_STAR_FILLED),
+        };
+        let ai = self.ai_tag.is_some().then(|| {
+            let on = self.ai_only();
+            bar_row(
+                crate::keys::tab_stop(div().id("managed-notes"), Role::CheckBox, "AI", theme)
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .flex_1(),
+                on,
+                theme,
             )
-            .child(div().flex_1().min_w_0().truncate().child("Starred"))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(10.5))
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .text_color(theme.faint)
-                    .child(count.to_string()),
-            )
-            .on_click(cx.listener(|page, _, _, cx| {
-                page.filter.favorites = !page.filter.favorites;
-                page.clear_notice(cx);
-                page.popover = None;
-                cx.notify();
-            }));
+            .child(row_icon(crate::editor::icons::menu::AI, on, theme))
+            .child(div().flex_1().min_w_0().truncate().child("AI"))
+            .child(probe("notes-ai", 0))
+            .on_click(cx.listener(|page, _, _, cx| page.quick_view(super::Quick::Ai, cx)))
+        });
         let row = div()
             .flex_none()
-            .px(px(6.))
-            .pt(px(4.))
-            .child(line)
-            .child(div().h(px(1.)).mx(px(6.)).mt(px(4.)).bg(theme.edge));
+            .px(px(ROW_INSET))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(line)
+                    .children(ai),
+            )
+            .children(scratch);
         if self.shows_tree() {
             self.drops_to_top(row.id("tree-starred"), cx)
                 .into_any_element()
@@ -1212,6 +1485,35 @@ impl SpacesPage {
                 .folders()
                 .map(|f| (f.id(), f.parent(), f.name().to_lowercase()))
                 .collect();
+            if !filtered && !self.managed.is_empty() {
+                // Keep ancestors of every personal note and every genuinely empty folder.
+                let mut parents: std::collections::HashSet<_> =
+                    folders.iter().filter_map(|row| row.1).collect();
+                parents.extend(
+                    self.managed
+                        .iter()
+                        .filter_map(|id| library.space_folder(*id)),
+                );
+                for id in ids {
+                    if let Some(folder) = library.space_folder(*id) {
+                        parents.remove(&folder);
+                    }
+                }
+                loop {
+                    let before = parents.len();
+                    for (child, parent, _) in &folders {
+                        if !parents.contains(child)
+                            && let Some(parent) = parent
+                        {
+                            parents.remove(parent);
+                        }
+                    }
+                    if before == parents.len() {
+                        break;
+                    }
+                }
+                folders.retain(|row| !parents.contains(&row.0));
+            }
             folders.sort_by(|a, b| a.2.cmp(&b.2).then(a.0.cmp(&b.0)));
             let folders: Vec<(FolderId, Option<FolderId>)> = folders
                 .into_iter()
@@ -1249,6 +1551,7 @@ impl SpacesPage {
         let head = self.tree_head(ids.len(), shown_folders, filtered, theme, cx);
         let hits = self.text_hits(ids, self.library.read(cx));
         if empty.is_some() && (filtered || folders.is_empty()) && hits.is_empty() {
+            self.bar_results = Rc::from([]);
             return (head, self.list(Rc::from([]), empty, theme, cx));
         }
         // The search's text hits follow the tree, so its rows keep their
@@ -1263,12 +1566,24 @@ impl SpacesPage {
                     .map(Line::Hit),
             )
             .collect();
+        self.bar_results = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, line)| match line {
+                Line::Tree(Row::Note { id, .. }) => Some((BarHit::Note(*id), ix)),
+                Line::Hit(HitRow::Name(at)) => {
+                    hits.get(*at).map(|hit| (BarHit::Text(hit.space), ix))
+                }
+                _ => None,
+            })
+            .collect();
         let list = uniform_list(
             "notes-tree",
             lines.len(),
             cx.processor(move |page, range: std::ops::Range<usize>, window, cx| {
                 let theme = *cx.global::<Theme>();
                 let first = range.start;
+                page.tree_drawn = range.clone();
                 let shown = lines.get(range).unwrap_or_default().to_vec();
                 page.drawn = shown
                     .iter()
@@ -1286,7 +1601,9 @@ impl SpacesPage {
                             depth,
                             open,
                             count,
-                        }) => page.folder_row(first + k, id, depth, open, count, &theme, cx),
+                        }) => {
+                            page.folder_row(first + k, id, depth, open, count, &theme, window, cx)
+                        }
                         Line::Tree(Row::Note { id, depth }) => {
                             page.tree_note(first + k, id, depth, &theme, window, cx)
                         }
@@ -1304,8 +1621,9 @@ impl SpacesPage {
             |page: &mut Self| &mut page.auto,
             |page| page.tree_scroll.0.borrow().base_handle.clone(),
             cx,
-        )
-        .into_any_element();
+        );
+        let handle = self.tree_scroll.0.borrow().base_handle.clone();
+        let list = crate::scrollbar::over(list, handle, self.list_bar.clone());
         (head, list)
     }
 
@@ -1318,6 +1636,7 @@ impl SpacesPage {
         open: bool,
         count: usize,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name: SharedString = self
@@ -1325,6 +1644,25 @@ impl SpacesPage {
             .read(cx)
             .folder(id)
             .map_or(SharedString::default(), |f| f.name().to_owned().into());
+        // The AI view lists its notes under plain folder headings, as in
+        // the design: every folder there is open, so there is nothing to
+        // fold.
+        if self.ai_only() {
+            return div()
+                .relative()
+                .flex()
+                .items_end()
+                .h(px(TREE_ROW))
+                .px(px(16.))
+                .pb(px(6.))
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.muted)
+                .child(div().truncate().child(name))
+                .child(probe("tree-folder", ix))
+                .child(probe("tree-folder-heading", ix))
+                .into_any_element();
+        }
         let keys = self
             .folder_keys
             .entry(id)
@@ -1364,25 +1702,97 @@ impl SpacesPage {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.5))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text)
+                .font_weight(crate::ui::MEDIUM)
+                .text_color(theme.ink)
                 .child(name.clone())
                 .into_any_element(),
         };
-        let shared = ai_share::folder_mark(self.library.read(cx), id);
-        let mut label = match shared {
-            Some(_) => format!("{name}, {}, shared with AI apps", notes_word(count)),
-            None => format!("{name}, {}", notes_word(count)),
+        // The folder's `...`, which opens its menu as a right-click does. At
+        // rest the folder shows its note count in its place; the `...`
+        // shows under the pointer, with the keys and while its menu is open.
+        let more_keys = keys.contains_focused(window, cx);
+        let more = {
+            let ink = theme.ink;
+            let shown = menu_open || more_keys;
+            div()
+                .id(SharedString::from(format!("folder-more-{id}")))
+                .role(Role::Button)
+                .aria_label(trf!("{name} folder options", name = name))
+                .aria_expanded(menu_open)
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(crate::ui::H_SM))
+                .rounded(px(crate::ui::R2))
+                .text_color(if shown {
+                    theme.ink_3
+                } else {
+                    gpui::transparent_black()
+                })
+                .group_hover(FOLDER_GROUP, |s| s.text_color(theme.ink_3))
+                .hover(move |s| s.bg(hover).text_color(ink))
+                .when(menu_open, |more| more.bg(theme.press).text_color(ink))
+                .child(crate::ui::glyph(
+                    crate::editor::icons::menu::MORE,
+                    crate::ui::ICON,
+                ))
+                .child(probe("folder-more", ix))
+                .capture_any_mouse_down(cx.listener(move |page, _, _, _| {
+                    page.pressed_open =
+                        matches!(page.popover, Some(Popover::FolderMenu(at)) if at == id);
+                }))
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    cx.stop_propagation();
+                    // On one of several picks, the menu for them all.
+                    if !page.pressed_open && !page.right_click_picks(Pick::Folder(id), window, cx) {
+                        page.open_folder_menu(id, window, cx);
+                    }
+                }))
         };
+        let tally = (!(menu_open || more_keys)).then(|| {
+            // An id, so GPUI keeps the state its group hover needs.
+            div()
+                .id("folder-count")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(crate::ui::H_SM + 2.))
+                .flex()
+                .items_center()
+                .text_size(px(crate::ui::TEXT_SM))
+                .text_color(theme.ink_3)
+                .group_hover(FOLDER_GROUP, |s| s.text_color(gpui::transparent_black()))
+                .child(count.to_string())
+        });
+        let shared = ai_share::folder_mark(self.library.read(cx), id);
         // A closed folder that hides the open note says so by its glyph,
         // in the accent, and its tooltip.
         let holds_open = self.hidden_open == Some(id);
-        if holds_open {
-            label.push_str(", holds the open note");
-        }
+        let notes = notes_word(count);
+        let label = match (&shared, holds_open) {
+            (Some(_), false) => trf!(
+                "{name}, {notes}, shared with AI apps",
+                name = name,
+                notes = notes
+            ),
+            (Some(_), true) => trf!(
+                "{name}, {notes}, shared with AI apps, holds the open note",
+                name = name,
+                notes = notes
+            ),
+            (None, false) => trf!("{name}, {notes}", name = name, notes = notes),
+            (None, true) => trf!(
+                "{name}, {notes}, holds the open note",
+                name = name,
+                notes = notes
+            ),
+        };
         let pick = Pick::Folder(id);
         let picked = self.picks.contains(pick);
+        let pressed = self.pressed_row == Some(pick);
         let pick_popup = self.pick_popup(pick, 24. + depth as f32 * INDENT, theme, cx);
         let mark = shared
             .map(|shared| ai_share::mark(format!("tree-folder-ai-{id}").into(), &shared, theme));
@@ -1399,57 +1809,71 @@ impl SpacesPage {
         .track_focus(&keys)
         .aria_expanded(open)
         .aria_selected(picked)
+        .group(FOLDER_GROUP)
         .relative()
         .flex()
         .items_center()
-        .gap(px(6.))
-        .h(px(TREE_ROW - 2.))
-        .pl(px(6. + depth as f32 * INDENT))
-        .pr(px(8.))
-        .rounded(px(6.))
+        .gap(px(8.))
+        .h(px(TREE_ROW))
+        .pl(px(4. + depth as f32 * INDENT))
+        .pr(px(4.))
+        .rounded(px(crate::ui::R2))
         .border_1()
         .border_color(gpui::transparent_black())
+        .text_size(px(crate::ui::TEXT))
         .cursor_pointer()
-        .when(menu_open, |line| line.bg(theme.selected))
+        .when(menu_open || pressed, |line| line.bg(theme.press))
         .when(flash && !menu_open, |line| line.bg(accent_soft))
         .when(picked, |line| line.bg(theme.selection))
-        .hover(move |s| s.bg(hover))
-        .when(holds_open, |line| {
-            line.tooltip(|_, cx| cx.new(|_| IconTip("Holds the open note")).into())
+        // A lit row keeps its colour under the pointer, so a click that
+        // picks or presses it shows at once, not once the pointer leaves.
+        .when(!(menu_open || pressed || picked), |line| {
+            line.hover(move |s| s.bg(hover))
+        })
+        // Its hover card: its path and how many notes it holds, and that
+        // it holds the open note when it hides it.
+        .when(renaming.is_none(), |line| {
+            let path = self.library.read(cx).folder_path(id).replace('/', " / ");
+            let mut card = HoverCard::new(name.clone(), trf!("Folder \u{b7} {path}", path = path));
+            card.foot = Some(if holds_open {
+                trf!("{notes}, with the open note", notes = notes_word(count))
+            } else {
+                notes_word(count)
+            });
+            card.on(line)
         })
         .child(probe("tree-folder", ix))
         .when(picked, |line| line.child(probe("tree-picked", ix)))
         .when(holds_open, |line| line.child(probe("tree-holds-open", ix)))
+        // The design's folder: its chevron, its folder icon, its name and
+        // its note count. A closed folder that hides the open note says so
+        // by its chevron and icon, in the accent's ink.
         .child(
             div()
                 .flex_none()
-                .w(px(10.))
-                .font_family(CAPTION_FONT)
-                .text_size(px(8.))
-                .text_color(theme.faint)
-                .child(if open { GLYPH_DOWN } else { GLYPH_RIGHT }),
-        )
-        .child(
-            div()
-                .flex_none()
-                .font_family(CAPTION_FONT)
-                .text_size(px(12.))
-                .text_color(if holds_open { accent } else { theme.muted })
-                .child(if open {
-                    GLYPH_FOLDER_OPEN
+                .mr(px(-4.))
+                .text_color(if holds_open {
+                    theme.accent_ink
                 } else {
-                    GLYPH_FOLDER
-                }),
+                    theme.ink_3
+                })
+                .child(crate::ui::glyph(
+                    if open {
+                        crate::editor::icons::menu::DOWN
+                    } else {
+                        crate::editor::icons::menu::RIGHT
+                    },
+                    crate::ui::ICON_SM,
+                )),
         )
+        .child(row_icon(
+            crate::editor::icons::menu::FOLDER,
+            holds_open,
+            theme,
+        ))
         .child(title)
         .children(mark)
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(10.5))
-                .text_color(theme.faint)
-                .child(count.to_string()),
-        )
+        .when(renaming.is_none(), |line| line.children(tally).child(more))
         .drag_over::<NoteDrag>(move |style, _, _, _| style.bg(accent_soft).border_color(accent))
         .drag_over::<FolderDrag>(move |style, drag, _, _| {
             if drag.id == id {
@@ -1493,8 +1917,8 @@ impl SpacesPage {
         let line = self.row_stop(line, cx);
         self.pick_keys(pick, renaming.is_none(), div(), cx)
             .relative()
-            .px(px(6.))
-            .py(px(1.))
+            .px(px(ROW_INSET))
+            .children(guides(depth, theme))
             .child(line)
             .children(popup)
             .children(pick_popup)
@@ -1521,18 +1945,36 @@ impl SpacesPage {
                         if page.press_picks(pick, event, window, cx) {
                             window.prevent_default();
                             cx.stop_propagation();
+                        } else {
+                            page.press_row(pick, event, cx);
                         }
                     },
                 ))
             })
-            .on_action(cx.listener(move |page, _: &TrashPicked, _, cx| {
-                if page.picks.contains(pick) && page.popover.is_none() && page.share_ask.is_none() {
-                    page.trash_picks(cx);
+            // The lit press goes with the release, wherever it comes.
+            .when(self.pressed_row == Some(pick), |row| {
+                row.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|page, _, _, cx| page.release_row(cx)),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|page, _, _, cx| page.release_row(cx)),
+                )
+            })
+            // With nothing picked, the row with the keys goes.
+            .on_action(cx.listener(move |page, _: &TrashPicked, window, cx| {
+                if page.popover.is_none() && page.share_ask.is_none() {
+                    page.delete_picks(window, cx);
                 }
             }))
             .on_action(cx.listener(move |page, _: &TogglePick, _, cx| {
                 page.picks.toggle(pick);
                 cx.notify();
+            }))
+            // `F2` renames the row in place.
+            .on_action(cx.listener(move |page, _: &super::RenameNote, window, cx| {
+                page.rename_row(pick, window, cx);
             }))
     }
 
@@ -1552,28 +1994,43 @@ impl SpacesPage {
         };
         let row = super::RowData::read(space, library, &self.filter.tags);
         let folder = library.space_folder(id);
-        // Its tags, past the ones the filter picked, which every row has.
-        let rest: Vec<SharedString> = tags::tag_names(library, space, &BTreeSet::new())
-            .into_iter()
-            .filter(|(tag, _)| !self.filter.tags.contains(tag))
-            .map(|(_, name)| name)
-            .collect();
-        let most = tree_chips(depth);
-        let more = rest.len().saturating_sub(most);
-        let open = library.ui().open_space() == Some(id) && library.ui().page() == Page::Spaces;
-        let star = space.is_favorite();
+        // What the row can't show, in its hover card.
+        let card = {
+            let kind = layout_label(row.layout);
+            let place = match folder {
+                Some(folder) => trf!(
+                    "{kind} \u{b7} {path}",
+                    kind = kind,
+                    path = library.folder_path(folder).replace('/', " / ")
+                ),
+                None => kind.to_owned(),
+            };
+            let mut card = HoverCard::new(row.title.clone(), place);
+            card.tags = row.tags.clone();
+            card.preview = hover_card::preview(library.document(id), &row.title);
+            card.foot = Some(hover_card::edited(
+                space.updated_at(),
+                crate::clock::Clock::now(cx),
+            ));
+            card
+        };
+        let open = (library.ui().open_space() == Some(id) && library.ui().page() == Page::Spaces)
+            || self.pressed_row == Some(Pick::Note(id));
         let flash = self.flash.contains(&id);
         let kind = layout_label(row.layout);
-        let tip = RowTip {
-            title: row.title.clone(),
-            kind,
-            star: row.star,
-            tags: row.tags.clone(),
-        };
-        let shared = ai_share::note_mark(library, id, &scope);
+        // The ✦ shows only while AI apps can reach the notes at all.
+        let shared = self
+            .ai_tag
+            .is_some()
+            .then(|| ai_share::note_mark(library, id, &scope))
+            .flatten();
         let name = match shared {
-            Some(_) => format!("{}, {kind}, shared with AI apps", row.title),
-            None => format!("{}, {kind}", row.title),
+            Some(_) => trf!(
+                "{title}, {kind}, shared with AI apps",
+                title = row.title,
+                kind = kind
+            ),
+            None => trf!("{title}, {kind}", title = row.title, kind = kind),
         };
         let mark = shared
             .map(|shared| ai_share::mark(format!("tree-note-ai-{id}").into(), &shared, theme));
@@ -1583,37 +2040,34 @@ impl SpacesPage {
         let pick_popup = self.pick_popup(pick, 24. + depth as f32 * INDENT, theme, cx);
         let keys = self.row_keys(id, cx);
         let renaming = self.row_rename_field(id);
-        let title = match renaming.clone() {
-            Some(field) => self.row_rename(field, cx),
-            None => div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.5))
-                .child(row.title)
-                .into_any_element(),
-        };
-        // Its tags as faint plain text, `#ai #plan +1`: colour lives only
-        // in the filter panel.
-        let tag_text = (!rest.is_empty()).then(|| {
-            let mut text = rest
-                .iter()
-                .take(most)
-                .map(|name| format!("#{name}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            if more > 0 {
-                text.push_str(&format!(" +{more}"));
-            }
-            div()
-                .min_w(px(24.))
-                .max_w(px(104.))
-                .truncate()
-                .text_size(px(10.5))
-                .text_color(theme.faint)
-                .child(text)
-        });
+        let title: AnyElement =
+            match renaming.clone() {
+                // The name in place, as a field; a press beside it keeps it.
+                Some(field) => div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .child(field)
+                    .child(probe("note-rename", 0))
+                    .child(probe("row-rename-field", ix))
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down_out(cx.listener(move |page, _, window, cx| {
+                        page.end_row_rename(id, true, window, cx)
+                    }))
+                    .into_any_element(),
+                None => div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(row.title)
+                    .into_any_element(),
+            };
+        // The AI view's headings stand in for the folders, so its notes
+        // sit flush under them.
+        let depth = if self.ai_only() { 0 } else { depth };
         let (hover, accent, accent_soft) = (theme.hover, theme.accent, theme.accent_soft);
+        let searching = self.searching;
+        let searched = self.lit_result() == Some(BarHit::Note(id));
         let line = self
             .row_stop(
                 crate::keys::tab_stop(
@@ -1632,30 +2086,44 @@ impl SpacesPage {
             .when(picked, |line| line.child(probe("tree-picked", ix)))
             .flex()
             .items_center()
-            .gap(px(5.))
-            .h(px(TREE_ROW - 2.))
-            .pl(px(6. + depth as f32 * INDENT + 10.))
-            .pr(px(2.))
-            .rounded(px(6.))
+            .gap(px(8.))
+            .h(px(TREE_ROW))
+            .pl(px(8. + depth as f32 * INDENT))
+            .pr(px(4.))
+            .rounded(px(crate::ui::R2))
             .border_1()
             .border_color(gpui::transparent_black())
-            .when(open, |line| line.bg(theme.selected))
+            .text_size(px(crate::ui::TEXT))
+            .text_color(theme.ink)
+            .when(open, |line| {
+                line.bg(theme.accent_soft).font_weight(crate::ui::SEMIBOLD)
+            })
             .when(flash && !open, |line| line.bg(accent_soft))
             .when(picked, |line| line.bg(theme.selection))
-            .hover(move |s| s.bg(hover))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(14.))
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .text_color(theme.faint)
-                    .child(layout_glyph(row.layout)),
-            )
+            // A lit row keeps its colour under the pointer, so a click that
+            // picks or opens it shows at once, not once the pointer leaves.
+            // While the search holds the keys, its lit result is the one
+            // fill, which the pointer moves as it passes.
+            .when(!(open || picked) && !searching, |line| {
+                line.hover(move |s| s.bg(hover))
+            })
+            .when(searched && !(open || picked), |line| line.bg(hover))
+            // On the open or a picked row, which keep their own fill, an
+            // edge in the accent marks the lit result.
+            .when(searched && (open || picked), |line| {
+                line.border_color(accent)
+            })
+            .when(searching, |line| {
+                line.on_mouse_move(
+                    cx.listener(move |page, _, _, cx| page.point_at_result(BarHit::Note(id), cx)),
+                )
+            })
+            .child(row_icon(super::layout_icon(row.layout), open, theme))
             .child(title)
             .children(mark)
-            .children(tag_text)
-            .child(self.row_more(ix, id, star, theme, window, cx))
+            .when(renaming.is_none(), |line| {
+                line.child(self.row_more(ix, id, theme, window, cx))
+            })
             // A drop on a note lands beside it, in its folder; on one at
             // the top level, at the top level, so only a note in a folder
             // lights up.
@@ -1684,39 +2152,40 @@ impl SpacesPage {
                 page.drop_on(Pick::Folder(drag.id), folder, true, window, cx);
             }));
         let picks_on_press = renaming.is_none();
-        let line = match renaming {
-            Some(_) => line,
-            None => {
+        let line = if renaming.is_some() {
+            line
+        } else {
+            {
+                let line = card.on(line);
                 let workspace = self.workspace.downgrade();
                 let drag = NoteDrag {
                     tab: Tab::Note(id),
                     name: drag_name,
                     from_row: true,
                 };
-                line.tooltip(move |_, cx| cx.new(|_| tip.clone()).into())
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |page, _, window, cx| {
-                            window.prevent_default();
-                            if !page.right_click_picks(pick, window, cx) {
-                                page.open_row_menu(id, window, cx)
-                            }
-                        }),
-                    )
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, window, cx| {
-                        page.plain_click(pick, cx);
-                        page.open_note(id, window, cx)
-                    }))
-                    .on_drag(drag, move |drag, _, _, cx| {
-                        crate::tabs::start_drag(&workspace, drag, cx)
-                    })
+                line.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |page, _, window, cx| {
+                        window.prevent_default();
+                        if !page.right_click_picks(pick, window, cx) {
+                            page.open_row_menu(id, window, cx)
+                        }
+                    }),
+                )
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.plain_click(pick, cx);
+                    page.open_note(id, window, cx)
+                }))
+                .on_drag(drag, move |drag, _, _, cx| {
+                    crate::tabs::start_drag(&workspace, drag, cx)
+                })
             }
         };
         self.pick_keys(pick, picks_on_press, div(), cx)
             .relative()
-            .px(px(6.))
-            .py(px(1.))
+            .px(px(ROW_INSET))
+            .children(guides(depth, theme))
             .child(line)
             .children(pick_popup)
             .into_any_element()

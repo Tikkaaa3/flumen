@@ -504,8 +504,8 @@ fn a_call_that_places_some_boxes_stays_manual() {
     let r = rects(&made);
     assert_eq!(
         [r["a"][0], r["a"][1]],
-        [484, 288],
-        "its card, 16 and 12 out from 500, 300"
+        [484, 280],
+        "its card, 16 and 20 out from 500, 300"
     );
     no_two_meet(&r);
     assert_eq!(made["overlaps"], json!([]), "{made}");

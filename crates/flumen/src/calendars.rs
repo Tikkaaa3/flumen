@@ -6,6 +6,7 @@
 pub mod settings;
 pub mod strip;
 
+use crate::i18n::tr;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -295,7 +296,7 @@ impl Calendars {
                 cx.notify();
                 id
             })
-            .map_err(|_| "Paste a link that starts with https:// or webcal://.")?;
+            .map_err(|_| tr("Paste a link that starts with https:// or webcal://."))?;
         self.refresh(id, cx);
         Ok(())
     }
@@ -421,15 +422,16 @@ impl Calendars {
                     }
                     Some(ApiError::SignedOut) => {
                         self.google.needs_sign_in = true;
-                        self.google.problem = Some("Google asks you to sign in again.".into());
+                        self.google.problem = Some(tr("Google asks you to sign in again.").into());
                     }
                     Some(other) => {
                         self.google.failures += 1;
                         let wait = backoff_ms(self.google.failures);
                         self.google.next_at = now.as_millis() + wait;
-                        self.google.problem = Some(format!(
-                            "{other}. Flumen tries again in {} min.",
-                            (wait / 60_000).max(1)
+                        self.google.problem = Some(trf!(
+                            "{problem}. Flumen tries again in {minutes} min.",
+                            problem = other,
+                            minutes = (wait / 60_000).max(1)
                         ));
                     }
                 }

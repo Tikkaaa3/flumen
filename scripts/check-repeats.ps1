@@ -118,7 +118,7 @@ function Pause([int]$ms) { @{ pause = $ms } }
 function Add([string]$title) { (Click 'tasks-add'), (Text $title), (Key 'enter') }
 function All-View { (Click 'tasks-view' 2), (Wait 'task-check' 0) }
 # Opens a row's menu.
-function Menu([int]$row) { (Hover 'task-row' $row), (Wait 'task-more' $row), (Click 'task-more' $row) }
+function Menu([int]$row) { (Wait 'task-title' $row), @{ click = 'task-title'; nth = $row; clicks = 1; button = 'right' } }
 
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Data | Out-Null
@@ -144,7 +144,7 @@ $steps = @(
     Key 'ctrl-a'; Text '40m'; Key 'enter'; Wait 'task-estimate' 1
 
     # 2. Ten minutes of focus on it show beside the estimate.
-    Hover 'task-row' 1; Wait 'task-focus' 1; Click 'task-focus' 1; Wait 'focus-stop'
+    Click 'task-title' 1; Wait 'task-focus'; Click 'task-focus'; Wait 'focus-stop'
     @{ advance = '10m' }; Click 'focus-stop'; Wait 'focus-start'
     Key 'ctrl-4'; Wait 'task-estimate' 1; Pause 200
 
@@ -153,7 +153,7 @@ $steps = @(
     Click 'repeat-preset' 0; Pause 200
 
     # 4. A check moves the date and lists the completion in Done.
-    Click 'task-check' 1; Wait 'tasks-undo'; Click 'tasks-done'; Wait 'completion-check' 0; Pause 200
+    Click 'task-check' 1; Wait 'tasks-undo'; Wait 'completion-check' 0; Pause 200
 
     # 5. Undo takes both back, and a double-click checks it once more.
     Click 'tasks-undo'; Pause 300
@@ -235,7 +235,7 @@ Check (@($before | Where-Object { $_ -like 'completion *' }).Count -eq 1) 'the c
 Check (@($before | Where-Object { $_ -match '^task open "Water the plants" .* estimate 40m repeat FREQ=DAILY;INTERVAL=3 from finish$' }).Count -eq 1) 'the file holds the estimate and the repeat as an RRULE'
 Check (@($before | Where-Object { $_ -match '^session pomodoro stopped \d+ms task "Water the plants"' }).Count -eq 1) 'the file holds the linked session'
 
-$again = Invoke-Flumen $dir (Save-Replay 'again' @(Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Click 'tasks-done'; Wait 'completion-check' 0; Pause 300))
+$again = Invoke-Flumen $dir (Save-Replay 'again' @(Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Wait 'completion-check' 0; Pause 300))
 $after = Get-Dump $dir
 Check (($before -join "`n") -ceq ($after -join "`n")) 'after a restart the file holds the same tasks, completions, and sessions'
 $shown = $again[-1]

@@ -192,7 +192,7 @@ pub enum BoxHolds {
 
 /// How far a card's frame reaches past its text at each side, and above
 /// and below, in canvas units.
-pub const CARD_PAD: [f32; 2] = [16., 12.];
+pub const CARD_PAD: [f32; 2] = [16., 20.];
 /// How far a plain box's thin outline sits past its text on every side.
 pub const PLAIN_PAD: f32 = 4.;
 
@@ -292,6 +292,8 @@ pub struct TextBox {
     /// `width` is, or none when its text alone sets its height. Its text can
     /// still make it taller. The frame pads it as it pads the text.
     min_height: Option<f32>,
+    // None preserves content-based fitting on previously saved boxes.
+    fixed_width: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -347,6 +349,7 @@ impl TextBox {
             locked: false,
             frame: BoxFrame::Card,
             min_height: None,
+            fixed_width: None,
         })
     }
 
@@ -361,6 +364,17 @@ impl TextBox {
     /// The least height its text's rectangle keeps, when it has one.
     pub fn min_height(&self) -> Option<f32> {
         self.min_height
+    }
+
+    pub fn fixed_width(&self) -> Option<bool> {
+        self.fixed_width
+    }
+    pub fn with_fixed_width(mut self, mode: Option<bool>) -> Self {
+        self.fixed_width = mode;
+        self
+    }
+    pub(crate) fn set_fixed_width(&mut self, mode: Option<bool>) {
+        self.fixed_width = mode;
     }
 
     pub(crate) fn set_min_height(&mut self, min_height: Option<f32>) {
@@ -494,6 +508,7 @@ impl TextBox {
             locked: false,
             frame: BoxFrame::Card,
             min_height: None,
+            fixed_width: None,
         }
     }
 

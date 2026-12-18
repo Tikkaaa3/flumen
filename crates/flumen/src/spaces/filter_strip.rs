@@ -1,13 +1,15 @@
-//! The chips under the notes bar's top row that show what narrows the
-//! list, each one click from removal, and the live tag counts the filter
+//! The hint line under the notes bar's top row that says what narrows
+//! the list, with one x to clear it, and the live tag counts the filter
 //! panel shows.
 
+use crate::i18n::{tr, trc};
 use std::collections::{BTreeSet, HashMap};
 
 use flumen_model::{Layout, NoteFilter, Space, TagColor, TagId, TagMatch};
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
 use super::SpacesPage;
+use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::theme::Theme;
 
@@ -45,163 +47,126 @@ pub(super) fn live_tag_counts(
 }
 
 impl SpacesPage {
-    /// Active filter summary chips shown under the top bar while filters
-    /// are on, so every filter stays one click away from removal.
+    /// The design's hint line over a searched or filtered list: what
+    /// narrows it, as its kind (or All) and its picked tags, and an x that
+    /// clears the search and every filter. Starred and the Trash name
+    /// themselves already, so they show it only with tags picked.
     pub(super) fn active_filter_strip(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let tags: Vec<TagId> = self.filter.tags.iter().copied().collect();
-        // Starred shows on its own row at the top of the list, which
-        // clears it as it sets it, so it needs no chip here.
-        let has_any = self.filter.kind.is_some()
+        let narrowed = !self.filter.query.is_empty()
+            || self.filter.kind.is_some()
             || self.filter.scratch
+            || self.filter.favorites
+            || self.filter.trash
             || self.changed_by_ai.is_some()
             || !tags.is_empty();
-        if self.filter.trash || !has_any {
+        let named = self.filter.favorites || self.filter.trash || self.ai_only();
+        if !narrowed || (named && tags.is_empty()) {
             return None;
         }
-        let mut chips: Vec<AnyElement> = Vec::new();
+        let mut what: Vec<String> = Vec::new();
         if let Some(kind) = self.filter.kind {
-            let label = match kind {
-                Layout::Pages => "Pages",
-                Layout::Canvas => "Spaces",
-                Layout::Pdf => "PDFs",
-            };
-            chips.push(
-                div()
-                    .id("active-chip-kind")
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .h(px(20.))
-                    .px(px(7.))
-                    .rounded(px(10.))
-                    .bg(theme.selected)
-                    .text_size(px(10.5))
-                    .text_color(theme.text)
-                    .cursor_pointer()
-                    .child(format!("{label} \u{00d7}"))
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.filter.kind = None;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+            what.push(
+                match kind {
+                    Layout::Pages => tr("Pages"),
+                    Layout::Canvas => tr("Spaces"),
+                    Layout::Pdf => tr("PDFs"),
+                }
+                .to_owned(),
             );
         }
         if self.filter.scratch {
-            chips.push(
-                div()
-                    .id("active-chip-scratch")
-                    .flex()
-                    .items_center()
-                    .h(px(20.))
-                    .px(px(7.))
-                    .rounded(px(10.))
-                    .bg(theme.selected)
-                    .text_size(px(10.5))
-                    .text_color(theme.text)
-                    .cursor_pointer()
-                    .child("Scratch \u{00d7}")
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.filter.scratch = false;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
+            what.push(tr("Scratch").to_owned());
         }
         if self.changed_by_ai.is_some() {
-            chips.push(
-                div()
-                    .id("active-chip-changed-by-ai")
-                    .flex()
-                    .items_center()
-                    .h(px(20.))
-                    .px(px(7.))
-                    .rounded(px(10.))
-                    .bg(theme.selected)
-                    .text_size(px(10.5))
-                    .text_color(theme.text)
-                    .cursor_pointer()
-                    .child("Changed by AI \u{00d7}")
-                    .on_click(cx.listener(|page, _, _, cx| page.set_changed_by_ai(false, cx)))
-                    .into_any_element(),
+            what.push(tr("Changed by AI").to_owned());
+        }
+        if what.is_empty() {
+            what.push(
+                if self.filter.favorites {
+                    tr("Starred")
+                } else if self.filter.trash {
+                    tr("Trash")
+                } else {
+                    tr("All")
+                }
+                .to_owned(),
             );
         }
-        let picked_tags: Vec<(TagId, SharedString, TagColor)> = {
+        let picked: Vec<(SharedString, TagColor)> = {
             let library = self.library.read(cx);
             tags.iter()
                 .filter_map(|id| library.tag(*id))
-                .map(|tag| (tag.id(), tag.name().as_str().to_owned().into(), tag.color()))
+                .map(|tag| (format!("#{}", tag.name().as_str()).into(), tag.color()))
                 .collect()
         };
-        for (id, name, color) in picked_tags {
-            // Neutral, with the tag's colour only in its dot.
-            let dot = theme.tag_dot(color);
-            chips.push(
-                div()
-                    .id(SharedString::from(format!("active-chip-{id}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .h(px(20.))
-                    .px(px(7.))
-                    .rounded(px(10.))
-                    .bg(theme.selected)
-                    .text_size(px(10.5))
-                    .text_color(theme.text)
-                    .cursor_pointer()
-                    .child(div().flex_none().size(px(6.)).rounded(px(3.)).bg(dot))
-                    .child(format!("#{name} \u{00d7}"))
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.filter.tags.remove(&id);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if self.filter.tags.len() >= 2 {
-            let logic_label = match self.filter.tag_match {
-                TagMatch::All => "Match all",
-                TagMatch::Any => "Match any",
-            };
-            chips.push(
-                div()
-                    .id("active-chip-logic")
-                    .flex()
-                    .items_center()
-                    .h(px(20.))
-                    .px(px(7.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface)
-                    .text_size(px(10.))
-                    .text_color(theme.muted)
-                    .cursor_pointer()
-                    .child(logic_label)
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.filter.tag_match = match page.filter.tag_match {
-                            TagMatch::All => TagMatch::Any,
-                            TagMatch::Any => TagMatch::All,
-                        };
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
+        let sep = match self.filter.tag_match {
+            TagMatch::All => " ",
+            TagMatch::Any => trc("tag match", " or "),
+        };
+        let tags_text = picked
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .collect::<Vec<_>>()
+            .join(sep);
+        let hover = theme.hover;
+        let clear = div()
+            .id("filter-hint-clear")
+            .role(gpui::Role::Button)
+            .aria_label(tr("Clear filters"))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(27.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(crate::editor::icons::drawn(
+                crate::editor::icons::menu::CLOSE,
+                crate::editor::icons::Pen {
+                    size: 15.,
+                    weight: crate::editor::icons::menu::WEIGHT,
+                    dash: None,
+                },
+                theme.muted,
+            ))
+            .child(probe("filter-hint-clear", 0))
+            .on_click(cx.listener(|page, _, window, cx| {
+                page.clear_filters();
+                page.filter.query.clear();
+                page.search.update(cx, |field, cx| field.set_text("", cx));
+                window.focus(&page.list_focus, cx);
+                cx.notify();
+            }));
         Some(
             div()
                 .id("active-filter-strip")
+                .relative()
                 .flex()
                 .flex_none()
-                .flex_wrap()
                 .items_center()
-                .gap(px(4.))
-                .px(px(9.))
-                .pb(px(6.))
-                .children(chips)
+                .gap(px(5.))
+                .h(px(35.))
+                .pl(px(10.))
+                .pr(px(5.))
+                .mx(px(4.))
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("{} {tags_text}", what.join(" \u{b7} "))),
+                )
+                .child(clear)
+                .child(probe("filter-hint", picked.len()))
                 .into_any_element(),
         )
     }

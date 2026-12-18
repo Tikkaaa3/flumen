@@ -7,6 +7,7 @@
 //! Paste, there. A line let go on empty canvas offers what it can make there,
 //! joined.
 
+use crate::i18n::{trc, tx};
 use flumen_model::{Block, BlockId, BlockKind, Edit, LayerItem, Point as Caret, Reorder, TagColor};
 use gpui::{AnyElement, Context, MouseDownEvent, Pixels, Point, Window};
 
@@ -158,22 +159,26 @@ impl DocumentEditor {
                 let spans = self.selection.is_some_and(|s| !s.is_caret());
                 let card = self.selection?.head.block;
                 let mut rows = vec![
-                    MenuRow::new("menu-cut", "Cut", |e: &mut Self, w, cx| e.cut(&Cut, w, cx))
-                        .bound(boxed::<Cut>, PAGE)
-                        .enabled(spans),
-                    MenuRow::new("menu-copy", "Copy", |e: &mut Self, w, cx| {
+                    MenuRow::new("menu-cut", tx("Cut"), |e: &mut Self, w, cx| {
+                        e.cut(&Cut, w, cx)
+                    })
+                    .bound(boxed::<Cut>, PAGE)
+                    .enabled(spans),
+                    MenuRow::new("menu-copy", tx("Copy"), |e: &mut Self, w, cx| {
                         e.copy(&Copy, w, cx)
                     })
                     .bound(boxed::<Copy>, PAGE)
                     .enabled(spans),
-                    MenuRow::new("menu-paste", "Paste", |e: &mut Self, w, cx| {
+                    MenuRow::new("menu-paste", tx("Paste"), |e: &mut Self, w, cx| {
                         e.paste(&Paste, w, cx)
                     })
                     .bound(boxed::<Paste>, PAGE)
                     .enabled(cx.read_from_clipboard().is_some()),
-                    MenuRow::new("menu-select-all", "Select all", |e: &mut Self, w, cx| {
-                        e.select_all(&SelectAll, w, cx)
-                    })
+                    MenuRow::new(
+                        "menu-select-all",
+                        tx("Select all"),
+                        |e: &mut Self, w, cx| e.select_all(&SelectAll, w, cx),
+                    )
                     .bound(boxed::<SelectAll>, PAGE)
                     .rule(),
                 ];
@@ -182,7 +187,7 @@ impl DocumentEditor {
                 if self.canvas.is_some() && !self.pdf {
                     rows.push(MenuRow::new(
                         "menu-duplicate",
-                        "Duplicate box",
+                        tx("Duplicate box"),
                         |e: &mut Self, w, cx| e.duplicate_caret_box(w, cx),
                     ));
                 }
@@ -195,24 +200,26 @@ impl DocumentEditor {
                     return None;
                 }
                 let mut rows = vec![
-                    MenuRow::new("menu-copy-image", "Copy image", |e: &mut Self, w, cx| {
-                        e.copy(&Copy, w, cx)
-                    })
+                    MenuRow::new(
+                        "menu-copy-image",
+                        tx("Copy image"),
+                        |e: &mut Self, w, cx| e.copy(&Copy, w, cx),
+                    )
                     .bound(boxed::<Copy>, PICKED_BOX),
                     MenuRow::new(
                         "menu-save-image",
-                        "Save image as\u{2026}",
+                        tx("Save image as\u{2026}"),
                         move |e: &mut Self, w, cx| e.save_image_as(block, w, cx),
                     ),
                     MenuRow::new(
                         "menu-alt-text",
-                        "Alt text\u{2026}",
+                        tx("Alt text\u{2026}"),
                         move |e: &mut Self, w, cx| e.open_alt(block, w, cx),
                     ),
                 ];
                 if self.canvas.is_some() {
                     rows.push(
-                        MenuRow::new("menu-duplicate", "Duplicate", |e: &mut Self, w, cx| {
+                        MenuRow::new("menu-duplicate", tx("Duplicate"), |e: &mut Self, w, cx| {
                             e.duplicate_pick(w, cx);
                         })
                         .bound(boxed::<ToggleDraw>, PICKED_BOX),
@@ -223,7 +230,7 @@ impl DocumentEditor {
                     rows.push(zoom_row());
                 }
                 rows.push(
-                    MenuRow::new("menu-delete", "Delete", |e: &mut Self, w, cx| {
+                    MenuRow::new("menu-delete", tx("Delete"), |e: &mut Self, w, cx| {
                         e.delete_from_menu(w, cx)
                     })
                     .bound(boxed::<Delete>, PICKED_BOX)
@@ -240,19 +247,21 @@ impl DocumentEditor {
                 let mut rows = self.view_rows(cx);
                 rows.extend(layer_rows());
                 rows.extend([
-                    MenuRow::new("menu-cut", "Cut", |e: &mut Self, w, cx| e.cut(&Cut, w, cx))
-                        .bound(boxed::<Cut>, PICKED_BOX)
-                        .rule(),
-                    MenuRow::new("menu-copy", "Copy", |e: &mut Self, w, cx| {
+                    MenuRow::new("menu-cut", tx("Cut"), |e: &mut Self, w, cx| {
+                        e.cut(&Cut, w, cx)
+                    })
+                    .bound(boxed::<Cut>, PICKED_BOX)
+                    .rule(),
+                    MenuRow::new("menu-copy", tx("Copy"), |e: &mut Self, w, cx| {
                         e.copy(&Copy, w, cx)
                     })
                     .bound(boxed::<Copy>, PICKED_BOX),
-                    MenuRow::new("menu-paste", "Paste", |e: &mut Self, w, cx| {
+                    MenuRow::new("menu-paste", tx("Paste"), |e: &mut Self, w, cx| {
                         e.paste(&Paste, w, cx)
                     })
                     .bound(boxed::<Paste>, PICKED_BOX)
                     .enabled(cx.read_from_clipboard().is_some()),
-                    MenuRow::new("menu-duplicate", "Duplicate", |e: &mut Self, w, cx| {
+                    MenuRow::new("menu-duplicate", tx("Duplicate"), |e: &mut Self, w, cx| {
                         e.duplicate_pick(w, cx);
                     })
                     .bound(boxed::<ToggleDraw>, PICKED_BOX),
@@ -261,8 +270,8 @@ impl DocumentEditor {
                 if let Some(line) = self.picked_line(cx) {
                     let id = line.id();
                     let name = match line.label().is_empty() {
-                        true => "Add label",
-                        false => "Edit label",
+                        true => trc("canvas line", "Add label"),
+                        false => tx("Edit label"),
                     };
                     rows.push(
                         MenuRow::new("menu-line-label", name, move |e: &mut Self, w, cx| {
@@ -274,12 +283,12 @@ impl DocumentEditor {
                 if self.document(cx).layout() == flumen_model::Layout::Canvas {
                     rows.push(MenuRow::new(
                         "menu-frame",
-                        "Frame selection",
+                        tx("Frame selection"),
                         |e: &mut Self, w, cx| e.frame_pick(w, cx),
                     ));
                 }
                 rows.push(
-                    MenuRow::new("menu-delete", "Delete", |e: &mut Self, w, cx| {
+                    MenuRow::new("menu-delete", tx("Delete"), |e: &mut Self, w, cx| {
                         e.delete_from_menu(w, cx)
                     })
                     .bound(boxed::<Delete>, PICKED_BOX)
@@ -295,41 +304,43 @@ impl DocumentEditor {
             MenuKind::Table { block, part } => self.table_part_rows(block, part, cx),
             MenuKind::Locked(item) => vec![MenuRow::new(
                 "menu-unlock",
-                "Unlock",
+                tx("Unlock"),
                 move |e: &mut Self, w, cx| e.unlock_item(item, w, cx),
             )],
             MenuKind::Paste => vec![
-                MenuRow::new("menu-paste", "Paste", |e: &mut Self, w, cx| {
+                MenuRow::new("menu-paste", tx("Paste"), |e: &mut Self, w, cx| {
                     e.paste(&Paste, w, cx)
                 })
                 .bound(boxed::<Paste>, PICKED_BOX)
                 .enabled(cx.read_from_clipboard().is_some()),
                 MenuRow::new(
                     "menu-link-card",
-                    "Link card...",
+                    tx("Link card\u{2026}"),
                     move |e: &mut Self, w, cx| e.link_card_here(at, w, cx),
                 )
                 .rule(),
                 MenuRow::new(
                     "menu-grid",
                     match super::draw_prefs::dots(cx) {
-                        true => "Hide dot grid",
-                        false => "Show dot grid",
+                        true => tx("Hide dot grid"),
+                        false => tx("Show dot grid"),
                     },
                     |e: &mut Self, _, cx| e.toggle_grid(cx),
                 )
                 .bound(boxed::<ToggleGrid>, SPACE)
                 .rule(),
-                MenuRow::new("menu-fit", "Fit", |e: &mut Self, _, cx| e.zoom_to_fit(cx))
-                    .bound(boxed::<FitAll>, SPACE),
+                MenuRow::new("menu-fit", tx("Fit"), |e: &mut Self, _, cx| {
+                    e.zoom_to_fit(cx)
+                })
+                .bound(boxed::<FitAll>, SPACE),
             ],
         };
         let (id, label) = match kind {
-            MenuKind::Items | MenuKind::Locked(_) => ("layer-menu", "Layer"),
-            MenuKind::Image(_) => ("image-menu", "Image"),
-            MenuKind::Joined(_) => ("join-menu", "Make and join"),
-            MenuKind::Table { .. } => ("table-menu", "Table"),
-            MenuKind::Text | MenuKind::Paste => ("edit-menu", "Edit"),
+            MenuKind::Items | MenuKind::Locked(_) => ("layer-menu", tx("Layer")),
+            MenuKind::Image(_) => ("image-menu", tx("Image")),
+            MenuKind::Joined(_) => ("join-menu", tx("Make and join")),
+            MenuKind::Table { .. } => ("table-menu", tx("Table")),
+            MenuKind::Text | MenuKind::Paste => ("edit-menu", tx("Edit")),
         };
         // What a line let go on empty canvas makes is a few short words,
         // over the canvas where it lands.
@@ -366,7 +377,7 @@ impl DocumentEditor {
         };
         let mut swatches = vec![Swatch::new(
             "card-color-none",
-            "No colour",
+            tx("No colour"),
             None,
             now.is_none(),
             pick(None),
@@ -384,17 +395,17 @@ impl DocumentEditor {
         let study = match suspended {
             true => MenuRow::new(
                 "menu-card-resume",
-                "Resume studying",
+                tx("Resume studying"),
                 move |e: &mut Self, _, cx| e.suspend_card(card, false, cx),
             ),
             false => MenuRow::new(
                 "menu-card-suspend",
-                "Suspend from studying",
+                tx("Suspend from studying"),
                 move |e: &mut Self, _, cx| e.suspend_card(card, true, cx),
             ),
         };
         vec![
-            MenuRow::swatches("menu-card-color", "Colour", swatches).rule(),
+            MenuRow::swatches("menu-card-color", tx("Colour"), swatches).rule(),
             study,
         ]
     }
@@ -489,7 +500,7 @@ impl DocumentEditor {
         let mut rows = vec![];
         if self.writable_pick(cx).is_some() {
             rows.push(
-                MenuRow::new("menu-write", "Write", |e: &mut Self, w, cx| {
+                MenuRow::new("menu-write", tx("Write"), |e: &mut Self, w, cx| {
                     e.canvas_enter(w, cx)
                 })
                 .keys("Enter"),
@@ -497,7 +508,7 @@ impl DocumentEditor {
         }
         if self.card_pick(cx).is_some() {
             rows.push(
-                MenuRow::new("menu-open-card", "Open", |e: &mut Self, w, cx| {
+                MenuRow::new("menu-open-card", tx("Open"), |e: &mut Self, w, cx| {
                     e.canvas_enter(w, cx)
                 })
                 .keys("Enter"),
@@ -506,7 +517,7 @@ impl DocumentEditor {
         if self.link_card_picked(cx) {
             rows.push(MenuRow::new(
                 "menu-edit-link-card",
-                "Edit link card...",
+                tx("Edit link card\u{2026}"),
                 |e: &mut Self, w, cx| e.edit_link_card(w, cx),
             ));
         }
@@ -519,7 +530,7 @@ impl DocumentEditor {
 fn zoom_row() -> MenuRow<DocumentEditor> {
     MenuRow::new(
         "menu-zoom-to",
-        "Zoom to it",
+        tx("Zoom to it"),
         |e: &mut DocumentEditor, w, cx| e.zoom_to_pick(w, cx),
     )
     .bound(boxed::<ZoomToPick>, PICKED_BOX)
@@ -529,7 +540,7 @@ fn zoom_row() -> MenuRow<DocumentEditor> {
 /// `Ctrl+]` and `Ctrl+[`.
 /// Locks what is picked in place.
 fn lock_row() -> MenuRow<DocumentEditor> {
-    MenuRow::new("menu-lock", "Lock", |e: &mut DocumentEditor, w, cx| {
+    MenuRow::new("menu-lock", tx("Lock"), |e: &mut DocumentEditor, w, cx| {
         e.lock_pick(w, cx)
     })
     .bound(boxed::<LockPick>, PICKED_BOX)
@@ -540,14 +551,14 @@ fn layer_rows() -> Vec<MenuRow<DocumentEditor>> {
     vec![
         MenuRow::new(
             "layer-front",
-            "Bring to front",
+            tx("Bring to front"),
             |e: &mut DocumentEditor, w, cx| e.reorder_pick(Reorder::ToFront, w, cx),
         )
         .bound(boxed::<BringToFront>, PICKED_BOX)
         .rule(),
         MenuRow::new(
             "layer-back",
-            "Send to back",
+            tx("Send to back"),
             |e: &mut DocumentEditor, w, cx| e.reorder_pick(Reorder::ToBack, w, cx),
         )
         .bound(boxed::<SendToBack>, PICKED_BOX),

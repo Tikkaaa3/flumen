@@ -5,11 +5,7 @@
 use std::f32::consts::TAU;
 use std::time::Duration;
 
-use gpui::{
-    Bounds, Hsla, PathBuilder, PathStyle, Pixels, StrokeOptions, Window, canvas, point, prelude::*,
-    px, rgb, rgba,
-};
-use lyon::tessellation::{LineCap, LineJoin};
+use gpui::{Bounds, Hsla, PathBuilder, Pixels, Window, canvas, point, prelude::*, px, rgb, rgba};
 
 use crate::motion;
 use crate::platform;
@@ -33,6 +29,16 @@ pub struct Glass {
     pub accent: Hsla,
     pub accent_soft: Hsla,
     pub on_accent: Hsla,
+    /// The companion's edge in two tones: a dark line outside and a light
+    /// one inside it, so the disc holds on a wallpaper of either kind.
+    pub rim_out: Hsla,
+    pub rim_in: Hsla,
+    /// The one calm colour a break wears in place of the logo's colours.
+    pub calm: Hsla,
+    /// The glass is light, so the logo's colours take their deeper set.
+    pub deep: bool,
+    /// How strongly the logo's colours wash the time's-up pill.
+    pub wash: f32,
 }
 
 impl Glass {
@@ -57,6 +63,11 @@ impl Glass {
                 accent: theme.accent,
                 accent_soft: rgba(0xf2545b26).into(),
                 on_accent: theme.on_accent,
+                rim_out: rgba(0x0000009e).into(),
+                rim_in: rgba(0xffffff1f).into(),
+                calm: rgb(0x3ce4d0).into(),
+                deep: false,
+                wash: 0.17,
             }
         } else {
             Glass {
@@ -72,8 +83,89 @@ impl Glass {
                 accent: theme.accent,
                 accent_soft: rgba(0xd42f2f17).into(),
                 on_accent: theme.on_accent,
+                rim_out: rgba(0x14182833).into(),
+                rim_in: rgba(0xffffffcc).into(),
+                calm: rgb(0x0fa697).into(),
+                deep: true,
+                wash: 0.13,
             }
         }
+    }
+
+    /// The logo's colours at full strength on this glass.
+    pub fn hue(&self) -> Hue {
+        Hue {
+            live: 1.,
+            rest: self.faint,
+            calm: None,
+            deep: self.deep,
+            alpha: 1.,
+        }
+    }
+}
+
+/// How the logo's colours show on a mark: all of them while it is live, one
+/// calm colour for a break, and a quiet grey as `live` falls to 0.
+#[derive(Clone, Copy)]
+pub struct Hue {
+    /// 1 shows the colours, 0 shows `rest`, and between them a blend.
+    pub live: f32,
+    pub rest: Hsla,
+    /// One colour in place of the logo's five.
+    pub calm: Option<Hsla>,
+    /// The deeper set, for light glass.
+    pub deep: bool,
+    pub alpha: f32,
+}
+
+impl Hue {
+    /// The same colours at `by` times the strength.
+    pub fn faded(self, by: f32) -> Hue {
+        Hue {
+            alpha: (self.alpha * by).clamp(0., 1.),
+            ..self
+        }
+    }
+
+    /// One colour everywhere: a break's, or the grey of a mark at rest.
+    fn plain(&self) -> bool {
+        self.calm.is_some() || self.live <= 0.
+    }
+
+    fn shown(&self, [r, g, b]: [f32; 3]) -> Hsla {
+        let colour = self
+            .calm
+            .unwrap_or_else(|| rgb((r as u32) << 16 | (g as u32) << 8 | b as u32).into());
+        let mut out = motion::lerp_hsla(self.rest, colour, self.live.clamp(0., 1.));
+        out.a *= self.alpha;
+        out
+    }
+
+    /// The colour `share` of the way along the wave.
+    pub fn at(&self, share: f32) -> Hsla {
+        self.shown(platform::spectrum(share, self.deep))
+    }
+
+    /// The colour `turn` of the way round a ring. A `whole` ring gives its
+    /// last eighth to the way back to its first colour, so no seam shows
+    /// where the end meets the start.
+    fn around(&self, turn: f32, whole: bool) -> Hsla {
+        const BACK: f32 = 0.88;
+        if !whole {
+            return self.at(turn);
+        }
+        if turn <= BACK {
+            return self.at(turn / BACK);
+        }
+        let (last, first) = (
+            platform::spectrum(1., self.deep),
+            platform::spectrum(0., self.deep),
+        );
+        self.shown(platform::mix_oklab(
+            last,
+            first,
+            (turn - BACK) / (1. - BACK),
+        ))
     }
 }
 
@@ -112,24 +204,25 @@ pub fn pulse(since: Duration) -> f32 {
     0.5 - 0.5 * (TAU * t).cos()
 }
 
-/// The mark: the logo's f (its stem and wave crossbar) centered inside a
-/// perimeter progress rim that fills clockwise as far as `part` goes from
-/// the top. On the 40 px idle disc the rim sits along the disc's outer edge,
-/// giving the f generous room; on the running pill and bar it wraps a
-/// compact badge concentrically.
+/// The mark: the logo's f alone, with no tile behind it, centred inside a
+/// progress rim that fills clockwise as far as `part` goes from the top. The
+/// glass is its ground. On the 40 px idle disc the rim sits along the disc's
+/// outer edge; on the running pill and the bar it wraps a compact badge.
 pub struct Mark {
     pub size: f32,
     pub part: f32,
     pub track: Hsla,
-    pub ring: Hsla,
-    /// The f's crossbar, the accent's part of the mark.
-    pub slash: Hsla,
+    /// The rim's filled part.
+    pub ring: Hue,
+    /// The f's wave, which carries the state: the logo's colours, a break's
+    /// calm one, or grey while paused.
+    pub wave: Hue,
     /// The f's stem.
-    pub dot: Hsla,
+    pub stem: Hsla,
     /// Draws the perimeter track dashed (used while paused).
     pub dashed: bool,
-    /// Size of the inner f's box as a share of `size`.
-    pub glyph_ratio: f32,
+    /// The side of the f's box, in logical pixels.
+    pub glyph: f32,
     /// Inset from the outer edge of `size` to the center of the perimeter rim,
     /// in logical pixels.
     pub rim_inset: f32,
@@ -144,10 +237,10 @@ impl Mark {
             part,
             track,
             ring,
-            slash,
-            dot,
+            wave,
+            stem,
             dashed,
-            glyph_ratio,
+            glyph,
             rim_inset,
             rim_width,
         } = self;
@@ -156,16 +249,17 @@ impl Mark {
             move |bounds, _, window, _| {
                 let c = bounds.center();
                 let r = px((size / 2. - rim_inset).max(1.));
-                let track_w = px(rim_width);
-                let ring_w = px(rim_width + 0.2);
-                circle(window, c, r, track_w, track, dashed);
-                arc(window, c, r, ring_w, part, ring, false);
-                let glyph_side = px(size * glyph_ratio);
+                circle(window, c, r, px(rim_width), track, dashed);
+                ring_arc(window, c, r, px(rim_width + 0.2), part, &ring);
+                // The f's box starts on a whole device pixel, where its
+                // small drawing stands its stem.
+                let scale = window.scale_factor();
+                let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
                 let glyph_bounds = Bounds::new(
-                    point(c.x - glyph_side / 2., c.y - glyph_side / 2.),
-                    gpui::size(glyph_side, glyph_side),
+                    point(snap(c.x - px(glyph / 2.)), snap(c.y - px(glyph / 2.))),
+                    gpui::size(px(glyph), px(glyph)),
                 );
-                paint_mark(glyph_bounds, slash, dot, window);
+                paint_glyph(glyph_bounds, stem, wave, window);
             },
         )
         .size(px(size))
@@ -173,58 +267,212 @@ impl Mark {
     }
 }
 
-/// Paints the logo's f in its small form, one curved stem and the wave
-/// crossbar, scaled to `bounds`: the middle 48 of the icon's 64 units. The
-/// stem is `stem` and the crossbar `bar`, so the accent rides on the wave
-/// as the frame does on the icon.
-pub fn paint_mark(bounds: Bounds<Pixels>, bar: Hsla, stem: Hsla, window: &mut Window) {
-    paint_f(bounds, 8., 48., bar, stem, window);
+/// Paints the logo's f alone in `bounds`, drawn for that many device
+/// pixels: the stem in `stem` and the wave in `wave`'s colours.
+pub fn paint_glyph(bounds: Bounds<Pixels>, stem: Hsla, wave: Hue, window: &mut Window) {
+    let side = f32::from(bounds.size.width) * window.scale_factor();
+    paint_strokes(&platform::Glyph::alone(side), bounds, stem, wave, window);
 }
 
-/// Paints the small f over a whole tile of `bounds`, all 64 units, as the
-/// icon draws it under 30 px.
-pub fn paint_tile_mark(bounds: Bounds<Pixels>, bar: Hsla, stem: Hsla, window: &mut Window) {
-    paint_f(bounds, 0., 64., bar, stem, window);
+/// Paints the app's tile in `bounds`: the midnight square lit from above
+/// with its light edge, the white stem and the wave in the logo's colours.
+/// The edge keeps the tile apart from dark chrome as well as light.
+pub fn paint_tile_mark(bounds: Bounds<Pixels>, window: &mut Window) {
+    // The app's icon as Windows shows it in the taskbar, drawn for exactly
+    // this many device pixels and placed on whole ones, so each of its
+    // pixels is one of the screen's: no scaling and no path edges.
+    let scale = window.scale_factor();
+    let n = (f32::from(bounds.size.width) * scale).round().max(1.) as u32;
+    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    let side = px(n as f32 / scale);
+    let at = Bounds::new(
+        point(snap(bounds.left()), snap(bounds.top())),
+        gpui::size(side, side),
+    );
+    let _ = window.paint_image(at, at, gpui::Corners::default(), tile_image(n), 0, false);
 }
 
-/// The small f from unit `from` across `span` of the icon's 64 units.
-fn paint_f(
+thread_local! {
+    /// The tile's pictures by their size in device pixels, made once each.
+    static TILES: std::cell::RefCell<std::collections::HashMap<u32, std::sync::Arc<gpui::RenderImage>>> =
+        std::cell::RefCell::default();
+}
+
+/// The app tile `n` device pixels square, as the framework takes a
+/// picture: its colours in blue, green, red order.
+fn tile_image(n: u32) -> std::sync::Arc<gpui::RenderImage> {
+    TILES.with(|tiles| {
+        tiles
+            .borrow_mut()
+            .entry(n)
+            .or_insert_with(|| {
+                let mut pixels = platform::tile_rgba(false, false, n);
+                for pixel in pixels.chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
+                let image = ::image::RgbaImage::from_raw(n, n, pixels)
+                    .unwrap_or_else(|| ::image::RgbaImage::new(n, n));
+                std::sync::Arc::new(gpui::RenderImage::new(vec![::image::Frame::new(image)]))
+            })
+            .clone()
+    })
+}
+
+/// Fills `glyph`'s stem and wave, scaled from the icon's 64 units to
+/// `bounds`. The wave's colours go in four runs, one per pair of the
+/// logo's colours, each a left-to-right gradient: four paths a frame rather
+/// than one per step, which the title bar paints every frame. The runs
+/// share their cut edges exactly, so nothing shows between them and a
+/// dimmed wave has no darker seam.
+fn paint_strokes(
+    glyph: &platform::Glyph,
     bounds: Bounds<Pixels>,
-    from: f32,
-    span: f32,
-    bar: Hsla,
     stem: Hsla,
+    wave: Hue,
     window: &mut Window,
 ) {
-    let scale = f32::from(bounds.size.width) / span;
-    let at = |(x, y): (f32, f32)| {
-        point(
-            bounds.left() + px((x - from) * scale),
-            bounds.top() + px((y - from) * scale),
-        )
+    let scale = f32::from(bounds.size.width) / 64.;
+    let at =
+        |(x, y): (f32, f32)| point(bounds.left() + px(x * scale), bounds.top() + px(y * scale));
+    let fill = |outline: &[(f32, f32)], paint: gpui::Background, window: &mut Window| {
+        let Some((first, rest)) = outline.split_first() else {
+            return;
+        };
+        let mut path = PathBuilder::fill();
+        path.move_to(at(*first));
+        for each in rest {
+            path.line_to(at(*each));
+        }
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, paint);
+        }
     };
-    let width = (5.2 * scale).max(1.4);
-    for (line, color) in [
-        (platform::stem_line(), stem),
-        (platform::short_wave_line(), bar),
-    ] {
-        if color.a <= 0. {
+    if stem.a > 0. {
+        for outline in glyph.stem_outlines() {
+            fill(&outline, stem.into(), window);
+        }
+    }
+    if wave.alpha <= 0. {
+        return;
+    }
+    if wave.plain() {
+        fill(&glyph.wave.whole(), wave.at(0.).into(), window);
+        return;
+    }
+    let last = glyph.wave.len() - 1;
+    let cuts = [0.24, 0.46, 0.68].map(|share| glyph.wave.index_at(glyph.place(share)));
+    let mut start = 0;
+    for run in 0..4 {
+        let end = cuts.get(run).copied().unwrap_or(last).min(last);
+        if end <= start {
             continue;
         }
-        let options = StrokeOptions::default()
-            .with_line_width(width)
-            .with_line_cap(LineCap::Round)
-            .with_line_join(LineJoin::Round);
-        let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(options));
-        let mut points = line.points().iter().copied();
-        let Some(first) = points.next() else { continue };
-        path.move_to(at(first));
-        for each in points {
-            path.line_to(at(each));
+        let outline = glyph.wave.outline(start, end);
+        let (left, right) = outline
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p.0), hi.max(p.0))
+            });
+        fill(
+            &outline,
+            gpui::linear_gradient(
+                90.,
+                gpui::linear_color_stop(wave.at(glyph.share(left)), 0.),
+                gpui::linear_color_stop(wave.at(glyph.share(right)), 1.),
+            ),
+            window,
+        );
+        start = end;
+    }
+}
+
+/// The rim's filled part in `hue`: one arc where it is one colour, and
+/// short arcs end to end, each its own step of the logo's colours, where it
+/// is not. A drawing has no gradient that follows a circle.
+fn ring_arc(
+    window: &mut Window,
+    c: gpui::Point<Pixels>,
+    r: Pixels,
+    width: Pixels,
+    part: f32,
+    hue: &Hue,
+) {
+    if part <= 0. || hue.alpha <= 0. {
+        return;
+    }
+    if hue.plain() {
+        arc(window, c, r, width, part, hue.at(0.), false);
+        return;
+    }
+    const STEPS: usize = 40;
+    let at = |turn: f32| {
+        let angle = TAU * turn;
+        point(c.x + r * angle.sin(), c.y - r * angle.cos())
+    };
+    let whole = part >= 1.;
+    let part = part.min(1.);
+    for step in 0..STEPS {
+        let from = step as f32 / STEPS as f32;
+        if from >= part {
+            break;
         }
+        let to = ((step + 1) as f32 / STEPS as f32).min(part);
+        let mut path = PathBuilder::stroke(width);
+        path.move_to(at(from));
+        path.arc_to(point(r, r), px(0.), false, true, at(to));
         if let Ok(path) = path.build() {
-            window.paint_path(path, color);
+            window.paint_path(path, hue.around((from + to) / 2., whole));
         }
+    }
+}
+
+/// Washes `bounds`, a pill with ends of `radius`, in the logo's colours at
+/// `strength`: the time's-up glow. Four gradient runs, cut on whole device
+/// pixels so no line shows between them.
+pub fn paint_wash(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    strength: f32,
+    deep: bool,
+    window: &mut Window,
+) {
+    if strength <= 0. {
+        return;
+    }
+    let scale = window.scale_factor();
+    let width = f32::from(bounds.size.width);
+    let stops = [0., 0.24, 0.46, 0.68, 1.];
+    let colour = |share: f32| -> Hsla {
+        let [r, g, b] = platform::spectrum(share, deep);
+        let mut colour: Hsla = rgb((r as u32) << 16 | (g as u32) << 8 | b as u32).into();
+        colour.a = strength;
+        colour
+    };
+    let edge = |share: f32| bounds.left() + px((width * share * scale).round() / scale);
+    for run in 0..4 {
+        let (from, to) = (stops[run], stops[run + 1]);
+        let part = Bounds::from_corners(
+            point(edge(from), bounds.top()),
+            point(edge(to), bounds.bottom()),
+        );
+        let ends = gpui::Corners {
+            top_left: if run == 0 { radius } else { px(0.) },
+            bottom_left: if run == 0 { radius } else { px(0.) },
+            top_right: if run == 3 { radius } else { px(0.) },
+            bottom_right: if run == 3 { radius } else { px(0.) },
+        };
+        window.paint_quad(
+            gpui::fill(
+                part,
+                gpui::linear_gradient(
+                    90.,
+                    gpui::linear_color_stop(colour(from), 0.),
+                    gpui::linear_color_stop(colour(to), 1.),
+                ),
+            )
+            .corner_radii(ends),
+        );
     }
 }
 

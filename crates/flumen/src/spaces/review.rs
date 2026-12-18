@@ -7,14 +7,14 @@
 //! While open, its own focus handle owns the keys so no editor bindings or
 //! typing reach any document.
 
+use crate::i18n::tr;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use flumen_model::{
     Block, BlockId, CardRef, CardSchedule, Day, Document, Face, Grade, GradeStep, ImageHash,
-    Layout, Outcome, Page, Review, Side, Sight, SpaceId, StudyItems, format_interval,
-    format_minutes,
+    Layout, Outcome, Page, Review, Side, Sight, SpaceId, StudyItems,
 };
 use gpui::{
     AnyElement, App, Context, FocusHandle, Hsla, KeyBinding, KeyDownEvent, RenderImage, Role,
@@ -26,6 +26,7 @@ use super::review_card::{ReviewImage, build_rich_card, render_segments, segments
 use super::tags::Control;
 use super::{FocusNext, FocusPrev, Landing, SpacesPage, button, display_title, text_button};
 use crate::clock::Clock;
+use crate::editor::icons;
 use crate::images::Images;
 use crate::keys;
 use crate::loads;
@@ -38,7 +39,10 @@ use crate::theme::Theme;
 actions!(review, [CloseReview, UndoGrade]);
 
 const CONTEXT: &str = "Review";
-const CARD_WIDTH: f32 = 580.;
+/// The Study card's width, as the design's review card.
+const CARD_WIDTH: f32 = 600.;
+/// The Study card's corner.
+const CARD_CORNER: f32 = 16.;
 const REVIEW_IMAGE_MAX_EDGE: u32 = 1284;
 
 /// The Study button of a note that has cards: a chip in the pane's
@@ -49,6 +53,12 @@ pub(super) struct StudyButton {
     pub(super) keys: AnyElement,
     /// What shows and takes the pointer, except while a review covers it.
     pub(super) face: Option<AnyElement>,
+    /// With the Ribbon, the face without its word, which the Ribbon shows
+    /// in place of `face` while its line is too narrow for the word. With
+    /// the Ribbon both carry their own keys' stop.
+    pub(super) bare: Option<AnyElement>,
+    /// The count it shows.
+    pub(super) number: gpui::SharedString,
 }
 
 pub(super) fn bind_keys(cx: &mut impl crate::keys::Bind) {
@@ -77,6 +87,21 @@ impl ReviewScope {
             ReviewScope::Space(id) => Some(*id),
             ReviewScope::Multi { .. } => None,
         }
+    }
+}
+
+/// Starts a session: "Study all" mixes every card of the scope in a new
+/// random order each time, across notes; the other modes keep due cards
+/// first, then new ones.
+fn study_in_mode(
+    mode: ReviewMode,
+    items: StudyItems,
+    seed: u64,
+    now: flumen_model::Timestamp,
+) -> Option<Review> {
+    match mode {
+        ReviewMode::All => Review::study_mixed(items, seed, now),
+        ReviewMode::Due | ReviewMode::DueOnly => Review::study(items, seed, now),
     }
 }
 
@@ -212,23 +237,12 @@ fn session_items(
     }
 }
 
-/// How many of `cards` are due by tomorrow.
-fn due_tomorrow(library: &AppLibrary, cards: &[CardRef], today: Day) -> usize {
-    let tomorrow = today.plus(1);
-    cards
-        .iter()
-        .filter(|card| {
-            library
-                .card_schedule(card.block, card.cloze)
-                .is_some_and(|schedule| schedule.is_due(tomorrow))
-        })
-        .count()
-}
-
-/// The colour of the strip along the top of a card in Study.
-fn card_strip_color(block: &Block, theme: &Theme) -> Hsla {
-    // The edge a card has in its note, so it reads as the same card.
-    crate::editor::card_edge(block.color(), theme)
+/// The colour of the strip along the top of a card in Study: the edge a
+/// coloured card has in its note, so it reads as the same card. A card with
+/// no colour shows none.
+fn card_strip_color(block: &Block, theme: &Theme) -> Option<Hsla> {
+    let color = block.color()?;
+    Some(crate::editor::card_edge(Some(color), theme))
 }
 
 impl SpacesPage {
@@ -321,7 +335,7 @@ impl SpacesPage {
             .and_then(|r| r.return_focus.clone())
             .or_else(|| window.focused(cx));
         self.clear_review(window);
-        match Review::study(items, seed, now) {
+        match study_in_mode(chosen_mode, items, seed, now) {
             Some(review) => {
                 self.reviewing = Some(Reviewing {
                     scope: ReviewScope::Space(space),
@@ -376,7 +390,7 @@ impl SpacesPage {
         if active_spaces.is_empty() {
             self.show_empty_multi_review(
                 title.clone(),
-                format!("No notes with flashcards in {title}."),
+                trf!("No notes with flashcards in {title}.", title = title),
                 return_focus,
                 window,
                 cx,
@@ -468,7 +482,7 @@ impl SpacesPage {
         if total_in_scope == 0 {
             self.show_empty_multi_review(
                 title.clone(),
-                format!("No flashcards in {title} yet."),
+                trf!("No flashcards in {title} yet.", title = title),
                 return_focus,
                 window,
                 cx,
@@ -478,7 +492,7 @@ impl SpacesPage {
         if items.is_empty() {
             self.show_empty_multi_review(
                 title,
-                "Nothing to study today.".to_owned(),
+                tr("Nothing to study today.").to_owned(),
                 return_focus,
                 window,
                 cx,
@@ -486,7 +500,7 @@ impl SpacesPage {
             return;
         }
         self.clear_review(window);
-        if let Some(review) = Review::study(items, seed, now) {
+        if let Some(review) = study_in_mode(chosen_mode, items, seed, now) {
             self.reviewing = Some(Reviewing {
                 scope: ReviewScope::Multi { title, spaces },
                 state: ReviewSessionState::Active {
@@ -518,7 +532,7 @@ impl SpacesPage {
             .map(|space| space.id())
             .collect();
         self.start_multi_review(
-            "Due cards".to_owned(),
+            tr("Due cards").to_owned(),
             spaces,
             ReviewMode::DueOnly,
             window,
@@ -856,6 +870,7 @@ impl SpacesPage {
         &mut self,
         space: SpaceId,
         title: String,
+        ribbon: bool,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<Self>,
@@ -890,69 +905,90 @@ impl SpacesPage {
                 },
             );
         }
-        if total_items == 0 {
+        // A note with no cards has nothing to study, so it shows no Study.
+        if cards == 0 && total_items == 0 {
             return None;
         }
-        let label = study_label(total_items, due_items, new_items);
+        let label = match total_items {
+            0 => tr("Study, no cards yet").to_owned(),
+            _ => study_label(total_items, due_items, new_items),
+        };
         let handle = self.controls.handle(Control::Study, cx);
-        let keys = div()
-            .id("review")
-            .when(!passive, |keys| keys.track_focus(&handle))
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .absolute()
-            .size(px(1.))
-            .cursor_pointer()
-            .on_click(cx.listener(move |page, _, window, cx| page.start_review(space, window, cx)))
-            .into_any_element();
-        let (hover, accent) = (theme.hover, theme.accent);
-        let focused = handle.is_focused(window);
-        let single_open = self
-            .reviewing
-            .as_ref()
-            .is_some_and(|r| r.scope == ReviewScope::Space(space));
-        let face = (passive || !single_open).then(|| {
-            keys::keep_keys_on_click(div().id("review-face"))
-                .relative()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(28.))
-                .px(px(10.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(if focused { accent } else { theme.border })
-                .bg(theme.raised)
-                .text_size(px(12.5))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(if due_items + new_items > 0 {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child("Study")
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.muted)
-                                .child(study_counts(due_items, new_items)),
-                        )
-                        .into_any_element()
-                } else {
-                    div()
-                        .text_color(theme.muted)
-                        .child(label.clone())
-                        .into_any_element()
-                })
-                .child(probe("space-review", usize::from(passive)))
+        let keys_for = |cx: &mut Context<Self>| {
+            div()
+                .id("review")
+                .when(!passive, |keys| keys.track_focus(&handle))
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .absolute()
+                .size(px(1.))
                 .cursor_pointer()
                 .on_click(
                     cx.listener(move |page, _, window, cx| page.start_review(space, window, cx)),
                 )
                 .into_any_element()
-        });
-        Some(StudyButton { keys, face })
+        };
+        let keys = keys_for(cx);
+        let ring = theme.focus_ring();
+        let focused = handle.is_focused(window);
+        let compact = super::compact_bar(self.pane_width.get());
+        let single_open = self
+            .reviewing
+            .as_ref()
+            .is_some_and(|r| r.scope == ReviewScope::Space(space));
+        // The stacked cards, "Study" and N, the accent's ink while any are
+        // due or new: N is what is due or new today, else every card.
+        let count = match due_items + new_items {
+            0 => total_items,
+            n => n,
+        };
+        let face = |compact: bool, cx: &mut Context<Self>| {
+            crate::ui::count_frame_sized(
+                keys::keep_keys_on_click(div().id("review-face")),
+                crate::editor::icons::menu::CARDS,
+                tr("Study"),
+                count.to_string(),
+                due_items + new_items > 0,
+                compact,
+                ribbon,
+                theme,
+            )
+            .when(focused, |face| face.shadow(ring.clone()))
+            .tooltip(crate::key_sheet::tooltip(
+                label.clone(),
+                &[crate::key_sheet::PRESS],
+            ))
+            .child(probe("space-review", usize::from(passive)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |page, _, window, cx| page.start_review(space, window, cx)))
+            .into_any_element()
+        };
+        let shows = passive || !single_open;
+        // The Ribbon picks the form its line has room for, each with the
+        // keys' own stop just before it, so the Tab walk keeps its order;
+        // the page bar goes by the pane's width.
+        let (face, bare) = match (shows, ribbon) {
+            (false, _) => (None, None),
+            (true, false) => (Some(face(compact, cx)), None),
+            (true, true) => {
+                let with_keys = |compact: bool, cx: &mut Context<Self>| {
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_none()
+                        .child(keys_for(cx))
+                        .child(face(compact, cx))
+                        .into_any_element()
+                };
+                (Some(with_keys(false, cx)), Some(with_keys(true, cx)))
+            }
+        };
+        Some(StudyButton {
+            keys,
+            face,
+            bare,
+            number: count.to_string().into(),
+        })
     }
 
     /// The overlay over the open note's editor for single-note reviews.
@@ -1038,7 +1074,7 @@ impl SpacesPage {
                     mode,
                     review,
                     total_in_scope,
-                    ..
+                    undo,
                 } => {
                     let library = self.library.read(cx);
                     let mode = *mode;
@@ -1048,7 +1084,6 @@ impl SpacesPage {
                     match face {
                         Face::Card {
                             side,
-                            seen,
                             left,
                             again,
                             total,
@@ -1058,11 +1093,18 @@ impl SpacesPage {
                             let (card_ref, _, block, doc) = current;
                             let rich = build_rich_card(block, doc, card_ref.cloze, side);
                             let needed = rich.image_hashes.clone();
+                            let scope_title: SharedString = match &scope {
+                                ReviewScope::Space(space) => library
+                                    .space(*space)
+                                    .map(display_title)
+                                    .unwrap_or_else(|| tr("Untitled").into()),
+                                ReviewScope::Multi { title, .. } => title.clone().into(),
+                            };
                             let source_title = scope.is_multi().then(|| {
                                 library
                                     .space(card_ref.space)
                                     .map(display_title)
-                                    .unwrap_or_else(|| "Untitled".into())
+                                    .unwrap_or_else(|| tr("Untitled").into())
                             });
                             let intervals = grade_hints(
                                 review.outcomes(),
@@ -1080,7 +1122,11 @@ impl SpacesPage {
                                     if a_spoken.is_empty() {
                                         q_spoken
                                     } else {
-                                        format!("{q_spoken}\nAnswer: {a_spoken}")
+                                        trf!(
+                                            "{question}\nAnswer: {answer}",
+                                            question = q_spoken,
+                                            answer = a_spoken
+                                        )
                                     }
                                 }
                             };
@@ -1092,13 +1138,9 @@ impl SpacesPage {
                                     side,
                                     rich,
                                     source_title,
+                                    scope_title,
                                     intervals: Box::new(intervals),
-                                    progress: Progress {
-                                        seen,
-                                        left,
-                                        again,
-                                        total,
-                                    },
+                                    progress: Progress { left, again, total },
                                     can_undo,
                                     strip,
                                     shown,
@@ -1107,19 +1149,24 @@ impl SpacesPage {
                             )
                         }
                         Face::Finished { total, .. } => {
-                            let spaces = match &scope {
-                                ReviewScope::Space(space) => vec![*space],
-                                ReviewScope::Multi { spaces, .. } => spaces.clone(),
+                            let scope_title: SharedString = match &scope {
+                                ReviewScope::Space(space) => library
+                                    .space(*space)
+                                    .map(display_title)
+                                    .unwrap_or_else(|| tr("Untitled").into()),
+                                ReviewScope::Multi { title, .. } => title.clone().into(),
                             };
-                            let tomorrow =
-                                due_tomorrow(library, &scope_items(library, &spaces), today);
+                            // Skipped and suspended cards leave the count,
+                            // yet the end names every card the session met.
+                            let tally = Tally::of(undo);
+                            let met = tally.graded + tally.skipped + tally.suspended;
                             (
                                 scope,
                                 OverlayBody::Finished {
-                                    total_in_scope,
-                                    total,
-                                    tomorrow,
+                                    total: total.max(met as u32),
+                                    tally,
                                     can_undo,
+                                    scope_title,
                                 },
                                 Vec::new(),
                             )
@@ -1150,6 +1197,7 @@ impl SpacesPage {
                 side,
                 rich,
                 source_title,
+                scope_title,
                 intervals,
                 progress,
                 can_undo,
@@ -1160,10 +1208,10 @@ impl SpacesPage {
                     mode != ReviewMode::All && total_in_scope > progress.total as usize;
                 let el = card_face(
                     CardView {
-                        scope: &scope,
                         side,
                         rich: &rich,
                         source_title,
+                        scope_title,
                         intervals: *intervals,
                         progress,
                         can_undo,
@@ -1178,17 +1226,20 @@ impl SpacesPage {
                 (el, shown)
             }
             OverlayBody::Finished {
-                total_in_scope,
                 total,
-                tomorrow,
+                tally,
                 can_undo,
+                scope_title,
             } => {
-                let done = done_text(total, tomorrow);
+                let done = trf!("Review complete. {tally}", tally = tally.text());
                 let el = end_face(
                     &scope,
-                    done.clone(),
-                    total_in_scope,
-                    can_undo,
+                    EndView {
+                        total,
+                        tally,
+                        can_undo,
+                        scope_title,
+                    },
                     transition,
                     theme,
                     cx,
@@ -1201,7 +1252,7 @@ impl SpacesPage {
             div()
                 .id("review-overlay")
                 .role(Role::Dialog)
-                .aria_label("Review")
+                .aria_label(tr("Review"))
                 .aria_description(shown)
                 .track_focus(&self.review_focus)
                 .key_context(CONTEXT)
@@ -1224,11 +1275,8 @@ impl SpacesPage {
                 .items_center()
                 .justify_center()
                 .min_h_0()
-                .p(px(24.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
+                .px(relative(0.06))
+                .bg(theme.scrim)
                 .child(body)
                 .into_any_element(),
         )
@@ -1243,36 +1291,74 @@ enum OverlayBody {
         side: Side,
         rich: super::review_card::RichCard,
         source_title: Option<SharedString>,
+        scope_title: SharedString,
         intervals: Box<[String; 4]>,
         progress: Progress,
         can_undo: bool,
-        strip: Hsla,
+        strip: Option<Hsla>,
         shown: String,
     },
     Finished {
-        total_in_scope: usize,
         total: u32,
-        tomorrow: usize,
+        tally: Tally,
         can_undo: bool,
+        scope_title: SharedString,
     },
+}
+
+/// What a finished session did: "Graded: 3 · Skipped: 0 · Suspended: 0",
+/// labels before the numbers so no language has to make a word agree with
+/// one.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    graded: usize,
+    skipped: usize,
+    suspended: usize,
+}
+
+impl Tally {
+    fn of(steps: &[StudyUndo]) -> Tally {
+        steps.iter().fold(Tally::default(), |mut tally, step| {
+            match step {
+                StudyUndo::Grade(_) => tally.graded += 1,
+                StudyUndo::Skip => tally.skipped += 1,
+                StudyUndo::Suspend { .. } => tally.suspended += 1,
+            }
+            tally
+        })
+    }
+
+    fn text(self) -> String {
+        trf!(
+            "Graded: {graded} \u{00b7} Skipped: {skipped} \u{00b7} Suspended: {suspended}",
+            graded = self.graded,
+            skipped = self.skipped,
+            suspended = self.suspended
+        )
+    }
 }
 
 /// Where a session is, as Study shows it.
 #[derive(Clone, Copy)]
 struct Progress {
-    seen: u32,
     left: u32,
     again: u32,
     total: u32,
 }
 
 impl Progress {
-    /// "12 of 100 · 4 to see again".
+    /// "12 / 100 · 4 to see again": the cards finished, so the first card
+    /// reads "0 / 3" and the end "3 / 3".
     fn text(self) -> String {
-        let at = format!("{} of {}", self.seen, self.total);
+        let at = format!("{} / {}", self.total - self.left, self.total);
         match self.again {
             0 => at,
-            n => format!("{at} \u{00b7} {n} to see again"),
+            n => trn!(
+                "{at} \u{00b7} {count} to see again",
+                "{at} \u{00b7} {count} to see again",
+                n,
+                at = at
+            ),
         }
     }
 
@@ -1296,7 +1382,7 @@ fn grade_hints(
 ) -> [String; 4] {
     let sight = sight.unwrap_or(Sight::First);
     Grade::ALL.map(|grade| match outcomes.map(|o| o[grade.index()]) {
-        Some(Outcome::Minutes(minutes)) => format_minutes(minutes),
+        Some(Outcome::Minutes(minutes)) => trf!("{minutes} min", minutes = minutes),
         Some(Outcome::Graduates) | None => {
             let key = (card.block, card.space, card.cloze);
             let next = CardSchedule::after_session_grade(stored, sight, grade, key, today);
@@ -1304,9 +1390,37 @@ fn grade_hints(
                 .as_ref()
                 .or(stored)
                 .map_or(1, |schedule| schedule.due_day.days() - today.days());
-            format_interval(due.max(1))
+            interval_hint(due.max(1))
         }
     })
+}
+
+/// The wait until a card is due again, short enough for a grade button:
+/// 3d, 2w, 2mo, 1.5y.
+fn interval_hint(days: i32) -> String {
+    if days <= 0 {
+        return tr("now").to_owned();
+    }
+    if days < 14 {
+        return trf!("{count}d", count = days);
+    }
+    if days < 30 {
+        return trf!("{count}w", count = (days + 3) / 7);
+    }
+    // To a tenth, without the tenth when it is a whole number.
+    let tenths = |unit: f64| {
+        let value = ((f64::from(days) / unit) * 10.0).round() / 10.0;
+        if (value - value.round()).abs() < 0.05 {
+            format!("{}", value.round() as i32)
+        } else {
+            format!("{value:.1}")
+        }
+    };
+    if days < 365 {
+        trf!("{count}mo", count = tenths(30.0))
+    } else {
+        trf!("{count}y", count = tenths(365.0))
+    }
 }
 
 fn shows(face: Face<'_>) -> ReviewShows {
@@ -1348,14 +1462,52 @@ fn empty_face(
     cx: &mut Context<SpacesPage>,
 ) -> AnyElement {
     let subtitle = match scope {
-        ReviewScope::Multi { title, .. } => Some(
-            div()
-                .text_size(px(13.))
-                .text_color(theme.muted)
-                .child(title.clone()),
-        ),
+        ReviewScope::Multi { title, .. } => Some(title.clone()),
         ReviewScope::Space(_) => None,
     };
+    let buttons = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .mt(px(10.))
+        .child(close_button(theme, cx));
+    study_stage(end_paper(subtitle, message, buttons, transition, theme))
+}
+
+/// The Study page: a column as wide as a card, centred in the pane, that
+/// scrolls as a whole when the window is too short for it.
+fn study_stage(column: impl IntoElement) -> AnyElement {
+    div()
+        .id("review-stage")
+        .flex()
+        .flex_col()
+        .size_full()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w_full()
+                .max_w(px(CARD_WIDTH))
+                .mx_auto()
+                .my_auto()
+                .pt(px(8.))
+                .pb(px(30.))
+                .child(column),
+        )
+        .into_any_element()
+}
+
+/// The end or empty face: a quiet paper with what happened and the buttons.
+fn end_paper(
+    subtitle: Option<String>,
+    message: String,
+    buttons: impl IntoElement,
+    transition: CardTransition,
+    theme: &Theme,
+) -> impl IntoElement {
     let (opacity, offset_y) = match transition {
         CardTransition::Next(e) => (0.15 + 0.85 * e, 10. * (1. - e)),
         _ => (1., 0.),
@@ -1367,34 +1519,69 @@ fn empty_face(
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(16.))
-        .children(subtitle)
-        .child(div().text_size(px(18.)).child(message))
-        .child(close_button(theme, cx))
-        .into_any_element()
+        .justify_center()
+        .gap(px(8.))
+        .w_full()
+        .min_h(px(240.))
+        .px(px(36.))
+        .py(px(36.))
+        .rounded(px(CARD_CORNER))
+        .bg(theme.raised)
+        .shadow(theme.shadow(3))
+        .when_some(subtitle, |el, title| {
+            el.child(
+                div()
+                    .text_size(px(crate::ui::TEXT))
+                    .text_color(theme.ink_3)
+                    .child(title),
+            )
+        })
+        .child(
+            div()
+                .font_family(crate::ui::display_face())
+                .text_size(px(crate::ui::TEXT_TITLE))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.ink)
+                .text_center()
+                .child(message),
+        )
+        .child(buttons)
 }
 
 /// What the Study card shows.
 struct CardView<'a> {
-    scope: &'a ReviewScope,
     side: Side,
     rich: &'a super::review_card::RichCard,
     source_title: Option<SharedString>,
+    scope_title: SharedString,
     intervals: [String; 4],
     progress: Progress,
     can_undo: bool,
-    strip: Hsla,
+    strip: Option<Hsla>,
     study_all_count: Option<usize>,
     transition: CardTransition,
     images: &'a HashMap<ImageHash, ReviewImage>,
 }
 
+/// A grade's corner, as the design's grade keys.
+const R_GRADE: f32 = 10.;
+
+/// The four grades' colours: red, amber, green, and the accent.
+fn grade_color(grade: Grade, theme: &Theme) -> Hsla {
+    match grade {
+        Grade::Again => theme.danger,
+        Grade::Hard => theme.warn,
+        Grade::Good => theme.ok,
+        Grade::Easy => theme.accent,
+    }
+}
+
 fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) -> AnyElement {
     let CardView {
-        scope,
         side,
         rich,
         source_title,
+        scope_title,
         intervals,
         progress,
         can_undo,
@@ -1403,22 +1590,17 @@ fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) ->
         transition,
         images,
     } = view;
-    let scope_badge = match scope {
-        ReviewScope::Multi { title, .. } => Some(
-            div()
-                .px(px(8.))
-                .py(px(2.))
-                .rounded(px(6.))
-                .bg(theme.selected)
-                .text_size(px(12.))
-                .text_color(theme.text)
-                .child(title.clone()),
-        ),
-        ReviewScope::Space(_) => None,
-    };
 
-    let q_elements = render_segments("review-q-code", &rich.question, 22., 30., images, theme, cx);
-    let a_elements = render_segments("review-a-code", &rich.answer, 18., 26., images, theme, cx);
+    let q_elements = render_segments(
+        "review-q-code",
+        &rich.question,
+        crate::ui::TEXT_TITLE,
+        30.,
+        images,
+        theme,
+        cx,
+    );
+    let a_elements = render_segments("review-a-code", &rich.answer, 16., 25., images, theme, cx);
     let has_answer_section = side == Side::Answer && !rich.answer.is_empty();
 
     // GPU-only card transitions (zero per-frame padding/height reflow):
@@ -1426,7 +1608,7 @@ fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) ->
     //   incoming face (so cloze reveals never flash before edge-on), then opens
     //   and fades the revealed face + answer + grade actions in over 75..150 ms.
     // - Next (120 ms): subtle opacity + 10 px vertical settle.
-    let (card_opacity, card_offset_y, content_alpha, border_color) = match transition {
+    let (card_opacity, card_offset_y, content_alpha) = match transition {
         CardTransition::Flip(t) => {
             let open = motion::card_flip_scale(t);
             let reveal = motion::card_flip_text_alpha(t);
@@ -1435,50 +1617,27 @@ fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) ->
             } else {
                 8. * (1. - open)
             };
-            let border = if side == Side::Answer {
-                motion::lerp_hsla(theme.border, theme.accent.opacity(0.6), reveal)
-            } else {
-                theme.border
-            };
-            (0.25 + 0.75 * open, offset, reveal, border)
+            (0.25 + 0.75 * open, offset, reveal)
         }
-        CardTransition::Next(e) => {
-            let border = if side == Side::Answer {
-                theme.accent.opacity(0.6)
-            } else {
-                theme.border
-            };
-            (0.15 + 0.85 * e, 10. * (1. - e), 1., border)
-        }
-        CardTransition::None => {
-            let border = if side == Side::Answer {
-                theme.accent.opacity(0.6)
-            } else {
-                theme.border
-            };
-            (1., 0., 1., border)
-        }
+        CardTransition::Next(e) => (0.15 + 0.85 * e, 10. * (1. - e), 1.),
+        CardTransition::None => (1., 0., 1.),
     };
 
-    let card = div()
-        .id("review-card")
+    let content = div()
         .flex()
         .flex_col()
-        .flex_shrink(1.)
-        .min_h_0()
+        .flex_none()
         .items_center()
-        .gap(px(16.))
         .w_full()
-        .overflow_y_scroll()
-        .p(px(32.))
-        .child(probe("review-card", 0))
+        .my_auto()
+        .when(content_alpha < 1., |d| d.opacity(content_alpha))
         .when_some(source_title, |card, title| {
             card.child(
                 div()
                     .flex_none()
-                    .text_size(px(11.5))
-                    .text_color(theme.faint)
-                    .when(content_alpha < 1., |d| d.opacity(content_alpha))
+                    .mb(px(14.))
+                    .text_size(px(crate::ui::TEXT_SM))
+                    .text_color(theme.ink_3)
                     .child(title),
             )
         })
@@ -1490,19 +1649,23 @@ fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) ->
                 .items_center()
                 .gap(px(8.))
                 .w_full()
-                .when(content_alpha < 1., |d| d.opacity(content_alpha))
+                .font_family(crate::ui::display_face())
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.ink)
                 .children(q_elements),
         )
-        .when(has_answer_section, |card| {
+        .when(side == Side::Question, |card| {
             card.child(
                 div()
                     .flex_none()
-                    .w_full()
-                    .h(px(1.))
-                    .bg(theme.border)
-                    .when(content_alpha < 1., |d| d.opacity(content_alpha)),
+                    .mt(px(24.))
+                    .text_size(px(crate::ui::TEXT))
+                    .text_color(theme.ink_3)
+                    .child(tr("Click or press Space to show answer")),
             )
-            .child(
+        })
+        .when(has_answer_section, |card| {
+            card.child(
                 div()
                     .flex()
                     .flex_col()
@@ -1510,103 +1673,140 @@ fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) ->
                     .items_center()
                     .gap(px(8.))
                     .w_full()
-                    .when(content_alpha < 1., |d| d.opacity(content_alpha))
+                    .mt(px(20.))
+                    .pt(px(18.))
+                    .border_t_1()
+                    .border_dashed()
+                    .border_color(theme.line_2)
+                    .text_color(theme.ink_2)
                     .children(a_elements),
             )
         });
-    // Today's card with a 4 px strip along its top in the card's colour.
+    // The card's sides, in the middle of the Study card: the question,
+    // and after a flip the answer under a dashed line.
     let card = div()
-        .id("review-card-frame")
+        .id("review-card")
         .relative()
-        .when(card_offset_y.abs() > 0.01, |card| {
-            card.top(px(card_offset_y))
-        })
-        .when(card_opacity < 1., |card| card.opacity(card_opacity))
         .flex()
         .flex_col()
-        .flex_shrink(1.)
-        .min_h_0()
+        .flex_none()
         .w_full()
-        .max_w(px(CARD_WIDTH))
-        .max_h(px(460.))
-        .overflow_hidden()
-        .rounded(px(10.))
-        .border_1()
-        .border_color(border_color)
-        .bg(theme.surface)
-        .child(div().flex_none().w_full().h(px(4.)).bg(strip))
-        .child(card)
+        .min_h(px(200.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .w_full()
+                .px(px(40.))
+                .pt(px(40.))
+                .pb(px(20.))
+                .child(content),
+        )
+        .child(probe("review-card", 0))
         .when(side == Side::Question, |card| {
             card.cursor_pointer()
                 .on_click(cx.listener(|page, _, _, cx| page.flip_review(cx)))
         });
 
     let actions = match side {
-        Side::Question => div()
-            .flex_none()
-            .text_size(px(13.))
-            .text_color(theme.muted)
-            .child("Space to show the answer")
-            .into_any_element(),
+        Side::Question => keys::keep_keys_on_click(keys::tab_stop(
+            div().id("study-show-answer"),
+            Role::Button,
+            tr("Show answer"),
+            theme,
+        ))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .h(px(crate::ui::H_XL))
+        .mt(px(6.))
+        .rounded(px(crate::ui::R3))
+        .bg(theme.accent)
+        .shadow(theme.primary_lift())
+        .text_color(theme.on_accent)
+        .text_size(px(crate::ui::TEXT_MD))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .hover(|s| s.opacity(0.92))
+        .cursor_pointer()
+        .child(tr("Show answer"))
+        .on_click(cx.listener(|page, _, _, cx| page.flip_review(cx)))
+        .into_any_element(),
         Side::Answer => {
-            let grade_btn = |id: &'static str,
-                             probe_name: &'static str,
-                             key_hint: &'static str,
-                             grade: Grade,
-                             primary: bool| {
+            let lifted = theme.shadow(2);
+            let grade_btn = |id: &'static str, key_hint: &'static str, grade: Grade| {
                 let ivl = intervals[grade.index()].clone();
-                button(id, grade.label(), theme)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .when(primary, |btn| btn.border_color(theme.accent))
-                    .child(div().text_size(px(11.5)).text_color(theme.faint).child(ivl))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.muted)
-                            .child(key_hint),
-                    )
-                    .child(probe(probe_name, 0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| page.grade_review(grade, cx)))
+                let color = grade_color(grade, theme);
+                let lifted = lifted.clone();
+                // The design's grade: a raised key with the word over its
+                // next interval, and a short bar in its colour at its foot.
+                keys::keep_keys_on_click(keys::tab_stop(
+                    div().id(id),
+                    Role::Button,
+                    tr(grade.label()),
+                    theme,
+                ))
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(1.))
+                .h(px(52.))
+                .rounded(px(R_GRADE))
+                .bg(theme.raised)
+                .shadow(theme.shadow(1))
+                .text_color(theme.ink)
+                .hover(move |s| s.shadow(lifted.clone()))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(5.))
+                        .right(px(8.))
+                        .text_size(px(crate::ui::TEXT_XS))
+                        .text_color(theme.ink_3)
+                        .child(key_hint),
+                )
+                .child(
+                    div()
+                        .text_size(px(crate::ui::TEXT))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(tr(grade.label())),
+                )
+                .child(
+                    div()
+                        .text_size(px(crate::ui::TEXT_XS))
+                        .text_color(theme.ink_3)
+                        .child(ivl),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left(px(12.))
+                        .right(px(12.))
+                        .h(px(2.))
+                        .rounded_t(px(2.))
+                        .bg(color),
+                )
+                .child(probe(id, 0))
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, _, cx| page.grade_review(grade, cx)))
             };
             div()
                 .flex()
                 .flex_none()
-                .flex_wrap()
-                .justify_center()
-                .gap(px(10.))
+                .w_full()
+                .gap(px(8.))
+                .mt(px(6.))
                 .when(content_alpha < 1., |row| row.opacity(content_alpha))
-                .child(grade_btn(
-                    "review-again",
-                    "review-again",
-                    "1",
-                    Grade::Again,
-                    false,
-                ))
-                .child(grade_btn(
-                    "review-hard",
-                    "review-hard",
-                    "2",
-                    Grade::Hard,
-                    false,
-                ))
-                .child(grade_btn(
-                    "review-got-it",
-                    "review-got-it",
-                    "3",
-                    Grade::Good,
-                    true,
-                ))
-                .child(grade_btn(
-                    "review-easy",
-                    "review-easy",
-                    "4",
-                    Grade::Easy,
-                    false,
-                ))
+                .child(grade_btn("review-again", "1", Grade::Again))
+                .child(grade_btn("review-hard", "2", Grade::Hard))
+                .child(grade_btn("review-got-it", "3", Grade::Good))
+                .child(grade_btn("review-easy", "4", Grade::Easy))
                 .into_any_element()
         }
     };
@@ -1614,61 +1814,103 @@ fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) ->
     let tools = study_tools(can_undo, true, content_alpha, theme, cx);
 
     let study_all_btn = study_all_count.map(|total| {
-        button("review-study-all", format!("Study all ({total})"), theme)
-            .relative()
-            .child(probe("review-study-all", 0))
-            .cursor_pointer()
-            .on_click(cx.listener(|page, _, window, cx| {
-                page.restart_review(ReviewMode::All, window, cx);
-            }))
+        text_button(
+            "review-study-all",
+            trf!("Study all ({count})", count = total),
+            theme,
+        )
+        .relative()
+        .child(probe("review-study-all", 0))
+        .cursor_pointer()
+        .on_click(cx.listener(|page, _, window, cx| {
+            page.restart_review(ReviewMode::All, window, cx);
+        }))
     });
 
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(20.))
-        .w_full()
-        .h_full()
-        .min_h_0()
+    // The progress: a 3 px line in the accent on the well.
+    let bar = div()
+        .id("review-progress")
+        .flex_1()
+        .min_w(px(40.))
+        .h(px(3.))
+        .rounded(px(2.))
+        .overflow_hidden()
+        .bg(theme.well)
         .child(
             div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(8.))
-                .w_full()
-                .max_w(px(CARD_WIDTH))
-                .text_size(px(13.))
-                .text_color(theme.muted)
-                .children(scope_badge)
-                .child(div().flex_1().child(progress.text()))
-                .children(study_all_btn)
-                .child(close_button(theme, cx)),
-        )
-        .child(
-            div()
-                .id("review-progress")
-                .flex_none()
-                .w_full()
-                .max_w(px(CARD_WIDTH))
-                .h(px(3.))
-                .mt(px(-14.))
+                .h_full()
                 .rounded(px(2.))
-                .bg(theme.border)
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(progress.done()))
-                        .rounded(px(2.))
-                        .bg(theme.accent),
-                ),
+                .w(relative(progress.done()))
+                .bg(theme.accent),
+        );
+    // "Study  Lisbon trip  3 / 12 ———————  ×": the card's head, small in
+    // the third ink, with the progress beside the count.
+    let top = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .w_full()
+        .pt(px(10.))
+        .pl(px(18.))
+        .pr(px(10.))
+        .text_size(px(crate::ui::TEXT_SM))
+        .text_color(theme.ink_3)
+        .child(icons::icon(icons::STUDY, crate::ui::ICON_SM, theme.ink_3))
+        .child(
+            div()
+                .flex_none()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.ink_2)
+                .child(tr("Study")),
         )
-        .child(card)
-        .child(actions)
-        .child(tools)
-        .into_any_element()
+        .child(
+            div()
+                .min_w_0()
+                .max_w(relative(0.36))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(scope_title),
+        )
+        .child(div().flex_none().child(progress.text()))
+        .child(bar)
+        .children(study_all_btn)
+        .child(close_icon(theme, cx));
+
+    // The design's review card: raised over the scrim with a 16 px corner
+    // and the strongest shadow, a thin strip along its top in the card's
+    // colour when it has one.
+    study_stage(
+        div()
+            .relative()
+            .when(card_offset_y.abs() > 0.01, |panel| {
+                panel.top(px(card_offset_y))
+            })
+            .when(card_opacity < 1., |panel| panel.opacity(card_opacity))
+            .flex()
+            .flex_col()
+            .w_full()
+            .overflow_hidden()
+            .rounded(px(CARD_CORNER))
+            .bg(theme.raised)
+            .shadow(theme.shadow(3))
+            .when_some(strip, |panel, strip| {
+                panel.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(3.))
+                        .bg(strip),
+                )
+            })
+            .child(top)
+            .child(card)
+            .child(div().flex_none().w_full().px(px(18.)).child(actions))
+            .child(tools),
+    )
 }
 
 /// The small row under the grade buttons: Undo, Edit, Skip, and Suspend.
@@ -1680,128 +1922,196 @@ fn study_tools(
     theme: &Theme,
     cx: &mut Context<SpacesPage>,
 ) -> AnyElement {
-    let dot = || {
-        div()
-            .text_size(px(12.))
-            .text_color(theme.faint)
-            .child("\u{00b7}")
+    let (hover, ink) = (theme.hover, theme.ink);
+    let tool = |id: &'static str, glyph: Option<icons::Glyph>, label: &'static str| {
+        keys::keep_keys_on_click(keys::tab_stop(div().id(id), Role::Button, label, theme))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(crate::ui::H))
+            .px(px(8.))
+            .rounded(px(crate::ui::R2))
+            .text_size(px(crate::ui::TEXT_SM))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme.ink_2)
+            .hover(move |s| s.bg(hover).text_color(ink))
+            .when_some(glyph, |el, glyph| {
+                el.child(crate::ui::glyph(glyph, crate::ui::ICON_SM))
+            })
+            .child(label)
+            .child(probe(id, 0))
+            .cursor_pointer()
     };
-    let undo = text_button("review-undo", "\u{21b6} Undo".to_owned(), theme)
-        .relative()
+    let undo = tool("review-undo", Some(icons::UNDO), tr("Undo"))
         .when(!can_undo, |b| b.opacity(0.45))
-        .child(probe("review-undo", 0))
-        .cursor_pointer()
         .on_click(cx.listener(|page, _, _, cx| page.undo_review(cx)));
     let mut row = div()
         .flex()
         .flex_none()
+        .flex_wrap()
         .items_center()
         .justify_center()
-        .gap(px(2.))
+        .gap(px(4.))
+        .pt(px(14.))
+        .pb(px(14.))
         .when(alpha < 1., |row| row.opacity(alpha))
         .child(undo);
     if card {
         row = row
-            .child(dot())
             .child(
-                text_button("review-edit", "Edit".to_owned(), theme)
-                    .relative()
-                    .child(probe("review-edit", 0))
-                    .cursor_pointer()
+                tool("review-edit", Some(icons::EDIT), tr("Edit"))
                     .on_click(cx.listener(|page, _, _, cx| page.edit_review_card(cx))),
             )
-            .child(dot())
             .child(
-                text_button("review-skip", "Skip".to_owned(), theme)
-                    .relative()
-                    .child(probe("review-skip", 0))
-                    .cursor_pointer()
+                tool("review-skip", None, tr("Skip"))
                     .on_click(cx.listener(|page, _, _, cx| page.skip_review(cx))),
             )
-            .child(dot())
             .child(
-                text_button("review-suspend", "Suspend".to_owned(), theme)
-                    .relative()
-                    .child(probe("review-suspend", 0))
-                    .cursor_pointer()
+                tool("review-suspend", None, tr("Suspend"))
                     .on_click(cx.listener(|page, _, _, cx| page.suspend_review(cx))),
             );
     }
     row.into_any_element()
 }
 
-/// "Done. 100 cards. 37 due tomorrow."
-fn done_text(total: u32, tomorrow: usize) -> String {
-    let cards = match total {
-        1 => "1 card".to_owned(),
-        n => format!("{n} cards"),
-    };
-    let due = match tomorrow {
-        0 => "None due tomorrow".to_owned(),
-        n => format!("{n} due tomorrow"),
-    };
-    format!("Done. {cards}. {due}.")
+/// The end face, as the Study page draws it.
+struct EndView {
+    total: u32,
+    tally: Tally,
+    can_undo: bool,
+    scope_title: SharedString,
 }
 
+/// "Review complete": the top line at "3 / 3" over a full bar, then a
+/// card with what the session did, **Done**, **Undo** and **Review again**.
 fn end_face(
     scope: &ReviewScope,
-    done: String,
-    total_in_scope: usize,
-    can_undo: bool,
+    view: EndView,
     transition: CardTransition,
     theme: &Theme,
     cx: &mut Context<SpacesPage>,
 ) -> AnyElement {
-    let subtitle = match scope {
-        ReviewScope::Multi { title, .. } => Some(
-            div()
-                .text_size(px(13.))
-                .text_color(theme.muted)
-                .child(title.clone()),
-        ),
-        ReviewScope::Space(_) => None,
-    };
-    let restart_label = if total_in_scope > 0 {
-        format!("Study all ({total_in_scope})")
-    } else {
-        "Review again".to_owned()
-    };
+    let EndView {
+        total,
+        tally,
+        can_undo,
+        scope_title,
+    } = view;
     let (opacity, offset_y) = match transition {
         CardTransition::Next(e) => (0.15 + 0.85 * e, 10. * (1. - e)),
         _ => (1., 0.),
     };
-    div()
-        .relative()
-        .when(offset_y.abs() > 0.01, |el| el.top(px(offset_y)))
-        .when(opacity < 1., |el| el.opacity(opacity))
+    let (hover, ink) = (theme.hover, theme.ink);
+    let quiet = |id: &'static str, label: &'static str| {
+        keys::keep_keys_on_click(keys::tab_stop(div().id(id), Role::Button, label, theme))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(crate::ui::H_LG))
+            .px(px(10.))
+            .rounded(px(crate::ui::R3))
+            .text_size(px(crate::ui::TEXT))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme.ink_2)
+            .hover(move |s| s.bg(hover).text_color(ink))
+            .child(probe(id, 0))
+            .cursor_pointer()
+    };
+    let undo = quiet("review-undo", tr("Undo"))
+        .child(crate::ui::glyph(icons::UNDO, crate::ui::ICON))
+        .child(tr("Undo"))
+        .when(!can_undo, |b| b.opacity(0.45))
+        .on_click(cx.listener(|page, _, _, cx| page.undo_review(cx)));
+    let again = quiet("review-restart", tr("Review again"))
+        .child(tr("Review again"))
+        .on_click(cx.listener(|page, _, window, cx| {
+            page.restart_review(ReviewMode::All, window, cx);
+        }));
+    let paper = div()
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(16.))
-        .children(subtitle)
-        .child(div().text_size(px(22.)).child(done))
+        .justify_center()
+        .w_full()
+        .min_h(px(280.))
+        .px(px(46.))
+        .pt(px(36.))
+        .pb(px(28.))
         .child(
             div()
-                .flex()
-                .gap(px(10.))
-                .child(
-                    button("review-restart", restart_label, theme)
-                        .relative()
-                        .child(probe("review-restart", 0))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|page, _, window, cx| {
-                            page.restart_review(ReviewMode::All, window, cx);
-                        })),
-                )
-                .when_some(multi_export(scope, theme, cx), |row, export| {
-                    row.child(export)
-                })
-                .child(close_button(theme, cx)),
+                .font_family(crate::ui::display_face())
+                .text_size(px(crate::ui::TEXT_TITLE))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.ink)
+                .child(tr("Review complete")),
         )
-        .when(can_undo, |face| {
-            face.child(study_tools(true, false, 1., theme, cx))
-        })
-        .into_any_element()
+        .child(
+            div()
+                .mt(px(14.))
+                .mb(px(22.))
+                .text_size(px(crate::ui::TEXT))
+                .text_color(theme.ink_3)
+                .child(tally.text()),
+        )
+        .child(close_button(theme, cx))
+        .child(div().h(px(8.)))
+        .child(undo)
+        .child(div().h(px(8.)))
+        .child(again)
+        .children(multi_export(scope, theme, cx));
+    let bar = div()
+        .flex_1()
+        .min_w(px(40.))
+        .h(px(3.))
+        .rounded(px(2.))
+        .bg(theme.accent);
+    let top = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .w_full()
+        .pt(px(10.))
+        .pl(px(18.))
+        .pr(px(10.))
+        .text_size(px(crate::ui::TEXT_SM))
+        .text_color(theme.ink_3)
+        .child(icons::icon(icons::STUDY, crate::ui::ICON_SM, theme.ink_3))
+        .child(
+            div()
+                .flex_none()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.ink_2)
+                .child(tr("Study")),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .max_w(relative(0.36))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(scope_title),
+        )
+        .child(div().flex_none().child(format!("{total} / {total}")))
+        .child(bar)
+        .child(close_icon(theme, cx));
+    study_stage(
+        div()
+            .relative()
+            .when(offset_y.abs() > 0.01, |el| el.top(px(offset_y)))
+            .when(opacity < 1., |el| el.opacity(opacity))
+            .flex()
+            .flex_col()
+            .w_full()
+            .rounded(px(CARD_CORNER))
+            .bg(theme.raised)
+            .shadow(theme.shadow(3))
+            .child(top)
+            .child(paper),
+    )
 }
 
 /// **Export TSV...** on the end of a Study over several notes, a tag's or
@@ -1817,7 +2127,7 @@ fn multi_export(
     };
     let (title, spaces) = (title.clone(), spaces.clone());
     Some(
-        button("review-export-tsv", "Export TSV\u{2026}", theme)
+        button("review-export-tsv", tr("Export TSV\u{2026}"), theme)
             .relative()
             .child(probe("review-export-tsv", 0))
             .cursor_pointer()
@@ -1827,12 +2137,59 @@ fn multi_export(
     )
 }
 
+/// **Done** on the end and empty faces: closes Study. Its element id is
+/// its own: the x on the top line is `review-close` under the same parent,
+/// and two elements with one id share one click state, so the frame drawn
+/// between a press and its release left Done's release with no press and
+/// the click did nothing. The replay probe keeps the name `review-close`.
 fn close_button(theme: &Theme, cx: &mut Context<SpacesPage>) -> impl IntoElement {
-    button("review-close", "Close", theme)
-        .relative()
-        .child(probe("review-close", 0))
-        .cursor_pointer()
-        .on_click(cx.listener(|page, _, window, cx| page.close_review(window, cx)))
+    keys::keep_keys_on_click(keys::tab_stop(
+        div().id("review-done"),
+        Role::Button,
+        tr("Done"),
+        theme,
+    ))
+    .relative()
+    .flex()
+    .items_center()
+    .h(px(crate::ui::H_LG))
+    .px(px(18.))
+    .rounded(px(crate::ui::R3))
+    .bg(theme.accent)
+    .shadow(theme.primary_lift())
+    .text_color(theme.on_accent)
+    .text_size(px(crate::ui::TEXT))
+    .font_weight(gpui::FontWeight::SEMIBOLD)
+    .hover(|s| s.opacity(0.92))
+    .child(tr("Done"))
+    .child(probe("review-close", 0))
+    .child(probe("review-done", 0))
+    .cursor_pointer()
+    .on_click(cx.listener(|page, _, window, cx| page.close_review(window, cx)))
+}
+
+/// The × at the end of Study's top line: ends the review.
+fn close_icon(theme: &Theme, cx: &mut Context<SpacesPage>) -> impl IntoElement {
+    let (hover, ink) = (theme.hover, theme.ink);
+    keys::keep_keys_on_click(keys::tab_stop(
+        div().id("review-close"),
+        Role::Button,
+        tr("End review"),
+        theme,
+    ))
+    .relative()
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_center()
+    .size(px(crate::ui::H))
+    .rounded(px(crate::ui::R2))
+    .text_color(theme.ink_3)
+    .hover(move |s| s.bg(hover).text_color(ink))
+    .child(crate::ui::glyph(icons::CLOSE, crate::ui::ICON))
+    .child(probe("review-close", 0))
+    .cursor_pointer()
+    .on_click(cx.listener(|page, _, window, cx| page.close_review(window, cx)))
 }
 
 /// The Study button's calm words for a note with `total` cards, `due` of
@@ -1840,27 +2197,28 @@ fn close_button(theme: &Theme, cx: &mut Context<SpacesPage>) -> impl IntoElement
 /// "Study all (10)" when there is nothing to study.
 fn study_label(total: usize, due: usize, new: usize) -> String {
     if due + new > 0 {
-        format!("Study \u{00b7} {}", study_counts(due, new))
+        trf!("Study \u{00b7} {counts}", counts = study_counts(due, new))
     } else {
-        match total {
-            1 => "Study all (1)".to_owned(),
-            n => format!("Study all ({n})"),
-        }
+        trf!("Study all ({count})", count = total)
     }
 }
 
 /// "3 due · 5 new", leaving out a part that is none.
 fn study_counts(due: usize, new: usize) -> String {
     match (due, new) {
-        (0, new) => format!("{new} new"),
-        (due, 0) => format!("{due} due"),
-        (due, new) => format!("{due} due \u{00b7} {new} new"),
+        (0, new) => trn!("{count} new", "{count} new", new),
+        (due, 0) => trn!("{count} due", "{count} due", due),
+        (due, new) => trf!(
+            "{due} \u{00b7} {new}",
+            due = trn!("{count} due", "{count} due", due),
+            new = trn!("{count} new", "{count} new", new)
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Progress, done_text, study_label};
+    use super::{Progress, StudyUndo, Tally, study_label};
 
     #[test]
     fn the_study_button_shows_due_and_new_or_study_all() {
@@ -1874,16 +2232,28 @@ mod tests {
     #[test]
     fn progress_says_where_you_are_and_the_end_what_is_due_tomorrow() {
         let at = Progress {
-            seen: 12,
             left: 90,
             again: 4,
             total: 100,
         };
-        assert_eq!(at.text(), "12 of 100 \u{00b7} 4 to see again");
+        assert_eq!(at.text(), "10 / 100 \u{00b7} 4 to see again");
         assert!((at.done() - 0.1).abs() < 1e-6);
         let none = Progress { again: 0, ..at };
-        assert_eq!(none.text(), "12 of 100");
-        assert_eq!(done_text(100, 37), "Done. 100 cards. 37 due tomorrow.");
-        assert_eq!(done_text(1, 0), "Done. 1 card. None due tomorrow.");
+        assert_eq!(none.text(), "10 / 100");
+        let first = Progress {
+            left: 3,
+            again: 0,
+            total: 3,
+        };
+        assert_eq!(first.text(), "0 / 3");
+        let steps = [
+            StudyUndo::Grade(None),
+            StudyUndo::Grade(None),
+            StudyUndo::Skip,
+        ];
+        assert_eq!(
+            Tally::of(&steps).text(),
+            "Graded: 2 \u{00b7} Skipped: 1 \u{00b7} Suspended: 0"
+        );
     }
 }

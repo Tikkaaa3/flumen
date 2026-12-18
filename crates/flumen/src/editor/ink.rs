@@ -1099,11 +1099,55 @@ pub struct PenStyle {
     pub opacity: u8,
 }
 
+/// The ink a pen starts in, as the design's: the blue accent's. In the red
+/// accent `follow_accent` turns it to that accent's when a pen is taken.
+pub const FIRST_INK: InkColor = InkColor::Custom([0x36, 0x5b, 0xd1]);
+
+/// The inks of the earlier accents, which a stored pen may still hold:
+/// the blue accent's, and the red accent's in the light and the dark
+/// palette. A pen in one of them follows the accent too.
+const EARLIER_INKS: [[u8; 3]; 3] = [[0x36, 0x5b, 0xd1], [0xbc, 0x3f, 0x32], [0xf7, 0x8b, 0x7e]];
+
+/// `rgb` as the three bytes a custom ink holds.
+const fn bytes(rgb: u32) -> [u8; 3] {
+    [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]
+}
+
+/// Whether `rgb` is an ink that stands for the accent: an earlier
+/// accent's, or any accent's solid colour in either palette.
+fn is_accent_ink(rgb: [u8; 3]) -> bool {
+    EARLIER_INKS.contains(&rgb)
+        || crate::theme::Accent::ALL.into_iter().any(|accent| {
+            [false, true]
+                .into_iter()
+                .any(|dark| bytes(accent.colors(dark).solid) == rgb)
+        })
+}
+
+/// The accent's ink in `theme`: the design's first blue for Indigo, or the
+/// accent's own solid colour.
+pub fn accent_ink(theme: &crate::theme::Theme) -> InkColor {
+    match theme.hue {
+        crate::theme::Accent::Indigo => FIRST_INK,
+        accent => InkColor::Custom(bytes(accent.colors(theme.dark).solid)),
+    }
+}
+
+/// `color`, or the accent's ink now when `color` is an accent's ink, so a
+/// pen that starts in the accent keeps following it. The stored style has
+/// no theme, so this runs when a pen is taken.
+pub fn follow_accent(color: InkColor, theme: &crate::theme::Theme) -> InkColor {
+    match color {
+        InkColor::Custom(rgb) if is_accent_ink(rgb) => accent_ink(theme),
+        other => other,
+    }
+}
+
 impl Default for PenStyle {
     fn default() -> PenStyle {
         PenStyle {
             width: InkWidth::Medium,
-            color: InkColor::Ink,
+            color: FIRST_INK,
             opacity: 100,
         }
     }
@@ -1130,10 +1174,11 @@ impl Default for DrawStyle {
     fn default() -> DrawStyle {
         DrawStyle {
             pen: PenStyle::default(),
+            // As the design's: 15 px wide at 35% in the pen's ink.
             highlighter: PenStyle {
                 width: InkWidth::Bold,
-                color: InkColor::Tint(flumen_model::Tint::Tag(flumen_model::TagColor::Yellow)),
-                opacity: 40,
+                color: FIRST_INK,
+                opacity: 35,
             },
             eraser: InkWidth::Medium,
             look: Look::default(),
@@ -2329,7 +2374,7 @@ mod tests {
 
     #[test]
     fn a_highlighter_band_keeps_one_width_with_round_ends_even_when_paced() {
-        let width = InkWidth::Medium.page_units() * 3.;
+        let width = InkWidth::Medium.page_units() * flumen_model::PenKind::Highlighter.spread();
         let even = cache_path(&highlighter(vec![[0., 0.], [40., 0.]], vec![]));
         let paced = cache_path(&highlighter(vec![[0., 0.], [40., 0.]], vec![0.3, 1.]));
         let half = (width / 2. * 100.).round() / 100.;
@@ -2353,7 +2398,7 @@ mod tests {
 
     #[test]
     fn a_highlighter_s_line_loses_the_shake_and_keeps_its_ends_and_turns() {
-        let width = InkWidth::Medium.page_units() * 3.;
+        let width = InkWidth::Medium.page_units() * flumen_model::PenKind::Highlighter.spread();
         let shaky: Vec<[f32; 2]> = (0..=50)
             .map(|k| [k as f32 * 2., if k % 2 == 0 { 1. } else { -1. }])
             .collect();
@@ -3257,6 +3302,7 @@ mod tests {
                 line: 0,
                 bytes: 0..len,
                 stops: (0..=len).map(|b| (b, px(10. * b as f32))).collect(),
+                cells: vec![],
             };
             let style = BlockStyle::of(BlockKind::Paragraph);
             placed.push(Placed {

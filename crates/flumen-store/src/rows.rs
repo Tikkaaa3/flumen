@@ -21,7 +21,7 @@ use flumen_model::{
 };
 use flumen_model::{Card, Column, ColumnId, Label, LabelId, decode_steps, encode_steps};
 use flumen_model::{Completion, CompletionId, Estimate, Markup, MarkupKind, PdfMarks, Repeat};
-use flumen_model::{Detail, Folder, FolderId};
+use flumen_model::{Cover, Detail, Folder, FolderId};
 use flumen_model::{LinkSpan, LinkTarget, MAX_DEPTH, StoredNoteLink, WebUrl};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -445,8 +445,8 @@ pub(crate) fn warm(conn: &Connection) -> rusqlite::Result<()> {
 
 commit_statements! {
     SPACE_UPSERT = "INSERT INTO space (id, layout, title, created_at, updated_at, trashed_at, opened_at,
-                                    favorite, auto_title, folder)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                                    favorite, auto_title, folder, cover, cover_y)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title,
                      updated_at = excluded.updated_at,
@@ -454,7 +454,9 @@ commit_statements! {
                      opened_at = excluded.opened_at,
                      favorite = excluded.favorite,
                      auto_title = excluded.auto_title,
-                     folder = excluded.folder";
+                     folder = excluded.folder,
+                     cover = excluded.cover,
+                     cover_y = excluded.cover_y";
     FOLDER_UPSERT = "INSERT INTO folder (id, name, parent, created_at, updated_at, deleted_at,
                          shared_with_ai)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -545,8 +547,8 @@ commit_statements! {
                      grp = excluded.grp";
     STROKE_DELETE = "DELETE FROM stroke WHERE id = ?1";
     TEXTBOX_UPSERT = "INSERT INTO textbox (id, space, x, y, width, seq, border, grp, text_color,
-                     text_size, text_align, frame, min_height, border_hex)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                     text_size, text_align, frame, min_height, border_hex, fixed_width)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT (id) DO UPDATE SET
                      x = excluded.x,
                      y = excluded.y,
@@ -559,7 +561,7 @@ commit_statements! {
                      text_align = excluded.text_align,
                      frame = excluded.frame,
                      min_height = excluded.min_height,
-                     border_hex = excluded.border_hex";
+                     border_hex = excluded.border_hex, fixed_width = excluded.fixed_width";
     TEXTBOX_DELETE = "DELETE FROM textbox WHERE id = ?1";
     TEXTBOX_FILL_UPSERT = "INSERT INTO textbox_fill (textbox, color, gradient, gradient_to)
                  VALUES (?1, ?2, ?3, ?4)
@@ -852,6 +854,8 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 space.is_favorite(),
                 space.auto_title(),
                 space.folder().map(FolderId::to_bytes),
+                space.cover().map(|cover| cover.image.to_hex()),
+                space.cover().map(Cover::focus_units),
             ])?;
             conn.prepare_cached(SPACE_TAGS_CLEAR)?
                 .execute(params![space.id().to_bytes()])?;
@@ -1090,6 +1094,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                     Some(Tint::Hex(rgb)) => Some(flumen_model::hex(rgb)),
                     _ => None,
                 },
+                textbox.fixed_width(),
             ])?;
             write_lock(
                 conn,
@@ -1575,7 +1580,8 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
     let mut stmt = conn
         .prepare(
             "SELECT id, layout, title, created_at, updated_at, trashed_at, opened_at, favorite,
-                    auto_title, EXISTS (SELECT 1 FROM pdf WHERE pdf.space = space.id), folder
+                    auto_title, EXISTS (SELECT 1 FROM pdf WHERE pdf.space = space.id), folder,
+                    cover, cover_y
              FROM space",
         )
         .map_err(sql_error)?;
@@ -2697,6 +2703,19 @@ fn space_from_row(
             Some(FolderId::from_bytes(&raw).ok_or_else(|| bad("folder is not 16 bytes".into()))?)
         }
     };
+    let cover = match row.get::<_, Option<String>>(11).map_err(column)? {
+        None => None,
+        Some(hex) => {
+            let image = ImageHash::parse(&hex)
+                .ok_or_else(|| bad(format!("cover {hex:?} is not an image hash")))?;
+            let focus: Option<u16> = row.get(12).map_err(column)?;
+            let focus = focus.unwrap_or(Cover::FOCUS_MAX / 2);
+            Some(
+                Cover::from_stored(image, focus)
+                    .ok_or_else(|| bad(format!("cover focus {focus} is past 1000")))?,
+            )
+        }
+    };
     let tags = carried.remove(&id).unwrap_or_default();
     let inbox_fits = id != SpaceId::INBOX
         || (layout == Layout::Pages
@@ -2706,7 +2725,12 @@ fn space_from_row(
     Space::from_stored(
         id, layout, title, lifecycle, created_at, updated_at, opened_at, favorite, tags,
     )
-    .map(|space| space.with_auto_title(auto_title).with_folder(folder))
+    .map(|space| {
+        space
+            .with_auto_title(auto_title)
+            .with_folder(folder)
+            .with_cover(cover)
+    })
     .ok_or_else(|| {
         bad(if inbox_fits {
             "a time comes before created_at".into()
@@ -3019,7 +3043,7 @@ fn load_boxes(conn: &Connection, space: SpaceId) -> Result<Vec<TextBox>, String>
         .prepare_cached(
             "SELECT id, x, y, width, seq, border, grp, fill.color, fill.gradient,
                  fill.gradient_to, text_color, text_size, text_align, frame, min_height,
-                 border_hex
+                 border_hex, fixed_width
              FROM textbox LEFT JOIN textbox_fill AS fill ON fill.textbox = textbox.id
              WHERE space = ?1 ORDER BY seq, id",
         )
@@ -3091,6 +3115,7 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
     };
     let frame = BoxFrame::from_key(&key(13)?).ok_or_else(|| bad("unknown frame".into()))?;
     let min_height: Option<f64> = row.get(14).map_err(column)?;
+    let fixed = row.get(16).map_err(column)?;
     TextBox::from_stored(id, space, [x as f32, y as f32], width as f32, seq)
         .map(|textbox| {
             textbox
@@ -3099,6 +3124,7 @@ fn box_from_row(row: &Row, space: SpaceId) -> Result<TextBox, String> {
                 .with_text(text)
                 .with_frame(frame)
                 .with_min_height(min_height.map(|h| h as f32))
+                .with_fixed_width(fixed)
                 .with_group(group)
         })
         .map_err(|e| bad(format!("{e:?}")))

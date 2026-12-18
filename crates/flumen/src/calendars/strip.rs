@@ -1,6 +1,7 @@
 //! The slim strip of a day's events over its tasks, and the Focus page's
 //! line about the next event.
 
+use crate::i18n::tr;
 use flumen_calendar::Occurrence;
 use flumen_model::{Day, Timestamp};
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
@@ -32,11 +33,11 @@ pub fn by_day(
             let day = first.plus(n);
             days.entry(day).or_default().push(StripEvent {
                 time: if o.all_day {
-                    "All day".into()
+                    tr("All day").into()
                 } else if o.first_day == day {
                     calendars.clock_text(o.start)
                 } else {
-                    format!("until {}", calendars.clock_text(o.end))
+                    trf!("until {time}", time = calendars.clock_text(o.end))
                 },
                 title: o.title.clone(),
             });
@@ -65,7 +66,7 @@ pub fn strip(events: &[StripEvent], first: usize, theme: &Theme) -> AnyElement {
         .mx(px(8.))
         .mt(px(2.))
         .mb(px(8.))
-        .text_size(px(12.5))
+        .text_size(px(12.))
         .children(events.iter().enumerate().map(|(k, event)| {
             div()
                 .relative()
@@ -75,17 +76,20 @@ pub fn strip(events: &[StripEvent], first: usize, theme: &Theme) -> AnyElement {
                 .h(px(26.))
                 .pl(px(8.))
                 .pr(px(10.))
-                .rounded(px(7.))
-                .bg(theme.selected)
+                .rounded(px(crate::ui::R2))
+                .bg(theme.well_2)
+                .border_1()
                 .border_l_2()
-                .border_color(theme.accent)
+                .border_color(theme.line)
+                .text_color(theme.ink)
                 .child(probe("calendar-event", first + k))
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(crate::ui::SEMIBOLD)
+                        .text_color(theme.accent_ink)
                         .child(event.time.clone()),
                 )
-                .child(div().text_color(theme.muted).child(event.title.clone()))
+                .child(div().text_color(theme.ink_2).child(event.title.clone()))
         }))
         .into_any_element()
 }
@@ -94,14 +98,22 @@ pub fn strip(events: &[StripEvent], first: usize, theme: &Theme) -> AnyElement {
 pub fn next_text(calendars: &Calendars, next: &Occurrence, now: Timestamp, today: Day) -> String {
     let minutes = (next.start - now.as_millis() + 59_999) / 60_000;
     if minutes < 60 {
-        format!("{} in {minutes} min", next.title)
+        trf!(
+            "{event} in {minutes} min",
+            event = next.title,
+            minutes = minutes
+        )
     } else if next.first_day == today {
-        format!("{} at {}", next.title, calendars.clock_text(next.start))
+        trf!(
+            "{event} at {time}",
+            event = next.title,
+            time = calendars.clock_text(next.start)
+        )
     } else {
-        format!(
-            "{} tomorrow at {}",
-            next.title,
-            calendars.clock_text(next.start)
+        trf!(
+            "{event} tomorrow at {time}",
+            event = next.title,
+            time = calendars.clock_text(next.start)
         )
     }
 }

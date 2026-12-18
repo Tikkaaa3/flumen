@@ -11,7 +11,7 @@ use ::image::imageops::{FilterType, resize};
 use ::image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use flumen_model::{
     BlockId, BoxId, ConnectionId, Document, ImageHash, InkColor, Layout, Shape, ShapeId, ShapeKind,
-    Stroke, StrokeId, TagColor, Tint,
+    Stroke, StrokeId, Tint,
 };
 use gpui::{Bounds, Pixels, WindowTextSystem, px};
 
@@ -21,7 +21,7 @@ use super::image::upright;
 use super::ink;
 use super::layout;
 use super::picks::placed_shape;
-use super::surface::{self, Frame, InkOn, Metrics, PagePoint, PageRect, Placed, Shown, Surface};
+use super::surface::{self, Frame, Metrics, PagePoint, PageRect, Placed, Shown, Surface};
 
 /// Pixels per page unit before any cap scaling.
 const SCALE: f32 = 2.0;
@@ -91,7 +91,8 @@ pub(crate) fn place_document(document: &Document, text_system: &WindowTextSystem
                     .textbox()
                     .and_then(|id| document.textbox(id))
                     .expect("every block of a canvas is in a box it holds");
-                let room = surface::box_room(px(textbox.width()), textbox.text());
+                let room = surface::block_room(document, block)
+                    .unwrap_or_else(|| surface::box_room(px(textbox.width()), textbox.text()));
                 let layout = layout::image(block, room)
                     .unwrap_or_else(|| layout::shape_with(block, room, text_system));
                 placed.push(Placed {
@@ -135,6 +136,7 @@ pub(crate) fn place_box(
         .filter(|(ix, _)| run.contains(ix))
         .map(|(ix, marker)| {
             let block = document.get(ix)?;
+            let room = surface::block_room(document, block).unwrap_or(room);
             let layout = layout::image(block, room)
                 .unwrap_or_else(|| layout::shape_with(block, room, text_system));
             Some(Placed {
@@ -348,17 +350,13 @@ fn canvas_drawing(
     frame: &Frame,
     image_bytes: impl Fn(ImageHash) -> Option<Vec<u8>>,
 ) -> Option<Drawing> {
-    // Ink on a box's text paints with that box, at the box's place in the
-    // one paint order the bare canvas's drawings share with the boxes.
+    // Ink on a box's text paints at its own place in the one paint order
+    // the bare canvas's drawings share with the boxes, as the editor does.
     let mut art: Vec<((u64, u64), Art)> = document
         .strokes()
         .filter_map(|stroke| {
             let origin = ink::origin_of(frame, stroke.anchor())?;
-            let layer = match origin.on {
-                InkOn::Box(ix) => (frame.boxes()[ix].seq, stroke.seq() + 1),
-                _ => (stroke.seq(), 0),
-            };
-            Some((layer, stroke_art(stroke, origin.at)))
+            Some(((stroke.seq(), 0), stroke_art(stroke, origin.at)))
         })
         .collect();
     for shape in document.shapes() {
@@ -470,16 +468,10 @@ pub(crate) fn ink_rgb(color: InkColor) -> [u8; 3] {
         InkColor::Blue => [0x1f, 0x4f, 0xbf],
         InkColor::Green => [0x2f, 0x7d, 0x32],
         InkColor::Tint(Tint::Text) => [0x29, 0x25, 0x24],
-        InkColor::Tint(Tint::Tag(color)) => match color {
-            TagColor::Red => [0x9b, 0x2c, 0x2c],
-            TagColor::Orange => [0x8a, 0x4a, 0x16],
-            TagColor::Yellow => [0x6e, 0x54, 0x0a],
-            TagColor::Green => [0x2f, 0x6b, 0x30],
-            TagColor::Teal => [0x1f, 0x63, 0x66],
-            TagColor::Blue => [0x2b, 0x4f, 0x9b],
-            TagColor::Purple => [0x6b, 0x3f, 0x97],
-            TagColor::Pink => [0x96, 0x3a, 0x68],
-        },
+        InkColor::Tint(Tint::Tag(color)) => {
+            let [_, r, g, b] = crate::theme::swatch(color).to_be_bytes();
+            [r, g, b]
+        }
         InkColor::Custom(rgb) | InkColor::Tint(Tint::Hex(rgb)) => rgb,
     }
 }
@@ -892,6 +884,7 @@ mod tests {
 
     use super::*;
     use crate::editor::layout::{BlockLayout, BlockStyle, Row};
+    use crate::editor::surface::InkOn;
 
     #[test]
     fn a_speed_varied_pen_goes_to_a_pdf_at_each_segments_width() {
@@ -1044,12 +1037,13 @@ mod tests {
 
         let (written, lone, _) = placed(&boxed(vec![card(), line("more")], vec![]));
         assert!(
-            !lone && written >= alone + 8. + 26.,
-            "a line with text counts ({written})"
+            // A body line under the card: 4 above and 21 tall.
+            !lone && written >= alone + 4. + 21.,
+            "a line with text counts ({written}, alone {alone})"
         );
         let (inked, lone, _) = placed(&boxed(vec![card(), line("")], vec![on_line(5, 2)]));
         assert!(
-            !lone && inked >= alone + 8. + 26.,
+            !lone && inked >= alone + 4. + 21.,
             "so does an empty line with ink on it ({inked})"
         );
     }
@@ -1504,6 +1498,7 @@ mod tests {
                 line: 0,
                 bytes: 0..0,
                 stops: vec![(0, px(0.))],
+                cells: vec![],
             }],
             BlockStyle::of(BlockKind::Paragraph),
         );

@@ -197,13 +197,16 @@ impl<P: Persist> Library<P> {
     }
 
     /// Makes a note and opens it, unless a session restricts its notes, when
-    /// it only notes what was refused.
+    /// it only notes what was refused. Only the app's New actions call it, so
+    /// the note is marked as theirs (`mark_made_new`).
     pub fn new_note(&mut self, layout: Layout, now: Timestamp) -> Option<SpaceId> {
         if self.restricting() {
             self.blocked = Some(Blocked::New(layout));
             return None;
         }
-        Some(self.create_space(layout, now))
+        let id = self.create_space(layout, now);
+        self.mark_made_new(id);
+        Some(id)
     }
 
     /// What the session's message is about, until it is answered.

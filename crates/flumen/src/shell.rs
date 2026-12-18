@@ -1,27 +1,29 @@
+use crate::i18n::{tr, trc, tx};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use flumen_model::{BlockId, Library, Page, SpaceId, State, TaskId, Timestamp};
+use flumen_model::{BlockId, Library, Page, SpaceId, State, TaskId};
 use flumen_store::{HitAt, StoreEvent, Writer};
 use gpui::{
-    Action, App, Bounds, Context, Entity, FocusHandle, Focusable, Hsla, KeyBinding, Role,
-    SharedString, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions, div,
-    prelude::*, px, size, transparent_black,
+    Action, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, Role, SharedString,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px,
+    size,
 };
 
 use crate::clock::Clock;
 use crate::editor::DocumentEditor;
+use crate::editor::icons::{Glyph, menu as icon};
 use crate::float::{Float, Launch};
-use crate::focus_page::{FocusPage, GLYPH_SETTINGS};
+use crate::focus_page::FocusPage;
 use crate::keys;
 use crate::movement::MoveReminder;
 use crate::picker::Dismissed;
-use crate::platform::{CAPTION_FONT, PathAnswer, UI_FONT};
+use crate::platform::PathAnswer;
 use crate::reminders::ReminderScheduler;
 use crate::replay;
 use crate::report::{FocusReport, SearchSnapshot};
 use crate::search::{SearchEvent, SearchOverlay, Target, ToggleSearch};
-use crate::session::SessionOverlay;
+use crate::session::{RibbonTimer, SessionOverlay};
 use crate::settings::{Section, SettingsJobs, SettingsPage};
 use crate::spaces::{Landing, NoteMenu, SpacesPage};
 use crate::tabs::{self, Pane, Shows, Tab, View, Workspace};
@@ -110,38 +112,36 @@ enum Rail {
 }
 
 /// The rail, top to bottom, with each entry's name, the action its key
-/// runs, and its glyph. `Ctrl+1` to `Ctrl+4` follow this order; the
+/// runs, and its icon. `Ctrl+1` to `Ctrl+4` follow this order; the
 /// tooltips read them from the keymap.
-const RAIL: [(Rail, &str, &str, crate::key_sheet::ActionFn, &str); 4] = [
+const RAIL: [(Rail, &str, &str, crate::key_sheet::ActionFn, Glyph); 4] = [
     (
         Rail::Scratch,
         "rail-scratch",
-        "Scratch",
+        tx("Scratch"),
         crate::key_sheet::boxed::<NewScratch>,
-        "\u{E70B}",
+        icon::PEN,
     ),
-    // A notebook: the bulleted list is the editor's list button.
     (
         Rail::Notes,
         "rail-notes",
-        "Notes",
+        tx("Notes"),
         crate::key_sheet::boxed::<ShowNotes>,
-        "\u{E82D}",
+        icon::DOC,
     ),
-    // Focus draws the app's mark instead of a glyph; see `rail_focus_mark`.
     (
         Rail::Page(Page::Focus),
         "focus",
-        "Focus",
+        tx("Focus"),
         crate::key_sheet::go_focus,
-        "",
+        icon::TIMER,
     ),
     (
         Rail::Page(Page::Tasks),
         "tasks",
-        "Tasks",
+        tx("Tasks"),
         crate::key_sheet::go_tasks,
-        "\u{E9D5}",
+        icon::TASKS,
     ),
 ];
 
@@ -150,6 +150,8 @@ const RAIL: [(Rail, &str, &str, crate::key_sheet::ActionFn, &str); 4] = [
 struct RailTip {
     name: &'static str,
     key: Option<SharedString>,
+    /// How far right of the pointer it starts, to clear the rail.
+    shift: gpui::Pixels,
 }
 
 /// The tooltip of a rail entry whose key runs ction.
@@ -157,81 +159,98 @@ fn rail_tip(
     name: &'static str,
     action: crate::key_sheet::ActionFn,
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
-    move |_, cx| {
+    move |window, cx| {
         let key = crate::key_sheet::first_keys(action, crate::key_sheet::ANYWHERE, cx);
-        cx.new(|_| RailTip { name, key }).into()
+        // A tooltip starts at the pointer; this one stands right of the
+        // rail instead, so it never covers the tile's label.
+        let shift = (px(RAIL_WIDTH + RAIL_TIP_GAP) - window.mouse_position().x).max(px(0.));
+        cx.new(|_| RailTip { name, key, shift }).into()
     }
 }
+
+/// The room between the rail's edge and a rail tooltip.
+const RAIL_TIP_GAP: f32 = 6.;
 
 impl Render for RailTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
         div()
-            .flex()
-            .gap(px(8.))
-            .px(px(7.))
-            .py(px(3.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.raised)
-            .text_color(theme.text)
-            .text_size(px(11.5))
-            .child(self.name)
-            .children(
-                self.key
-                    .clone()
-                    .map(|key| div().text_color(theme.muted).child(key)),
-            )
+            .map(crate::ui::root_font)
+            .pl(self.shift)
+            .child(crate::ui::tip(self.name, self.key.clone(), theme))
     }
 }
 
-/// The short accent bar at the rail's edge beside the selected item.
-fn rail_pip(theme: &Theme) -> impl IntoElement {
+/// Whether a session runs, and if so whether it is paused.
+fn rail_run(library: &AppLibrary) -> Option<bool> {
+    library.timer().run()?;
+    Some(matches!(library.timer().state(), State::Paused { .. }))
+}
+
+/// The rail's width: 52 px of chrome, its buttons centred in it.
+pub const RAIL_WIDTH: f32 = 52.;
+/// A rail button's side, and its corner.
+const RAIL_BUTTON: f32 = 38.;
+const RAIL_CORNER: f32 = 9.;
+/// The app mark at the rail's top.
+const RAIL_MARK: f32 = 28.;
+
+/// One rail button: its icon alone, the name in its tooltip. While it is
+/// where you are it takes the soft accent, the accent's ink and a 3 px
+/// accent bar at the window's left edge.
+fn rail_tile(
+    id: &'static str,
+    glyph: Glyph,
+    selected: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let (hover, press, ink) = (theme.hover, theme.press, theme.ink);
+    let inset = (RAIL_WIDTH - RAIL_BUTTON) / 2.;
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(RAIL_BUTTON))
+        .rounded(px(RAIL_CORNER))
+        .when(selected, |tile| {
+            tile.bg(theme.accent_soft)
+                .text_color(theme.accent_ink)
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(-inset))
+                        .top(px(10.))
+                        .bottom(px(10.))
+                        .w(px(3.))
+                        .rounded(px(2.))
+                        .bg(theme.accent),
+                )
+        })
+        .when(!selected, |tile| {
+            tile.text_color(theme.ink_3)
+                .hover(move |s| s.bg(hover).text_color(ink))
+        })
+        .active(move |s| s.bg(press))
+        .child(crate::ui::glyph(glyph, crate::ui::ICON_RAIL))
+        .cursor_pointer()
+}
+
+/// The dot on Focus while a session runs and another page is on: the
+/// accent, ringed in the chrome so it stands off the icon.
+fn rail_badge(theme: &Theme) -> impl IntoElement {
     div()
         .absolute()
-        .left(px(-8.))
-        .top(px(10.))
-        .w(px(3.))
-        .h(px(16.))
-        .rounded(px(2.))
+        .top(px(5.))
+        .right(px(5.))
+        .size(px(7.))
+        .rounded_full()
         .bg(theme.accent)
-}
-
-/// How far the Focus rail item's ring has filled, in hundredths, while a
-/// session runs: full for a stopwatch, empty between intervals.
-fn rail_ring(library: &AppLibrary, now: Timestamp) -> Option<u8> {
-    library.timer().run()?;
-    Some(match crate::ticker::ring(library.timer(), now) {
-        crate::ticker::Ring::Off => 0,
-        crate::ticker::Ring::Whole => 100,
-        crate::ticker::Ring::Part(part) => (part * 100.).round().clamp(0., 100.) as u8,
-    })
-}
-
-/// The Focus rail item: the app's mark, in the item's colour, inside a
-/// ring that fills as a session runs and is dashed while it is paused.
-fn rail_focus_mark(color: Hsla, ring: Option<u8>, paused: bool, theme: &Theme) -> impl IntoElement {
-    let track = match ring {
-        Some(_) => Hsla {
-            a: 0.35,
-            ..theme.muted
-        },
-        None => transparent_black(),
-    };
-    crate::float::RingMark {
-        size: 26.,
-        part: ring.map_or(0., |part| f32::from(part) / 100.),
-        track,
-        ring: color,
-        slash: color,
-        dot: color,
-        dashed: paused && ring.is_some(),
-        glyph_ratio: 0.84,
-        rim_inset: 0.8,
-        rim_width: 1.5,
-    }
-    .element()
+        .border_2()
+        .border_color(theme.chrome)
+        .child(replay::probe("rail-running", 0))
 }
 
 /// Handles `Navigate` at the app level; `bind_navigation_keys` binds
@@ -359,6 +378,8 @@ pub struct Shell {
     focus: Entity<FocusPage>,
     /// The small timer and the message a focus session shows.
     session: Entity<SessionOverlay>,
+    /// The session's timer as the Ribbon holds it.
+    ribbon_timer: Entity<RibbonTimer>,
     _ticker: Entity<Ticker>,
     _reminders: Entity<ReminderScheduler>,
     _movement: Entity<MoveReminder>,
@@ -386,9 +407,9 @@ pub struct Shell {
     page: Page,
     /// The note open when the library last changed.
     note: Option<SpaceId>,
-    /// The Focus rail item's ring, in hundredths, as last drawn: the
-    /// ticker redraws the shell only when it moves a step.
-    rail_ring: Option<u8>,
+    /// Whether a session runs, and if so whether it is paused, as last
+    /// drawn: the ticker redraws the shell only when that changes.
+    rail_run: Option<bool>,
     /// Notes loading so their links to a renamed note take its new title.
     relabeling: std::collections::HashSet<SpaceId>,
 }
@@ -404,6 +425,9 @@ impl Shell {
     ) -> Self {
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         cx.observe_in(&library, window, |shell, library, window, cx| {
+            // A session that ends changes the library and stops the ticker,
+            // which then tells no one: the rail's dot follows the library too.
+            shell.rail_run = rail_run(library.read(cx));
             let ui = library.read(cx).ui();
             let (page, note) = (ui.page(), ui.open_space());
             if note != shell.note {
@@ -512,9 +536,9 @@ impl Shell {
         });
         let ticker = cx.new(|cx| Ticker::new(library.clone(), window, cx));
         cx.observe(&ticker, |shell: &mut Shell, _, cx| {
-            let ring = rail_ring(shell.library.read(cx), Clock::now(cx));
-            if ring != shell.rail_ring {
-                shell.rail_ring = ring;
+            let run = rail_run(shell.library.read(cx));
+            if run != shell.rail_run {
+                shell.rail_run = run;
                 cx.notify();
             }
         })
@@ -522,7 +546,17 @@ impl Shell {
         let reminders = cx.new(|cx| ReminderScheduler::new(library.clone(), cx));
         let movement = cx.new(|cx| MoveReminder::new(library.clone(), cx));
         let focus = cx.new(|cx| FocusPage::new(library.clone(), &ticker, cx));
+        let mut was_quiet = false;
+        cx.observe(&focus, move |_, focus, cx| {
+            let quiet = focus.read(cx).quiet_view;
+            if quiet != was_quiet {
+                was_quiet = quiet;
+                cx.notify();
+            }
+        })
+        .detach();
         let session = cx.new(|cx| SessionOverlay::new(library.clone(), &ticker, cx));
+        let ribbon_timer = cx.new(|cx| RibbonTimer::new(library.clone(), &ticker, cx));
         // App-level, as `Navigate` is, so the editor and the Linked panel
         // reach the Tasks page, and the Tasks page the editor, wherever
         // focus is.
@@ -628,6 +662,43 @@ impl Shell {
             let other = crate::theme::toolbar_style().other();
             crate::theme::set_toolbar_style(other, cx);
         });
+        on_shell::<crate::palette::OpenLocalAi>(
+            shell.clone(),
+            main,
+            |s, w, cx| s.open_settings(Section::LocalAi, w, cx),
+            cx,
+        );
+        // The Focus page's gear: the timer's settings live in Settings.
+        on_shell::<crate::palette::OpenTimerSettings>(
+            shell.clone(),
+            main,
+            |s, w, cx| s.open_settings(Section::Timer, w, cx),
+            cx,
+        );
+        on_shell::<crate::palette::OpenLanguage>(
+            shell.clone(),
+            main,
+            |s, w, cx| s.open_settings(Section::General, w, cx),
+            cx,
+        );
+        on_shell::<crate::palette::QuickCapture>(
+            shell.clone(),
+            main,
+            |s, _, cx| s.float.read(cx).preview_capture(),
+            cx,
+        );
+        on_shell::<crate::palette::FilterNotes>(
+            shell.clone(),
+            main,
+            |s, w, cx| s.with_notes_bar(SpacesPage::open_filter, w, cx),
+            cx,
+        );
+        on_shell::<crate::palette::ManageTags>(
+            shell.clone(),
+            main,
+            |s, w, cx| s.with_notes_bar(SpacesPage::manage_tags, w, cx),
+            cx,
+        );
         on_shell::<crate::palette::OpenAFolder>(
             shell.clone(),
             main,
@@ -686,6 +757,7 @@ impl Shell {
             tasks,
             focus,
             session,
+            ribbon_timer,
             _ticker: ticker,
             _reminders: reminders,
             _movement: movement,
@@ -699,7 +771,7 @@ impl Shell {
             keys_sheet: None,
             store,
             save: SaveHealth::Saving,
-            rail_ring: None,
+            rail_run: None,
             relabeling: std::collections::HashSet::new(),
             page,
             note,
@@ -733,6 +805,30 @@ impl Shell {
     /// where the keys are, or, open already, back to them or closed.
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finder(true, window, cx)
+    }
+
+    /// The notes bar on screen beside the tabs, then `act` on it: the
+    /// commands' Filter notes and Manage tags.
+    fn with_notes_bar(
+        &mut self,
+        act: fn(&mut SpacesPage, &mut Context<SpacesPage>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_settings_for_view(cx);
+        let on_page = matches!(
+            self.workspace.read(cx).view(cx),
+            View::Page(Page::Focus | Page::Tasks)
+        );
+        self.workspace.update(cx, |workspace, cx| {
+            if on_page {
+                workspace.back_to_tabs(window, cx);
+            }
+            if !workspace.bar_open() {
+                workspace.set_bar_open(true, cx);
+            }
+        });
+        self.spaces.update(cx, act);
     }
 
     /// Opens the finder on the notes or on the commands, with the keys in
@@ -785,8 +881,11 @@ impl Shell {
                 }
                 let first = self.keys_group(window, cx);
                 let restore = window.focused(cx);
-                let sheet =
-                    cx.new(|cx| crate::key_sheet::KeySheet::new(first, restore, window, cx));
+                // Quick capture's keys, while the companion takes them.
+                let companion = self.library.read(cx).companion();
+                let capture = companion.enabled().then(|| companion.hotkey().to_string());
+                let sheet = cx
+                    .new(|cx| crate::key_sheet::KeySheet::new(first, capture, restore, window, cx));
                 cx.subscribe_in(&sheet, window, Self::keys_sheet_event)
                     .detach();
                 self.keys_sheet = Some(sheet);
@@ -881,8 +980,8 @@ impl Shell {
             self.close_settings_for_view(cx);
         }
         match event {
-            // Run above.
-            SearchEvent::Run(_) => {}
+            // Run above; the Commands row switches the dialog itself.
+            SearchEvent::Run(_) | SearchEvent::Open(Target::Commands, _) => {}
             SearchEvent::Dismissed => restore_focus(search.read(cx).restore(), window, cx),
             SearchEvent::Open(Target::Browse, _) => {
                 crate::open_file::pick_and_open(self.library.clone(), window, cx);
@@ -1036,44 +1135,38 @@ impl Shell {
             .update(cx, |workspace, cx| workspace.set_bar_open(false, cx));
     }
 
-    /// The gear at the rail's foot, lit while Settings shows.
+    /// The rail's foot: Find, which opens the finder on the notes, then
+    /// Settings, its tile lit while Settings shows.
     fn rail_foot(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let hover = theme.hover;
         let open = self.settings.is_some();
+        let find = rail_tile("rail-find", icon::SEARCH, false, theme)
+            .role(Role::Button)
+            .aria_label(tr("Find"))
+            .child(replay::probe("rail-find", 0))
+            .tooltip(rail_tip(
+                tr("Find"),
+                crate::key_sheet::boxed::<ToggleSearch>,
+            ))
+            .on_click(cx.listener(|shell, _, window, cx| shell.toggle_search(window, cx)));
+        let gear = rail_tile("rail-gear", icon::SETTINGS, open, theme)
+            .role(Role::Button)
+            .aria_label(tr("Settings"))
+            .aria_expanded(open)
+            .child(replay::probe("rail-gear", 0))
+            .tooltip(rail_tip(
+                tr("Settings"),
+                crate::key_sheet::boxed::<ToggleSettings>,
+            ))
+            .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(window, cx)));
         div()
             .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(2.))
             .children((!open).then(|| replay::probe("settings-closed", 0)))
-            .child(
-                div()
-                    .id("rail-gear")
-                    .role(Role::Button)
-                    .aria_label("Settings")
-                    .aria_expanded(open)
-                    .relative()
-                    .child(replay::probe("rail-gear", 0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(36.))
-                    .rounded(px(9.))
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(15.))
-                    .when(open, |gear| {
-                        gear.bg(theme.selected)
-                            .text_color(theme.accent)
-                            .child(rail_pip(theme))
-                    })
-                    .when(!open, |gear| {
-                        gear.text_color(theme.muted).hover(move |s| s.bg(hover))
-                    })
-                    .cursor_pointer()
-                    .tooltip(rail_tip(
-                        "Settings",
-                        crate::key_sheet::boxed::<ToggleSettings>,
-                    ))
-                    .on_click(cx.listener(|shell, _, window, cx| shell.toggle_settings(window, cx)))
-                    .child(GLYPH_SETTINGS),
-            )
+            .child(find)
+            .child(gear)
     }
 
     /// **Scratch**, `Ctrl+1`, and `Ctrl+N` from wherever the keys are: a
@@ -1145,80 +1238,66 @@ impl Shell {
         }
     }
 
-    /// The rail, under the app mark. Where you are is in the accent colour:
+    /// The rail, under the app mark. Where you are is a tinted tile:
     /// Notes while a note or the new tab page shows, else the page's entry.
-    /// While Settings shows, only the gear is lit.
+    /// While Settings shows, only its tile is lit.
     fn rail(
         &self,
         current: Option<Option<Page>>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let hover = theme.hover;
         let bar_open = self.workspace.read(cx).bar_open();
-        let in_session = self.library.read(cx).timer().run().is_some();
-        let ring = rail_ring(self.library.read(cx), Clock::now(cx));
-        let paused = matches!(self.library.read(cx).timer().state(), State::Paused { .. });
+        let running = self.rail_run.is_some();
         div()
             .id("rail")
             .role(Role::TabList)
-            .aria_label("Pages")
+            .aria_label(trc("rail", "Pages"))
             .flex()
             .flex_col()
             .flex_none()
             .items_center()
-            .w(px(52.))
+            .w(px(RAIL_WIDTH))
             .h_full()
-            .gap(px(6.))
-            .pt(px(6.))
-            .pb(px(10.))
+            .gap(px(2.))
+            .pb(px(8.))
             .bg(theme.chrome)
+            // The app mark, in the title row: the window drags by it.
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .w_full()
+                    .h(px(crate::titlebar::MAIN_HEIGHT))
+                    .mb(px(2.))
+                    .items_center()
+                    .justify_center()
+                    .window_control_area(gpui::WindowControlArea::Drag)
+                    .child(crate::tabs::orbit_tile(RAIL_MARK)),
+            )
             .children(RAIL.into_iter().enumerate().map(
                 |(ix, (entry, id, label, action, glyph))| {
+                    let label = tr(label);
                     let hint = crate::key_sheet::first_keys(action, crate::key_sheet::ANYWHERE, cx);
                     let selected = match entry {
                         Rail::Scratch => false,
                         Rail::Notes => current == Some(None),
                         Rail::Page(page) => current == Some(Some(page)),
                     };
-                    div()
-                        .id(id)
+                    let badge = running && !selected && entry == Rail::Page(Page::Focus);
+                    rail_tile(id, glyph, selected, theme)
                         .role(Role::Tab)
                         .aria_label(match &hint {
-                            Some(hint) => format!("{label} ({hint})"),
+                            Some(hint) => trf!("{label} ({hint})", label = label, hint = hint),
                             None => label.to_owned(),
                         })
                         .aria_selected(selected)
                         .when(entry == Rail::Notes, |item| item.aria_expanded(bar_open))
-                        .relative()
                         .child(replay::probe("rail", ix))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(36.))
-                        .rounded(px(9.))
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(16.))
-                        .when(selected, |item| {
-                            item.bg(theme.selected)
-                                .text_color(theme.accent)
-                                .child(rail_pip(theme))
-                        })
-                        .when(!selected, |item| {
-                            item.text_color(theme.muted).hover(move |s| s.bg(hover))
-                        })
-                        // A running session shows on Focus in the link
-                        // blue, with its ring, so it never reads as
-                        // where you are.
-                        .when(
-                            entry == Rail::Page(Page::Focus) && in_session && !selected,
-                            |item| item.text_color(theme.link),
-                        )
                         // Straight to the shell, not through an action,
                         // which starts from the control that last had
                         // the keys and is lost once that control has
                         // left the screen.
-                        .cursor_pointer()
                         .tooltip(rail_tip(label, action))
                         .on_click(cx.listener(move |shell, _, window, cx| match entry {
                             Rail::Scratch => shell.scratch_from_anywhere(window, cx),
@@ -1227,20 +1306,7 @@ impl Shell {
                                 window.dispatch_action(Navigate(page).boxed_clone(), cx)
                             }
                         }))
-                        .map(|item| {
-                            if entry == Rail::Page(Page::Focus) {
-                                let color = if selected {
-                                    theme.accent
-                                } else if in_session {
-                                    theme.link
-                                } else {
-                                    theme.muted
-                                };
-                                item.child(rail_focus_mark(color, ring, paused, theme))
-                            } else {
-                                item.child(glyph)
-                            }
-                        })
+                        .when(badge, |tile| tile.child(rail_badge(theme)))
                 },
             ))
             .child(div().flex_1())
@@ -1258,13 +1324,28 @@ impl Shell {
             let workspace = self.workspace.read(cx);
             (workspace.panes(), workspace.tabs().keyed())
         };
+        // What an earlier frame left for the Ribbon goes, so only this
+        // frame's keyed note gives its Study and `...`.
+        self.spaces.update(cx, |page, _| page.take_ribbon_corner());
+        // A key on the session's timer keeps the page bar it floats in
+        // shown, and the timer moves with the last pane's bar.
+        let timer_keys = self.session.read(cx).has_keys(window, cx);
+        self.spaces
+            .update(cx, |page, _| page.timer_keys = timer_keys);
+        let mut shift = 0.;
+        let mut glass = None;
         let drawn: Vec<(Pane, gpui::AnyElement)> = panes
             .into_iter()
             .map(|(pane, shows)| {
+                shift = 0.;
+                glass = None;
                 let element = match shows {
-                    Shows::Tab(Tab::Note(id)) => self
-                        .spaces
-                        .update(cx, |page, cx| page.note_pane(id, pane == keyed, window, cx)),
+                    Shows::Tab(Tab::Note(id)) => self.spaces.update(cx, |page, cx| {
+                        let element = page.note_pane(id, pane == keyed, window, cx);
+                        shift = page.bar_shift();
+                        glass = page.bar_glass();
+                        element
+                    }),
                     Shows::Tab(Tab::New) => self
                         .workspace
                         .update(cx, |workspace, cx| workspace.new_tab_page(cx)),
@@ -1275,18 +1356,34 @@ impl Shell {
                 (pane, element)
             })
             .collect();
-        self.workspace
-            .update(cx, |workspace, cx| workspace.content(drawn, window, cx))
+        self.session.update(cx, |session, _| {
+            session.set_bar_shift(shift);
+            session.set_bar_glass(glass);
+        });
+        let mut trailing = self.spaces.update(cx, |page, _| page.take_ribbon_corner());
+        // With the Ribbon the session's timer sits at its right end, after
+        // the keyed note's counts, whatever the keyed pane shows.
+        let ribbon = crate::theme::ribbon();
+        self.session
+            .update(cx, |session, _| session.set_in_ribbon(ribbon));
+        if ribbon && self.ribbon_timer.read(cx).shows(cx) {
+            trailing.get_or_insert_default().timer =
+                Some(self.ribbon_timer.clone().into_any_element());
+        }
+        self.workspace.update(cx, |workspace, cx| {
+            workspace.content(drawn, trailing, window, cx)
+        })
     }
 
     fn banner(&self, theme: &Theme) -> Option<impl IntoElement> {
         let text: SharedString = match &self.save {
             SaveHealth::Saving => return None,
-            SaveHealth::Failing(reason) => format!(
-                "Flumen can't save right now. It keeps your changes and keeps trying. ({reason})"
+            SaveHealth::Failing(reason) => trf!(
+                "Flumen can’t save right now. It keeps your changes and keeps trying. ({reason})",
+                reason = reason
             )
             .into(),
-            SaveHealth::Stopped => "Flumen stopped saving. Changes from now on won't be kept. Restart Flumen to save again.".into(),
+            SaveHealth::Stopped => tr("Flumen stopped saving. Changes from now on won’t be kept. Restart Flumen to save again.").into(),
         };
         Some(
             div()
@@ -1336,21 +1433,36 @@ impl Render for Shell {
         crate::report::SplitReport::frame_began(cx);
         self.load_relabels(cx);
         let theme = *cx.global::<Theme>();
+        // The floating timer shows unless the Ribbon, drawn with the panes
+        // below, holds it this frame.
+        self.session
+            .update(cx, |session, _| session.set_in_ribbon(false));
         if self.search.is_none() {
             FocusReport::observe_search(cx, SearchSnapshot::default());
         }
         let view = self.workspace.read(cx).view(cx);
+        let quiet = matches!(view, View::Page(Page::Focus))
+            && self.settings.is_none()
+            && self.focus.read(cx).quiet_view;
         let keyed_note = self.workspace.read(cx).keyed_note(cx);
         // A tab shown since Settings opened, even the one that showed, goes
         // back to the tabs.
         if self.settings.is_some() && self.workspace.read(cx).switches() != self.settings_switches {
             self.close_settings_for_view(cx);
         }
-        let bar = self
-            .workspace
-            .read(cx)
-            .bar_open()
-            .then(|| self.spaces.update(cx, |page, cx| page.bar(window, cx)));
+        // Beside the rail: Settings' list while Settings shows, else the
+        // notes bar while it is open.
+        let side = match &self.settings {
+            Some(settings) => {
+                let width = self.workspace.read(cx).bar_width();
+                Some(settings.update(cx, |page, cx| page.nav_column(width, window, cx)))
+            }
+            None => self
+                .workspace
+                .read(cx)
+                .bar_open()
+                .then(|| self.spaces.update(cx, |page, cx| page.bar(window, cx))),
+        };
         let content = match (&self.settings, view) {
             (Some(settings), _) => settings.clone().into_any_element(),
             (None, View::Page(Page::Focus)) => self.focus.clone().into_any_element(),
@@ -1359,9 +1471,29 @@ impl Render for Shell {
                 self.panes(window, cx)
             }
         };
-        let title_bar = self
-            .workspace
-            .update(cx, |workspace, cx| workspace.title_bar(window, cx));
+        let covered = self.settings.is_some();
+        let title_bar = self.workspace.update(cx, |workspace, cx| {
+            workspace.title_bar(quiet, covered, window, cx)
+        });
+        let review = self
+            .spaces
+            .update(cx, |page, cx| page.multi_review_overlay(&theme, window, cx));
+        let dialogs = self
+            .spaces
+            .update(cx, |page, cx| page.note_dialogs(&theme, window, cx));
+        // The notes bar edge's grab reaches over the sheet beside the bar,
+        // drawn after the sheet so the sheet does not cover it; not while
+        // something lies over the sheet.
+        let edge = (self.settings.is_none()
+            && !quiet
+            && side.is_some()
+            && review.is_none()
+            && dialogs.is_none())
+        .then(|| {
+            let left = crate::shell::RAIL_WIDTH + self.workspace.read(cx).bar_width();
+            self.spaces
+                .update(cx, |page, cx| page.bar_edge_beyond(left, cx))
+        });
         let current = match view {
             _ if self.settings.is_some() => None,
             View::Page(page) => Some(Some(page)),
@@ -1483,50 +1615,74 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.chrome)
+            .bg(if quiet { theme.sheet } else { theme.chrome })
             .text_color(theme.text)
-            .font_family(UI_FONT)
+            .map(crate::ui::root_font)
             .on_drop(cx.listener(|shell, paths: &gpui::ExternalPaths, _, cx| {
                 let paths = paths.paths().to_vec();
                 crate::open_file::open_paths(paths, shell.library.clone(), cx);
             }))
             .child(replay::frame_start())
-            .child(title_bar)
-            .children(self.banner(&theme))
-            .children(crate::pdf::notice_bar(&theme, keyed_note, cx))
-            .children(crate::open_file::folder_ask_bar(&theme, cx))
+            // The rail and the notes bar (or Settings' list) run the window's
+            // full height on the chrome; the tab strip starts beside them,
+            // over the sheet the view sits on.
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.rail(current, &theme, cx))
-                    // The content area, one piece with the tab you work in,
-                    // rounded where it meets the rail.
+                    .when(!quiet, |el| el.child(self.rail(current, &theme, cx)))
+                    .when(!quiet, |el| el.children(side))
                     .child(
                         div()
+                            .relative()
                             .flex()
+                            .flex_col()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .rounded_tl(px(10.))
-                            .overflow_hidden()
-                            .bg(theme.background)
-                            .children(bar)
+                            // The sheet, under the strip: a hairline on its
+                            // top and left and a 10 px corner where they
+                            // meet, with no frame in the quiet view.
                             .child(
                                 div()
-                                    .relative()
                                     .flex()
+                                    .flex_col()
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .child(content)
-                                    .child(self.session.clone())
-                                    .children(self.spaces.update(cx, |page, cx| {
-                                        page.multi_review_overlay(&theme, window, cx)
-                                    })),
-                            ),
-                    ),
+                                    .mt(px(crate::titlebar::MAIN_HEIGHT))
+                                    .overflow_hidden()
+                                    .bg(theme.sheet)
+                                    .when(!quiet, |sheet| {
+                                        sheet
+                                            .border_t_1()
+                                            .border_l_1()
+                                            .border_color(theme.line)
+                                            .rounded_tl(px(crate::ui::R_POP))
+                                    })
+                                    .children(self.banner(&theme))
+                                    .children(crate::pdf::notice_bar(&theme, keyed_note, cx))
+                                    .children(crate::open_file::folder_ask_bar(&theme, cx))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .child(content)
+                                            .child(self.session.clone())
+                                            .children(review)
+                                            .children(dialogs),
+                                    ),
+                            )
+                            // The strip floats over the row above the
+                            // sheet; its pills stay clear of the sheet.
+                            .child(div().absolute().top_0().left_0().right_0().child(title_bar)),
+                    )
+                    .children(edge),
             )
             .children(self.search.clone())
             .children(self.keys_sheet.clone())

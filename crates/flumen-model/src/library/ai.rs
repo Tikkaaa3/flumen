@@ -3103,6 +3103,26 @@ impl<P: Persist> Library<P> {
     /// joins the latest undo step, the typing that changed the text. False
     /// when the box is not there or nothing changed.
     pub fn fit_box(&mut self, space: SpaceId, id: BoxId, width: f32, now: Timestamp) -> bool {
+        self.size_box(space, id, width, now, false)
+    }
+    /// The default wrap column belongs to the insertion's undo record.
+    pub fn start_fixed_box(
+        &mut self,
+        space: SpaceId,
+        id: BoxId,
+        width: f32,
+        now: Timestamp,
+    ) -> bool {
+        self.size_box(space, id, width, now, true)
+    }
+    fn size_box(
+        &mut self,
+        space: SpaceId,
+        id: BoxId,
+        width: f32,
+        now: Timestamp,
+        fixed: bool,
+    ) -> bool {
         if !self.is_editable(space) || !width.is_finite() {
             return false;
         }
@@ -3120,7 +3140,11 @@ impl<P: Persist> Library<P> {
             return false;
         }
         let mut tx = Tx::new(&mut loaded.document, now);
-        tx.fit_label_box(id, width);
+        if fixed {
+            tx.text_width_mode(id, width, true);
+        } else {
+            tx.fit_label_box(id, width);
+        }
         let records = tx.finish();
         if records.is_empty() {
             return false;

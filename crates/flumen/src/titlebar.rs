@@ -2,21 +2,21 @@ use std::time::Duration;
 
 use gpui::{
     App, Bounds, Context, DispatchPhase, Entity, IntoElement, MouseMoveEvent, ParentElement,
-    Pixels, Styled, Task, Window, WindowControlArea, canvas, div, point, prelude::*, px, rgb,
-    white,
+    Pixels, Styled, Task, Window, WindowControlArea, canvas, div, point, prelude::*, px, white,
 };
 
 use crate::platform::{
-    self, CAPTION_FONT, CLOSE_HOVER, GLYPH_CLOSE, GLYPH_MAXIMIZE, GLYPH_MINIMIZE, GLYPH_RESTORE,
+    self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_MAXIMIZE, GLYPH_MINIMIZE, GLYPH_RESTORE,
 };
 use crate::replay;
 use crate::report::SplitReport;
 use crate::theme::Theme;
 
 pub const HEIGHT: f32 = 32.;
-/// The main window's title bar, which holds the tabs.
-pub const MAIN_HEIGHT: f32 = 36.;
-const BUTTON_WIDTH: f32 = 46.;
+/// The main window's title row: the tab strip, the notes bar's heading
+/// and the rail's mark.
+pub const MAIN_HEIGHT: f32 = 44.;
+const BUTTON_WIDTH: f32 = 44.;
 /// How often a lit caption button checks the real pointer is still on it.
 const WATCH: Duration = Duration::from_millis(50);
 
@@ -234,7 +234,7 @@ fn caption_button(
             hovered.update(cx, |hover, cx| hover.hovered(area, *on, window, cx));
         })
         .when(is_lit, |button| match area {
-            WindowControlArea::Close => button.bg(rgb(CLOSE_HOVER)).text_color(white()),
+            WindowControlArea::Close => button.bg(theme.close_hover()).text_color(white()),
             _ => button.bg(theme.hover),
         })
         .child(glyph)

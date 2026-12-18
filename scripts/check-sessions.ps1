@@ -111,7 +111,7 @@ function Pause([int]$ms) { @{ pause = $ms } }
 function Advance([string]$by) { @{ advance = $by } }
 function Add([string]$title) { (Click 'tasks-add'), (Text $title), (Key 'enter') }
 function Estimate([int]$row, [string]$time) {
-    (Hover 'task-row' $row), (Wait 'task-more' $row), (Click 'task-more' $row), (Wait 'task-menu-estimate'), (Click 'task-menu-estimate')
+    (Wait 'task-title' $row), @{ click = 'task-title'; nth = $row; clicks = 1; button = 'right' }, (Wait 'task-menu-estimate'), (Click 'task-menu-estimate')
     (Wait 'estimate-field'), (Text $time), (Key 'enter'), (Wait 'task-estimate' $row)
 }
 # Searches for a note and tries to open the first answer.
@@ -132,9 +132,9 @@ $steps = @(
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-add'
     Add 'Alpha'; Add 'Beta'; Wait 'task-check' 1
     Estimate 0 '25m'; Estimate 1 '15m'
-    Hover 'task-row' 0; Wait 'task-focus' 0; Click 'task-focus' 0; Wait 'focus-stop'
+    Click 'task-title' 0; Wait 'task-focus'; Click 'task-focus'; Wait 'focus-stop'
     Advance '10m'; Click 'focus-stop'; Wait 'focus-start'
-    Key 'ctrl-4'; Wait 'task-row' 0; Hover 'task-row' 0; Wait 'task-more' 0; Click 'task-more' 0; Wait 'task-menu-link'; Click 'task-menu-link'
+    Key 'ctrl-4'; Wait 'task-row' 0; Wait 'task-title' 0; @{ click = 'task-title'; nth = 0; clicks = 1; button = 'right' }; Wait 'task-menu-link'; Click 'task-menu-link'
     Wait 'picker-field'; Text 'space 1'; Key 'enter'; Key 'escape'; Pause 300
 
     # 1. Countdown starts from the time left on the two picked tasks. The

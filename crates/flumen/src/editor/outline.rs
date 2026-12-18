@@ -4,6 +4,7 @@
 //! brings it into view. It stays open for that note until it is closed,
 //! for the rest of the run.
 
+use crate::i18n::tr;
 use std::collections::HashSet;
 
 use flumen_model::{BlockKind, HeadingLevel, SpaceId};
@@ -11,7 +12,6 @@ use gpui::{AnyElement, App, Context, Global, Role, SharedString, Window, div, pr
 
 use super::DocumentEditor;
 use super::surface::Spot;
-use crate::platform::CAPTION_FONT;
 use crate::replay::probe;
 use crate::rows::Affinity;
 use crate::theme::Theme;
@@ -39,7 +39,7 @@ pub fn is_open(space: SpaceId, cx: &App) -> bool {
 
 const WIDTH: f32 = 208.;
 /// How far down the outline sits, under the note's corner.
-pub(super) const TOP: f32 = 56.;
+pub(super) const TOP: f32 = 96.;
 
 /// One heading: its block, its level, and its text.
 struct Heading {
@@ -61,7 +61,7 @@ impl DocumentEditor {
                     block: block.id(),
                     level,
                     text: match block.text().trim() {
-                        "" => "Untitled heading".into(),
+                        "" => tr("Untitled heading").into(),
                         text => text.to_owned().into(),
                     },
                 }),
@@ -117,8 +117,8 @@ impl DocumentEditor {
                 .h(px(24.))
                 .pl(px(8. + indent))
                 .pr(px(6.))
-                .rounded(px(5.))
-                .text_size(px(12.5))
+                .rounded(px(crate::ui::R1))
+                .text_size(px(crate::ui::TEXT))
                 .text_color(if on { text } else { muted })
                 .hover(move |s| s.bg(hover).text_color(text))
                 .when(on, |row| {
@@ -145,18 +145,19 @@ impl DocumentEditor {
         let close = div()
             .id("outline-close")
             .role(Role::Button)
-            .aria_label("Close the outline")
+            .aria_label(tr("Close the outline"))
             .relative()
             .flex()
             .items_center()
             .justify_center()
             .size(px(20.))
-            .rounded(px(5.))
-            .font_family(CAPTION_FONT)
-            .text_size(px(9.))
+            .rounded(px(crate::ui::R2))
             .text_color(muted)
             .hover(move |s| s.bg(hover))
-            .child(crate::platform::GLYPH_CLOSE)
+            .child(crate::ui::glyph(
+                crate::editor::icons::CLOSE,
+                crate::ui::ICON_SM,
+            ))
             .child(probe("outline-close", 0))
             .cursor_pointer()
             .on_click(move |_, _, cx| toggle(space, cx));
@@ -164,7 +165,7 @@ impl DocumentEditor {
             div()
                 .id("outline")
                 .role(Role::Navigation)
-                .aria_label("Outline")
+                .aria_label(tr("Outline"))
                 .absolute()
                 .top(px(TOP))
                 .right(px(12.))
@@ -189,7 +190,7 @@ impl DocumentEditor {
                         .text_size(px(11.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(muted)
-                        .child("Outline")
+                        .child(tr("Outline"))
                         .child(close),
                 )
                 .child(
@@ -206,7 +207,7 @@ impl DocumentEditor {
                                     .py(px(4.))
                                     .text_size(px(12.))
                                     .text_color(muted)
-                                    .child("No headings yet. Type # to start one."),
+                                    .child(tr("No headings yet. Type # to start one.")),
                             )
                         }),
                 )

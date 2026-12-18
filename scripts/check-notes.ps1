@@ -5,7 +5,9 @@
 # name, then filters to scratch notes, then by a tag and a kind together.
 # Ctrl+1 starts another scratch note in a new tab, typing names it, and a
 # rename in the name field fixes its name and takes the scratch tag off. A
-# scratch note left empty goes when its tab closes. Another tag takes the
+# scratch note left empty goes when its tab closes. Scratch notes outside a
+# folder keep out of the whole list, but the open one, and show under
+# Scratch beside Starred, which a drag out of it takes a note from. Another tag takes the
 # scratch tag off a scratch note, and Link to a task in the note's menu
 # links it to a new task named after it. A restart brings the tabs back and keeps the names.
 # The companion's Enter-saves-a-scratch-note is in check-float's popup part.
@@ -46,7 +48,7 @@ function Read-Report([string[]]$lines) {
     foreach ($line in $lines) {
         if ($line -match "^tabs snapshot=\d+ view=(\S+) tabs=\[(.*)\] active=(\d+) side=(-|$q) keys=(\w+) bar=(\w+) unix-ms=\d+$") {
             $tabs.Add([pscustomobject]@{ View = $Matches[1]; Tabs = @(Names $Matches[2]); Active = [int]$Matches[3]; Bar = $Matches[7] })
-        } elseif ($line -match "^spaces-list snapshot=\d+ view=(\w+) rows=(\d+) trashed=\d+ sort=(\w+) kind=(\S+) favorites=(\w+) scratch=(\w+) query=$q picked=(\d+) ") {
+        } elseif ($line -match "^spaces-list snapshot=\d+ view=(\w+) rows=(\d+) trashed=\d+ sort=(\w+) kind=(\S+) favorites=(\w+) scratch=(\w+) query=$q tree-picks=\[.*?\] picked=(\d+) ") {
             $bar = [pscustomobject]@{
                 View = $Matches[1]; Sort = $Matches[3]; Kind = $Matches[4]; Favorites = $Matches[5] -eq 'true'
                 Scratch = $Matches[6] -eq 'true'; Picked = [int]$Matches[8]; Rows = [Collections.Generic.List[object]]::new()
@@ -129,25 +131,31 @@ $steps = @(
     # 1. No tabs to bring back: a new scratch note with the caret in it, and
     #    the first thing typed names it.
     Wait 'note-name'; Pause 300; Text 'Shopping list'; Key 'enter'; Text 'bread'; Pause 400
-    # 2. Notes on the rail folds the bar away and opens it again.
+    # 2. Notes on the rail folds the bar away and opens it again, and so
+    #    does the notes bar's button in the title bar.
     Click 'rail' 1; Pause 300; Click 'rail' 1; Wait 'notes-bar'; Pause 300
+    Click 'notes-bar-toggle'; Pause 300; Click 'notes-bar-toggle'; Wait 'notes-bar'; Pause 300
     # 3. Sort by name, then only the scratch notes, then a tag and a kind together.
     Click 'notes-sort'; Wait 'notes-sort-item' 3; Click 'notes-sort-item' 3; Pause 300
     Click 'notes-filter'; Wait 'filter-toggle' 3; Click 'filter-toggle' 3; Pause 300
     Click 'filter-toggle' 3; Pause 200
-    Wait 'filter-tag' 3; Click 'filter-tag' 3; Click 'filter-toggle' 0; Pause 300
-    Click 'filter-toggle' 0; Click 'filter-tag' 3; Click 'notes-filter'; Pause 300
+    Wait 'filter-tag' 2; Click 'filter-tag' 2; Click 'filter-toggle' 0; Pause 300
+    Click 'filter-toggle' 0; Click 'filter-tag' 2; Click 'notes-filter'; Pause 300
     # 4. Scratch on the rail: a new note page in a new tab, named by its first line.
     Click 'rail' 0; Wait 'note-name'; Pause 300; Text 'Buy milk'; Pause 400
     # 5. A rename fixes the name, and more typing leaves it alone.
     Key 'f2'; Key 'ctrl-a'; Text 'Errands'; Key 'enter'; Pause 300; Text ' and eggs'; Pause 400
     # 6. A scratch note left empty goes when its tab closes.
     Key 'ctrl-1'; Wait 'note-name'; Pause 300; Key 'ctrl-w'; Pause 400
-    # 7. Another tag takes the scratch tag off a scratch note.
-    # Sorted by name, row 1 is the scratch note "Call the dentist". Scratch
-    # folded the bar away, so Notes on the rail opens it again.
-    Click 'rail' 1; Wait 'space-row' 1; RightClick 'space-row' 1; Wait 'row-menu-tags'; Click 'row-menu-tags'
+    # 7. Another tag takes the scratch tag off a scratch note. Scratch on
+    # the rail folded the bar away, so Notes on the rail opens it again.
+    # Under Scratch, sorted by name, row 0 is the scratch note "Call the
+    # dentist". Then a drag of "Idea: a shelf for the hall" out to the top
+    # level takes it out of Scratch, and Scratch again shows every note.
+    Click 'rail' 1; Wait 'notes-scratch'; Click 'notes-scratch'; Wait 'tree-note' 0; RightClick 'tree-note' 0; Wait 'row-menu-tags'; Click 'row-menu-tags'
     Wait 'tag-picker-field'; Text 'work'; Key 'enter'; Key 'escape'; Pause 300
+    @{ drag = 'tree-note'; nth = 0; to = 'tree-head'; to_nth = 0 }; Pause 300
+    Click 'notes-scratch'; Pause 300
     # 8. Link to a task in the note's `...` links it to a new task named after it.
     Click 'note-more'; Wait 'note-menu-link'; Click 'note-menu-link'; Wait 'link-picker-item' 0; Click 'link-picker-item' 0; Wait 'space-linked'; Pause 400
 )
@@ -164,9 +172,14 @@ Check ($named -and (Row $named 'Shopping list').Tags -contains 'scratch') "it is
 $closed = [array]::IndexOf(@($run.Tabs | ForEach-Object Bar), 'closed')
 $reopened = if ($closed -ge 0) { @($run.Tabs[$closed..($run.Tabs.Count - 1)] | Where-Object Bar -eq 'open').Count } else { 0 }
 Check ($run.Tabs[0].Bar -eq 'open' -and $closed -gt 0 -and $reopened -gt 0) "Notes on the rail folds the bar away and opens it again"
+$bars = @($run.Tabs | ForEach-Object Bar)
+$folds = @(for ($k = 1; $k -lt $bars.Count; $k++) { if ($bars[$k] -eq 'closed' -and $bars[$k - 1] -eq 'open') { $k } }).Count
+Check ($folds -ge 2) "the title bar's notes bar button folds the bar away and opens it again ($folds folds)"
 
 $byName = $run.Bars | Where-Object { $_.Sort -eq 'name' -and -not $_.Scratch -and $_.Picked -eq 0 -and $_.Kind -eq '-' } | Select-Object -First 1
-$sorted = [string[]]@($seeded + 'Shopping list')
+# The seed's two scratch notes keep out of the whole list; the open
+# "Shopping list" shows though it is one too.
+$sorted = [string[]]@(($seeded | Where-Object { $_ -notin 'Call the dentist', 'Idea: a shelf for the hall' }) + 'Shopping list')
 [Array]::Sort($sorted, [Comparison[string]] { param($a, $b) [string]::CompareOrdinal($a.ToLowerInvariant(), $b.ToLowerInvariant()) })
 Check ($byName -and ((Titles $byName) -join '|') -ceq ($sorted -join '|')) "sorting by name lists the notes by name ($(if ($byName) { (Titles $byName) -join ', ' }))"
 $scratch = $run.Bars | Where-Object { $_.Scratch } | Select-Object -First 1
@@ -187,6 +200,8 @@ $after = $run.Tabs | Select-Object -Last 1
 Check ((Has $run.Bars { (Titles $_) -ccontains 'Untitled' }) -and $after.Tabs.Count -eq 2 -and $last -and (Titles $last) -cnotcontains 'Untitled') "closing the empty scratch note's tab removes it ($(if ($last) { (Titles $last) -join ', ' }))"
 $retagged = Row ($run.Bars | Select-Object -Last 1) 'Call the dentist'
 Check ($retagged -and ($retagged.Tags -join '|') -ceq 'work') "another tag takes the scratch tag off ($(if ($retagged) { $retagged.Tags -join ', ' }))"
+$dragged = Row ($run.Bars | Select-Object -Last 1) 'Idea: a shelf for the hall'
+Check ($dragged -and $dragged.Tags -notcontains 'scratch') "a drag out of Scratch takes the note out and into the list ($(if ($dragged) { $dragged.Tags -join ', ' } else { 'not listed' }))"
 Check (Has $run.Linked { $_.Name -ceq 'Errands' -and $_.Count -eq 1 }) "Link to a task in the note's menu links the note to a new task named after it"
 Check (Has $run.Bars { (Row $_ 'Errands') -and (Row $_ 'Errands').Linked }) "its row shows the link icon"
 

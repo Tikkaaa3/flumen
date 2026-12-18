@@ -3,6 +3,7 @@
 //! Repeat (presets & full custom rule), Estimate (presets & freeform), and
 //! Linked notes (inline picker & one-click unlink).
 
+use crate::i18n::{tr, trc, tx};
 use flumen_model::{
     Estimate, MOST_EVERY, MonthDay, NoRepeat, Reminder, Repeat, RepeatFrom, Rule, Space, Task,
     Unit, Weekday, Weekdays,
@@ -11,10 +12,11 @@ use gpui::{Div, Toggled};
 
 use super::*;
 use crate::focus_page::minutes;
-use crate::platform::{GLYPH_CLOCK, GLYPH_CLOSE, GLYPH_DELETE};
 
 /// The largest day a monthly repeat can pick.
 const LAST_DATE: u8 = 31;
+/// The most rows the task panel's Title field grows to before it scrolls.
+const TITLE_ROWS: usize = 8;
 
 /// Which property section is currently expanded inside the inspector.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -50,6 +52,34 @@ pub(super) struct InspectorState {
     pub _estimate_subs: [Subscription; 2],
     /// Inline searchable note picker while linking notes.
     pub note_picker: Option<Entity<Picker>>,
+    /// Opened by a row menu's **Link a note...**: closing the picker
+    /// closes the whole panel too.
+    pub from_menu: bool,
+    /// The task as the sheet found it, which × and Escape put back. A sheet
+    /// opened on one fact, from a chip or a row menu, keeps its edits.
+    pub snapshot: Option<Snapshot>,
+}
+
+/// What the task details sheet can change, as it was when the sheet opened.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct Snapshot {
+    due: Option<Day>,
+    reminder: Option<Reminder>,
+    repeat: Option<Repeat>,
+    estimate: Option<Estimate>,
+    links: Vec<SpaceId>,
+}
+
+impl Snapshot {
+    fn of(task: &Task, library: &AppLibrary) -> Snapshot {
+        Snapshot {
+            due: task.due(),
+            reminder: task.reminder(),
+            repeat: task.repeat(),
+            estimate: task.estimate(),
+            links: library.task_spaces(task.id()),
+        }
+    }
 }
 
 /// The unit the repeat editor's custom part counts in.
@@ -69,12 +99,14 @@ impl DraftUnit {
         DraftUnit::Years,
     ];
 
-    fn label(self) -> &'static str {
+    /// The unit's name as it stands after the number `every` in the
+    /// custom repeat editor: "Day" after 1, "Days" after 2.
+    fn label(self, every: u16) -> String {
         match self {
-            DraftUnit::Days => "Days",
-            DraftUnit::Weeks => "Weeks",
-            DraftUnit::Months => "Months",
-            DraftUnit::Years => "Years",
+            DraftUnit::Days => trnc!("repeat unit", "Day", "Days", every),
+            DraftUnit::Weeks => trnc!("repeat unit", "Week", "Weeks", every),
+            DraftUnit::Months => trnc!("repeat unit", "Month", "Months", every),
+            DraftUnit::Years => trnc!("repeat unit", "Year", "Years", every),
         }
     }
 }
@@ -158,21 +190,24 @@ fn yearly_on(due: Day) -> Unit {
 fn presets(due: Day) -> [(String, Option<Rule>); 5] {
     let (_, month, date) = due.civil();
     [
-        ("Every day".into(), Rule::new(1, Unit::Days)),
+        (tr("Every day").into(), Rule::new(1, Unit::Days)),
         (
-            "Every weekday".into(),
+            tr("Every weekday").into(),
             Rule::new(1, Unit::Weeks(Weekdays::WORK)),
         ),
         (
-            format!("Every week on {}", dates::weekday_label(due.weekday())),
+            trf!(
+                "Every week on {days}",
+                days = dates::weekday_in_sentence(due.weekday())
+            ),
             Rule::new(1, Unit::Weeks(Weekdays::of(due.weekday()))),
         ),
         (
-            format!("Every month on the {}", dates::ordinal(date)),
+            trf!("Every month on the {day}", day = dates::ordinal(date)),
             Rule::new(1, Unit::Months(MonthDay::On(date as u8))),
         ),
         (
-            format!("Every year on {date} {}", dates::month_name(month)),
+            trf!("Every year on {date}", date = dates::day_month(date, month)),
             Rule::new(1, yearly_on(due)),
         ),
     ]
@@ -181,36 +216,52 @@ fn presets(due: Day) -> [(String, Option<Rule>); 5] {
 /// Why a task can't repeat, in plain words.
 pub(super) fn refusal_text(refused: NoRepeat) -> &'static str {
     match refused {
-        NoRepeat::NoDate => "Set a due date first.",
-        NoRepeat::OnLine => "Its checklist line would uncheck itself every time.",
-        NoRepeat::Done => "Reopen the task first.",
+        NoRepeat::NoDate => tr("Set a due date first."),
+        NoRepeat::OnLine => tr("Its checklist line would uncheck itself every time."),
+        NoRepeat::Done => tr("Reopen the task first."),
     }
 }
 
-/// A picked or unpicked choice among a few, such as the unit of a repeat.
-fn choice(id: SharedString, label: &'static str, on: bool, theme: &Theme) -> Stateful<Div> {
-    keys::tab_stop(div().id(id), Role::RadioButton, label, theme)
+/// A picked or unpicked choice among a few, such as the unit of a repeat:
+/// a small default button, the accent while picked.
+fn choice(
+    id: SharedString,
+    label: impl Into<SharedString>,
+    on: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    let raised_hover = Theme::mix(theme.raised, theme.ink, 0.08);
+    keys::tab_stop(div().id(id), Role::RadioButton, label.clone(), theme)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .relative()
         .flex()
         .items_center()
         .justify_center()
-        .h(px(28.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .text_size(px(12.))
-        .border_1()
-        .border_color(if on { theme.accent } else { theme.border })
+        .h(px(ui::H))
+        .px(px(9.))
+        .rounded(px(ui::R2))
+        .text_size(px(ui::TEXT_SM))
+        .font_weight(ui::MEDIUM)
         .when(on, |choice| {
-            choice.bg(theme.accent).text_color(theme.on_accent)
+            choice
+                .bg(theme.accent)
+                .text_color(theme.on_accent)
+                .font_weight(ui::SEMIBOLD)
         })
         .when(!on, |choice| {
-            choice.bg(theme.surface).hover(|s| s.bg(theme.hover))
+            choice
+                .bg(theme.raised)
+                .shadow(theme.shadow(1))
+                .text_color(theme.ink)
+                .hover(move |s| s.bg(raised_hover))
         })
         .child(label)
 }
 
-/// A quick-pick button in the inspector's 3-column quick strips.
+/// A quick choice in a row of them, as the date's Today, Tomorrow and
+/// Next Mon: a small default button that shares the row, in the soft
+/// accent with a ring while it is what the task has.
 fn quick_pill(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -218,118 +269,152 @@ fn quick_pill(
     theme: &Theme,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    let hover = theme.hover;
+    let raised_hover = Theme::mix(theme.raised, theme.ink, 0.08);
     keys::tab_stop(div().id(id), Role::Button, label.clone(), theme)
         .relative()
         .flex()
         .flex_1()
         .items_center()
         .justify_center()
-        .h(px(30.))
+        .h(px(ui::H))
         .px(px(6.))
-        .rounded(px(7.))
-        .text_size(px(12.))
-        .border_1()
-        .border_color(if on { theme.accent } else { theme.border })
+        .rounded(px(ui::R2))
+        .text_size(px(ui::TEXT_SM))
+        .font_weight(ui::MEDIUM)
         .when(on, |btn| {
             btn.bg(theme.accent_soft)
-                .text_color(theme.accent)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.accent_ink)
+                .shadow(vec![gpui::BoxShadow {
+                    color: theme.ring,
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.),
+                    inset: false,
+                }])
         })
         .when(!on, |btn| {
-            btn.bg(theme.surface)
-                .text_color(theme.text)
-                .hover(move |s| s.bg(hover))
+            btn.bg(theme.raised)
+                .shadow(theme.shadow(1))
+                .text_color(theme.ink)
+                .hover(move |s| s.bg(raised_hover))
         })
         .child(probe(id, 0))
         .child(label)
 }
 
-/// A small square button of a number's stepper.
+/// A small square button of a number's stepper: the design's outlined
+/// 28 px step, its sign in the second ink.
 fn step_button(
     name: &'static str,
     glyph: &'static str,
     label: &str,
     theme: &Theme,
 ) -> Stateful<Div> {
+    let (hover, ink) = (theme.hover, theme.ink);
     keys::tab_stop(div().id(name), Role::Button, label.to_owned(), theme)
         .relative()
         .flex()
         .items_center()
         .justify_center()
-        .size(px(28.))
-        .rounded(px(7.))
+        .size(px(ui::H))
+        .rounded(px(ui::R2))
         .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .hover(|s| s.bg(theme.hover))
+        .border_color(theme.line_2)
+        .text_color(theme.ink_2)
+        .hover(move |s| s.bg(hover).text_color(ink))
         .child(probe(name, 0))
         .child(glyph)
 }
 
+/// An editor's Save: a small primary button.
 fn save_pill(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {
-    keys::tab_stop(div().id(id), Role::Button, label, theme)
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .h(px(30.))
-        .px(px(12.))
-        .rounded(px(7.))
-        .bg(theme.accent)
-        .text_color(theme.on_accent)
-        .text_size(px(12.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(probe(id, 0))
-        .child(label)
+    ui::button_frame(
+        keys::tab_stop(div().id(id), Role::Button, label, theme),
+        ui::Kind::Primary,
+        ui::Size::Small,
+        true,
+        theme,
+    )
+    .child(probe(id, 0))
+    .child(label)
 }
 
+/// A quiet small button, as an editor's Clear: the second ink, or the
+/// accent's ink when `accent`.
 fn subtle_link(
     id: &'static str,
     label: &'static str,
     accent: bool,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let hover = theme.hover;
+    let (hover, ink) = (theme.hover, theme.ink);
     keys::tab_stop(div().id(id), Role::Button, label, theme)
         .relative()
+        .flex()
         .flex_none()
-        .px(px(4.))
-        .py(px(2.))
-        .rounded(px(5.))
-        .text_size(px(11.5))
-        .text_color(if accent { theme.accent } else { theme.muted })
-        .hover(move |s| s.bg(hover))
+        .items_center()
+        .h(px(ui::H_SM))
+        .px(px(7.))
+        .rounded(px(ui::R2))
+        .text_size(px(ui::TEXT_SM))
+        .font_weight(ui::MEDIUM)
+        .text_color(if accent {
+            theme.accent_ink
+        } else {
+            theme.ink_2
+        })
+        .hover(move |s| s.bg(hover).text_color(ink))
         .child(probe(id, 0))
         .child(label)
 }
 
-/// A property's name in the task panel: a faint glyph and word in a column
-/// of their own, so the values line up beside them.
-pub(super) fn prop_key(glyph: &'static str, label: &'static str, theme: &Theme) -> Div {
+/// A property's name in the task panel: its icon in the third ink and its
+/// word in the second, in a 92 px column of their own, so the values line
+/// up beside them. A longer word, in another language, ends in an
+/// ellipsis, with the whole word in a tooltip.
+pub(super) fn prop_key(
+    glyph: icons::Glyph,
+    label: &'static str,
+    theme: &Theme,
+) -> gpui::Stateful<Div> {
     div()
+        .id(label)
         .flex()
         .flex_none()
         .items_center()
         .gap(px(8.))
-        .w(px(92.))
-        .text_size(px(13.))
-        .text_color(theme.faint)
-        .child(
-            div()
-                .flex_none()
-                .font_family(CAPTION_FONT)
-                .text_size(px(12.))
-                .child(glyph),
-        )
-        .child(label)
+        // Other languages' names run longer, so their column takes more of
+        // the panel's room; one too long still ends in "…" with a tooltip.
+        .w(px(if crate::i18n::current() == crate::i18n::Lang::En {
+            92.
+        } else {
+            150.
+        }))
+        .text_size(px(ui::TEXT))
+        .text_color(theme.ink_2)
+        .when(crate::i18n::current() != crate::i18n::Lang::En, |key| {
+            key.tooltip(crate::key_sheet::tooltip(label, &[]))
+        })
+        .child(icons::icon(glyph, ui::ICON, theme.ink_3))
+        .child(div().min_w_0().truncate().child(label))
 }
 
+/// The soft accent ring around a control whose editor is open.
+fn ring(theme: &Theme) -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: theme.accent_soft,
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(3.),
+        inset: false,
+    }]
+}
+
+/// A quiet line of words in an editor.
 fn caption(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div()
-        .text_size(px(12.))
-        .text_color(theme.muted)
+        .text_size(px(ui::TEXT_SM))
+        .text_color(theme.ink_3)
         .child(text.into())
 }
 
@@ -361,7 +446,7 @@ fn initial_reminder_draft(task: &Task, now: Timestamp, today: Day) -> (Day, i16,
 
 pub(super) fn reminder_summary(reminder: Option<Reminder>, due: Option<Day>, today: Day) -> String {
     match reminder {
-        None => "None".into(),
+        None => trc("no reminder", "None").into(),
         Some(Reminder::OnDue {
             offset_days,
             hour,
@@ -384,11 +469,9 @@ pub(super) fn reminder_summary(reminder: Option<Reminder>, due: Option<Day>, tod
 
 pub(super) fn offset_label(offset_days: i16) -> String {
     match offset_days {
-        0 => "On due day".into(),
-        -1 => "1 day before".into(),
-        n if n < 0 => format!("{} days before", -n),
-        1 => "1 day after".into(),
-        n => format!("{n} days after"),
+        0 => tr("On due day").into(),
+        n if n < 0 => trn!("{count} day before", "{count} days before", n),
+        n => trn!("{count} day after", "{count} days after", n),
     }
 }
 
@@ -431,27 +514,48 @@ impl TasksPage {
             cx.notify();
             return;
         }
+        // Another task's sheet closes first, as a click beside it would.
+        if self.inspector.is_some() {
+            self.dismiss_inspector(cx);
+            self.selected = Some(id);
+        }
         let now = Clock::now(cx);
         let today = Clock::today(cx);
         let Some(task) = self.library.read(cx).task(id).cloned() else {
             return;
         };
+        let snapshot = open
+            .is_none()
+            .then(|| Snapshot::of(&task, self.library.read(cx)));
         let title_text = task.title().trim().to_owned();
         let title = cx.new(|cx| {
-            let mut field = TextField::new("Task title", cx).compact().bare();
+            // A long title wraps in the field, which grows to show it.
+            let mut field = TextField::new(tx("Task title"), cx)
+                .compact()
+                .bare()
+                .multiline(TITLE_ROWS);
             field.set_text(&title_text, cx);
             field
         });
+        // Enter saves the sheet as its Save button does.
         let t_sub = cx.subscribe_in(&title, window, |page, _, _: &Submitted, window, cx| {
-            page.commit_inspector_title(cx);
+            page.save_inspector(cx);
             window.focus(&page.focus, cx);
         });
         let t_cancel = cx.subscribe_in(&title, window, |page, _, _: &Cancelled, window, cx| {
             page.reset_inspector_title(cx);
             window.focus(&page.focus, cx);
         });
+        // A sheet that keeps its edits keeps a typed title when the field
+        // loses the keys; the details sheet waits for Save.
         let t_blur = cx.on_blur(&title.focus_handle(cx), window, |page, _, cx| {
-            page.commit_inspector_title(cx);
+            if page
+                .inspector
+                .as_ref()
+                .is_some_and(|i| i.snapshot.is_none())
+            {
+                page.commit_inspector_title(cx);
+            }
         });
 
         let (rem_day, rem_offset, rem_h, rem_m) = initial_reminder_draft(&task, now, today);
@@ -474,7 +578,7 @@ impl TasksPage {
 
         let est_text = task.estimate().map(Estimate::typed).unwrap_or_default();
         let estimate_field = cx.new(|cx| {
-            let mut field = TextField::new("25m, 1h 15m, or 2h", cx).compact();
+            let mut field = TextField::new(tx("25m, 1h 15m, or 2h"), cx).compact();
             field.set_text(&est_text, cx);
             field
         });
@@ -502,6 +606,8 @@ impl TasksPage {
                 .any(|(_, rule)| *rule == Some(r.rule()))
         });
         self.inspector = Some(InspectorState {
+            from_menu: false,
+            snapshot,
             task: id,
             open,
             title,
@@ -526,13 +632,67 @@ impl TasksPage {
         cx.notify();
     }
 
-    /// Closes the inspector without moving keyboard focus (for outside clicks
-    /// or focus moving into another input such as "Add a task").
+    /// Closes the sheet without moving keyboard focus (for outside clicks,
+    /// ×, Escape, or focus moving into another input such as "Add a task").
+    /// The details sheet puts back what it changed; a sheet opened on one
+    /// fact keeps it.
     pub(super) fn dismiss_inspector(&mut self, cx: &mut Context<Self>) {
+        let Some(insp) = self.inspector.as_ref() else {
+            return;
+        };
+        match insp.snapshot.clone() {
+            Some(snapshot) => {
+                let task = insp.task;
+                self.revert_inspector(task, snapshot, cx);
+            }
+            None => self.commit_inspector_title(cx),
+        }
+        self.inspector = None;
+        self.selected = None;
+        cx.notify();
+    }
+
+    /// Keeps the sheet's edits, its typed title too, and closes it.
+    pub(super) fn save_inspector(&mut self, cx: &mut Context<Self>) {
         self.commit_inspector_title(cx);
         self.inspector = None;
         self.selected = None;
         cx.notify();
+    }
+
+    /// Puts `task` back as `was` says, in one change.
+    fn revert_inspector(&mut self, task: TaskId, was: Snapshot, cx: &mut Context<Self>) {
+        let library = self.library.read(cx);
+        let Some(now) = library.task(task).filter(|t| t.is_live()) else {
+            return;
+        };
+        let is = Snapshot::of(now, library);
+        if is == was {
+            return;
+        }
+        self.change(cx, |library, now| {
+            if is.repeat != was.repeat {
+                match was.repeat {
+                    Some(repeat) => library.set_repeat(task, repeat, now),
+                    None => library.end_repeat(task, now),
+                }
+            }
+            if is.due != was.due {
+                library.set_due(task, was.due, now);
+            }
+            if is.reminder != was.reminder {
+                library.set_reminder(task, was.reminder, now);
+            }
+            if is.estimate != was.estimate {
+                library.set_estimate(task, was.estimate, now);
+            }
+            for space in is.links.iter().filter(|s| !was.links.contains(s)) {
+                library.unlink_task(task, *space);
+            }
+            for space in was.links.iter().filter(|s| !is.links.contains(s)) {
+                library.link_task(task, *space);
+            }
+        });
     }
 
     pub(super) fn close_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -636,8 +796,8 @@ impl TasksPage {
                 let library = self.library.clone();
                 let picker = cx.new(|cx| {
                     Picker::new(
-                        "Find a note",
-                        "No note matches.",
+                        tr("Find a note"),
+                        tr("No note matches."),
                         ("picker-field", "picker-item"),
                         move |query, cx| {
                             let library = library.read(cx);
@@ -658,6 +818,9 @@ impl TasksPage {
                     if let Some(insp) = &mut page.inspector {
                         insp.open = None;
                         insp.note_picker = None;
+                    }
+                    if page.inspector.as_ref().is_some_and(|insp| insp.from_menu) {
+                        page.dismiss_inspector(cx);
                     }
                     window.focus(&page.focus, cx);
                     cx.notify();
@@ -861,9 +1024,11 @@ impl TasksPage {
         &self,
         today: Day,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let insp = self.inspector.as_ref()?;
+        let ink = theme.ink;
         let library = self.library.read(cx);
         let task = library.task(insp.task).filter(|t| t.is_live())?.clone();
         let id = task.id();
@@ -877,11 +1042,11 @@ impl TasksPage {
         let estimate = task.estimate();
         let worked_ms = library.time_worked_ms(id);
         let worked_text = if worked_ms > 0 {
-            format!("{} focused", minutes(worked_ms))
+            trf!("{time} focused", time = minutes(worked_ms))
         } else if line.is_some() {
-            "Linked to checklist".into()
+            tr("Linked to checklist").into()
         } else {
-            "0 min focused".into()
+            tr("0 min focused").into()
         };
 
         let mut spaces = library.task_spaces(id);
@@ -898,88 +1063,94 @@ impl TasksPage {
             })
             .collect();
 
-        // Top action bar: single Start Focus CTA + Close panel button.
-        let focus_cta = keys::tab_stop(
-            div().id("inspector-focus"),
-            Role::Button,
-            "Start Focus on this task",
+        // The panel's head: the task's name, how long it was worked on
+        // under it, and an x that puts back what the panel changed.
+        let hover = theme.hover;
+        let close_btn = ui::icon_button(
+            "inspector-close",
+            icons::menu::CLOSE,
+            tr("Close task details"),
+            ui::H,
+            ui::Lit::Off,
             theme,
         )
-        .relative()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .h(px(28.))
-        .px(px(10.))
-        .rounded(px(6.))
-        .bg(theme.accent_soft)
-        .text_color(theme.accent)
-        .text_size(px(12.5))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .hover(|s| s.bg(theme.accent).text_color(theme.on_accent))
-        .child(probe("inspector-focus", 0))
-        .child(
-            div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(10.))
-                .child(GLYPH_PLAY),
-        )
-        .child("Start Focus")
-        .cursor_pointer()
-        .on_click(cx.listener(move |page, _, _, cx| page.focus_on(id, cx)));
-
-        let close_btn = icon_button(
-            "inspector-close".into(),
-            GLYPH_CLOSE,
-            "Close task details",
-            theme,
-        )
-        .size(px(28.))
-        .rounded(px(7.))
         .child(probe("inspector-close", 0))
-        .cursor_pointer()
-        .on_click(cx.listener(|page, _, window, cx| page.close_inspector(window, cx)));
-
-        let top_bar = div()
+        .on_click(cx.listener(|page, _, window, cx| {
+            cx.stop_propagation();
+            page.close_inspector(window, cx)
+        }));
+        let head = div()
             .flex()
             .flex_none()
-            .items_center()
-            .justify_between()
-            .px(px(16.))
-            .pt(px(14.))
-            .pb(px(6.))
-            .child(focus_cta)
+            .items_start()
+            .gap(px(10.))
+            .pl(px(18.))
+            .pr(px(12.))
+            .pt(px(16.))
+            .pb(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .pt(px(3.))
+                    // The whole title, over as many lines as it needs.
+                    .child(
+                        div()
+                            .font_family(ui::display_face())
+                            .text_size(px(17.))
+                            .line_height(px(22.))
+                            .font_weight(ui::SEMIBOLD)
+                            .text_color(theme.ink)
+                            .child(task.display_title().trim().to_owned()),
+                    )
+                    .child(
+                        div()
+                            .mt(px(3.))
+                            .text_size(px(ui::TEXT_SM))
+                            .text_color(theme.ink_3)
+                            .child(worked_text),
+                    ),
+            )
             .child(close_btn);
 
-        // Editable title (clean header without redundant checkbox).
-        let title_block = div()
-            .flex()
-            .items_start()
-            .px(px(20.))
-            .pt(px(8.))
-            .pb(px(14.))
-            .child(if read_only {
+        // A row of the panel: its icon and name in a column of their own,
+        // its control beside them.
+        let setting = |glyph: icons::Glyph, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .min_h(px(44.))
+                .child(prop_key(glyph, label, theme))
+        };
+        let section = || div().flex().flex_col();
+
+        let title_row =
+            section().child(setting(icons::menu::PEN, tr("Title")).child(if read_only {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.muted)
+                    .py(px(4.))
+                    .text_size(px(ui::TEXT))
+                    .text_color(theme.ink_3)
                     .child(task.display_title().trim().to_owned())
                     .into_any_element()
             } else {
-                div()
-                    .relative()
+                ui::field_frame(insp.title.focus_handle(cx).is_focused(window), theme)
+                    // Grows with the title's lines.
+                    .h_auto()
+                    .min_h(px(ui::H_LG))
+                    .py(px(9.))
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(insp.title.clone())
+                    .text_color(theme.ink)
+                    .child(div().flex_1().min_w_0().child(insp.title.clone()))
                     .child(probe("inspector-title", 0))
                     .into_any_element()
-            });
+            }));
 
-        // Accordion property rows.
         let due_value: SharedString = due
             // Near days read "Today, Thu 26 Nov"; the rest are already a date,
             // so the chip's "22 Nov" isn't repeated before "Sun 22 Nov".
@@ -988,99 +1159,66 @@ impl TasksPage {
                 _ if d.civil().0 == today.civil().0 => dates::short(d),
                 _ => dates::chip(d, today),
             })
-            .unwrap_or_else(|| "None".into())
+            .unwrap_or_else(|| tr("No date").into())
             .into();
         let rem_value: SharedString = reminder_summary(reminder, due, today).into();
         let repeat_value: SharedString = repeat
             .map(dates::repeat_summary)
-            .unwrap_or_else(|| "Never".into())
+            .unwrap_or_else(|| trc("no repeat", "None").into())
             .into();
         let est_value: SharedString = estimate
-            .map(|e| e.progress(worked_ms))
-            .unwrap_or_else(|| "None".into())
+            .map(|e| dates::estimate_progress(e, worked_ms))
+            .unwrap_or_else(|| trc("no estimate", "None").into())
             .into();
 
-        let prop_row = |prop: InspectorProp,
-                        row_id: &'static str,
-                        glyph: &'static str,
-                        label: &'static str,
-                        value: SharedString,
-                        has_value: bool,
-                        accent_value: bool,
-                        cx: &mut Context<Self>| {
+        // A fact's control, a select that shows it and opens its editor
+        // under the row, framed in the accent while it is open.
+        let control = |prop: InspectorProp,
+                       row_id: &'static str,
+                       label: &'static str,
+                       value: SharedString,
+                       has_value: bool,
+                       cx: &mut Context<Self>| {
             let open = insp.open == Some(prop);
-            let hover = theme.hover;
-            let group: SharedString = format!("{row_id}-group").into();
-            keys::tab_stop(
-                div().id(row_id),
-                Role::Button,
-                format!("{label}: {value}"),
+            ui::select_frame(
+                keys::tab_stop(
+                    div().id(row_id),
+                    Role::Button,
+                    trf!("{label}: {value}", label = label, value = value),
+                    theme,
+                )
+                .aria_expanded(open),
+                value,
+                open,
+                true,
                 theme,
             )
-            .aria_expanded(open)
-            .group(group.clone())
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .w_full()
-            .h(px(40.))
-            .px(px(4.))
-            .rounded(px(6.))
-            .hover(move |s| s.bg(hover))
-            .child(probe(row_id, 0))
-            .child(prop_key(glyph, label, theme))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .when(has_value, |v| {
-                        v.text_color(if accent_value {
-                            theme.accent
-                        } else {
-                            theme.text
-                        })
-                    })
-                    .when(!has_value, |v| v.text_color(theme.faint))
-                    .child(value),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(9.))
-                    .text_color(theme.faint)
-                    .when(!open, |chevron| {
-                        chevron.opacity(0.).group_hover(group, |s| s.opacity(1.))
-                    })
-                    .child(if open { GLYPH_DOWN } else { GLYPH_RIGHT }),
-            )
+            .flex_1()
+            .min_w(px(0.))
+            .when(!has_value, |select| select.text_color(theme.ink_2))
+            .when(open, |select| select.shadow(ring(theme)))
             .cursor_pointer()
+            .child(probe(row_id, 0))
             .on_click(cx.listener(move |page, _, window, cx| {
+                cx.stop_propagation();
                 page.toggle_inspector_prop(prop, window, cx);
             }))
         };
 
         let due_label = if repeat.is_some() {
-            "Next due"
+            tr("Next due")
         } else {
-            "Due date"
+            tr("Due date")
         };
-        let due_section = div()
-            .border_b_1()
-            .border_color(theme.sheet_border)
-            .child(prop_row(
+        let due_section = section()
+            .child(setting(icons::menu::CALENDAR, due_label).child(control(
                 InspectorProp::Due,
                 "inspector-prop-due",
-                crate::platform::GLYPH_CALENDAR,
                 due_label,
                 due_value,
                 due.is_some(),
-                false,
                 cx,
-            ))
+            )))
             .when(insp.open == Some(InspectorProp::Due), |s| {
                 s.child(self.inspector_due_editor(
                     id,
@@ -1093,19 +1231,15 @@ impl TasksPage {
                 ))
             });
 
-        let reminder_section = div()
-            .border_b_1()
-            .border_color(theme.sheet_border)
-            .child(prop_row(
+        let reminder_section = section()
+            .child(setting(icons::menu::BELL, tr("Reminder")).child(control(
                 InspectorProp::Reminder,
                 "inspector-prop-reminder",
-                GLYPH_BELL,
-                "Reminder",
+                tr("Reminder"),
                 rem_value,
                 reminder.is_some(),
-                false,
                 cx,
-            ))
+            )))
             .when(insp.open == Some(InspectorProp::Reminder), |s| {
                 s.child(self.inspector_reminder_editor(
                     id,
@@ -1118,36 +1252,28 @@ impl TasksPage {
                 ))
             });
 
-        let repeat_section = div()
-            .border_b_1()
-            .border_color(theme.sheet_border)
-            .child(prop_row(
+        let repeat_section = section()
+            .child(setting(icons::menu::REPEAT, tr("Repeat")).child(control(
                 InspectorProp::Repeat,
                 "inspector-prop-repeat",
-                GLYPH_REPEAT,
-                "Repeat",
+                tr("Repeat"),
                 repeat_value,
                 repeat.is_some(),
-                false,
                 cx,
-            ))
+            )))
             .when(insp.open == Some(InspectorProp::Repeat), |s| {
                 s.child(self.inspector_repeat_editor(id, insp, &task, today, theme, cx))
             });
 
-        let estimate_section = div()
-            .border_b_1()
-            .border_color(theme.sheet_border)
-            .child(prop_row(
+        let estimate_section = section()
+            .child(setting(icons::menu::CLOCK, tr("Estimate")).child(control(
                 InspectorProp::Estimate,
                 "inspector-prop-estimate",
-                GLYPH_CLOCK,
-                "Estimate",
+                tr("Estimate"),
                 est_value,
                 estimate.is_some(),
-                false,
                 cx,
-            ))
+            )))
             .when(insp.open == Some(InspectorProp::Estimate), |s| {
                 s.child(self.inspector_estimate_editor(
                     id,
@@ -1159,26 +1285,25 @@ impl TasksPage {
                 ))
             });
 
-        // Linked notes section (inline pills + toggleable inline note picker).
+        // The linked notes, each a link with an x to unlink it, then Link
+        // note, which opens a picker under the row.
         let note_pills =
             linked_notes
                 .into_iter()
                 .enumerate()
                 .map(|(ix, (sid, title, trashed, is_line))| {
                     let open_line = is_line.then(|| line.map(|l| l.block())).flatten();
-                    let hover = theme.hover;
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.))
-                        .h(px(24.))
-                        .pl(px(9.))
-                        .pr(px(4.))
-                        .rounded(px(6.))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_size(px(12.))
+                        .gap(px(2.))
+                        .h(px(ui::H))
+                        .pl(px(6.))
+                        .pr(px(2.))
+                        .rounded(px(ui::R2))
+                        .text_size(px(ui::TEXT))
+                        .hover(move |s| s.bg(hover))
+                        .child(icons::icon(icons::menu::PAGE, ui::ICON_SM, theme.ink_3))
                         .child(
                             keys::tab_stop(
                                 div().id(SharedString::from(format!("insp-note-open-{sid}"))),
@@ -1186,9 +1311,14 @@ impl TasksPage {
                                 title.clone(),
                                 theme,
                             )
-                            .max_w(px(190.))
+                            .max_w(px(150.))
+                            .ml(px(3.))
                             .truncate()
-                            .text_color(if trashed { theme.muted } else { theme.link })
+                            .text_color(if trashed {
+                                theme.ink_3
+                            } else {
+                                theme.accent_ink
+                            })
                             .when(trashed, |t| t.line_through())
                             .hover(|s| s.underline())
                             .child(title)
@@ -1214,19 +1344,17 @@ impl TasksPage {
                             keys::tab_stop(
                                 div().id(SharedString::from(format!("insp-note-rm-{ix}"))),
                                 Role::Button,
-                                "Unlink note",
+                                tr("Unlink note"),
                                 theme,
                             )
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(18.))
-                            .rounded(px(5.))
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(8.))
-                            .text_color(theme.faint)
-                            .hover(move |s| s.bg(hover).text_color(theme.text))
-                            .child(GLYPH_CLOSE)
+                            .size(px(ui::H_SM))
+                            .rounded(px(ui::R2))
+                            .text_color(theme.ink_3)
+                            .hover(move |s| s.bg(hover).text_color(ink))
+                            .child(ui::glyph(icons::menu::CLOSE, ui::ICON_SM))
                             .cursor_pointer()
                             .on_click(cx.listener(
                                 move |page, _, _, cx| {
@@ -1236,88 +1364,59 @@ impl TasksPage {
                         )
                 });
 
-        let add_note = keys::tab_stop(
-            div().id("inspector-link-note"),
-            Role::Button,
-            "Link a note",
+        let notes_open = insp.open == Some(InspectorProp::Notes);
+        let add_note = ui::button_frame(
+            keys::tab_stop(
+                div().id("inspector-link-note"),
+                Role::Button,
+                tr("Link a note"),
+                theme,
+            ),
+            ui::Kind::Default,
+            ui::Size::Small,
+            true,
             theme,
         )
-        .relative()
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .h(px(24.))
-        .px(px(9.))
-        .rounded(px(6.))
-        .border_1()
-        .border_dashed()
-        .border_color(if insp.open == Some(InspectorProp::Notes) {
-            theme.accent
-        } else {
-            theme.tab_stroke
-        })
-        .text_size(px(12.))
-        .text_color(theme.muted)
-        .hover(|s| s.bg(theme.hover).text_color(theme.link))
+        .when(notes_open, |button| button.shadow(ring(theme)))
         .child(probe("inspector-link-note", 0))
-        .child(
-            div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(10.))
-                .child(GLYPH_ADD),
-        )
-        .child("Link note")
-        .cursor_pointer()
+        .child(ui::glyph(icons::menu::PLUS, ui::ICON_SM))
+        .child(tr("Link note"))
         .on_click(cx.listener(|page, _, window, cx| {
             cx.stop_propagation();
             page.toggle_inspector_prop(InspectorProp::Notes, window, cx);
         }));
 
-        let notes_section = div()
+        let notes_section = section()
             .id("inspector-notes-section")
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .px(px(4.))
-            .py(px(8.))
-            .border_b_1()
-            .border_color(theme.sheet_border)
             .when(insp.note_picker.is_some(), |sec| {
                 sec.on_mouse_down_out(cx.listener(|page, _, window, cx| {
                     page.close_note_picker(window, cx);
                 }))
-                .cursor_pointer()
-                .on_click(cx.listener(|page, _, window, cx| {
-                    page.close_note_picker(window, cx);
-                }))
             })
             .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(10.))
-                    .child(prop_key(GLYPH_LINK, "Notes", theme).h(px(24.)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .children(note_pills)
-                            .child(add_note),
-                    ),
+                setting(icons::menu::LINK, tr("Linked note")).child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .flex_wrap()
+                        .items_center()
+                        .py(px(6.))
+                        .gap(px(4.))
+                        .children(note_pills)
+                        .child(add_note),
+                ),
             )
             .when_some(insp.note_picker.clone(), |sec, picker| {
                 sec.child(
                     div()
                         .id("inspector-note-picker")
-                        .mt(px(4.))
+                        .mb(px(12.))
                         .p(px(6.))
-                        .rounded(px(8.))
+                        .rounded(px(ui::R3))
                         .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.surface)
+                        .border_color(theme.line)
+                        .bg(theme.well_2)
                         .cursor_pointer()
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(picker),
@@ -1326,65 +1425,109 @@ impl TasksPage {
 
         let card_sections = self.card_sections(&task, theme, cx);
 
-        // Footer: focused time + quiet Delete action.
-        let delete_btn = keys::tab_stop(
-            div().id("inspector-delete"),
-            Role::Button,
-            "Delete task",
+        // Start Focus, Save and Delete along the panel's foot, as the
+        // design ends it: Delete quiet at the far right, red under the
+        // pointer. Each a tab stop, so the keys reach them past Link note.
+        let start = (!task.is_done()).then(|| {
+            ui::button_frame(
+                keys::tab_stop(
+                    div().id("inspector-focus"),
+                    Role::Button,
+                    tr("Start Focus"),
+                    theme,
+                ),
+                ui::Kind::Primary,
+                ui::Size::Medium,
+                true,
+                theme,
+            )
+            .child(probe("inspector-focus", 0))
+            .child(probe("task-focus", 0))
+            .child(ui::glyph(icons::menu::PLAY, ui::ICON_SM))
+            .child(tr("Start Focus"))
+            .on_click(cx.listener(move |page, _, _, cx| {
+                page.save_inspector(cx);
+                page.focus_on(id, cx);
+            }))
+        });
+        let save = ui::button_frame(
+            keys::tab_stop(div().id("inspector-save"), Role::Button, tr("Save"), theme),
+            ui::Kind::Default,
+            ui::Size::Medium,
+            true,
             theme,
         )
-        .relative()
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(6.))
-        .text_size(px(12.))
-        .text_color(theme.faint)
-        .hover(|s| s.bg(theme.accent_soft).text_color(theme.accent))
-        .child(probe("inspector-delete", 0))
-        .child(
-            div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(11.))
-                .child(GLYPH_DELETE),
+        .child(probe("inspector-save", 0))
+        .child(tr("Save"))
+        .on_click(cx.listener(|page, _, window, cx| {
+            page.save_inspector(cx);
+            window.focus(&page.focus, cx);
+        }));
+        let delete = ui::button_frame(
+            keys::tab_stop(
+                div().id("inspector-delete"),
+                Role::Button,
+                tr("Delete"),
+                theme,
+            ),
+            ui::Kind::Quiet,
+            ui::Size::Medium,
+            true,
+            theme,
         )
-        .child("Delete")
-        .cursor_pointer()
+        .map(|button| {
+            let (red, red_fill) = (theme.danger, theme.danger.opacity(0.10));
+            button.hover(move |s| s.bg(red_fill).text_color(red))
+        })
+        .tooltip(crate::key_sheet::tooltip(tr("Delete this task"), &[]))
+        .child(probe("inspector-delete", 0))
+        .child(ui::glyph(icons::menu::TRASH, ui::ICON))
+        .child(tr("Delete"))
         .on_click(cx.listener(move |page, _, window, cx| {
             page.delete(id, cx);
             window.focus(&page.focus, cx);
         }));
-
-        let footer = div()
+        // A longer language wraps Delete under the others rather than push
+        // it out of the panel.
+        let buttons = div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
-            .justify_between()
-            .px(px(20.))
-            .py(px(10.))
+            .gap(px(6.))
+            .px(px(18.))
+            .py(px(12.))
             .border_t_1()
-            .border_color(theme.sheet_border)
-            .text_size(px(12.))
-            .text_color(theme.faint)
-            .child(worked_text)
-            .child(delete_btn);
+            .border_color(theme.line)
+            .children(start)
+            .child(save)
+            .child(div().flex_1())
+            .child(delete);
 
+        // The panel floats at the page's right, 8 px in from its edges, on
+        // the raised step with the strongest shadow. Nothing dims the list,
+        // which narrows beside it; a press on the list closes the panel.
         Some(
             div()
                 .id("task-inspector")
                 .role(Role::Region)
-                .aria_label("Task details")
+                .aria_label(tr("Task details"))
+                .occlude()
+                .absolute()
+                .top(px(SHEET_INSET))
+                .right(px(SHEET_INSET))
+                .bottom(px(SHEET_INSET))
                 .flex()
                 .flex_col()
-                .flex_none()
-                .w(px(340.))
-                .h_full()
-                .bg(theme.desk)
-                .border_l_1()
-                .border_color(theme.sheet_border)
-                .child(top_bar)
+                .w(px(SHEET_WIDTH))
+                .rounded(px(ui::R4))
+                .bg(theme.raised)
+                .shadow(theme.shadow(3))
+                .text_size(px(ui::TEXT))
+                .text_color(theme.ink)
+                // A press in the panel stays in it: only beside it closes it.
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(head)
                 .child(
                     div()
                         .id("inspector-scroll")
@@ -1393,23 +1536,18 @@ impl TasksPage {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .child(title_block)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_none()
-                                .px(px(16.))
-                                .pb(px(12.))
-                                .children(card_sections)
-                                .child(due_section)
-                                .child(reminder_section)
-                                .child(repeat_section)
-                                .child(estimate_section)
-                                .child(notes_section),
-                        ),
+                        .px(px(18.))
+                        .pt(px(4.))
+                        .pb(px(12.))
+                        .children(card_sections)
+                        .child(title_row)
+                        .child(due_section)
+                        .child(reminder_section)
+                        .child(repeat_section)
+                        .child(estimate_section)
+                        .child(notes_section),
                 )
-                .child(footer)
+                .child(buttons)
                 .into_any_element(),
         )
     }
@@ -1434,42 +1572,39 @@ impl TasksPage {
             .flex()
             .gap(px(6.))
             .child(
-                quick_pill("date-today", "Today", due == Some(today), theme)
+                quick_pill("date-today", tr("Today"), due == Some(today), theme)
                     .cursor_pointer()
                     .on_click(
                         cx.listener(move |page, _, _, cx| page.set_due(task, Some(today), cx)),
                     ),
             )
             .child(
-                quick_pill("date-tomorrow", "Tomorrow", due == Some(tomorrow), theme)
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |page, _, _, cx| page.set_due(task, Some(tomorrow), cx)),
-                    ),
+                quick_pill(
+                    "date-tomorrow",
+                    tr("Tomorrow"),
+                    due == Some(tomorrow),
+                    theme,
+                )
+                .cursor_pointer()
+                .on_click(
+                    cx.listener(move |page, _, _, cx| page.set_due(task, Some(tomorrow), cx)),
+                ),
             )
             .child(
-                quick_pill("date-monday", "Next Mon", due == Some(monday), theme)
+                quick_pill("date-monday", tr("Next Mon"), due == Some(monday), theme)
                     .cursor_pointer()
                     .on_click(
                         cx.listener(move |page, _, _, cx| page.set_due(task, Some(monday), cx)),
                     ),
             );
-        let step = |name: &'static str, glyph: &'static str, by: i32| {
-            let label = if by < 0 { "Last month" } else { "Next month" };
-            keys::tab_stop(div().id(name), Role::Button, label, theme)
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.))
-                .rounded(px(6.))
-                .font_family(CAPTION_FONT)
-                .text_size(px(10.))
-                .text_color(theme.muted)
-                .hover(|s| s.bg(theme.hover).text_color(theme.text))
+        let step = |name: &'static str, glyph: icons::Glyph, by: i32| {
+            let label = if by < 0 {
+                tr("Last month")
+            } else {
+                tr("Next month")
+            };
+            ui::icon_button(name, glyph, label, ui::H_SM, ui::Lit::Off, theme)
                 .child(probe(name, 0))
-                .child(glyph)
-                .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     if let Some(insp) = &mut page.inspector {
                         insp.month = dates::step_month(insp.month, by);
@@ -1477,16 +1612,17 @@ impl TasksPage {
                     cx.notify();
                 }))
         };
-        let weekdays = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(|name| {
+        let weekdays = std::array::from_fn::<_, 7, _>(dates::weekday_initial).map(|name| {
             div()
                 .flex_1()
+                .py(px(4.))
                 .text_center()
-                .text_size(px(11.))
-                .text_color(theme.faint)
+                .text_size(px(ui::TEXT_XS))
+                .text_color(theme.ink_3)
                 .child(name)
         });
         let weeks = dates::month_weeks(year, month).into_iter().map(|week| {
-            div().flex().gap(px(2.)).children(week.map(|day| {
+            div().flex().gap(px(1.)).children(week.map(|day| {
                 let Some(day) = day else {
                     return div().flex_1().h(px(28.)).into_any_element();
                 };
@@ -1495,7 +1631,7 @@ impl TasksPage {
                 keys::tab_stop(
                     div().id(SharedString::from(format!("insp-day-{}", day.days()))),
                     Role::Button,
-                    format!("{date} {}", dates::month_name(month)),
+                    dates::day_month(date, month),
                     theme,
                 )
                 .aria_selected(picked)
@@ -1504,16 +1640,17 @@ impl TasksPage {
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .h(px(28.))
-                .rounded(px(6.))
-                .text_size(px(12.))
+                .h(px(ui::H))
+                .rounded(px(ui::R2))
+                .text_size(px(ui::TEXT_SM))
+                .text_color(theme.ink)
                 .when(day == today && !picked, |cell| {
-                    cell.border_1().border_color(theme.accent)
+                    cell.border(px(1.5)).border_color(theme.ring)
                 })
                 .when(picked, |cell| {
                     cell.bg(theme.accent)
                         .text_color(theme.on_accent)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(ui::SEMIBOLD)
                 })
                 .when(!picked, |cell| cell.hover(|s| s.bg(theme.hover)))
                 .child(probe("date-day", date as usize - 1))
@@ -1523,47 +1660,57 @@ impl TasksPage {
                 .into_any_element()
             }))
         });
+        // An inset under the row: the quick days, the month with its
+        // steps, the days in seven columns, then what the date anchors and
+        // Clear date.
         div()
             .id("date-menu")
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(4.))
-            .pt(px(2.))
-            .pb(px(14.))
-            .child(quick)
+            .mt(px(4.))
+            .mb(px(12.))
+            .p(px(10.))
+            .rounded(px(ui::R3))
+            .border_1()
+            .border_color(theme.line)
+            .bg(theme.well_2)
+            .child(quick.mb(px(10.)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(step("date-prev", GLYPH_LEFT, -1))
+                    .mb(px(4.))
+                    .child(step("date-prev", icons::menu::BACK, -1))
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("{} {year}", dates::month_name(month))),
+                            .text_size(px(ui::TEXT))
+                            .font_weight(ui::SEMIBOLD)
+                            .child(dates::month_year(month, year)),
                     )
-                    .child(step("date-next", GLYPH_RIGHT, 1)),
+                    .child(step("date-next", icons::menu::RIGHT, 1)),
             )
-            .child(div().flex().children(weekdays))
-            .child(div().flex().flex_col().gap(px(2.)).children(weeks))
+            .child(div().flex().gap(px(1.)).children(weekdays))
+            .child(div().flex().flex_col().gap(px(1.)).children(weeks))
             .when(due.is_some(), |ed| {
                 ed.child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .pt(px(2.))
-                        .child(div().text_size(px(11.5)).text_color(theme.faint).child(
-                            if repeating {
-                                "Moves this occurrence \u{00b7} Clear stops repeat"
-                            } else {
-                                "Anchors reminder & repeat"
-                            },
-                        ))
+                        .mt(px(6.))
                         .child(
-                            subtle_link("date-clear", "Clear date", false, theme)
+                            div()
+                                .text_size(px(ui::TEXT_SM))
+                                .text_color(theme.ink_3)
+                                .child(if repeating {
+                                    tr("Moves this occurrence \u{00b7} Clear stops repeat")
+                                } else {
+                                    tr("Anchors reminder & repeat")
+                                }),
+                        )
+                        .child(
+                            subtle_link("date-clear", tr("Clear date"), false, theme)
                                 .cursor_pointer()
                                 .on_click(
                                     cx.listener(move |page, _, _, cx| page.set_due(task, None, cx)),
@@ -1604,21 +1751,21 @@ impl TasksPage {
             .justify_between()
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .text_color(theme.faint)
+                    .text_size(px(ui::TEXT_SM))
+                    .text_color(theme.ink_3)
                     .child(if due.is_some() {
                         if repeating {
-                            "Repeats with this task"
+                            tr("Repeats with this task")
                         } else {
-                            "Follows due date automatically"
+                            tr("Follows due date automatically")
                         }
                     } else {
-                        "One-off reminder"
+                        tr("One-off reminder")
                     }),
             )
             .when(has_reminder, |h| {
                 h.child(
-                    subtle_link("reminder-clear", "Clear", false, theme)
+                    subtle_link("reminder-clear", tr("Clear"), false, theme)
                         .cursor_pointer()
                         .on_click(cx.listener(move |page, _, _, cx| {
                             page.set_inspector_reminder(task, None, cx)
@@ -1638,7 +1785,7 @@ impl TasksPage {
                 .child(
                     quick_pill(
                         "reminder-due-morning",
-                        "Due · 09:00",
+                        tr("Due · 09:00"),
                         current == Some(due_9),
                         theme,
                     )
@@ -1650,7 +1797,7 @@ impl TasksPage {
                 .child(
                     quick_pill(
                         "reminder-due-evening",
-                        "Due · 18:00",
+                        tr("Due · 18:00"),
                         current == Some(due_18),
                         theme,
                     )
@@ -1662,7 +1809,7 @@ impl TasksPage {
                 .child(
                     quick_pill(
                         "reminder-due-before",
-                        "1d before",
+                        tr("1d before"),
                         current == Some(prev_9),
                         theme,
                     )
@@ -1676,7 +1823,7 @@ impl TasksPage {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(caption("When", theme))
+                .child(caption(tr("When"), theme))
                 .child(
                     div()
                         .flex()
@@ -1686,7 +1833,7 @@ impl TasksPage {
                             step_button(
                                 "reminder-offset-earlier",
                                 "\u{2212}",
-                                "Earlier day",
+                                tr("Earlier day"),
                                 theme,
                             )
                             .cursor_pointer()
@@ -1701,11 +1848,11 @@ impl TasksPage {
                             div()
                                 .min_w(px(94.))
                                 .text_center()
-                                .text_size(px(12.5))
+                                .text_size(px(ui::TEXT))
                                 .child(offset_label(insp.rem_offset)),
                         )
                         .child(
-                            step_button("reminder-offset-later", "+", "Later day", theme)
+                            step_button("reminder-offset-later", "+", tr("Later day"), theme)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|page, _, _, cx| {
                                     if let Some(insp) = &mut page.inspector {
@@ -1725,16 +1872,16 @@ impl TasksPage {
                 .border_color(theme.sheet_border)
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .text_color(theme.faint)
-                        .child("One-off nudge"),
+                        .text_size(px(ui::TEXT_SM))
+                        .text_color(theme.ink_3)
+                        .child(tr("One-off reminder")),
                 )
                 .child(
                     div()
                         .flex()
                         .gap(px(8.))
                         .child(
-                            subtle_link("reminder-15m", "In 15m", false, theme)
+                            subtle_link("reminder-15m", tr("In 15m"), false, theme)
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |page, _, _, cx| {
                                     page.set_inspector_reminder(
@@ -1745,7 +1892,7 @@ impl TasksPage {
                                 })),
                         )
                         .child(
-                            subtle_link("reminder-1h", "In 1h", false, theme)
+                            subtle_link("reminder-1h", tr("In 1h"), false, theme)
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |page, _, _, cx| {
                                     page.set_inspector_reminder(
@@ -1764,21 +1911,21 @@ impl TasksPage {
                 .flex()
                 .gap(px(6.))
                 .child(
-                    quick_pill("reminder-15m", "In 15 min", false, theme)
+                    quick_pill("reminder-15m", tr("In 15 min"), false, theme)
                         .cursor_pointer()
                         .on_click(cx.listener(move |page, _, _, cx| {
                             page.set_inspector_reminder(task, Some(Reminder::at(in_15m)), cx);
                         })),
                 )
                 .child(
-                    quick_pill("reminder-1h", "In 1 hour", false, theme)
+                    quick_pill("reminder-1h", tr("In 1 hour"), false, theme)
                         .cursor_pointer()
                         .on_click(cx.listener(move |page, _, _, cx| {
                             page.set_inspector_reminder(task, Some(Reminder::at(in_1h)), cx);
                         })),
                 )
                 .child(
-                    quick_pill("reminder-tomorrow", "Tom 09:00", false, theme)
+                    quick_pill("reminder-tomorrow", tr("Tom 09:00"), false, theme)
                         .cursor_pointer()
                         .on_click(cx.listener(move |page, _, _, cx| {
                             page.set_inspector_reminder(task, Some(Reminder::at(tom_9)), cx);
@@ -1789,14 +1936,14 @@ impl TasksPage {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(caption("Day", theme))
+                .child(caption(tr("Day"), theme))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.))
                         .child(
-                            step_button("reminder-day-prev", "\u{2212}", "Previous day", theme)
+                            step_button("reminder-day-prev", "\u{2212}", tr("Previous day"), theme)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|page, _, _, cx| {
                                     if let Some(insp) = &mut page.inspector {
@@ -1809,11 +1956,11 @@ impl TasksPage {
                             div()
                                 .min_w(px(94.))
                                 .text_center()
-                                .text_size(px(12.5))
+                                .text_size(px(ui::TEXT))
                                 .child(dates::chip(insp.rem_day, today)),
                         )
                         .child(
-                            step_button("reminder-day-next", "+", "Next day", theme)
+                            step_button("reminder-day-next", "+", tr("Next day"), theme)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|page, _, _, cx| {
                                     if let Some(insp) = &mut page.inspector {
@@ -1832,7 +1979,7 @@ impl TasksPage {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .child(caption("Time (24h)", theme))
+            .child(caption(tr("Time (24h)"), theme))
             .child(
                 div()
                     .flex()
@@ -1846,7 +1993,7 @@ impl TasksPage {
                             .child(probe("reminder-time", 0)),
                     )
                     .child(
-                        save_pill("reminder-save", "Save", theme)
+                        save_pill("reminder-save", tr("Save"), theme)
                             .cursor_pointer()
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.save_inspector_reminder(cx);
@@ -1859,9 +2006,13 @@ impl TasksPage {
             .flex()
             .flex_col()
             .gap(px(9.))
-            .px(px(4.))
-            .pt(px(2.))
-            .pb(px(14.))
+            .mt(px(4.))
+            .mb(px(12.))
+            .p(px(10.))
+            .rounded(px(ui::R3))
+            .border_1()
+            .border_color(theme.line)
+            .bg(theme.well_2)
             .child(header)
             .child(quick)
             .child(when_row)
@@ -1869,9 +2020,9 @@ impl TasksPage {
             .when(insp.rem_refused, |ed| {
                 ed.child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(ui::TEXT_SM))
                         .text_color(theme.accent)
-                        .child("Use 24-hour time such as 09:30 or 18:00."),
+                        .child(tr("Use 24-hour time such as 09:30 or 18:00.")),
                 )
             })
             .children(nudge_row)
@@ -1902,8 +2053,8 @@ impl TasksPage {
                 .pb(px(12.))
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(theme.muted)
+                        .text_size(px(ui::TEXT_SM))
+                        .text_color(theme.ink_3)
                         .child(probe("task-menu-repeat-off", 0))
                         .child(reason),
                 )
@@ -1926,21 +2077,29 @@ impl TasksPage {
                     menu_item_id(name, label.clone(), theme)
                         .aria_selected(picked)
                         .flex_none()
-                        .h(px(24.))
+                        .h(px(ui::H_SM))
                         .px(px(9.))
-                        .text_size(px(12.))
+                        .rounded(px(ui::R4))
+                        .text_size(px(ui::TEXT_SM))
                         .border_1()
                         .when(picked, |item| {
                             item.bg(theme.accent_soft)
-                                .border_color(gpui::transparent_black())
-                                .text_color(theme.accent)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .border_color(theme.ring)
+                                .text_color(theme.accent_ink)
+                                .font_weight(ui::SEMIBOLD)
                         })
                         .when(!picked, |item| {
-                            item.bg(theme.surface).border_color(theme.border)
+                            item.border_color(theme.line_2).text_color(theme.ink_2)
+                        })
+                        // A long repeat, in another language, ends in an
+                        // ellipsis inside the panel, whole in a tooltip.
+                        .max_w_full()
+                        .overflow_hidden()
+                        .when(crate::i18n::current() != crate::i18n::Lang::En, |item| {
+                            item.tooltip(crate::key_sheet::tooltip(label.clone(), &[]))
                         })
                         .child(probe("repeat-preset", k))
-                        .child(label)
+                        .child(div().min_w_0().truncate().child(label))
                         .cursor_pointer()
                         .on_click(cx.listener(move |page, _, _, cx| {
                             page.set_inspector_repeat(task, rule, from, today, cx);
@@ -1952,9 +2111,9 @@ impl TasksPage {
             div().id("repeat-custom"),
             Role::Button,
             if custom_on {
-                "Hide custom rule"
+                tr("Hide custom rule")
             } else {
-                "Custom repeat\u{2026}"
+                tr("Custom repeat\u{2026}")
             },
             theme,
         )
@@ -1963,21 +2122,21 @@ impl TasksPage {
         .flex()
         .flex_none()
         .items_center()
-        .h(px(24.))
+        .h(px(ui::H_SM))
         .px(px(9.))
-        .rounded(px(6.))
+        .rounded(px(ui::R4))
         .border_1()
-        .border_color(if custom_on {
-            theme.accent
+        .border_color(if custom_on { theme.ring } else { theme.line_2 })
+        .when(custom_on, |custom| custom.bg(theme.accent_soft))
+        .text_size(px(ui::TEXT_SM))
+        .text_color(if custom_on {
+            theme.accent_ink
         } else {
-            theme.border
+            theme.ink_2
         })
-        .bg(theme.surface)
-        .text_size(px(12.))
-        .text_color(if custom_on { theme.accent } else { theme.text })
         .hover(move |s| s.bg(hover))
         .child(probe("repeat-custom", 0))
-        .child("Custom\u{2026}")
+        .child(tr("Custom\u{2026}"))
         .cursor_pointer()
         .on_click(cx.listener(|page, _, _, cx| {
             if let Some(insp) = &mut page.inspector {
@@ -1997,7 +2156,7 @@ impl TasksPage {
                         .items_center()
                         .gap(px(10.))
                         .child(
-                            subtle_link("task-menu-skip", "Skip next", false, theme)
+                            subtle_link("task-menu-skip", tr("Skip next"), false, theme)
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |page, _, _, cx| {
                                     page.change(cx, |library, now| {
@@ -2006,7 +2165,7 @@ impl TasksPage {
                                 })),
                         )
                         .child(
-                            subtle_link("task-menu-end", "End", false, theme)
+                            subtle_link("task-menu-end", tr("End"), false, theme)
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |page, _, _, cx| {
                                     page.change(cx, |library, now| library.end_repeat(task, now));
@@ -2020,17 +2179,23 @@ impl TasksPage {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .px(px(4.))
-            .pt(px(2.))
-            .pb(px(14.))
+            .mt(px(4.))
+            .mb(px(12.))
+            .p(px(10.))
+            .rounded(px(ui::R3))
+            .border_1()
+            .border_color(theme.line)
+            .bg(theme.well_2)
             .when(undated, |ed| {
                 ed.child(
                     div()
-                        .pl(px(102.))
+                        .pl(px(92.))
                         .pb(px(2.))
-                        .text_size(px(11.5))
-                        .text_color(theme.faint)
-                        .child("Picking a schedule sets the first due date automatically."),
+                        .text_size(px(ui::TEXT_SM))
+                        .text_color(theme.ink_3)
+                        .child(tr(
+                            "Picking a schedule sets the first due date automatically.",
+                        )),
                 )
             })
             .child(
@@ -2062,14 +2227,14 @@ impl TasksPage {
             .flex()
             .items_center()
             .justify_between()
-            .child(caption("Every", theme))
+            .child(caption(tr("Every"), theme))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        step_button("repeat-every-less", "\u{2212}", "Fewer", theme)
+                        step_button("repeat-every-less", "\u{2212}", tr("Fewer"), theme)
                             .cursor_pointer()
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
@@ -2081,11 +2246,11 @@ impl TasksPage {
                         div()
                             .min_w(px(28.))
                             .text_center()
-                            .text_size(px(12.5))
+                            .text_size(px(ui::TEXT))
                             .child(draft.every.to_string()),
                     )
                     .child(
-                        step_button("repeat-every-more", "+", "More", theme)
+                        step_button("repeat-every-more", "+", tr("More"), theme)
                             .cursor_pointer()
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
@@ -2099,7 +2264,7 @@ impl TasksPage {
             .gap(px(4.))
             .children(DraftUnit::ALL.into_iter().enumerate().map(|(k, unit)| {
                 let name = SharedString::from(format!("repeat-unit-{k}"));
-                choice(name, unit.label(), draft.unit == unit, theme)
+                choice(name, unit.label(draft.every), draft.unit == unit, theme)
                     .flex_1()
                     .child(probe("repeat-unit", k))
                     .cursor_pointer()
@@ -2115,8 +2280,11 @@ impl TasksPage {
                 let (_, month, date) = due.civil();
                 let date = if draft.leap_day { 29 } else { date };
                 Some(
-                    caption(format!("On {date} {}", dates::month_name(month)), theme)
-                        .into_any_element(),
+                    caption(
+                        trf!("On {date}", date = dates::day_month(date, month)),
+                        theme,
+                    )
+                    .into_any_element(),
                 )
             }
         };
@@ -2124,12 +2292,12 @@ impl TasksPage {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(caption("Count from", theme))
+            .child(caption(tr("Count from"), theme))
             .child(
                 div().flex().gap(px(4.)).children(
                     [
-                        (RepeatFrom::Due, "The due date"),
-                        (RepeatFrom::Finish, "When I finish"),
+                        (RepeatFrom::Due, tr("The due date")),
+                        (RepeatFrom::Finish, tr("When I finish")),
                     ]
                     .into_iter()
                     .enumerate()
@@ -2145,7 +2313,7 @@ impl TasksPage {
                     }),
                 ),
             );
-        let save = save_pill("repeat-save", "Save repeat", theme)
+        let save = save_pill("repeat-save", tr("Save repeat"), theme)
             .cursor_pointer()
             .on_click(cx.listener(move |page, _, _, cx| {
                 if let Some(rule) = draft.rule(due) {
@@ -2166,27 +2334,31 @@ impl TasksPage {
     }
 
     fn weekday_choices(&self, draft: Draft, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        const NAMES: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
         div()
             .flex()
             .gap(px(3.))
             .children(Weekday::ALL.into_iter().map(|day| {
                 let k = day.index();
                 let name = SharedString::from(format!("repeat-weekday-{k}"));
-                choice(name, NAMES[k], draft.weekdays.has(day), theme)
-                    .flex_1()
-                    .px(px(0.))
-                    .child(probe("repeat-weekday", k))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.edit_inspector_repeat(cx, |d| {
-                            d.weekdays = match d.weekdays.has(day) {
-                                true if d.weekdays.without(day).is_empty() => d.weekdays,
-                                true => d.weekdays.without(day),
-                                false => d.weekdays.with(day),
-                            };
-                        });
-                    }))
+                choice(
+                    name,
+                    dates::weekday_initial(k),
+                    draft.weekdays.has(day),
+                    theme,
+                )
+                .flex_1()
+                .px(px(0.))
+                .child(probe("repeat-weekday", k))
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.edit_inspector_repeat(cx, |d| {
+                        d.weekdays = match d.weekdays.has(day) {
+                            true if d.weekdays.without(day).is_empty() => d.weekdays,
+                            true => d.weekdays.without(day),
+                            false => d.weekdays.with(day),
+                        };
+                    });
+                }))
             }))
             .into_any_element()
     }
@@ -2202,14 +2374,14 @@ impl TasksPage {
             .items_center()
             .justify_between()
             .gap(px(6.))
-            .child(caption("On day", theme))
+            .child(caption(tr("On day"), theme))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(5.))
                     .child(
-                        step_button("repeat-day-less", "\u{2212}", "An earlier day", theme)
+                        step_button("repeat-day-less", "\u{2212}", tr("An earlier day"), theme)
                             .cursor_pointer()
                             .on_click(cx.listener(move |page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
@@ -2221,11 +2393,11 @@ impl TasksPage {
                         div()
                             .min_w(px(24.))
                             .text_center()
-                            .when(last, |text| text.text_color(theme.muted))
+                            .when(last, |text| text.text_color(theme.ink_3))
                             .child(date.to_string()),
                     )
                     .child(
-                        step_button("repeat-day-more", "+", "A later day", theme)
+                        step_button("repeat-day-more", "+", tr("A later day"), theme)
                             .cursor_pointer()
                             .on_click(cx.listener(move |page, _, _, cx| {
                                 page.edit_inspector_repeat(cx, |d| {
@@ -2234,7 +2406,7 @@ impl TasksPage {
                             })),
                     )
                     .child(
-                        choice("repeat-last-day".into(), "Last", last, theme)
+                        choice("repeat-last-day".into(), tr("Last"), last, theme)
                             .child(probe("repeat-last-day", 0))
                             .cursor_pointer()
                             .on_click(cx.listener(move |page, _, _, cx| {
@@ -2274,18 +2446,22 @@ impl TasksPage {
                 }))
         };
         let worked_note = if worked_ms > 0 {
-            format!("{} worked on this task", minutes(worked_ms))
+            trf!("{time} worked on this task", time = minutes(worked_ms))
         } else {
-            "Type e.g. 25m, 1h 15m, or 2h".into()
+            tr("Type e.g. 25m, 1h 15m, or 2h").into()
         };
         div()
             .id("estimate-menu")
             .flex()
             .flex_col()
             .gap(px(9.))
-            .px(px(4.))
-            .pt(px(2.))
-            .pb(px(14.))
+            .mt(px(4.))
+            .mb(px(12.))
+            .p(px(10.))
+            .rounded(px(ui::R3))
+            .border_1()
+            .border_color(theme.line)
+            .bg(theme.well_2)
             .child(
                 div()
                     .flex()
@@ -2308,7 +2484,7 @@ impl TasksPage {
                             .child(probe("estimate-field", 0)),
                     )
                     .child(
-                        save_pill("estimate-save", "Save", theme)
+                        save_pill("estimate-save", tr("Save"), theme)
                             .cursor_pointer()
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.save_inspector_estimate(cx);
@@ -2322,22 +2498,22 @@ impl TasksPage {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(ui::TEXT_SM))
                             .text_color(if insp.estimate_refused {
                                 theme.accent
                             } else {
-                                theme.faint
+                                theme.ink_3
                             })
                             .child(probe("estimate-note", usize::from(insp.estimate_refused)))
                             .child(if insp.estimate_refused {
-                                "Type a time such as 30m, 1h 15m, or 2h.".to_owned()
+                                tr("Type a time such as 30m, 1h 15m, or 2h.").to_owned()
                             } else {
                                 worked_note
                             }),
                     )
                     .when(has_estimate, |row| {
                         row.child(
-                            subtle_link("estimate-clear", "Clear", false, theme)
+                            subtle_link("estimate-clear", tr("Clear"), false, theme)
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |page, _, _, cx| {
                                     page.change(cx, |library, now| {

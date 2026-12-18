@@ -20,7 +20,8 @@
 //!   {"at": 410, "paste": {"bitmap": "C:\\shots\\s.bmp"}},
 //!   {"at": 420, "paste": {"files": ["C:\\shots\\b.jpg", "C:\\notes.txt"]}},
 //!   {"at": 430, "drop": ["C:\\shots\\c.gif"], "over": {"page": 1, "x": 100, "y": 300}},
-//!   {"at": 440, "pick": ["C:\\shots\\a.png", "C:\\shots\\b.jpg"]}
+//!   {"at": 440, "pick": ["C:\\shots\\a.png", "C:\\shots\\b.jpg"]},
+//!   {"at": 450, "pick": ["C:\\shots\\c.jpg"], "with": "cover-add"}
 //! ]
 //! ```
 //!
@@ -96,7 +97,10 @@ pub enum EditorStep {
     },
     Paste(Pasted),
     Drop(Vec<PathBuf>, Target),
-    Pick(Vec<PathBuf>),
+    /// The files a picker answers with, and the probe of the button that
+    /// opens it: the bar's image button unless `with` names another, such
+    /// as `cover-add`.
+    Pick(Vec<PathBuf>, Option<String>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -164,7 +168,7 @@ impl EditorStep {
             EditorStep::Commit { .. } => "commit",
             EditorStep::Paste(_) => "paste",
             EditorStep::Drop(..) => "drop",
-            EditorStep::Pick(_) => "pick",
+            EditorStep::Pick(..) => "pick",
         }
     }
 
@@ -173,7 +177,7 @@ impl EditorStep {
     pub fn adds_images(&self) -> bool {
         matches!(
             self,
-            EditorStep::Paste(_) | EditorStep::Drop(..) | EditorStep::Pick(_)
+            EditorStep::Paste(_) | EditorStep::Drop(..) | EditorStep::Pick(..)
         )
     }
 }
@@ -197,7 +201,7 @@ const KINDS: [(&str, &[&str]); 11] = [
     ("commit", &["range"]),
     ("paste", &[]),
     ("drop", &["over"]),
-    ("pick", &[]),
+    ("pick", &["with"]),
 ];
 
 /// The kind of editor step `step` is and the other keys that kind reads,
@@ -221,7 +225,11 @@ fn parse_editor(step: &Value) -> Result<EditorStep, String> {
         let over = step.get("over").ok_or("drop needs over")?;
         EditorStep::Drop(parse_paths(files, "drop")?, parse_target(over)?)
     } else if let Some(files) = step.get("pick") {
-        EditorStep::Pick(parse_paths(files, "pick")?)
+        let with = match step.get("with") {
+            None => None,
+            Some(with) => Some(with.as_str().ok_or("with names a probe")?.to_owned()),
+        };
+        EditorStep::Pick(parse_paths(files, "pick")?, with)
     } else if let Some(target) = step.get("down") {
         let clicks = step.get("clicks").map_or(Some(1), Value::as_u64);
         let clicks = clicks
@@ -389,7 +397,7 @@ impl DocumentEditor {
                     .ok_or_else(|| format!("nothing at {target:?}"))?;
                 self.drop_files(paths, at, window, cx)
             }
-            EditorStep::Pick(_) => return Err("the replay presses bar-image for a pick".into()),
+            EditorStep::Pick(..) => return Err("the replay presses bar-image for a pick".into()),
             EditorStep::Wheel(wheel) => self.replay_wheel(&wheel, window, cx),
             EditorStep::Compose {
                 text,
@@ -465,11 +473,15 @@ impl DocumentEditor {
     /// The window position of a view point, or the view's centre. With
     /// the Ribbon a view point counts from where the view's top is under
     /// its first line alone, so it names the same spot of the note while
-    /// the second and third lines come and go and the note stays still.
+    /// the second and third lines come and go and the note stays still. On
+    /// a note page it counts from the foot of the page's bar, which lies
+    /// over the view's top, so a point names the same spot of the note
+    /// whether the bar shows or not.
     fn replay_over(&self, over: Option<[f32; 2]>) -> Point<Pixels> {
         let viewport = self.view.viewport();
+        let bar = px(self.page_bar_height().unwrap_or(0.));
         match over {
-            Some([x, y]) => viewport.origin + point(px(x), px(y) - self.shifted),
+            Some([x, y]) => viewport.origin + point(px(x), px(y) + bar - self.shifted),
             None => viewport.center(),
         }
     }
@@ -768,7 +780,7 @@ mod tests {
                     paths(&["d.png"]),
                     Target::View { x: 300., y: 200. }
                 ))),
-                Some(Ok(EditorStep::Pick(paths(&["a.png", "b.jpg"])))),
+                Some(Ok(EditorStep::Pick(paths(&["a.png", "b.jpg"]), None))),
             ]
         );
         assert!(

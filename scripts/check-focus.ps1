@@ -412,7 +412,7 @@ $fill = New-Data 'fill' 'spaces'
 $steps = @(
     Open-Focus; Click 'focus-start'; Pause 1500; Click 'focus-stop'; Wait 'focus-start'; Pause 300
     (Mark 'scroll' (Click 'focus-history')); Wait 'history-row' 0; Hover 'history-row' 0; Pause 300
-    Key 'ctrl-4'; Wait 'tasks-add'; Open-Focus; Pause 200
+    (Mark 'away' (Key 'ctrl-4')); Wait 'tasks-add'; Open-Focus; Pause 200
     Click 'focus-gear'; Wait 'pref-focus-more'; (Mark 'gear' (Click 'pref-focus-more')); Key 'escape'; Pause 200
     Key 'ctrl-,'; Wait 'settings-section' 1; Click 'settings-section' 1; Wait 'pref-focus-less'
     Click 'pref-focus-less'; Click 'pref-focus-less'; Click 'pref-short-more'; Pause 200
@@ -423,15 +423,16 @@ Check ($run.Steps.Count -eq @($steps | Where-Object { -not $_.Contains('pause') 
 # The page keeps its scroll, so every layout with the line below the top
 # came before the click, and the last of them is the settled one.
 $before = @($run.Layout | Where-Object { $_.LineTop -gt 0 }) | Select-Object -Last 1
-# One session's lines are shorter than the window, so the line rises by
-# what they take, as far as the page can scroll.
-$after = @($run.Layout | Where-Object { $_.Time -ge (Step-Start $run $steps 'scroll') -and $_.LineBottom -lt $_.PageH }) | Select-Object -First 1
-# The card is measured inside its 1 px border, 16 px in from each side and
-# 12 px down from the page's top.
-$fills = $before -and [math]::Abs($before.PageH - 764) -le 2 -and $before.LineBottom -eq $before.PageH -and
-    ($before.LineBottom - $before.LineTop) -eq 52 -and $before.CardW -eq ($before.PageW - 32 - 2) -and $before.CardH -eq ($before.PageH - 52 - 12 - 2)
-Check $fills "the card fills a 1280 x 800 window's Focus page, above a 52 px History line that ends at the page's foot ($(if ($before) { $before.Line } else { 'no layout line' }))"
-Check ($after -and $before -and $after.LineTop -lt $before.LineTop) "a click on the History line scrolls the page up to show the sessions under it, whose first row then paints and takes the pointer ($(if ($after) { $after.Line } else { 'no layout line after the click' }))"
+# The click opens the history page in place of the card and the line,
+# so no layout is reported while it shows.
+$after = @($run.Layout | Where-Object { $_.Time -ge (Step-Start $run $steps 'scroll') -and $_.Time -lt (Step-Start $run $steps 'away') }) | Select-Object -First 1
+# The card is measured inside its border, 16 px in from each side (a pixel
+# either way for rounding) and 12 px down from the page's top; the line
+# under its 1 px rule, so 53 of its 54 px.
+$fills = $before -and [math]::Abs($before.PageH - 752) -le 2 -and $before.LineBottom -eq $before.PageH -and
+    ($before.LineBottom - $before.LineTop) -eq 53 -and [math]::Abs($before.CardW - ($before.PageW - 32 - 2)) -le 1 -and $before.CardH -eq ($before.PageH - 54 - 12 - 1)
+Check $fills "the card fills a 1280 x 800 window's Focus page, above a 54 px History line that ends at the page's foot ($(if ($before) { $before.Line } else { 'no layout line' }))"
+Check (-not $after) "a click on the History line opens the history page in place of the card, whose first row then paints and takes the pointer ($(if ($after) { $after.Line } else { 'no layout while it shows' }))"
 $shown = @($run.Faces | ForEach-Object { $_.Shown } | Where-Object { $_ -match '^\d\d:00$' } | Select-Object -Unique)
 Check (($shown -join ',') -eq '25:00,30:00,20:00') "the gear lengthens focus to 30 min, Settings' Focus timer reads that and shortens it to 20, and the Focus page shows each ($($shown -join ', '))"
 $fillPrefs = @(Get-Dump $fill | Where-Object { $_ -like 'prefs *' })
@@ -442,12 +443,12 @@ Check ($fillPrefs.Count -eq 1 -and $fillPrefs[0] -match '^prefs 20/5/15 ') "the 
 $links = New-Data 'links' 'spaces'
 $steps = @(
     Key 'ctrl-4'; Wait 'tasks-add'; Add 'Write the report'; Add 'Plan the trip'
-    Hover 'task-row' 0; Wait 'task-more' 0; Click 'task-more' 0; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'; Text 'space 1'; Key 'enter'; Key 'escape'
+    Wait 'task-title' 0; @{ click = 'task-title'; nth = 0; clicks = 1; button = 'right' }; Wait 'task-menu-link'; Click 'task-menu-link'; Wait 'picker-field'; Text 'space 1'; Key 'enter'; Key 'escape'
     Open-Focus; Click 'focus-task'; Wait 'task-picker-field'; Text 'plan'; Key 'enter'
     Click 'focus-spaces'; Wait 'picker-field'; Text 'space 2'; Key 'enter'; Key 'escape'
     (Mark 'picked-start' (Click 'focus-start')); Pause 1500; Open-Focus; Click 'focus-stop'
-    Key 'ctrl-4'; Wait 'tasks-add'; Hover 'task-row' 0; Wait 'task-focus' 0; (Mark 'focus1' (Click 'task-focus' 0)); Wait 'focus-pause'; Pause 1200
-    Key 'ctrl-4'; Wait 'tasks-add'; Hover 'task-row' 0; Wait 'task-focus' 0; (Mark 'focus2' (Click 'task-focus' 0)); Wait 'focus-pause'; Pause 1200
+    Key 'ctrl-4'; Wait 'tasks-add'; Click 'task-title' 0; Wait 'task-focus'; (Mark 'focus1' (Click 'task-focus')); Wait 'focus-pause'; Pause 1200
+    Key 'ctrl-4'; Wait 'tasks-add'; Click 'task-title' 0; Wait 'task-focus'; (Mark 'focus2' (Click 'task-focus')); Wait 'focus-pause'; Pause 1200
     (Mark 'done' (Advance '25m')); Wait 'focus-next'; Pause 300
     To-History; Click 'history-chip' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0
     Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'; Open-Focus; To-History; Wait 'history-restore' 0; Pause 200
@@ -480,7 +481,7 @@ Check ((Get-Db $links) -eq 'integrity=ok foreign-key-problems=0 task-problems=0'
 $chips = New-Data 'chips' 'spaces'
 $steps = @(
     Open-Focus; Click 'focus-spaces'; Wait 'picker-field'
-    Text 'space 1'; Key 'enter'; Key 'ctrl-a'; Text 'space 2'; Key 'enter'; Key 'ctrl-a'; Text 'space 3'; Key 'enter'; Key 'escape'
+    Text 'space 1'; Key 'enter'; Click 'focus-spaces'; Wait 'picker-field'; Text 'space 2'; Key 'enter'; Click 'focus-spaces'; Wait 'picker-field'; Text 'space 3'; Key 'enter'; Key 'escape'
     Click 'focus-start'; Pause 1500; Open-Focus; Click 'focus-stop'; To-History; Wait 'history-more' 0
     Click 'history-more' 0; Wait 'history-more-chip' 2; Click 'history-more-chip' 2; Wait 'note-name'
     Click 'note-more'; Wait 'note-menu-trash'; Click 'note-menu-trash'
@@ -598,7 +599,7 @@ if ($Shots) {
                 , @('settings', @(Click 'focus-gear'; Wait 'pref-sound'))
                 , @('task-picker', @(Click 'focus-task'; Wait 'task-picker-field'))
                 , @('space-linked-sessions', @(To-History; Wait 'history-chip' 0; Click 'history-chip' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0))
-                , @('history-chips', @(Click 'focus-reset'; Wait 'focus-start'; Click 'focus-spaces'; Wait 'picker-field'; Text 'space 2'; Key 'enter'; Key 'ctrl-a'; Text 'space 3'; Key 'enter'; Key 'escape'; Click 'focus-start'; Pause 1500; Open-Focus; Click 'focus-stop'; To-History; Wait 'history-more' 0; Click 'history-more' 0; Wait 'history-more-chip' 2))
+                , @('history-chips', @(Click 'focus-reset'; Wait 'focus-start'; Click 'focus-spaces'; Wait 'picker-field'; Text 'space 2'; Key 'enter'; Click 'focus-spaces'; Wait 'picker-field'; Text 'space 3'; Key 'enter'; Key 'escape'; Click 'focus-start'; Pause 1500; Open-Focus; Click 'focus-stop'; To-History; Wait 'history-more' 0; Click 'history-more' 0; Wait 'history-more-chip' 2))
                 , @('history', @(Click 'focus-reset'; Wait 'focus-start'; Click 'focus-mode' 2; Click 'focus-start'; Advance '10m'; Wait 'focus-stop'; Click 'focus-stop'; Wait 'focus-start'; Click 'focus-mode' 1; Click 'focus-start'; Pause 1500; Click 'focus-stop'; To-History; Wait 'history-row' 3; Hover 'history-row' 0))
             )) {
             Save-Shot 'links' "focus-$($shot[0])" $theme (@(Open-Focus) + $shot[1])

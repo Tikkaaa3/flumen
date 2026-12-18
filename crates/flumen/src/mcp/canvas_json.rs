@@ -128,6 +128,12 @@ pub fn document_to_canvas_value(
             obj.insert("x".into(), json!(x.round() as i64));
             obj.insert("y".into(), json!(y.round() as i64));
             obj.insert("width".into(), json!(width.round() as i64));
+            if let Some(h) = textbox.min_height() {
+                obj.insert("min_height".into(), json!(h));
+            }
+            if let Some(fixed) = textbox.fixed_width() {
+                obj.insert("fixed_width".into(), json!(fixed));
+            }
             if let Some(h) = heights.and_then(|map| map.get(&textbox.id()).copied()) {
                 obj.insert("height".into(), json!(h.ceil() as i64));
             }

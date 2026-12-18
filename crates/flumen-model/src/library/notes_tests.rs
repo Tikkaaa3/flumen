@@ -579,3 +579,134 @@ fn purge_expired_trash_removes_only_items_past_retention_window() {
     assert!(lib.space(recent).is_some(), "recent trashed note kept");
     assert!(lib.space(space_id()).is_some(), "active note untouched");
 }
+
+/// A link to `note` at the start of `space`'s first line.
+fn link_from(lib: &mut Lib, space: SpaceId, note: SpaceId, now: i64) {
+    let start = lib.document(space).unwrap().start().unwrap();
+    let range = lib.document(space).unwrap().range(start, start).unwrap();
+    lib.edit(
+        space,
+        Selected::Text(Selection::caret(start)),
+        Edit::InsertLink {
+            range,
+            text: "see".into(),
+            link: crate::LinkTarget::Note(note),
+        },
+        t(now),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_new_note_left_untouched_is_removed_for_good_and_never_one_touched_or_made_another_way() {
+    let mut lib = empty();
+    let new = |lib: &mut Lib, layout: Layout, at: i64| lib.new_note(layout, t(at)).unwrap();
+    // Removed: as made, a page and a space, one made in a folder as the
+    // notes bar's folder menu makes it, and one typed in and emptied again.
+    let page = new(&mut lib, Layout::Pages, 1);
+    let space = new(&mut lib, Layout::Canvas, 2);
+    let home = lib.create_folder("Home", None, t(3)).unwrap();
+    let in_folder = new(&mut lib, Layout::Pages, 4);
+    lib.set_space_folder(in_folder, Some(home)).unwrap();
+    lib.mark_made_new(in_folder);
+    let cleared = new(&mut lib, Layout::Pages, 5);
+    type_at_end(&mut lib, cleared, "gone", 6);
+    replace_all(&mut lib, cleared, "", 7);
+    // Kept: each was touched once, or made another way.
+    let typed = new(&mut lib, Layout::Pages, 8);
+    type_at_end(&mut lib, typed, "keep me", 9);
+    let named = new(&mut lib, Layout::Pages, 10);
+    lib.rename_space(named, "Plans", t(11));
+    let starred = new(&mut lib, Layout::Pages, 12);
+    lib.set_favorite(starred, true).unwrap();
+    let tagged = new(&mut lib, Layout::Canvas, 13);
+    lib.tag_space(tagged, &TagName::parse("work").unwrap(), t(14))
+        .unwrap();
+    let covered = new(&mut lib, Layout::Pages, 15);
+    let cover = crate::Cover::new(crate::image::ImageHash::from_bytes([1; 32]), 0.5);
+    lib.set_cover(covered, Some(cover)).unwrap();
+    let moved = new(&mut lib, Layout::Pages, 16);
+    lib.set_space_folder(moved, Some(home)).unwrap();
+    let boxed = new(&mut lib, Layout::Canvas, 17);
+    lib.edit(
+        boxed,
+        Selected::Nothing,
+        Edit::AddBox {
+            origin: [0., 0.],
+            text: "idea".into(),
+            kind: crate::BlockKind::Paragraph,
+            marks: MarkSet::EMPTY,
+            by: InsertBy::Paste,
+        },
+        t(18),
+    );
+    let tasked = new(&mut lib, Layout::Pages, 19);
+    let task = lib.add_task("call", None, t(20)).unwrap();
+    lib.link_task(task, tasked);
+    let pointed = new(&mut lib, Layout::Pages, 21);
+    link_from(&mut lib, typed, pointed, 22);
+    let made_otherwise = lib.create_space(Layout::Pages, t(23));
+    let scratch = lib.create_scratch(t(24));
+    lib.sink.clear();
+
+    for (id, why) in [
+        (typed, "text"),
+        (named, "a typed name"),
+        (starred, "a star"),
+        (tagged, "a tag"),
+        (covered, "a cover"),
+        (moved, "a move to a folder"),
+        (boxed, "a box"),
+        (tasked, "a task's link"),
+        (pointed, "a link from another note"),
+        (made_otherwise, "being made another way"),
+        (scratch, "being a scratch note"),
+    ] {
+        assert!(!lib.discard_untouched_new(id), "{why} keeps it");
+        assert!(
+            lib.space(id).is_some_and(Space::is_active),
+            "{why} keeps it"
+        );
+    }
+    assert!(lib.sink.is_empty(), "refusing changes nothing");
+
+    for id in [page, space, in_folder, cleared] {
+        assert!(lib.discard_untouched_new(id));
+        assert!(lib.space(id).is_none() && lib.document(id).is_none());
+    }
+    let removed: Vec<SpaceId> = std::mem::take(&mut *lib.sink)
+        .iter()
+        .flatten()
+        .filter_map(|change| match change {
+            Change::SpaceRemoved { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        removed,
+        vec![page, space, in_folder, cleared],
+        "for good, not to the Trash"
+    );
+    assert!(
+        !lib.discard_untouched_new(page),
+        "removing twice does nothing"
+    );
+
+    // A note that left its tabs touched lost its mark: emptied later, it
+    // stays.
+    replace_all(&mut lib, typed, "", 30);
+    assert!(!lib.discard_untouched_new(typed));
+    assert!(lib.space(typed).is_some());
+}
+
+#[test]
+fn marks_kept_over_a_restart_come_back_only_for_notes_that_live() {
+    let mut lib = empty();
+    let kept = lib.create_space(Layout::Pages, t(1));
+    let trashed = lib.create_space(Layout::Pages, t(2));
+    lib.trash_space(trashed, t(3));
+    lib.restore_made_new([(kept, None), (trashed, None), (SpaceId::generate(), None)]);
+    assert_eq!(lib.made_new().collect::<Vec<_>>(), vec![(kept, None)]);
+    assert!(lib.discard_untouched_new(kept));
+    assert_eq!(lib.made_new().count(), 0);
+}

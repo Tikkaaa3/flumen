@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trc, tx};
 use std::path::PathBuf;
 
 use flumen_model::{Edit, Image, ImageAt, ImageFit, ImageWidth, NewImage, Selected};
@@ -28,7 +29,7 @@ pub fn canvas_image_width(image: Image) -> f32 {
 }
 const STACK_GAP: f32 = 24.;
 /// What the foot calls an image from the clipboard, which has no name.
-const PASTED: &str = "the pasted image";
+const PASTED: &str = tx("the pasted image");
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Offered {
@@ -47,7 +48,7 @@ impl Offered {
                 || path.display().to_string(),
                 |name| name.to_string_lossy().into_owned(),
             ),
-            Offered::Encoded(_) | Offered::Bitmap(_) => PASTED.to_owned(),
+            Offered::Encoded(_) | Offered::Bitmap(_) => tr(PASTED).to_owned(),
         }
     }
 }
@@ -119,10 +120,10 @@ impl Skip {
 
     fn said(self) -> &'static str {
         match self {
-            Skip::NotAnImage => "Not an image",
-            Skip::TooLarge => "Too large to show",
-            Skip::Unreadable => "Couldn\u{2019}t be read",
-            Skip::Unsaved => "Couldn\u{2019}t be saved",
+            Skip::NotAnImage => tr("Not an image"),
+            Skip::TooLarge => tr("Too large to show"),
+            Skip::Unreadable => tr("Couldn\u{2019}t be read"),
+            Skip::Unsaved => tr("Couldn\u{2019}t be saved"),
         }
     }
 }
@@ -176,7 +177,13 @@ fn skipped_text(skipped: &[(Skip, String)]) -> Option<String> {
                 .filter(|(s, _)| *s == skip)
                 .map(|(_, name)| name.as_str())
                 .collect();
-            (!names.is_empty()).then(|| format!("{}: {}", skip.said(), names.join(", ")))
+            (!names.is_empty()).then(|| {
+                trf!(
+                    "{why}: {files}",
+                    why = skip.said(),
+                    files = names.join(trc("list separator", ", "))
+                )
+            })
         })
         .collect();
     (!said.is_empty()).then(|| said.join(". "))
@@ -255,7 +262,7 @@ impl DocumentEditor {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Add".into()),
+            prompt: Some(tr("Add").into()),
         });
         cx.spawn_in(window, async move |editor, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
@@ -279,6 +286,69 @@ impl DocumentEditor {
         window.focus(&self.focus, cx);
         let offered = paths.into_iter().map(Offered::File).collect();
         self.take_images(offered, Landing::Drop(at), window, cx);
+    }
+
+    /// **Add cover** and **Change cover**: a picker for one image, which
+    /// is stored with the note's other images and shows above its title,
+    /// its middle in view.
+    pub fn pick_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(paths) = self.answered_pick.take() {
+            return self.take_cover(paths.into_iter().next(), window, cx);
+        }
+        if probing(cx) {
+            eprintln!("replay: the cover picker opens only for a pick step");
+            return;
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("Use as cover").into()),
+        });
+        cx.spawn_in(window, async move |editor, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let _ = editor.update_in(cx, |editor, window, cx| {
+                editor.take_cover(paths.into_iter().next(), window, cx)
+            });
+        })
+        .detach();
+    }
+
+    fn take_cover(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = path else {
+            return;
+        };
+        self.intakes.started += 1;
+        let Some(store) = cx.try_global::<Images>().map(|images| images.0.clone()) else {
+            self.intake_done(Err("no image store is open".into()));
+            return;
+        };
+        let stored = cx
+            .background_executor()
+            .spawn(async move { store_all(&store, vec![Offered::File(path)]) });
+        cx.spawn_in(window, async move |editor, cx| {
+            let stored = stored.await;
+            let _ = editor.update(cx, |editor, cx| {
+                let outcome = match stored.into_iter().next() {
+                    Some(Ok(image)) => {
+                        let cover = flumen_model::Cover::new(image.hash, 0.5);
+                        editor.set_cover(Some(cover), cx);
+                        Ok(())
+                    }
+                    Some(Err(skip)) => {
+                        let said = skipped_text(&[skip]).unwrap_or_default();
+                        editor.say(Did::Skipped(said.clone().into()), cx);
+                        Err(said)
+                    }
+                    None => Ok(()),
+                };
+                editor.intake_done(outcome);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn answer_pick(&mut self, paths: Vec<PathBuf>) {

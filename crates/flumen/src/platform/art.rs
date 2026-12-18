@@ -1,101 +1,91 @@
-//! The app tile drawn in code, for the tray icon, the pictures in
-//! notifications, and the `.ico` files in `assets`: the logo's f, one
-//! curved stem and a wave crossbar, inside a thick frame in the accent at
-//! the tile's edge, the same shapes as the title bar's mark. Paper on light,
-//! slate on dark; the frame red or blue.
+//! Orbit artwork for Windows icons, the tray, notifications and the companion.
 use std::path::{Path, PathBuf};
 
 type Rgb = [f32; 3];
+/// Points in the tile's 64-unit box: a line, or a closed outline.
+type Points = Vec<(f32, f32)>;
 
-/// The tile's colours in one palette.
-struct Palette {
-    tile_top: Rgb,
-    tile_bot: Rgb,
-    frame: Rgb,
-    f: Rgb,
+/// The wave's colours on a dark ground, from its left end to its right.
+const BRIGHT: [(f32, Rgb); 5] = [
+    (0., [255., 196., 83.]),
+    (0.24, [251., 129., 137.]),
+    (0.46, [191., 124., 255.]),
+    (0.68, [99., 127., 250.]),
+    (1., [60., 228., 208.]),
+];
+/// The same colours a step deeper, to hold on a light ground.
+const DEEP: [(f32, Rgb); 5] = [
+    (0., [242., 160., 28.]),
+    (0.24, [238., 92., 108.]),
+    (0.46, [162., 87., 245.]),
+    (0.68, [72., 103., 240.]),
+    (1., [16., 181., 163.]),
+];
+
+/// The logo's colours as sRGB, 0 to 255: `u` runs from 0 at the wave's left
+/// end to 1 at its right. `deep` is the set for a light ground. Neighbours
+/// blend in OKLab, so no step between two of them turns grey.
+pub fn spectrum(u: f32, deep: bool) -> Rgb {
+    let stops = if deep { &DEEP } else { &BRIGHT };
+    let u = u.clamp(0., 1.);
+    let j = stops[1..4].iter().take_while(|(t, _)| u > *t).count();
+    let (a, c) = stops[j];
+    let (b, d) = stops[j + 1];
+    mix_oklab(c, d, (u - a) / (b - a))
 }
 
-fn palette(dark: bool, blue: bool) -> Palette {
-    if dark {
-        Palette {
-            tile_top: [34., 39., 45.],
-            tile_bot: [19., 22., 24.],
-            frame: if blue {
-                [63., 143., 224.]
-            } else {
-                [196., 65., 47.]
-            },
-            f: [255., 255., 255.],
+/// `a` to `b` by `t` through OKLab, all as sRGB from 0 to 255.
+pub fn mix_oklab(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let (a, b) = (to_oklab(a), to_oklab(b));
+    from_oklab(lerp3(a, b, t))
+}
+
+fn to_oklab(c: Rgb) -> Rgb {
+    let [r, g, b] = lin(c);
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    ]
+}
+
+fn from_oklab([l, a, b]: Rgb) -> Rgb {
+    let l_ = (l + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+    let m_ = (l - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
+    let s_ = (l - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+    [
+        srgb(4.076_741_7 * l_ - 3.307_711_6 * m_ + 0.230_969_93 * s_),
+        srgb(-1.268_438 * l_ + 2.609_757_4 * m_ - 0.341_319_4 * s_),
+        srgb(-0.004_196_086_3 * l_ - 0.703_418_6 * m_ + 1.707_614_7 * s_),
+    ]
+}
+
+/// sRGB from 0 to 255 as linear light from 0 to 1, the space every blend
+/// here happens in.
+fn lin(c: Rgb) -> Rgb {
+    c.map(|v| {
+        let v = v / 255.;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
         }
+    })
+}
+
+/// One channel of linear light as sRGB from 0 to 255.
+fn srgb(v: f32) -> f32 {
+    let v = v.clamp(0., 1.);
+    255. * if v <= 0.003_130_8 {
+        12.92 * v
     } else {
-        Palette {
-            tile_top: [255., 255., 255.],
-            tile_bot: [236., 239., 241.],
-            frame: if blue {
-                [29., 99., 196.]
-            } else {
-                [184., 55., 42.]
-            },
-            f: [22., 25., 29.],
-        }
+        1.055 * v.powf(1. / 2.4) - 0.055
     }
 }
 
-/// A stroked line as its points, in the tile's 64-unit box.
-pub struct Line(Vec<(f32, f32)>);
-
-impl Line {
-    /// Distance from `(px, py)` to the line.
-    fn distance(&self, px: f32, py: f32) -> f32 {
-        self.0
-            .windows(2)
-            .map(|pair| segment(px, py, pair[0], pair[1]))
-            .fold(f32::INFINITY, f32::min)
-    }
-
-    /// The line's points, in 64 units.
-    pub fn points(&self) -> &[(f32, f32)] {
-        &self.0
-    }
-}
-
-/// A cubic Bézier from `a` through controls `b` and `c` to `d`, as `steps`
-/// points after `a`.
-fn cubic(
-    a: (f32, f32),
-    b: (f32, f32),
-    c: (f32, f32),
-    d: (f32, f32),
-    steps: usize,
-) -> Vec<(f32, f32)> {
-    (1..=steps)
-        .map(|k| {
-            let t = k as f32 / steps as f32;
-            let u = 1. - t;
-            let (w0, w1, w2, w3) = (u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t);
-            (
-                w0 * a.0 + w1 * b.0 + w2 * c.0 + w3 * d.0,
-                w0 * a.1 + w1 * b.1 + w2 * c.1 + w3 * d.1,
-            )
-        })
-        .collect()
-}
-
-/// The f's stem: one curved stroke.
-pub fn stem_line() -> Line {
-    let mut points = vec![(45., 13.)];
-    points.extend(cubic((45., 13.), (39.5, 10.), (37., 15.5), (35.4, 22.), 14));
-    points.push((30., 44.));
-    points.extend(cubic((30., 44.), (28., 52.), (24.5, 55.), (19., 51.5), 14));
-    Line(points)
-}
-
-/// The f's crossbar: a wave inside the frame.
-pub fn short_wave_line() -> Line {
-    let mut points = vec![(11.5, 37.)];
-    points.extend(cubic((11.5, 37.), (26., 37.), (36., 28.), (52.5, 27.5), 20));
-    Line(points)
-}
 fn lerp3(a: Rgb, b: Rgb, t: f32) -> Rgb {
     [
         a[0] + (b[0] - a[0]) * t,
@@ -104,7 +94,414 @@ fn lerp3(a: Rgb, b: Rgb, t: f32) -> Rgb {
     ]
 }
 
-/// `src` at coverage `src_a` over `dst` at `dst_a`, unpremultiplied.
+/// A stroke whose width changes along it, with round ends: its middle line
+/// as points in the tile's 64-unit box, and half its width at each.
+pub struct Ribbon {
+    points: Vec<(f32, f32)>,
+    half: Vec<f32>,
+    /// The box that holds the whole stroke: left, top, right, bottom.
+    reach: [f32; 4],
+}
+
+impl Ribbon {
+    /// `width` gives the stroke's width at a share of the line's length.
+    fn new(points: Vec<(f32, f32)>, width: impl Fn(f32) -> f32) -> Ribbon {
+        let mut along = vec![0f32];
+        for pair in points.windows(2) {
+            let step = (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1);
+            along.push(along[along.len() - 1] + step);
+        }
+        let whole = along[along.len() - 1].max(1e-6);
+        let half: Vec<f32> = along.iter().map(|at| width(at / whole) / 2.).collect();
+        let widest = half.iter().copied().fold(0., f32::max);
+        let mut reach = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for &(x, y) in &points {
+            reach = [
+                reach[0].min(x - widest),
+                reach[1].min(y - widest),
+                reach[2].max(x + widest),
+                reach[3].max(y + widest),
+            ];
+        }
+        Ribbon {
+            points,
+            half,
+            reach,
+        }
+    }
+
+    /// How far `(px, py)` is outside the stroke: negative inside it. Past
+    /// `far` from the stroke's box the answer is only "at least `far`".
+    fn distance(&self, px: f32, py: f32, far: f32) -> f32 {
+        let [left, top, right, bottom] = self.reach;
+        if px < left - far || px > right + far || py < top - far || py > bottom + far {
+            return far;
+        }
+        let mut best = f32::INFINITY;
+        for i in 0..self.points.len() - 1 {
+            let (a, b) = (self.points[i], self.points[i + 1]);
+            let (bax, bay) = (b.0 - a.0, b.1 - a.1);
+            let h = (((px - a.0) * bax + (py - a.1) * bay) / (bax * bax + bay * bay).max(1e-9))
+                .clamp(0., 1.);
+            let d = (px - a.0 - bax * h).hypot(py - a.1 - bay * h);
+            best = best.min(d - (self.half[i] + (self.half[i + 1] - self.half[i]) * h));
+        }
+        best
+    }
+
+    /// The direction the line runs at point `i`, as an angle.
+    fn heading(&self, i: usize) -> f32 {
+        let last = self.points.len() - 1;
+        let (a, b) = (
+            self.points[i.saturating_sub(1)],
+            self.points[(i + 1).min(last)],
+        );
+        (b.1 - a.1).atan2(b.0 - a.0)
+    }
+
+    /// The stroke's two edges, point for point with its middle line: the
+    /// one on the line's left hand, then the one on its right.
+    fn edges(&self) -> (Points, Points) {
+        let mut left = Vec::with_capacity(self.points.len());
+        let mut right = Vec::with_capacity(self.points.len());
+        for (i, &(x, y)) in self.points.iter().enumerate() {
+            let turn = self.heading(i) + std::f32::consts::FRAC_PI_2;
+            let (nx, ny) = (turn.cos() * self.half[i], turn.sin() * self.half[i]);
+            left.push((x + nx, y + ny));
+            right.push((x - nx, y - ny));
+        }
+        (left, right)
+    }
+
+    /// The round end past point `i` of the line, from one edge round to the
+    /// other, without the two edge points themselves.
+    fn cap(&self, i: usize) -> Vec<(f32, f32)> {
+        let (x, y) = self.points[i];
+        let from = self.heading(i) + if i == 0 { -1. } else { 1. } * std::f32::consts::FRAC_PI_2;
+        (1..8)
+            .map(|k| {
+                let angle = from - std::f32::consts::PI * k as f32 / 8.;
+                (
+                    x + angle.cos() * self.half[i],
+                    y + angle.sin() * self.half[i],
+                )
+            })
+            .collect()
+    }
+
+    /// The stroke from point `from` to point `to` of its line as one closed
+    /// outline. An end of the outline that is an end of the line is round,
+    /// and one that is not is cut straight across.
+    pub fn outline(&self, from: usize, to: usize) -> Vec<(f32, f32)> {
+        let (left, right) = self.edges();
+        let last = self.points.len() - 1;
+        let to = to.min(last);
+        let mut out: Vec<(f32, f32)> = left[from..=to].to_vec();
+        if to == last {
+            out.extend(self.cap(last));
+        }
+        out.extend(right[from..=to].iter().rev());
+        if from == 0 {
+            out.extend(self.cap(0));
+        }
+        out
+    }
+
+    /// The whole stroke as one closed outline.
+    pub fn whole(&self) -> Vec<(f32, f32)> {
+        self.outline(0, self.points.len() - 1)
+    }
+
+    /// How many points the middle line has.
+    pub fn len(&self) -> usize {
+        self.points.len()
+    }
+
+    /// The first point of the middle line at or past `x`.
+    pub fn index_at(&self, x: f32) -> usize {
+        self.points
+            .iter()
+            .position(|p| p.0 >= x)
+            .unwrap_or(self.points.len() - 1)
+    }
+}
+
+/// A cubic Bézier from `a` through controls `b` and `c` to `d`, as `steps`
+/// points after `a`.
+fn cubic([a, b, c, d]: [(f32, f32); 4], steps: usize) -> impl Iterator<Item = (f32, f32)> {
+    (1..=steps).map(move |k| {
+        let t = k as f32 / steps as f32;
+        let u = 1. - t;
+        let (w0, w1, w2, w3) = (u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t);
+        (
+            w0 * a.0 + w1 * b.0 + w2 * c.0 + w3 * d.0,
+            w0 * a.1 + w1 * b.1 + w2 * c.1 + w3 * d.1,
+        )
+    })
+}
+
+/// One drawing of the f, made for a range of sizes: a small one is not a
+/// large one shrunk.
+struct Master {
+    /// Half the tile's side, in the 64-unit box.
+    tile: f32,
+    /// The f's size about the box's middle.
+    scale: f32,
+    /// How far the hook's end drops.
+    hook: f32,
+    /// The stem stands upright, on whole pixels, where a slant would blur.
+    upright: bool,
+    /// The stem's width at its ends and at its middle.
+    stem: [f32; 2],
+    /// The wave's width at its ends and at its middle.
+    wave: [f32; 2],
+    /// Half the wave's length.
+    half: f32,
+    /// How far the wave's ends sit below and above the middle.
+    rise: f32,
+    /// The clear gap the wave cuts through the stem.
+    gap: f32,
+    /// Glow, highlight and the light along the wave's top: 48 px and up.
+    rich: bool,
+    /// A quieter edge, where the edge is a large share of the tile.
+    soft: bool,
+}
+
+impl Master {
+    /// The drawing for a tile `px` pixels square, or with `tile` false for
+    /// the f alone in a box that size.
+    fn of(px: f32, tile: bool) -> Master {
+        // One pixel, in units.
+        let u = 64. / px.max(1.);
+        let plain = Master {
+            tile: 0.,
+            scale: 1.26,
+            hook: 0.2,
+            upright: false,
+            stem: [6., 7.4],
+            wave: [5., 7.4],
+            half: 26.,
+            rise: 5.4,
+            gap: 1.5,
+            rich: false,
+            soft: false,
+        };
+        match (tile, px) {
+            (false, px) if px <= 20. => Master {
+                hook: 2.,
+                upright: true,
+                stem: [2. * u; 2],
+                wave: [2. * u; 2],
+                half: 16.,
+                rise: u,
+                gap: 0.,
+                ..plain
+            },
+            (false, px) if px <= 24. => Master {
+                hook: 0.4,
+                stem: [6.6, 7.6],
+                wave: [6., 7.6],
+                rise: 5.,
+                gap: 1.3,
+                ..plain
+            },
+            (false, _) => plain,
+            (true, px) if px < 22. => Master {
+                tile: 32.,
+                scale: 1.14,
+                hook: 0.8,
+                upright: true,
+                stem: [2. * u; 2],
+                wave: [2. * u; 2],
+                half: 24. - u,
+                rise: u,
+                gap: 0.,
+                soft: true,
+                ..plain
+            },
+            (true, px) if px < 28. => Master {
+                tile: 31.5,
+                scale: 1.1,
+                hook: 0.5,
+                stem: [6.6, 7.8],
+                wave: [6., 7.8],
+                half: 23.4,
+                rise: 4.8,
+                gap: 1.2,
+                soft: true,
+                ..plain
+            },
+            (true, px) if px < 48. => Master {
+                tile: 30.5,
+                scale: 1.04,
+                hook: 0.3,
+                stem: [6., 7.6],
+                wave: [5., 7.6],
+                half: 22.4,
+                rise: 4.7,
+                ..plain
+            },
+            (true, _) => Master {
+                tile: 29.5,
+                scale: 0.98,
+                hook: 0.,
+                stem: [5.2, 7.2],
+                wave: [4.2, 7.2],
+                half: 21.5,
+                rise: 4.6,
+                gap: 1.45,
+                rich: true,
+                ..plain
+            },
+        }
+    }
+
+    /// The stem's middle line, from the hook's end to the tail's. Its lower
+    /// half is its upper half turned about the box's middle.
+    fn stem_line(&self) -> Vec<(f32, f32)> {
+        let a = [(32., 32.), (33., 27.5), (34., 21.5), (35.2, 17.)];
+        let b = [
+            (35.2, 17.),
+            (36.6, 11.6),
+            (41.4, 8.),
+            (46.2, 12.6 + self.hook),
+        ];
+        let turned = |p: (f32, f32)| (64. - p.0, 64. - p.1);
+        let mut line = vec![b[3]];
+        line.extend(cubic([b[3], b[2], b[1], b[0]], 14));
+        line.extend(cubic([a[3], a[2], a[1], a[0]], 14));
+        line.extend(cubic(a.map(turned), 14));
+        line.extend(cubic(b.map(turned), 14));
+        let lean = if self.upright { 0.2133 } else { 0. };
+        line.into_iter()
+            .map(|(x, y)| {
+                (
+                    32. + (x - 32. + lean * (y - 32.)) * self.scale,
+                    32. + (y - 32.) * self.scale,
+                )
+            })
+            .collect()
+    }
+
+    fn wave_line(&self) -> Vec<(f32, f32)> {
+        let (h, r) = (self.half, self.rise);
+        let ends = [
+            (32. - h, 32. + r),
+            (32. - h * 0.28, 32. + r),
+            (32. + h * 0.28, 32. - r),
+            (32. + h, 32. - r),
+        ];
+        let mut line = vec![ends[0]];
+        line.extend(cubic(ends, 28));
+        line
+    }
+}
+
+/// The logo's f: a stem and the wave that crosses it, as two strokes in the
+/// 64-unit box, drawn for one size.
+pub struct Glyph {
+    pub stem: Ribbon,
+    pub wave: Ribbon,
+    /// The clear gap the wave cuts through the stem, in units. None when 0.
+    pub gap: f32,
+    /// Where the wave's colours start and end, in units across the box.
+    span: (f32, f32),
+}
+
+impl Glyph {
+    fn from(master: &Master) -> Glyph {
+        let [end, middle] = master.stem;
+        let stem = Ribbon::new(master.stem_line(), |s| {
+            end + (middle - end) * (std::f32::consts::PI * s).sin().max(0.).powf(1.1)
+        });
+        let [end, middle] = master.wave;
+        let wave = Ribbon::new(master.wave_line(), |s| {
+            end + (middle - end) * (std::f32::consts::PI * s).sin().max(0.).powf(0.55)
+        });
+        Glyph {
+            stem,
+            wave,
+            gap: master.gap,
+            span: (32. - master.half - 3., 32. + master.half + 3.),
+        }
+    }
+
+    /// The f alone, drawn for a box `px` device pixels square.
+    pub fn alone(px: f32) -> Glyph {
+        Glyph::from(&Master::of(px, false))
+    }
+
+    /// The f as it stands on a tile `px` device pixels square.
+    #[cfg(test)]
+    pub fn on_tile(px: f32) -> Glyph {
+        Glyph::from(&Master::of(px, true))
+    }
+
+    /// The share of the way along the wave's colours at `x` units.
+    pub fn share(&self, x: f32) -> f32 {
+        ((x - self.span.0) / (self.span.1 - self.span.0)).clamp(0., 1.)
+    }
+
+    /// Where `share` of the way along the wave's colours falls, in units.
+    pub fn place(&self, share: f32) -> f32 {
+        self.span.0 + (self.span.1 - self.span.0) * share
+    }
+
+    /// The stem as closed outlines: one, or two where the wave's gap cuts
+    /// it. Each cut runs straight from the gap's crossing of one edge to
+    /// its crossing of the other, which follows the wave's own slant.
+    pub fn stem_outlines(&self) -> Vec<Vec<(f32, f32)>> {
+        if self.gap <= 0. {
+            return vec![self.stem.whole()];
+        }
+        let (left, right) = self.stem.edges();
+        let clear = |p: (f32, f32)| self.wave.distance(p.0, p.1, 16.) - self.gap;
+        // Where an edge enters the gap and where it leaves it, each as the
+        // crossing point and the last or first index clear of the gap.
+        let crossings = |edge: &[(f32, f32)]| {
+            let inside: Vec<bool> = edge.iter().map(|&p| clear(p) < 0.).collect();
+            let first = inside.iter().position(|&i| i)?;
+            let last = inside.iter().rposition(|&i| i)?;
+            if first == 0 || last + 1 >= edge.len() {
+                return None;
+            }
+            let cross = |a: (f32, f32), b: (f32, f32)| {
+                let (da, db) = (clear(a), clear(b));
+                let t = (da / (da - db)).clamp(0., 1.);
+                (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+            };
+            Some((
+                first - 1,
+                cross(edge[first - 1], edge[first]),
+                last + 1,
+                cross(edge[last + 1], edge[last]),
+            ))
+        };
+        let (Some(l), Some(r)) = (crossings(&left), crossings(&right)) else {
+            return vec![self.stem.whole()];
+        };
+        let end = self.stem.len() - 1;
+        let mut upper: Vec<(f32, f32)> = left[..=l.0].to_vec();
+        upper.push(l.1);
+        upper.push(r.1);
+        upper.extend(right[..=r.0].iter().rev());
+        upper.extend(self.stem.cap(0));
+        let mut lower = vec![l.3];
+        lower.extend(&left[l.2..]);
+        lower.extend(self.stem.cap(end));
+        lower.extend(right[r.2..].iter().rev());
+        lower.push(r.3);
+        vec![upper, lower]
+    }
+}
+
+/// `src` at coverage `src_a` over `dst` at `dst_a`, unpremultiplied, in
+/// linear light.
 fn over(dst: Rgb, dst_a: f32, src: Rgb, src_a: f32) -> (Rgb, f32) {
     let out_a = src_a + dst_a * (1. - src_a);
     if out_a <= 1e-6 {
@@ -133,86 +530,180 @@ fn segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     (px - a.0 - bax * h).hypot(py - a.1 - bay * h)
 }
 
-/// Signed distance to a rounded box centred on the tile, `half` from its
-/// middle to an edge, with corners of radius `r`.
-fn round_box(px: f32, py: f32, half: f32, r: f32) -> f32 {
-    let qx = (px - 32.).abs() - half + r;
-    let qy = (py - 32.).abs() - half + r;
-    qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) - r
+/// Roughly how far `(px, py)` is outside a squircle centred on the tile,
+/// `half` from its middle to an edge: a square whose corners round off
+/// without a seam where the curve begins. Negative inside.
+fn squircle(px: f32, py: f32, half: f32) -> f32 {
+    const N: f32 = 5.;
+    let (x, y) = ((px - 32.).abs(), (py - 32.).abs());
+    let g = (x.powf(N) + y.powf(N)).powf(1. / N);
+    if g < 1e-3 {
+        return -half;
+    }
+    let slope = (x.powf(2. * N - 2.) + y.powf(2. * N - 2.)).sqrt() / g.powf(N - 1.);
+    (g - half) / slope.max(1e-3)
 }
 
-/// The tile at one size. The strokes thicken a little under 20 px so the f
-/// still reads.
-struct Tile {
-    p: Palette,
-    stroke: f32,
-    lines: [Line; 2],
+/// The error function, to about one part in a million.
+fn erf(x: f32) -> f32 {
+    let t = 1. / (1. + 0.327_591_1 * x.abs());
+    let poly = t
+        * (0.254_829_6
+            + t * (-0.284_496_74 + t * (1.421_413_7 + t * (-1.453_152 + t * 1.061_405_4))));
+    (1. - poly * (-x * x).exp()).copysign(x)
 }
+
+/// The tile at one size: a midnight squircle lit from its top left, the
+/// white stem, and the wave in the logo's colours with its glow beneath.
+struct Tile {
+    master: Master,
+    glyph: Glyph,
+    /// The light along the wave's top, on the large drawing.
+    shine: Option<Ribbon>,
+    /// The edge's width, in units: one pixel, or one and a half from 128.
+    edge: f32,
+}
+
+const TILE_TOP: Rgb = [39., 50., 111.];
+const TILE_BOTTOM: Rgb = [15., 20., 48.];
 
 impl Tile {
-    fn new(dark: bool, blue: bool, pixels: f32) -> Tile {
-        Tile {
-            p: palette(dark, blue),
-            stroke: if pixels < 20. { 6. } else { 5.2 },
-            lines: [stem_line(), short_wave_line()],
+    fn new(_dark: bool, _blue: bool, pixels: f32) -> Self {
+        let master = Master::of(pixels, true);
+        let glyph = Glyph::from(&master);
+        let shine = master.rich.then(|| {
+            let [end, middle] = master.wave;
+            let line = master
+                .wave_line()
+                .into_iter()
+                .map(|(x, y)| (x, y - 0.26 * middle))
+                .collect();
+            Ribbon::new(line, move |s| {
+                0.26 * (end + (middle - end) * (std::f32::consts::PI * s).sin().max(0.).powf(0.55))
+            })
+        });
+        let edge = 64. / pixels * if pixels >= 128. { 1.5 } else { 1. };
+        Self {
+            master,
+            glyph,
+            shine,
+            edge,
         }
     }
 
-    /// The tile at a point of its 64-unit box: colour and coverage.
     fn at(&self, px: f32, py: f32, aa: f32) -> (Rgb, f32) {
-        let p = &self.p;
-        let tile_a = cover(round_box(px, py, 30., 14.), aa);
-        if tile_a <= 0. {
+        let half = self.master.tile;
+        let outside = squircle(px, py, half);
+        let tile = cover(outside, aa);
+        if tile <= 0. {
             return ([0.; 3], 0.);
         }
-        let (mut rgb, mut a) = (
-            lerp3(p.tile_top, p.tile_bot, ((py - 2.) / 60.).clamp(0., 1.)),
-            tile_a,
+        let down = ((py - (32. - half)) / (2. * half)).clamp(0., 1.);
+        let mut rgb = lin(lerp3(TILE_TOP, TILE_BOTTOM, down));
+        let paint = |rgb: Rgb, colour: Rgb, a: f32| over(rgb, 1., lin(colour), a).0;
+        let wave = self.glyph.wave.distance(px, py, 4.);
+        let colour = spectrum(self.glyph.share(px), false);
+        if self.master.rich {
+            let lit = (1. - (px - 20.).hypot(py - 6.) / 46.).max(0.);
+            rgb = paint(rgb, [143., 162., 255.], 0.13 * lit);
+            // The wave's glow: the wave blurred by 3 units and set 2 lower.
+            let d = self.glyph.wave.distance(px, py - 2., 12.);
+            let blur = 3. * std::f32::consts::SQRT_2;
+            let glow = 0.5 * (erf(-d / blur) + erf((6. + d) / blur));
+            rgb = paint(rgb, colour, 0.13 * glow.clamp(0., 1.));
+        }
+        let mut stem = cover(self.glyph.stem.distance(px, py, 4.), aa);
+        if self.glyph.gap > 0. {
+            stem *= 1. - cover(wave - self.glyph.gap, aa);
+        }
+        rgb = paint(rgb, [255.; 3], stem);
+        let on_wave = cover(wave, aa);
+        rgb = paint(rgb, colour, on_wave);
+        if let Some(shine) = &self.shine {
+            let lit = cover(shine.distance(px, py, 4.), aa) * on_wave;
+            rgb = paint(rgb, [255.; 3], 0.13 * lit);
+        }
+        let band = tile * (1. - cover(outside + self.edge, aa));
+        let (top, bottom) = if self.master.soft {
+            (0.26, 0.12)
+        } else {
+            (0.36, 0.15)
+        };
+        rgb = paint(
+            rgb,
+            lerp3([180., 192., 255.], [143., 158., 234.], down),
+            band * (top + (bottom - top) * down),
         );
-        let frame = cover(round_box(px, py, 27.5, 11.5).abs() - 2.5, aa) * tile_a;
-        if frame > 0. {
-            (rgb, a) = over(rgb, a, p.frame, frame);
-        }
-        let f = self.lines[0]
-            .distance(px, py)
-            .min(self.lines[1].distance(px, py));
-        let ink = cover(f - self.stroke / 2., aa);
-        if ink > 0. {
-            (rgb, a) = over(rgb, a, p.f, ink);
-        }
-        (rgb, a)
+        (rgb, tile)
     }
 }
 
-/// Fills an `n`×`n` RGBA buffer, sampling `at` at each pixel's centre in a
-/// `units`-wide box; `at` gets the point and the softening width.
+/// Fills an `n`×`n` RGBA buffer from `at`, which gets a point of a
+/// `units`-wide box and the softening width and gives linear light and
+/// coverage. Each pixel is the mean of a grid of samples, taken in linear
+/// light, so a white edge keeps its weight and colours do not darken where
+/// they meet.
 fn paint(n: u32, units: f32, at: impl Fn(f32, f32, f32) -> (Rgb, f32)) -> Vec<u8> {
+    let grid: u32 = if n >= 128 { 3 } else { 4 };
     let scale = units / n as f32;
-    let aa = scale * 0.7;
+    let step = scale / grid as f32;
     let mut rgba = vec![0u8; (n * n * 4) as usize];
     for y in 0..n {
         for x in 0..n {
-            let (rgb, a) = at((x as f32 + 0.5) * scale, (y as f32 + 0.5) * scale, aa);
-            if a <= 0. {
+            let (mut sum, mut alpha) = ([0f32; 3], 0f32);
+            for sy in 0..grid {
+                for sx in 0..grid {
+                    let (rgb, a) = at(
+                        x as f32 * scale + (sx as f32 + 0.5) * step,
+                        y as f32 * scale + (sy as f32 + 0.5) * step,
+                        step,
+                    );
+                    for c in 0..3 {
+                        sum[c] += rgb[c] * a;
+                    }
+                    alpha += a;
+                }
+            }
+            if alpha <= 0. {
                 continue;
             }
             let i = ((y * n + x) * 4) as usize;
+            let samples = (grid * grid) as f32;
             rgba[i..i + 4].copy_from_slice(&[
-                rgb[0].round().clamp(0., 255.) as u8,
-                rgb[1].round().clamp(0., 255.) as u8,
-                rgb[2].round().clamp(0., 255.) as u8,
-                (a * 255.).round().clamp(0., 255.) as u8,
+                srgb(sum[0] / alpha).round() as u8,
+                srgb(sum[1] / alpha).round() as u8,
+                srgb(sum[2] / alpha).round() as u8,
+                (alpha / samples * 255.).round().clamp(0., 255.) as u8,
             ]);
         }
     }
     rgba
 }
 
-/// The app tile, `n`×`n` RGBA, with the blue frame or the red one.
+/// The app tile, `n`×`n` RGBA. It is one tile in both themes and with
+/// either accent: its own edge holds it apart from a dark taskbar.
 pub fn tile_rgba(dark: bool, blue: bool, n: u32) -> Vec<u8> {
     let tile = Tile::new(dark, blue, n as f32);
     paint(n, 64., |x, y, aa| tile.at(x, y, aa))
 }
+
+/// The f alone, `n`×`n` RGBA, for the tray: no tile, drawn for exactly
+/// this size, the stem in `ink` (sRGB, 0 to 255) and the wave in the
+/// logo's colours, the deeper set over a light taskbar.
+pub fn glyph_rgba(ink: Rgb, deep: bool, n: u32) -> Vec<u8> {
+    let glyph = Glyph::alone(n as f32);
+    let ink = lin(ink);
+    paint(n, 64., |x, y, aa| {
+        let wave = glyph.wave.distance(x, y, 4.);
+        let mut stem = cover(glyph.stem.distance(x, y, 4.), aa);
+        if glyph.gap > 0. {
+            stem *= 1. - cover(wave - glyph.gap, aa);
+        }
+        let colour = lin(spectrum(glyph.share(x), deep));
+        over(ink, stem, colour, cover(wave, aa))
+    })
+}
+
 /// What a notification's picture says happened, as a badge on the tile.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Badge {
@@ -245,6 +736,7 @@ pub fn logo_rgba(dark: bool, blue: bool, badge: Badge, n: u32) -> Vec<u8> {
     } else {
         ([249., 249., 249.], [26., 26., 26.], [214., 214., 218.])
     };
+    let (fill, ink, edge) = (lin(fill), lin(ink), lin(edge));
     let (cx, cy, r) = (62., 62., 13.5);
     paint(n, 76., |x, y, aa| {
         let (mut rgb, mut a) = tile.at(x, y, aa);
@@ -300,7 +792,7 @@ fn folder() -> Option<PathBuf> {
 
 /// The bump that renames every file, so Windows' image cache never shows a
 /// picture from an older build.
-const VERSION: u32 = 3;
+const VERSION: u32 = 5;
 
 fn file(dir: &Path, name: &str, dark: bool, blue: bool) -> PathBuf {
     let theme = if dark { "dark" } else { "light" };
@@ -378,6 +870,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_wave_runs_from_amber_to_teal_and_deeper_on_light() {
+        let near = |a: Rgb, b: Rgb| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.5);
+        assert!(near(spectrum(0., false), [255., 196., 83.]));
+        assert!(near(spectrum(1., false), [60., 228., 208.]));
+        assert!(near(spectrum(0.46, false), [191., 124., 255.]));
+        assert!(near(spectrum(1., true), [16., 181., 163.]));
+    }
+
+    #[test]
+    fn the_wave_cuts_a_large_stem_in_two_and_leaves_a_small_one_whole() {
+        assert_eq!(Glyph::alone(26.).stem_outlines().len(), 2);
+        assert_eq!(Glyph::on_tile(256.).stem_outlines().len(), 2);
+        assert_eq!(Glyph::alone(16.).stem_outlines().len(), 1);
+        assert_eq!(Glyph::on_tile(16.).stem_outlines().len(), 1);
+    }
+
+    #[test]
+    fn the_small_f_stands_its_stem_on_whole_pixels() {
+        // At 16 and 20 px the stem is the two middle columns, inked all but
+        // fully, with all but clear pixels beside them, in a row between
+        // the wave and the tail.
+        for n in [16u32, 20] {
+            let rgba = glyph_rgba([255.; 3], false, n);
+            let row = n * 5 / 8;
+            assert!(alpha_at(&rgba, n, n / 2 - 1, row) > 235, "{n}");
+            assert!(alpha_at(&rgba, n, n / 2, row) > 235, "{n}");
+            assert!(alpha_at(&rgba, n, n / 2 - 2, row) < 20, "{n}");
+            assert!(alpha_at(&rgba, n, n / 2 + 1, row) < 20, "{n}");
+        }
+    }
+
     /// Writes the four app icons in `assets` from the tile, each with every
     /// size Windows asks for, as PNG frames. Run it after changing the tile:
     /// `cargo test -p flumen write_app_icons -- --ignored`.
@@ -392,7 +916,7 @@ mod tests {
             ("flumen-blue-dark.ico", true, true),
         ];
         for (name, dark, blue) in icons {
-            let sizes = [16u32, 20, 24, 32, 40, 48, 64, 256];
+            let sizes = [16u32, 20, 24, 32, 40, 48, 64, 72, 96, 128, 256];
             let frames: Vec<Vec<u8>> = sizes
                 .iter()
                 .map(|&n| {
@@ -428,6 +952,19 @@ mod tests {
                 .join("target")
                 .join(format!("{name}.png"));
             let _ = std::fs::write(preview, frames.last().unwrap());
+        }
+        // And the tray's f alone, for a dark and a light taskbar.
+        for (ground, ink, deep) in [("dark", [255.; 3], false), ("light", [27., 31., 46.], true)] {
+            for n in [16u32, 20, 24, 32] {
+                let preview = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("..")
+                    .join("..")
+                    .join("target")
+                    .join(format!("flumen-tray-{ground}-{n}.png"));
+                let _ = image::RgbaImage::from_raw(n, n, glyph_rgba(ink, deep, n))
+                    .unwrap()
+                    .save(preview);
+            }
         }
     }
 }

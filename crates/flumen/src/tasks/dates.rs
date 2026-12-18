@@ -2,19 +2,56 @@
 
 use flumen_model::{Day, MonthDay, Repeat, RepeatFrom, Unit, Weekday, Weekdays};
 
+use crate::i18n::{tr, trc, txc};
+
+/// The months' names, in English; `month_name` shows them in the language
+/// in use.
 const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
+    txc("month", "January"),
+    txc("month", "February"),
+    txc("month", "March"),
+    txc("month", "April"),
+    txc("month", "May"),
+    txc("month", "June"),
+    txc("month", "July"),
+    txc("month", "August"),
+    txc("month", "September"),
+    txc("month", "October"),
+    txc("month", "November"),
+    txc("month", "December"),
+];
+
+/// The months' names standing alone, as the date menu heads its month:
+/// some languages write a month another way inside a date.
+const MONTHS_ALONE: [&str; 12] = [
+    txc("month alone", "January"),
+    txc("month alone", "February"),
+    txc("month alone", "March"),
+    txc("month alone", "April"),
+    txc("month alone", "May"),
+    txc("month alone", "June"),
+    txc("month alone", "July"),
+    txc("month alone", "August"),
+    txc("month alone", "September"),
+    txc("month alone", "October"),
+    txc("month alone", "November"),
+    txc("month alone", "December"),
+];
+
+/// The months' short names, as a due chip shows them.
+const SHORT_MONTHS: [&str; 12] = [
+    txc("short month", "Jan"),
+    txc("short month", "Feb"),
+    txc("short month", "Mar"),
+    txc("short month", "Apr"),
+    txc("short month", "May"),
+    txc("short month", "Jun"),
+    txc("short month", "Jul"),
+    txc("short month", "Aug"),
+    txc("short month", "Sep"),
+    txc("short month", "Oct"),
+    txc("short month", "Nov"),
+    txc("short month", "Dec"),
 ];
 
 fn weekday_name(day: Day) -> &'static str {
@@ -23,37 +60,122 @@ fn weekday_name(day: Day) -> &'static str {
 
 pub fn weekday_label(day: Weekday) -> &'static str {
     match day {
-        Weekday::Monday => "Monday",
-        Weekday::Tuesday => "Tuesday",
-        Weekday::Wednesday => "Wednesday",
-        Weekday::Thursday => "Thursday",
-        Weekday::Friday => "Friday",
-        Weekday::Saturday => "Saturday",
-        Weekday::Sunday => "Sunday",
+        Weekday::Monday => trc("weekday", "Monday"),
+        Weekday::Tuesday => trc("weekday", "Tuesday"),
+        Weekday::Wednesday => trc("weekday", "Wednesday"),
+        Weekday::Thursday => trc("weekday", "Thursday"),
+        Weekday::Friday => trc("weekday", "Friday"),
+        Weekday::Saturday => trc("weekday", "Saturday"),
+        Weekday::Sunday => trc("weekday", "Sunday"),
     }
 }
 
+/// A weekday's full name where it fills a place inside a sentence, as
+/// "Every week on Monday": many languages write it in lower case there.
+pub fn weekday_in_sentence(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Monday => trc("weekday inside a sentence", "Monday"),
+        Weekday::Tuesday => trc("weekday inside a sentence", "Tuesday"),
+        Weekday::Wednesday => trc("weekday inside a sentence", "Wednesday"),
+        Weekday::Thursday => trc("weekday inside a sentence", "Thursday"),
+        Weekday::Friday => trc("weekday inside a sentence", "Friday"),
+        Weekday::Saturday => trc("weekday inside a sentence", "Saturday"),
+        Weekday::Sunday => trc("weekday inside a sentence", "Sunday"),
+    }
+}
+
+/// A weekday's short name, as "Mon".
+pub fn weekday_short(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Monday => trc("short weekday", "Mon"),
+        Weekday::Tuesday => trc("short weekday", "Tue"),
+        Weekday::Wednesday => trc("short weekday", "Wed"),
+        Weekday::Thursday => trc("short weekday", "Thu"),
+        Weekday::Friday => trc("short weekday", "Fri"),
+        Weekday::Saturday => trc("short weekday", "Sat"),
+        Weekday::Sunday => trc("short weekday", "Sun"),
+    }
+}
+
+/// The weekdays' two-letter names, Monday first, as the date menu's
+/// month and the repeat's days head their columns.
+pub const WEEKDAY_INITIALS: [&str; 7] = [
+    txc("weekday initial", "Mo"),
+    txc("weekday initial", "Tu"),
+    txc("weekday initial", "We"),
+    txc("weekday initial", "Th"),
+    txc("weekday initial", "Fr"),
+    txc("weekday initial", "Sa"),
+    txc("weekday initial", "Su"),
+];
+
+/// A weekday's two-letter name, Monday's at 0.
+pub fn weekday_initial(index: usize) -> &'static str {
+    trc("weekday initial", WEEKDAY_INITIALS[index % 7])
+}
+
+/// A month's full name inside a date, as in "3 March".
 pub fn month_name(month: u32) -> &'static str {
-    MONTHS[month as usize - 1]
+    trc("month", MONTHS[month as usize - 1])
 }
 
-/// A day of the month as it is said, such as "1st" or "22nd".
+/// A month's full name standing alone or heading something, as "March"
+/// over the date menu's month.
+pub fn month_alone(month: u32) -> &'static str {
+    trc("month alone", MONTHS_ALONE[month as usize - 1])
+}
+
+/// A month's short name, as "Nov".
+pub fn short_month(month: u32) -> &'static str {
+    trc("short month", SHORT_MONTHS[month as usize - 1])
+}
+
+/// A day of the month as it is said, such as "1st" or "22nd". The first
+/// has its own entry, as some languages write it apart from the 21st and
+/// the 31st.
 pub fn ordinal(date: u32) -> String {
-    let suffix = match (date % 10, date % 100) {
-        (_, 11..=13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
-    };
-    format!("{date}{suffix}")
+    match (date % 10, date % 100) {
+        _ if date == 1 => trcf!("ordinal day: the first", "{day}st", day = date),
+        (_, 11..=13) => trcf!("ordinal day", "{day}th", day = date),
+        (1, _) => trcf!("ordinal day", "{day}st", day = date),
+        (2, _) => trcf!("ordinal day", "{day}nd", day = date),
+        (3, _) => trcf!("ordinal day", "{day}rd", day = date),
+        _ => trcf!("ordinal day", "{day}th", day = date),
+    }
 }
 
-/// "Every week" or "Every 2 weeks".
-fn every(n: u16, unit: &str) -> String {
-    match n {
-        1 => format!("Every {unit}"),
-        n => format!("Every {n} {unit}s"),
+/// A day and a month, as "29 February".
+pub fn day_month(day: u32, month: u32) -> String {
+    trcf!(
+        "date: day and month",
+        "{day} {month}",
+        day = day,
+        month = month_name(month)
+    )
+}
+
+/// A month and its year, as the date menu heads its month: "November
+/// 2026".
+pub fn month_year(month: u32, year: i32) -> String {
+    trcf!(
+        "date: month and year",
+        "{month} {year}",
+        month = month_alone(month),
+        year = year
+    )
+}
+
+/// The weekdays a weekly repeat is on: one in full, more by their short
+/// names in a list.
+fn weekday_list(days: Weekdays) -> String {
+    let all: Vec<Weekday> = days.iter().collect();
+    match all[..] {
+        [one] => weekday_in_sentence(one).to_owned(),
+        _ => all
+            .into_iter()
+            .map(weekday_short)
+            .collect::<Vec<_>>()
+            .join(trc("list separator", ", ")),
     }
 }
 
@@ -61,32 +183,47 @@ fn every(n: u16, unit: &str) -> String {
 pub fn repeat_summary(repeat: Repeat) -> String {
     let rule = repeat.rule();
     let n = rule.every();
+    let once = n == 1;
     let text = match rule.unit() {
-        Unit::Days => every(n, "day"),
-        Unit::Weeks(Weekdays::WORK) if n == 1 => "Every weekday".into(),
-        Unit::Weeks(days) => {
-            let names: Vec<&str> = days.iter().map(|day| &weekday_label(day)[..3]).collect();
-            let names = match names[..] {
-                [_] => days.iter().map(weekday_label).collect::<Vec<_>>().join(""),
-                _ => names.join(", "),
-            };
-            format!("{} on {names}", every(n, "week"))
+        Unit::Days if once => tr("Every day").to_owned(),
+        Unit::Days => trn!("Every {count} day", "Every {count} days", n),
+        Unit::Weeks(Weekdays::WORK) if once => tr("Every weekday").to_owned(),
+        Unit::Weeks(days) if once => trf!("Every week on {days}", days = weekday_list(days)),
+        Unit::Weeks(days) => trn!(
+            "Every {count} week on {days}",
+            "Every {count} weeks on {days}",
+            n,
+            days = weekday_list(days)
+        ),
+        Unit::Months(MonthDay::On(date)) if once => {
+            trf!("Every month on the {day}", day = ordinal(u32::from(date)))
         }
-        Unit::Months(MonthDay::On(date)) => {
-            format!("{} on the {}", every(n, "month"), ordinal(u32::from(date)))
-        }
-        Unit::Months(MonthDay::Last) => format!("{} on the last day", every(n, "month")),
-        Unit::Years { month, day } => {
-            format!(
-                "{} on {day} {}",
-                every(n, "year"),
-                month_name(u32::from(month))
-            )
-        }
+        Unit::Months(MonthDay::On(date)) => trn!(
+            "Every {count} month on the {day}",
+            "Every {count} months on the {day}",
+            n,
+            day = ordinal(u32::from(date))
+        ),
+        Unit::Months(MonthDay::Last) if once => tr("Every month on the last day").to_owned(),
+        Unit::Months(MonthDay::Last) => trn!(
+            "Every {count} month on the last day",
+            "Every {count} months on the last day",
+            n
+        ),
+        Unit::Years { month, day } if once => trf!(
+            "Every year on {date}",
+            date = day_month(u32::from(day), u32::from(month))
+        ),
+        Unit::Years { month, day } => trn!(
+            "Every {count} year on {date}",
+            "Every {count} years on {date}",
+            n,
+            date = day_month(u32::from(day), u32::from(month))
+        ),
     };
     match repeat.from() {
         RepeatFrom::Due => text,
-        RepeatFrom::Finish => format!("{text}, from when you finish"),
+        RepeatFrom::Finish => trf!("{repeat}, from when you finish", repeat = text),
     }
 }
 
@@ -95,22 +232,48 @@ pub fn repeat_summary(repeat: Repeat) -> String {
 pub fn chip(due: Day, today: Day) -> String {
     let (year, month, day) = due.civil();
     match due.days() - today.days() {
-        -1 => "Yesterday".into(),
-        0 => "Today".into(),
-        1 => "Tomorrow".into(),
+        -1 => tr("Yesterday").into(),
+        0 => tr("Today").into(),
+        1 => tr("Tomorrow").into(),
         2..=6 => weekday_name(due).into(),
-        _ if year == today.civil().0 => format!("{day} {}", &month_name(month)[..3]),
-        _ => format!("{day} {} {year}", &month_name(month)[..3]),
+        _ if year == today.civil().0 => trcf!(
+            "date: day and short month",
+            "{day} {month}",
+            day = day,
+            month = short_month(month)
+        ),
+        _ => trcf!(
+            "date: day, short month and year",
+            "{day} {month} {year}",
+            day = day,
+            month = short_month(month),
+            year = year
+        ),
+    }
+}
+
+/// `chip`'s day where it fills a place inside a sentence, as in "Due
+/// today": the near days and the weekdays take their sentence entries,
+/// which many languages write in lower case. English reads as `chip`.
+pub fn chip_in_sentence(due: Day, today: Day) -> String {
+    match due.days() - today.days() {
+        -1 => trc("inside a sentence", "Yesterday").into(),
+        0 => trc("inside a sentence", "Today").into(),
+        1 => trc("inside a sentence", "Tomorrow").into(),
+        2..=6 => weekday_in_sentence(due.weekday()).into(),
+        _ => chip(due, today),
     }
 }
 
 /// A day as its weekday, date, and month, such as "Mon 9 Nov".
 pub fn short(day: Day) -> String {
     let (_, month, date) = day.civil();
-    format!(
-        "{} {date} {}",
-        &weekday_name(day)[..3],
-        &month_name(month)[..3]
+    trcf!(
+        "date: short weekday, day and short month",
+        "{weekday} {day} {month}",
+        weekday = weekday_short(day.weekday()),
+        day = date,
+        month = short_month(month)
     )
 }
 
@@ -118,21 +281,33 @@ pub fn short(day: Day) -> String {
 pub fn heading(day: Day, today: Day) -> String {
     let (year, month, date) = day.civil();
     if day == today.plus(1) {
-        return "Tomorrow".into();
+        return tr("Tomorrow").into();
     }
-    let named = format!("{} {date} {}", weekday_name(day), month_name(month));
     if year == today.civil().0 {
-        named
+        trcf!(
+            "date: weekday, day and month",
+            "{weekday} {day} {month}",
+            weekday = weekday_name(day),
+            day = date,
+            month = month_name(month)
+        )
     } else {
-        format!("{named} {year}")
+        trcf!(
+            "date: weekday, day, month and year",
+            "{weekday} {day} {month} {year}",
+            weekday = weekday_name(day),
+            day = date,
+            month = month_name(month),
+            year = year
+        )
     }
 }
 
 /// The Focus history's heading over a day's sessions.
 pub fn past_heading(day: Day, today: Day) -> String {
     match day.days() - today.days() {
-        0 => "Today".into(),
-        -1 => "Yesterday".into(),
+        0 => tr("Today").into(),
+        -1 => tr("Yesterday").into(),
         _ => heading(day, today),
     }
 }
@@ -140,7 +315,12 @@ pub fn past_heading(day: Day, today: Day) -> String {
 /// A past moment as the Linked panel and the capture menu say it: its day
 /// and its time on the 24-hour clock, such as "Today 14:05".
 pub fn moment(day: Day, hour: u16, minute: u16, today: Day) -> String {
-    format!("{} {hour:02}:{minute:02}", past_heading(day, today))
+    trcf!(
+        "date: day and time",
+        "{day} {time}",
+        day = past_heading(day, today),
+        time = format!("{hour:02}:{minute:02}")
+    )
 }
 
 /// The Monday after `today`, a week on when today is a Monday.
@@ -178,6 +358,34 @@ pub fn month_weeks(year: i32, month: u32) -> Vec<[Option<Day>; 7]> {
 pub fn step_month((year, month): (i32, u32), by: i32) -> (i32, u32) {
     let index = year * 12 + month as i32 - 1 + by;
     (index.div_euclid(12), index.rem_euclid(12) as u32 + 1)
+}
+
+/// The time worked beside a task's estimate: "25 of 40 min", or "1h 5m of
+/// 2h" once the estimate reaches an hour.
+pub fn estimate_progress(estimate: flumen_model::Estimate, worked_ms: i64) -> String {
+    let worked = u32::try_from(worked_ms.max(0) / 60_000).unwrap_or(u32::MAX);
+    if estimate.minutes() < 60 {
+        trf!(
+            "{worked} of {total} min",
+            worked = worked,
+            total = estimate.minutes()
+        )
+    } else {
+        trf!(
+            "{worked} of {total}",
+            worked = hours_and_minutes(worked),
+            total = hours_and_minutes(estimate.minutes())
+        )
+    }
+}
+
+/// A length of time in short units: 45m, 2h, 1h 15m.
+fn hours_and_minutes(total: u32) -> String {
+    match (total / 60, total % 60) {
+        (0, minutes) => trf!("{minutes}m", minutes = minutes),
+        (hours, 0) => trf!("{hours}h", hours = hours),
+        (hours, minutes) => trf!("{hours}h {minutes}m", hours = hours, minutes = minutes),
+    }
 }
 
 #[cfg(test)]

@@ -319,6 +319,10 @@ pub struct Library<P: Persist> {
     countdown_set: Option<i64>,
     /// What a session that restricts its notes last refused to open.
     blocked: Option<Blocked>,
+    /// The notes made by a New action, each with the folder it was made
+    /// in, while they may still be removed untouched. Not saved here: the
+    /// tabs file keeps it.
+    made_new: HashMap<SpaceId, Option<FolderId>>,
     /// Beside `ui`, not in it: `UiState` is `Copy` and is rewritten on
     /// every navigation.
     capture_draft: String,
@@ -415,6 +419,7 @@ impl<P: Persist> Library<P> {
             prefs: snapshot.prefs,
             countdown_set: None,
             blocked: None,
+            made_new: HashMap::new(),
             capture_draft: snapshot.capture_draft,
             companion: snapshot.companion,
             icon_places: snapshot

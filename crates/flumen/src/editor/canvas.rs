@@ -77,6 +77,9 @@ pub struct Canvas {
     /// while the pointer stays within reach of those handles, so it can
     /// cross the gap out to one. Another box under the pointer takes over.
     pub near: Option<BoxId>,
+    /// The box whose remove button is under the pointer, which lights it
+    /// and shows the hand.
+    pub over_remove: Option<BoxId>,
     /// The shape that shows the handles a connection starts from, as
     /// `near` is for a box. See `shape_link.rs`.
     pub near_shape: Option<flumen_model::ShapeId>,
@@ -154,6 +157,7 @@ impl Canvas {
             pointer: Pointer::Idle,
             hover: Under::Empty,
             near: None,
+            over_remove: None,
             near_shape: None,
             save: None,
             tween: None,
@@ -339,8 +343,16 @@ impl DocumentEditor {
             }
         }
         let mut rooms = vec![surface::box_room(px(0.), Default::default()); blocks.len()];
+        let pdf = document.layout() == flumen_model::Layout::Pdf;
         for (shown, run) in &runs {
-            rooms[run.clone()].fill(shown.room());
+            let label = labels.contains(&shown.id);
+            for ix in run.clone() {
+                let lead = match blocks[ix].0.kind() {
+                    BlockKind::Paragraph => surface::box_lead(shown, label, pdf, ix == run.start),
+                    _ => Default::default(),
+                };
+                rooms[ix] = shown.room().with_lead(lead);
+            }
         }
         let metrics = blocks
             .iter()
@@ -921,6 +933,11 @@ impl DocumentEditor {
         Some(canvas.view.map(viewport))
     }
 
+    /// The note menu's **Fit all**: `zoom_to_fit`, from outside the editor.
+    pub fn fit_all(&mut self, cx: &mut Context<Self>) {
+        self.zoom_to_fit(cx);
+    }
+
     /// The pane column's Fit: shows everything on the canvas (boxes,
     /// drawings, shapes, and lines) at the largest step that holds it all,
     /// never above 100%. An empty canvas goes to 100%.
@@ -990,6 +1007,25 @@ impl DocumentEditor {
     /// The wheel scrolls, `Shift`+wheel scrolls sideways, a touchpad pans
     /// by its exact pixels in both directions, and `Ctrl`+wheel zooms a
     /// step a notch around the pointer.
+    /// Steps a note page's zoom by whole levels as `notches` add up, in
+    /// when positive: the wheel with `Ctrl`, a touchpad's pinch, which
+    /// Windows often sends as the same, and a pinch's own events. The page
+    /// keeps the caret in view as it reflows.
+    pub(super) fn page_zoom_by(&mut self, notches: f32, cx: &mut Context<Self>) {
+        self.page_notches += notches;
+        let steps = self.page_notches.trunc();
+        if steps == 0. {
+            return;
+        }
+        self.page_notches -= steps;
+        let zoom = (0..steps.abs() as i32).fold(self.view.zoom(), |zoom, _| {
+            super::surface::step_page_zoom(zoom, steps.signum() as i32)
+        });
+        self.page_fit = false;
+        self.set_page_zoom(zoom, cx);
+        cx.notify();
+    }
+
     pub(super) fn canvas_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         self.on_canvas(cx, |canvas, viewport| {
             if event.modifiers.control {
@@ -1027,9 +1063,16 @@ impl DocumentEditor {
     /// A pinch zooms freely around its centre and snaps to the nearest
     /// step when it ends. A cancelled one puts the view back.
     pub(super) fn pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
-        if self.canvas.is_some() {
-            self.wheeled = Some(Wheeled::Zoom);
+        if self.canvas.is_none() {
+            // A note page steps its zoom as the pinch goes, one level each
+            // time the fingers have spread or closed by `PAGE_PINCH_STEP`.
+            match event.phase {
+                TouchPhase::Moved => self.page_zoom_by(event.delta / super::PAGE_PINCH_STEP, cx),
+                _ => self.page_notches = 0.,
+            }
+            return;
         }
+        self.wheeled = Some(Wheeled::Zoom);
         self.on_canvas(cx, |canvas, viewport| match event.phase {
             TouchPhase::Started => canvas.pinch_from = Some(canvas.view),
             TouchPhase::Moved => {

@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use flumen_model::{
-    Layout, Library, Renamed, Snapshot, Space, SpaceFilter, SpaceId, SpacesView, Tag, TagName,
-    Timestamp,
+    Cover, Layout, Library, Renamed, Snapshot, Space, SpaceFilter, SpaceId, SpacesView, Tag,
+    TagName, Timestamp,
 };
 use rusqlite::{Connection, params};
 
@@ -42,6 +42,52 @@ fn seen<P: flumen_model::Persist>(library: &Library<P>, spaces: &[SpaceId]) -> S
             })
             .collect(),
     )
+}
+
+/// Migration 44: a page's cover is set, read back after a restart with its
+/// focal point, kept off canvases, counted as a used image, and cleared.
+#[test]
+fn a_cover_comes_back_after_a_restart_and_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let used = |path: &Path, image: flumen_model::ImageHash| {
+        let conn = Connection::open(path).unwrap();
+        crate::backup::used_images_set(&conn)
+            .unwrap()
+            .contains(&image.to_hex())
+    };
+    let (writer, snapshot) = open(&path);
+    let mut library = Library::open(snapshot, writer.clone(), t(1000));
+
+    let page = library.create_space(Layout::Pages, t(1000));
+    let canvas = library.create_space(Layout::Canvas, t(1001));
+    let image = flumen_model::ImageHash::from_bytes([7; 32]);
+    let cover = Cover::new(image, 0.25);
+    library.set_cover(page, Some(cover)).unwrap();
+    assert!(library.set_cover(canvas, Some(cover)).is_err());
+    assert!(library.set_cover(SpaceId::INBOX, Some(cover)).is_err());
+    let updated = library.space(page).unwrap().updated_at();
+    drop((library, writer));
+    assert!(used(&path, image), "a backup keeps the cover's image file");
+
+    let (writer, snapshot) = open(&path);
+    let mut library = Library::open(snapshot, writer.clone(), t(2000));
+    let read = library.space(page).unwrap().cover().unwrap();
+    assert_eq!(read, cover);
+    assert_eq!(read.focus(), 0.25);
+    assert_eq!(library.space(page).unwrap().updated_at(), updated);
+    assert_eq!(library.space(canvas).unwrap().cover(), None);
+
+    library
+        .set_cover(page, Some(Cover::new(image, 1.)))
+        .unwrap();
+    library.set_cover(page, None).unwrap();
+    drop((library, writer));
+    assert!(!used(&path, image), "a cleared cover's image is free to go");
+
+    let (writer, snapshot) = open(&path);
+    let library = Library::open(snapshot, writer, t(3000));
+    assert_eq!(library.space(page).unwrap().cover(), None);
 }
 
 #[test]

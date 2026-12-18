@@ -3,6 +3,7 @@
 //! knows the sheet size, the margins, the gap, the desk, how a box stacks
 //! its blocks, or how the zoom maps. Canvas units are page units.
 
+use crate::i18n::{tr, trc, tx};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt;
@@ -24,7 +25,9 @@ use gpui::{
 use super::card_face::{self, FacePiece};
 use super::connect::{Drawn, LinePaint};
 use super::image::ImagePaint;
-use super::layout::{Affinity, BlockLayout, BlockStyle, FACE_IMAGE_ROWS, Room, RowInk, label_ink};
+use super::layout::{
+    Affinity, BlockLayout, BlockStyle, FACE_IMAGE_ROWS, Lead, Room, RowInk, label_ink,
+};
 use super::painter::{self, Ink, Place};
 use crate::highlight::Span;
 use crate::motion;
@@ -37,7 +40,7 @@ const CARET_WIDTH: Pixels = px(1.5);
 /// Vim's block caret is this much of its line's height wide, the same
 /// over every character, as a terminal's is.
 const BLOCK_CARET: f32 = 0.42;
-const CHECKBOX: Pixels = px(14.);
+const CHECKBOX: Pixels = px(16.);
 /// How far a selection reaches past a row it continues from, so a selected
 /// line break or empty block shows.
 const BREAK_WIDTH: Pixels = px(6.);
@@ -67,9 +70,11 @@ const REVEAL_MARGIN: Pixels = px(24.);
 const CANVAS_STEPS: RangeInclusive<i32> = -26..=16;
 /// A card's corner radius, in canvas units, so its corners scale with the
 /// zoom.
-pub const CARD_RADIUS: Pixels = px(8.);
+pub const CARD_RADIUS: Pixels = px(10.);
 /// How strongly a card's border colour tints it when it has no background.
 pub const CARD_TINT_ALPHA: f32 = 0.13;
+/// How strong a tinted card box's line is: its hue at about half.
+pub const CARD_LINE_ALPHA: f32 = 0.5;
 /// Where each side's connection handle sits outside a box, in screen pixels:
 /// the same on every side, past the reach of its resize handles.
 const CONNECTOR_TOP: Pixels = px(19.);
@@ -214,6 +219,15 @@ struct Paper {
     /// Extra room below the note page's title for what sits under it: its
     /// head row of tags, and a named note's details line under that.
     tags: Pixels,
+    /// Above the first sheet's head: the top margin on A4, and on a flowing
+    /// page the room the pane's floating controls keep.
+    top: Pixels,
+    /// A note page as the app shows it: one borderless sheet as wide as the
+    /// pane and as long as its text, never less than the pane, with the
+    /// text in a centred column. A4 sheets are for export.
+    flow: bool,
+    /// A flowing sheet's least height: the pane's.
+    least: Pixels,
 }
 
 /// 210 x 297 mm with 20 mm margins, rounded to whole units.
@@ -228,17 +242,49 @@ const A4: Paper = Paper {
     desk: px(12.),
     head: px(0.),
     tags: px(0.),
+    top: px(76.),
+    flow: false,
+    least: px(0.),
 };
+
+/// A flowing page's text column at its widest, as in the design.
+pub const FLOW_TEXT: Pixels = px(720.);
+/// A flowing page's side margins: this share of the pane, and at least
+/// `FLOW_SIDE_LEAST`.
+const FLOW_SIDE: f32 = 0.065;
+const FLOW_SIDE_LEAST: Pixels = px(24.);
+/// The narrowest a flowing sheet gets, in page units; a narrower pane
+/// shows its left part.
+const FLOW_NARROWEST: Pixels = px(240.);
+/// The title's row on a flowing page.
+pub const FLOW_TITLE_ROW: Pixels = px(super::FLOW_TITLE_ROW_PX);
+/// From the title's row to its tags' row of chips, `+` and `v`.
+pub const FLOW_META_TOP: Pixels = px(14.);
+/// One line of chips, and each further line with the gap above it.
+pub const FLOW_META_LINE: Pixels = px(26.);
+pub const FLOW_META_WRAP: Pixels = px(30.);
+/// From the chips to the line under the head, and from that line to the
+/// first line of text.
+pub const FLOW_RULE_ABOVE: Pixels = px(21.);
+pub const FLOW_RULE_BELOW: Pixels = px(22.);
+/// Room under the last line, so it scrolls clear of the Dock.
+const FLOW_FOOT: Pixels = px(150.);
+/// Where a flowing page's title row starts, under one row of the pane's
+/// floating controls.
+pub const FLOW_HEAD_TOP: Pixels = px(60.);
 
 /// The room a named note's heading takes above its first line, so the
 /// first line starts about 150 down a 1280 x 800 window. A note still named
 /// after its first line shows only its name, in the top margin.
+#[cfg(test)]
 const HEAD_ROOM: Pixels = px(26.);
 /// Extra room below the note page's title for its head row when the note
 /// carries tags, so the tags never overlap the first line of text.
+#[cfg(test)]
 pub const TAGS_ROOM: Pixels = px(28.);
 /// Each further line the head row's tags wrap to: a tag's height and the
 /// gap above it.
+#[cfg(test)]
 const TAG_LINE: Pixels = px(29.);
 /// The most lines of tags the first sheet keeps room for; more overlap.
 const MOST_HEAD_ROWS: usize = 6;
@@ -257,10 +303,13 @@ impl Paper {
         } else {
             px(0.)
         };
-        self.top(page) + self.margin + head
+        self.top(page) + self.top + head
     }
 
     fn content_bottom(&self, page: usize) -> Pixels {
+        if self.flow {
+            return px(f32::MAX / 4.);
+        }
         self.top(page) + self.size.height - self.margin
     }
 
@@ -305,6 +354,50 @@ impl Surface {
     /// named, for its head row of tags below it, `tag_rows` lines of them,
     /// 0 when the note carries none, and for a named note's details line
     /// under those.
+    /// A note page as the app shows it: one borderless sheet `pane` wide
+    /// at `zoom`, its text in a column up to `FLOW_TEXT` wide in the middle,
+    /// under the head: the title row `head_top` down, its row of chips,
+    /// `tag_rows` lines of them, the details line when `details` shows it,
+    /// and the line under the head.
+    pub fn flowing(
+        pane: Size<Pixels>,
+        zoom: f32,
+        head_top: Pixels,
+        title_lines: usize,
+        tag_rows: usize,
+        details: bool,
+    ) -> Surface {
+        let zoom = clamp_page_zoom(zoom);
+        let width = (pane.width / zoom).max(FLOW_NARROWEST);
+        let side = (width * FLOW_SIDE).max(FLOW_SIDE_LEAST);
+        let text = (width - side * 2.).min(FLOW_TEXT).max(px(120.));
+        let rows = tag_rows.clamp(1, MOST_HEAD_ROWS);
+        let tags = FLOW_META_TOP
+            + FLOW_META_LINE
+            + FLOW_META_WRAP * (rows - 1) as f32
+            + if details { DETAILS_ROOM } else { px(0.) }
+            + FLOW_RULE_ABOVE
+            + px(1.)
+            + FLOW_RULE_BELOW;
+        Surface {
+            paper: Paper {
+                size: Size {
+                    width,
+                    height: px(f32::MAX / 4.),
+                },
+                margin: ((width - text) / 2.).max(px(0.)),
+                gap: px(0.),
+                desk: px(0.),
+                head: FLOW_TITLE_ROW * title_lines.max(1) as f32,
+                tags,
+                top: head_top,
+                flow: true,
+                least: pane.height / zoom,
+            },
+        }
+    }
+
+    #[cfg(test)]
     pub fn a4_headed(named: bool, tag_rows: usize) -> Surface {
         let head = if named { HEAD_ROOM } else { px(0.) };
         let tags = match tag_rows.min(MOST_HEAD_ROWS) {
@@ -326,11 +419,23 @@ impl Surface {
     /// which no image grows past, so an image first in the note fits there.
     pub fn room(&self) -> Room {
         let paper = &self.paper;
+        if paper.flow {
+            // An image is held to an A4 sheet's text height, whatever the
+            // head, so the room only changes with the column's width.
+            return Room {
+                width: paper.text_width(),
+                height: Some(A4.size.height - A4.margin * 2.),
+                size: Default::default(),
+                align: Default::default(),
+                lead: Default::default(),
+            };
+        }
         Room {
             width: paper.text_width(),
             height: Some(paper.size.height - paper.margin * 2. - paper.head - paper.tags),
             size: Default::default(),
             align: Default::default(),
+            lead: Default::default(),
         }
     }
 
@@ -349,7 +454,12 @@ impl Surface {
         let width = self.paper.size.width;
         let span = viewport.size.width / zoom;
         let side = DESK_SIDE / zoom;
-        let across = if span >= width + side * 2. {
+        let across = if self.paper.flow {
+            match span >= width {
+                true => Across::Centred(width),
+                false => Across::Left(left.clamp(px(0.), width - span)),
+            }
+        } else if span >= width + side * 2. {
             Across::Centred(width)
         } else {
             Across::Left(left.clamp(-side, width + side - span))
@@ -368,7 +478,10 @@ impl Surface {
     /// in view, as `view_at` holds it. `None` while the sheet is centred.
     pub fn across(&self, view: &ViewMap) -> Option<crate::sideways::Across> {
         let left = view.left_edge()?;
-        let side = DESK_SIDE / view.zoom;
+        let side = match self.paper.flow {
+            true => px(0.),
+            false => DESK_SIDE / view.zoom,
+        };
         Some(crate::sideways::Across {
             from: f32::from(-side),
             to: f32::from(self.paper.size.width + side),
@@ -459,6 +572,12 @@ impl Surface {
             }
         }
         let pages = page + 1;
+        let mut paper = paper;
+        if paper.flow {
+            // One sheet, as long as its text and the room under it, and
+            // never shorter than the pane.
+            paper.size.height = (y + FLOW_FOOT).max(paper.least);
+        }
         Frame {
             blocks,
             pieces,
@@ -641,7 +760,39 @@ pub fn box_room(width: Pixels, text: BoxText) -> Room {
         height: None,
         size: text.size,
         align: text.align,
+        lead: Lead::None,
     }
+}
+
+/// The part a paragraph plays in its box on a note space: in a card box of
+/// text in the text's own colour, not a shape's label, the first block is
+/// the bold title and the rest the quieter body. `first` says whether the
+/// block starts its box. A box of one card, code, or image has no
+/// paragraph that shows, so it needs no test here.
+pub fn box_lead(shown: &Shown, label: bool, pdf: bool, first: bool) -> Lead {
+    let card = shown.frame == BoxFrame::Card && !label && !pdf;
+    match (card && shown.text.color == Tint::Text, first) {
+        (false, _) => Lead::None,
+        (true, true) => Lead::Title,
+        (true, false) => Lead::Body,
+    }
+}
+
+/// The room block `block` of a note space's box is laid out in: its box's,
+/// with the part it plays there.
+pub fn block_room(document: &flumen_model::Document, block: &flumen_model::Block) -> Option<Room> {
+    let id = block.textbox()?;
+    let textbox = document.textbox(id)?;
+    let room = box_room(px(textbox.width()), textbox.text());
+    if document.layout() != flumen_model::Layout::Canvas || block.kind() != BlockKind::Paragraph {
+        return Some(room);
+    }
+    let run = document.box_blocks(id)?;
+    let first = document
+        .get(run.start)
+        .is_some_and(|b| b.id() == block.id());
+    let label = flumen_model::label_shape(document, id).is_some();
+    Some(room.with_lead(box_lead(&Shown::from(textbox), label, false, first)))
 }
 
 /// What a frame knows about a block's size.
@@ -931,6 +1082,13 @@ pub struct CanvasMarks {
     /// The boxes that show a faint outline, so a box with no fill can be
     /// found.
     pub outlined: Vec<BoxId>,
+    /// The box under the pointer, which shows its remove button and its
+    /// resize corner.
+    pub hovered: Option<BoxId>,
+    /// The box being written in, which shows a focus ring.
+    pub editing: Option<BoxId>,
+    /// The box whose remove button is under the pointer, lit as a button.
+    pub remove_lit: Option<BoxId>,
 }
 
 /// A card's frame on one piece, in page units. `top` and `bottom` say
@@ -942,7 +1100,42 @@ struct CardPiece {
     bottom: bool,
     /// Each part of the card whose first row is on this piece.
     parts: Vec<PartRow>,
+    /// On a page, what the design dresses the editable form in.
+    dress: Option<Dressed>,
 }
+
+/// A page card's editable form as the design shows it, on one piece, in
+/// page units: the strip with its `×`, a labelled field round each part,
+/// and the Done button under the answer.
+#[derive(Clone, PartialEq, Debug)]
+struct Dressed {
+    /// The strip and its `×`, while the piece holds the card's top.
+    strip: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
+    fields: Vec<Field>,
+    /// While the piece holds the card's bottom.
+    done: Option<Bounds<Pixels>>,
+}
+
+/// One of a dressed card's fields: its part, its box, and whether the part
+/// is empty, which shows its placeholder.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Field {
+    part: Part,
+    bounds: Bounds<Pixels>,
+    blank: bool,
+}
+
+/// How far a dressed card's fields sit in from its frame, on both sides.
+const FIELD_INSET: Pixels = px(16.);
+/// How far a field's label sits above the field, and its line's height.
+const FIELD_LABEL_ABOVE: Pixels = px(19.);
+const FIELD_LABEL_LINE: Pixels = px(15.);
+/// The Done button: how far under the last field, and its size.
+const DONE_GAP: Pixels = px(5.);
+const DONE_SIZE: Size<Pixels> = Size {
+    width: px(68.),
+    height: px(27.),
+};
 
 impl CardPiece {
     /// The divider's y, on the top edge of the answer's first row.
@@ -981,15 +1174,23 @@ enum Part {
 impl Part {
     fn letter(self) -> &'static str {
         match self {
-            Part::Question => "Q",
-            Part::Answer => "A",
+            Part::Question => trc("card letter", "Q"),
+            Part::Answer => trc("card letter", "A"),
         }
     }
 
     fn placeholder(self) -> &'static str {
         match self {
-            Part::Question => "Question",
-            Part::Answer => "Answer",
+            Part::Question => tr("Question"),
+            Part::Answer => tr("Answer"),
+        }
+    }
+
+    /// What an empty field says, as the design's placeholders do.
+    fn prompt(self) -> &'static str {
+        match self {
+            Part::Question => tr("Type a question"),
+            Part::Answer => tr("Type an answer"),
         }
     }
 }
@@ -1213,8 +1414,12 @@ pub struct PageNumber {
 impl fmt::Display for PageNumber {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.of {
-            Some(pages) => write!(f, "Page {} of {}", self.page + 1, pages),
-            None => write!(f, "Page {}", self.page + 1),
+            Some(pages) => f.write_str(&trf!(
+                "Page {page} of {count}",
+                page = self.page + 1,
+                count = pages
+            )),
+            None => f.write_str(&trf!("Page {page}", page = self.page + 1)),
         }
     }
 }
@@ -1561,6 +1766,9 @@ pub struct Overlay {
     /// Title on its empty title and Write here on its empty body. Painted,
     /// never stored, so no export or tool sees them.
     pub writing: Option<usize>,
+    /// The checklist line under the pointer, by block index, which takes
+    /// the hover fill behind it.
+    pub hover_line: Option<usize>,
     /// Each block's highlighted and struck-through text, by block index.
     pub styled: HashMap<usize, Styled>,
     /// The cards suspended from Study, by block index, which their faces
@@ -1721,6 +1929,26 @@ impl Frame {
     /// Where the note's name floats on the first sheet: the top left of a
     /// row `HEAD_ROW` tall above the text, `HEAD_GAP` over its first line,
     /// and the text's width. `None` on a canvas.
+    /// Where a page with nothing written starts, and its line's style: its
+    /// one shown block is an empty paragraph. `None` otherwise.
+    fn empty_start(&self) -> Option<(Point<Pixels>, BlockStyle)> {
+        let mut shown = self.pieces.iter().filter(|piece| !self.spare(piece));
+        let piece = shown.next()?;
+        if shown.next().is_some() {
+            return None;
+        }
+        let layout = self.blocks[piece.block].layout()?;
+        let style = layout.style;
+        let plain = style.inset == px(0.)
+            && style.pad == px(0.)
+            && !style.mono
+            && style.font_size <= px(17.)
+            && layout.card.is_none()
+            && layout.face.is_none();
+        let empty = layout.rows().len() == 1 && layout.rows()[0].bytes.is_empty();
+        (plain && empty).then_some((piece.origin, style))
+    }
+
     /// The top left of the first sheet's first row, for the report. `None`
     /// on a canvas and in an empty frame.
     pub fn first_line(&self) -> Option<PagePoint> {
@@ -1730,6 +1958,12 @@ impl Frame {
 
     pub fn head(&self) -> Option<(PagePoint, Pixels)> {
         let paper = self.sheets()?.paper;
+        if paper.flow {
+            return Some((
+                PagePoint(point(paper.margin, paper.desk + paper.top)),
+                paper.text_width(),
+            ));
+        }
         let y = paper.content_top(0) - paper.tags - HEAD_GAP - HEAD_ROW;
         Some((PagePoint(point(paper.margin, y)), paper.text_width()))
     }
@@ -2512,6 +2746,22 @@ impl Frame {
                 piece.origin.x + layout.style.inset,
                 piece.origin.y + layout.row_offset(piece.rows.start, row),
             );
+            if !layout.rows()[row].cells.is_empty() {
+                // A row with right-to-left text: the selected clusters
+                // wherever they stand, then the break at the row's end.
+                let mut spans = crate::rows::spans(layout.rows(), row, lo, hi);
+                if continues {
+                    let end = layout.x_for(row, bytes.end);
+                    spans.push(end..end + BREAK_WIDTH);
+                }
+                rects.extend(spans.into_iter().map(|span| {
+                    Bounds::new(
+                        point(origin.x + span.start, origin.y),
+                        size(span.end - span.start, layout.line_height()),
+                    )
+                }));
+                continue;
+            }
             let left = layout.x_for(row, lo);
             let right = layout.x_for(row, hi) + if continues { BREAK_WIDTH } else { px(0.) };
             rects.push(Bounds::new(
@@ -2693,13 +2943,18 @@ impl Frame {
     pub fn checkbox_at(&self, at: PagePoint) -> Option<usize> {
         let pieces = self.pieces_at(at);
         let at = at.0;
-        let piece = pieces
+        // Every line that starts near the point is tried, not only the
+        // lowest: a press on the lower half of a box is within a box's
+        // height of the next line's start, whose own box it misses.
+        pieces
             .iter()
             .rev()
-            .find(|piece| piece.rows.start == 0 && piece.origin.y <= at.y + CHECKBOX)?;
-        self.checkbox(piece.block)
-            .filter(|bounds| bounds.dilate(px(3.)).contains(&at))
-            .map(|_| piece.block)
+            .filter(|piece| piece.rows.start == 0 && piece.origin.y <= at.y + CHECKBOX)
+            .find_map(|piece| {
+                self.checkbox(piece.block)
+                    .filter(|bounds| bounds.dilate(px(3.)).contains(&at))
+                    .map(|_| piece.block)
+            })
     }
 
     /// Where a stroke may start at `at`: the sheet under it on Pages, and
@@ -2968,16 +3223,90 @@ impl Frame {
             .filter(|(_, first, _)| piece.rows.contains(first))
             .map(|(part, first, blank)| PartRow {
                 part,
-                top: piece.origin.y + layout.line_height() * (first - piece.rows.start) as f32,
+                top: piece.origin.y + layout.row_offset(piece.rows.start, first),
                 blank,
             })
             .collect();
+        let dress = layout
+            .dress
+            .is_some()
+            .then(|| self.dressed(piece, layout, frame, top, bottom));
         Some(CardPiece {
             frame,
             top,
             bottom,
             parts,
+            dress,
         })
+    }
+
+    /// A page card's editable form dressed as the design's, on `piece`,
+    /// whose frame is `frame`.
+    fn dressed(
+        &self,
+        piece: &Piece,
+        layout: &BlockLayout,
+        frame: Bounds<Pixels>,
+        top: bool,
+        bottom: bool,
+    ) -> Dressed {
+        let style = &layout.style;
+        let line = style.line_height;
+        let edge = px(1.) * style.scale;
+        let y = |row: usize| piece.origin.y + layout.row_offset(piece.rows.start, row);
+        let left = frame.left() + FIELD_INSET * style.scale;
+        let right = frame.right() - FIELD_INSET * style.scale;
+        let field = |from: Pixels, to: Pixels| {
+            Bounds::from_corners(point(left, from - edge), point(right, to + edge))
+        };
+        let count = layout.rows().len();
+        let card = layout.card.unwrap_or(super::layout::CardRows {
+            blank_question: true,
+            answer: None,
+        });
+        let question_end = layout.answer_first().unwrap_or(count);
+        let question = field(y(0), y(question_end - 1) + line);
+        let answer = match card.answer {
+            Some(answer) => field(y(answer.first), y(count - 1) + line),
+            None => {
+                let mid = layout.dress.map_or(px(0.), |dress| dress.mid);
+                let from = question.bottom() + mid - edge * 2.;
+                field(from + edge, from + edge + line)
+            }
+        };
+        let blank_answer = card.answer.is_none_or(|answer| answer.blank);
+        let fields = [
+            (Part::Question, question, card.blank_question, 0),
+            (
+                Part::Answer,
+                answer,
+                blank_answer,
+                question_end.min(count - 1),
+            ),
+        ]
+        .into_iter()
+        .filter(|(.., row)| piece.rows.contains(row))
+        .map(|(part, bounds, blank, _)| Field {
+            part,
+            bounds,
+            blank,
+        })
+        .collect();
+        let strip = top.then(|| card_face::page_header(frame, style.pad + line));
+        let done = bottom.then(|| {
+            Bounds::new(
+                point(left, answer.bottom() + DONE_GAP * style.scale),
+                size(
+                    DONE_SIZE.width * style.scale,
+                    DONE_SIZE.height * style.scale,
+                ),
+            )
+        });
+        Dressed {
+            strip,
+            fields,
+            done,
+        }
     }
 
     /// A card's face on one piece, when `piece` shows one.
@@ -2997,6 +3326,15 @@ impl Frame {
                 size(frame.size.width, layout.line_height()),
             )
         });
+        // A page card's strip sits on its header row, its first.
+        let (header, close) = match (rows.band, row_top(0)) {
+            (Some(_), Some(_)) if top => {
+                let (strip, close) =
+                    card_face::page_header(frame, layout.style.pad + layout.line_height());
+                (Some(strip), Some(close))
+            }
+            _ => (None, None),
+        };
         Some(FacePiece {
             frame,
             top,
@@ -3004,7 +3342,8 @@ impl Frame {
             rows,
             text_top: row_top(rows.first),
             band,
-            answer_top: rows.answer.and_then(|(first, _)| row_top(first)),
+            header,
+            close,
         })
     }
 
@@ -3034,6 +3373,42 @@ impl Frame {
             Ground::Canvas(_) => self.pieces_at(at).iter().find(over),
         };
         piece.map(|piece| piece.block)
+    }
+
+    /// The page card whose `×` is under `at`, by block index: on its face,
+    /// or on the strip of its editable form.
+    pub fn face_close_at(&self, at: PagePoint) -> Option<usize> {
+        let over = |piece: &&Piece| {
+            let dressed = || self.card_piece(piece)?.dress?.strip.map(|(_, close)| close);
+            self.face_piece(piece)
+                .and_then(|face| face.close)
+                .or_else(dressed)
+                .is_some_and(|close| close.contains(&at.0))
+        };
+        let piece = match &self.ground {
+            Ground::Sheets(_) => self.visible(at.0.y, at.0.y).find(over),
+            Ground::Canvas(_) => self.pieces_at(at).iter().find(over),
+        };
+        piece.map(|piece| piece.block)
+    }
+
+    /// The page card whose Done button is under `at`, by block index.
+    pub fn card_done_at(&self, at: PagePoint) -> Option<usize> {
+        let over = |piece: &&Piece| {
+            self.card_piece(piece)
+                .and_then(|card| card.dress?.done)
+                .is_some_and(|done| done.contains(&at.0))
+        };
+        self.visible(at.0.y, at.0.y)
+            .find(over)
+            .map(|piece| piece.block)
+    }
+
+    /// Card `block`'s Done button, while it is written in on a page.
+    pub fn card_done(&self, block: usize) -> Option<PageRect> {
+        self.pieces_of(block)
+            .find_map(|piece| self.card_piece(piece)?.dress?.done)
+            .map(PageRect)
     }
 
     /// The card whose face is under `at`, by block index.
@@ -3161,15 +3536,36 @@ impl Frame {
             Ground::Sheets(sheets) => sheets.paper,
             Ground::Canvas(_) => return Some(self.paint_canvas(view, overlay, ink, theme, window)),
         };
-        window.paint_quad(fill(view.viewport, theme.desk));
+        let flow = paper.flow;
+        window.paint_quad(fill(
+            view.viewport,
+            if flow { theme.background } else { theme.desk },
+        ));
+        if flow {
+            // The head keeps the room the line under it took, with no line,
+            // so the head and its cover read as one piece.
+            // An empty page says where to start, faint, on its first line.
+            if let Some((origin, style)) = self.empty_start() {
+                let words = label(tr("Start writing\u{2026}").into(), style.font_size, window);
+                let at = Place {
+                    origin: view.point(origin),
+                    line_height: style.line_height,
+                    zoom: view.zoom,
+                    text_zoom: view.text_zoom,
+                };
+                paint_label(&words, style.font_size, at, theme.faint, window);
+            }
+        }
         let (top, bottom) = (view.top, view.top + view.height());
         let ink_took = std::cell::Cell::new(Duration::ZERO);
         let text_took = std::cell::Cell::new(Duration::ZERO);
         let mut images_took: Option<Duration> = None;
         for page in self.pages_in(view) {
             let sheet = view.rect(paper.sheet(page));
-            window.paint_quad(fill(sheet.dilate(px(1.)), theme.sheet_border));
-            window.paint_quad(fill(sheet, theme.surface));
+            if !flow {
+                window.paint_quad(fill(sheet.dilate(px(1.)), theme.sheet_border));
+                window.paint_quad(fill(sheet, theme.surface));
+            }
             let from = self.pieces.partition_point(|piece| piece.page < page);
             let to = self.pieces.partition_point(|piece| piece.page <= page);
             let mut pieces: Vec<&Piece> = self.pieces[from..to]
@@ -3231,13 +3627,11 @@ impl Frame {
 
     /// Every box in view and everything drawn on the bare canvas in one
     /// paint order, a newer one over an older one of any kind, so a box made
-    /// after a shape paints over it. Each box carries the ink on its text
-    /// over it in the order given. Frames paint first, under everything. A
-    /// box with no background shows what lies under it, one with a
-    /// background paints it under its text, and an image box paints its
-    /// image at every zoom. A
-    /// box out of view still paints the ink on its text that `ink` holds, in
-    /// its place among the boxes. The outlines and handles of picked and
+    /// after a shape paints over it. Ink on a box's text moves with the box
+    /// but paints at its own place in that order, as bare ink does. Frames
+    /// paint first, under everything. A box with no background shows what
+    /// lies under it, one with a background paints it under its text, and
+    /// an image box paints its image at every zoom. The outlines and handles of picked and
     /// hovered boxes go over everything, so nothing hides what is picked.
     /// The viewport is the only edge.
     fn paint_canvas(
@@ -3261,20 +3655,15 @@ impl Frame {
         for ix in self.boxes_in(view) {
             shown[ix] = true;
         }
-        // Each box's ink, and the bare canvas's last, in the order given.
-        let mut layers: Vec<Vec<&PlacedInk>> = vec![vec![]; boxes.len() + 1];
-        for ink in ink {
-            match ink.on {
-                InkOn::Box(ix) => layers[ix].push(ink),
-                _ => layers[boxes.len()].push(ink),
-            }
-        }
-        // Already in order as the editor gives it; a stable sort keeps the
-        // marks of one stroke or shape together.
-        layers[boxes.len()].sort_by_key(|ink| ink.seq);
-        let mut order: Vec<usize> = (0..boxes.len())
-            .filter(|&ix| shown[ix] || !layers[ix].is_empty())
-            .collect();
+        // All ink, the bare canvas's and that on a box's text alike, takes
+        // its own place in the one paint order it shares with the boxes,
+        // so a stroke drawn over a box paints over it and the layer
+        // commands move it as they move a box. Already in order as the
+        // editor gives it; a stable sort keeps the marks of one stroke or
+        // shape together.
+        let mut bare: Vec<&PlacedInk> = ink.iter().collect();
+        bare.sort_by_key(|ink| ink.seq);
+        let mut order: Vec<usize> = (0..boxes.len()).filter(|&ix| shown[ix]).collect();
         order.sort_by_key(|&ix| boxes[ix].seq);
         // A layer of dots is one scene layer, so GPUI orders it once instead
         // of once per dot. Paths take their own draw orders: GPUI copies the
@@ -3323,7 +3712,6 @@ impl Frame {
             }),
             |window| {
                 paint_frames(view, &overlay.frames, text, window);
-                let bare = &layers[boxes.len()];
                 let mut painted = 0;
                 for &ix in &order {
                     let under =
@@ -3334,12 +3722,40 @@ impl Frame {
                         let outline = boxes[ix].outline();
                         let rect = view.rect(outline);
                         let radius = CARD_RADIUS * view.zoom;
-                        window.paint_quad(fill(rect, theme.card).corner_radii(radius));
+                        // The design's soft shadow under the paper, near
+                        // in: zoomed out it shows little and slows a frame
+                        // full of boxes.
+                        let (paper, _) = box_paper(boxes[ix].lone_card, theme);
+                        if view.zoom >= SHADOW_ZOOM && text == Text::Glyphs {
+                            let lifted = overlay.marks.hovered == Some(boxes[ix].id);
+                            window.paint_drop_shadows(
+                                rect,
+                                gpui::Corners::all(radius),
+                                &box_shadows(view.zoom, lifted, theme),
+                            );
+                        }
+                        window.paint_quad(fill(rect, paper).corner_radii(radius));
                         if let Some(tint) =
                             card_tint(boxes[ix].border, boxes[ix].fill, outline, theme)
                         {
                             window.paint_quad(fill(rect, tint).corner_radii(radius));
                         }
+                    } else if shown[ix]
+                        && view.zoom >= SHADOW_ZOOM
+                        && text == Text::Glyphs
+                        && boxes[ix].lone_card
+                        && self.pieces[boxes[ix].blocks.clone()]
+                            .iter()
+                            .any(|piece| self.face_piece(piece).is_some())
+                    {
+                        // A card alone in a box lifts off the board as the
+                        // other boxes do; its face paints its own paper.
+                        let lifted = overlay.marks.hovered == Some(boxes[ix].id);
+                        window.paint_drop_shadows(
+                            view.rect(boxes[ix].outline()),
+                            gpui::Corners::all(CARD_RADIUS * view.zoom),
+                            &box_shadows(view.zoom, lifted, theme),
+                        );
                     } else if shown[ix]
                         && let Some(background) = boxes[ix].fill
                     {
@@ -3360,12 +3776,22 @@ impl Frame {
                             self.paint_card_shows(ix, card, view, text, theme, window);
                         }
                     }
-                    paint_ink(&layers[ix], window);
                     let radius = boxes[ix].radius(view.zoom);
                     let rect = view.rect(boxes[ix].outline());
                     match (boxes[ix].border, boxes[ix].card() && shown[ix]) {
-                        (Some(tint), _) => paint_border(rect, radius, theme.tint(tint), window),
-                        (None, true) => paint_border(rect, radius, theme.border, window),
+                        // A tinted card's line is its hue, softened, as in
+                        // the design; a plain box's border is as picked.
+                        (Some(tint), true) => paint_border(
+                            rect,
+                            radius,
+                            theme.tint(tint).opacity(CARD_LINE_ALPHA),
+                            window,
+                        ),
+                        (Some(tint), false) => paint_border(rect, radius, theme.tint(tint), window),
+                        (None, true) => {
+                            let (_, edge) = box_paper(boxes[ix].lone_card, theme);
+                            paint_border(rect, radius, edge, window)
+                        }
                         (None, false) => {}
                     }
                 }
@@ -3374,7 +3800,27 @@ impl Frame {
                     let (id, touch) = (boxes[ix].id, boxes[ix].touch());
                     let outline = view.rect(boxes[ix].outline());
                     let radius = boxes[ix].radius(view.zoom);
-                    if overlay.marks.outlined.contains(&id) {
+                    let marks = &overlay.marks;
+                    // A card box's remove button and its resize corner, as
+                    // in the design.
+                    let dressed = shown[ix] && boxes[ix].card() && !boxes[ix].lone_card;
+                    let awake = marks.hovered == Some(id)
+                        || marks.editing == Some(id)
+                        || marks.picked.contains(&id);
+                    if dressed && awake && text != Text::Bars {
+                        let lit = marks.remove_lit == Some(id);
+                        paint_box_remove(boxes[ix].outline(), view, lit, theme, window);
+                    }
+                    if marks.editing == Some(id) && boxes[ix].card() {
+                        paint_focus_ring(outline, radius, theme, window);
+                    }
+                    if dressed
+                        && (marks.hovered == Some(id) || marks.editing == Some(id))
+                        && !marks.handles.contains(&id)
+                    {
+                        paint_size_corner(outline, theme, window);
+                    }
+                    if overlay.marks.outlined.contains(&id) && !(dressed && awake) {
                         paint_border(outline, radius, theme.muted.opacity(0.45), window);
                     }
                     if overlay.marks.picked.contains(&id) {
@@ -3598,7 +4044,13 @@ impl Frame {
                 let style = self.blocks[piece.block].style();
                 let done = turning(piece);
                 let edge = edge(piece.block);
-                card_face::paint_face(&face, style, edge, text, done, view, theme, window);
+                let picked = overlay
+                    .caret
+                    .is_some_and(|(spot, _)| spot.block == piece.block);
+                let on_canvas = matches!(self.ground, Ground::Canvas(_));
+                card_face::paint_face(
+                    &face, style, edge, text, done, picked, on_canvas, view, theme, window,
+                );
                 if overlay.suspended.contains(&piece.block) && face.top && text == Text::Glyphs {
                     paint_suspended(&face, style, view, theme, window);
                 }
@@ -3610,7 +4062,24 @@ impl Frame {
                     Ground::Canvas(_) => transparent_black(),
                 };
                 let edge = edge(piece.block);
-                paint_card(&card, style, ground, edge, text, view, theme, window);
+                let layout = self.blocks[piece.block].layout();
+                let focus = overlay
+                    .caret
+                    .filter(|(spot, _)| spot.block == piece.block)
+                    .zip(layout)
+                    .map(|((spot, affinity), layout)| {
+                        let row = layout.row_of(spot.offset, affinity);
+                        match layout.answer_first() {
+                            Some(first) if row >= first => Part::Answer,
+                            _ => Part::Question,
+                        }
+                    });
+                match &card.dress {
+                    Some(dress) => {
+                        paint_dressed(&card, dress, style, focus, text, view, theme, window);
+                    }
+                    None => paint_card(&card, style, ground, edge, text, view, theme, window),
+                }
             } else if let Some((bounds, first, last)) = self.panel(piece) {
                 let round = |yes: bool| if yes { radius } else { px(0.) };
                 let corners = Corners {
@@ -3724,6 +4193,9 @@ impl Frame {
             if overlay.quotes.contains(&piece.block) {
                 self.paint_quote_bar(piece, &overlay.quotes, view, theme, window);
             }
+            if overlay.hover_line == Some(piece.block) && text == Text::Glyphs {
+                self.paint_line_hover(piece, view, theme, window);
+            }
             if let Some(callout) = overlay.callouts.get(&piece.block)
                 && piece.rows.start == 0
                 && text == Text::Glyphs
@@ -3746,11 +4218,15 @@ impl Frame {
                 .composition
                 .as_ref()
                 .filter(|(block, _)| *block == piece.block);
+            // A quote's words in the second ink, as the design sets them.
+            let plain = match overlay.quotes.contains(&piece.block) {
+                true => theme.ink_2,
+                false => theme.ink,
+            };
             let color = if layout.muted() {
                 theme.muted
             } else {
-                self.text_tint(piece)
-                    .map_or(theme.text, |tint| theme.tint(tint))
+                self.text_tint(piece).map_or(plain, |tint| theme.tint(tint))
             };
             // A face turning over shows its new side once it is edge-on.
             let shows = turning(piece).map_or(1., card_face::text_shows);
@@ -3895,7 +4371,7 @@ impl Frame {
         );
         let color = self
             .text_tint(piece)
-            .map_or(theme.border, |tint| theme.tint(tint).opacity(0.5));
+            .map_or(theme.line_2, |tint| theme.tint(tint).opacity(0.5));
         window.paint_quad(fill(view.rect(bounds), color).corner_radii(px(1.5) * view.zoom));
     }
 
@@ -3959,7 +4435,7 @@ impl Frame {
             .iter()
             .position(|row| row.line == 1)
             .filter(|&ix| rows[ix].bytes.is_empty() && rows.iter().all(|row| row.line <= 1));
-        for (row, words) in [(title, "Title"), (body, "Write here")] {
+        for (row, words) in [(title, tr("Title")), (body, tr("Write here"))] {
             let Some(row) = row.filter(|row| piece.rows.contains(row)) else {
                 continue;
             };
@@ -4126,6 +4602,21 @@ impl Frame {
 
     /// A divider's line: one window pixel in the border colour across its
     /// column, halfway down its row.
+    /// The hover fill behind a checklist line under the pointer: the
+    /// column's width and a little past it, with the rows' 6 px corner.
+    fn paint_line_hover(&self, piece: &Piece, view: &ViewMap, theme: &Theme, window: &mut Window) {
+        let width = match &self.ground {
+            Ground::Sheets(sheets) => sheets.paper.text_width(),
+            Ground::Canvas(columns) => columns[piece.page].bounds.size.width,
+        };
+        let out = px(6.);
+        let rect = view.rect(Bounds::new(
+            point(piece.origin.x - out, piece.origin.y),
+            size(width + out * 2., self.piece_height(piece)),
+        ));
+        window.paint_quad(fill(rect, theme.hover).corner_radii(px(crate::ui::R2) * view.zoom));
+    }
+
     fn paint_divider(&self, piece: &Piece, view: &ViewMap, theme: &Theme, window: &mut Window) {
         let width = match &self.ground {
             Ground::Sheets(sheets) => sheets.paper.text_width(),
@@ -4210,7 +4701,7 @@ impl Frame {
                     return;
                 };
                 let screen = view.rect(bounds);
-                let radius = px(3.) * view.zoom;
+                let radius = px(crate::ui::R1) * style.scale * view.zoom;
                 if done {
                     let (box_rect, fill_alpha, tick_alpha) = match check_pop {
                         Some(t) => {
@@ -4230,10 +4721,10 @@ impl Frame {
                     };
                     if fill_alpha < 1. {
                         window.paint_quad(
-                            fill(screen, theme.surface)
+                            fill(screen, gpui::transparent_black())
                                 .corner_radii(radius)
-                                .border_widths(px(1.5) * view.zoom)
-                                .border_color(theme.muted.opacity(1. - fill_alpha)),
+                                .border_widths(px(1.5) * style.scale * view.zoom)
+                                .border_color(theme.ink_4.opacity(1. - fill_alpha)),
                         );
                     }
                     window.paint_quad(
@@ -4242,28 +4733,30 @@ impl Frame {
                     if text == Text::Bars || tick_alpha <= 0. {
                         return;
                     }
-                    let tick_size = px(12.) * style.scale;
-                    let tick = label("\u{2713}".into(), tick_size, window);
-                    let x = bounds.left() + (bounds.size.width - tick.width) / 2.;
-                    let place = Place {
-                        origin: view.point(point(x, bounds.top())),
-                        line_height: bounds.size.height,
-                        zoom: view.zoom,
-                        text_zoom: view.text_zoom,
-                    };
-                    paint_label(
-                        &tick,
-                        tick_size,
-                        place,
-                        theme.surface.opacity(tick_alpha),
+                    // The design's check, 11 of the box's 16, in a heavy stroke.
+                    let tick = screen.size.width * (11. / 16.);
+                    let centre = screen.center();
+                    let tick_box = Bounds::new(
+                        point(centre.x - tick / 2., centre.y - tick / 2.),
+                        size(tick, tick),
+                    );
+                    super::icons::paint(
+                        super::icons::menu::CHECK,
+                        super::icons::Pen {
+                            size: 11.,
+                            weight: 2.6,
+                            dash: None,
+                        },
+                        theme.on_accent.opacity(tick_alpha),
+                        tick_box,
                         window,
                     );
                 } else {
                     window.paint_quad(
-                        fill(screen, theme.surface)
+                        fill(screen, gpui::transparent_black())
                             .corner_radii(radius)
-                            .border_widths(px(1.5) * view.zoom)
-                            .border_color(theme.muted),
+                            .border_widths(px(1.5) * style.scale * view.zoom)
+                            .border_color(theme.ink_4),
                     );
                 }
             }
@@ -4334,6 +4827,127 @@ pub(super) fn paint_label(
         window,
     );
 }
+
+/// A page card's editable form, as the design's: a paper card with an
+/// accent border and a tinted ring round it, the strip of its face across
+/// its top, a labelled field round each part, the one the caret is in with
+/// an accent border, and a tinted Done button under the answer.
+#[expect(clippy::too_many_arguments, reason = "what one card paints with")]
+fn paint_dressed(
+    card: &CardPiece,
+    dress: &Dressed,
+    style: &BlockStyle,
+    focus: Option<Part>,
+    text: Text,
+    view: &ViewMap,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let radius = card_face::PAGE_CARD_RADIUS * view.zoom;
+    let round = |yes: bool| if yes { radius } else { px(0.) };
+    let corners = |extra: Pixels| Corners {
+        top_left: if card.top { radius + extra } else { px(0.) },
+        top_right: if card.top { radius + extra } else { px(0.) },
+        bottom_right: if card.bottom { radius + extra } else { px(0.) },
+        bottom_left: if card.bottom { radius + extra } else { px(0.) },
+    };
+    let tint = card_face::page_tint(theme);
+    let frame = view.rect(card.frame);
+    let ring = px(2.);
+    let grow = |yes: bool| if yes { ring } else { px(0.) };
+    let outer = Bounds::from_corners(
+        point(frame.left() - ring, frame.top() - grow(card.top)),
+        point(frame.right() + ring, frame.bottom() + grow(card.bottom)),
+    );
+    window.paint_quad(fill(outer, tint).corner_radii(corners(ring)));
+    let line = px(1.);
+    let edge = |yes: bool| if yes { line } else { px(0.) };
+    window.paint_quad(
+        fill(frame, theme.background)
+            .corner_radii(Corners {
+                top_left: round(card.top),
+                top_right: round(card.top),
+                bottom_right: round(card.bottom),
+                bottom_left: round(card.bottom),
+            })
+            .border_widths(Edges {
+                top: edge(card.top),
+                right: line,
+                bottom: edge(card.bottom),
+                left: line,
+            })
+            .border_color(theme.accent),
+    );
+    if let Some((strip, close)) = dress.strip {
+        card_face::paint_page_strip(strip, Some(close), text, view, theme, window);
+    }
+    let field_radius = px(6.) * view.zoom;
+    for field in &dress.fields {
+        let border = match focus == Some(field.part) {
+            true => theme.accent,
+            false => theme.border,
+        };
+        window.paint_quad(
+            fill(view.rect(field.bounds), theme.background)
+                .corner_radii(field_radius)
+                .border_widths(line)
+                .border_color(border),
+        );
+    }
+    let done_radius = px(7.) * view.zoom;
+    if let Some(done) = dress.done {
+        window.paint_quad(fill(view.rect(done), tint).corner_radii(done_radius));
+    }
+    if text == Text::Bars {
+        return;
+    }
+    let place = |x: Pixels, y: Pixels, line_height: Pixels| Place {
+        origin: view.point(point(x, y)),
+        line_height,
+        zoom: view.zoom,
+        text_zoom: view.text_zoom,
+    };
+    let label_size = px(11.) * style.scale;
+    for field in &dress.fields {
+        let name = label(field.part.placeholder().into(), label_size, window);
+        let at = place(
+            field.bounds.left(),
+            field.bounds.top() - FIELD_LABEL_ABOVE * style.scale,
+            FIELD_LABEL_LINE * style.scale,
+        );
+        paint_label(&name, label_size, at, theme.muted, window);
+        if field.blank {
+            let words = label(field.part.prompt().into(), style.font_size, window);
+            let at = place(
+                card.frame.left() + style.inset,
+                field.bounds.top() + px(1.) * style.scale,
+                style.line_height,
+            );
+            paint_label(&words, style.font_size, at, theme.muted, window);
+        }
+    }
+    if let Some(done) = dress.done {
+        let icon = px(14.) * style.scale;
+        let pad = px(9.) * style.scale;
+        let at = view.rect(Bounds::new(
+            point(done.left() + pad, done.center().y - icon / 2.),
+            size(icon, icon),
+        ));
+        let pen = super::icons::Pen::sized(f32::from(at.size.width));
+        super::icons::paint(super::icons::menu::CHECK, pen, theme.accent, at, window);
+        let words_size = px(12.) * style.scale;
+        let words = label(tr(DONE).into(), words_size, window);
+        let at = place(
+            done.left() + pad + icon + px(6.) * style.scale,
+            done.top(),
+            done.size.height,
+        );
+        paint_label(&words, words_size, at, theme.accent, window);
+    }
+}
+
+/// The word on a page card's Done button, which stops writing in it.
+pub const DONE: &str = tx("Done");
 
 /// A card's frame, open where a page break cuts it, its divider, and in
 /// the left inset a muted letter on each part's first row, with the muted
@@ -4462,11 +5076,18 @@ fn paint_table_grid(grid: &TableGrid, view: &ViewMap, theme: &Theme, window: &mu
         )
     };
     let whole = snap(whole);
+    // The design's 8 px outer corner, which the header's fill follows.
+    let round = px(crate::ui::R3) * view.zoom;
     if grid.header {
         let header = snap(view.rect(*first));
-        window.paint_quad(fill(header, theme.code));
+        window.paint_quad(fill(header, theme.well_2).corner_radii(gpui::Corners {
+            top_left: round,
+            top_right: round,
+            bottom_left: px(0.),
+            bottom_right: px(0.),
+        }));
     }
-    let line = theme.border;
+    let line = theme.line;
     for band in grid.bands.iter().skip(1) {
         let y = view.rect(*band).top().round();
         window.paint_quad(fill(
@@ -4483,6 +5104,7 @@ fn paint_table_grid(grid: &TableGrid, view: &ViewMap, theme: &Theme, window: &mu
     }
     window.paint_quad(
         fill(whole, transparent_black())
+            .corner_radii(round)
             .border_widths(px(1.))
             .border_color(line),
     );
@@ -4499,7 +5121,7 @@ fn paint_grid(grid: f32, view: &ViewMap, theme: &Theme, window: &mut Window) {
     let (l, t) = (f32::from(shown.left()), f32::from(shown.top()));
     let (r, b) = (f32::from(shown.right()), f32::from(shown.bottom()));
     let dot = px(DOT);
-    let color = theme.border;
+    let color = theme.line_2;
     let mut y = (t / step).floor() * step;
     while y <= b {
         let mut x = (l / step).floor() * step;
@@ -4523,7 +5145,7 @@ fn paint_suspended(
     theme: &Theme,
     window: &mut Window,
 ) {
-    let words = label("Suspended".into(), CARD_LETTER_SIZE, window);
+    let words = label(tr("Suspended").into(), CARD_LETTER_SIZE, window);
     let x = face.frame.right() - style.right - words.width;
     let at = Place {
         origin: view.point(point(x, face.frame.top() + px(2.))),
@@ -4670,6 +5292,101 @@ fn paint_image_handle(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) 
     );
 }
 
+/// A card box's paper and edge, the same for every box as the design's
+/// new box has them: the paper, the note's own white or its dark, and the
+/// hairline. A colour someone picks for the box paints over the paper. A
+/// box that is a lone card keeps the card's own paper.
+pub fn box_paper(lone_card: bool, theme: &Theme) -> (Hsla, Hsla) {
+    match lone_card {
+        true => (theme.card, theme.line),
+        false => (theme.raised, theme.line),
+    }
+}
+
+/// The least zoom at which a card box casts its shadow.
+const SHADOW_ZOOM: f32 = 0.8;
+
+/// The design's shadow under a card box at `zoom`: the small one at
+/// rest, the medium one while the pointer is on it (`lifted`). The box's
+/// own edge stands for the shadow's hairline ring, so only the drop paints.
+fn box_shadows(zoom: f32, lifted: bool, theme: &Theme) -> Vec<gpui::BoxShadow> {
+    theme
+        .shadow(if lifted { 2 } else { 1 })
+        .into_iter()
+        .filter(|shadow| shadow.blur_radius > px(0.))
+        .map(|shadow| gpui::BoxShadow {
+            offset: shadow.offset * zoom,
+            blur_radius: shadow.blur_radius * zoom,
+            spread_radius: shadow.spread_radius * zoom,
+            ..shadow
+        })
+        .collect()
+}
+
+/// Where a card box's remove button sits, in page units, from its
+/// outline: in its top right corner, as the design's 23 point button.
+pub fn box_remove_spot(outline: Bounds<Pixels>) -> Point<Pixels> {
+    point(outline.right() - px(18.), outline.top() + px(14.))
+}
+
+/// How far around its spot the remove button takes a press, in page units:
+/// half the design's button.
+pub const BOX_REMOVE_REACH: f32 = 11.5;
+
+/// A card box's remove button, an `×` in its top right corner, which shows
+/// while the box is awake. `lit` while the pointer is on it, a pale square
+/// behind it as the design's buttons have on hover.
+fn paint_box_remove(
+    outline: Bounds<Pixels>,
+    view: &ViewMap,
+    lit: bool,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    let spot = box_remove_spot(outline);
+    if lit {
+        let button = px(BOX_REMOVE_REACH * 2.);
+        let rect = view.rect(Bounds::centered_at(spot, size(button, button)));
+        window.paint_quad(fill(rect, theme.hover).corner_radii(px(7.) * view.zoom));
+    }
+    let side = px(15.);
+    let rect = view.rect(Bounds::centered_at(spot, size(side, side)));
+    super::icons::paint(
+        super::icons::CLOSE,
+        super::icons::Pen::sized(f32::from(rect.size.width)),
+        if lit { theme.text } else { theme.muted },
+        rect,
+        window,
+    );
+}
+
+/// The ring round a box being written in: its edge in the accent and a
+/// soft band of the accent outside it.
+fn paint_focus_ring(rect: Bounds<Pixels>, radius: Pixels, theme: &Theme, window: &mut Window) {
+    let band = px(3.);
+    window.paint_quad(quad(
+        rect.dilate(band),
+        radius + band,
+        transparent_black(),
+        band,
+        theme.accent.opacity(0.16),
+        BorderStyle::Solid,
+    ));
+    paint_border(rect, radius, theme.accent, window);
+}
+
+/// A card box's resize corner, a small accent square on its bottom right.
+fn paint_size_corner(rect: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+    let side = px(13.);
+    let square = Bounds::centered_at(point(rect.right(), rect.bottom()), size(side, side));
+    window.paint_quad(
+        fill(square, theme.accent)
+            .corner_radii(px(4.))
+            .border_widths(px(2.))
+            .border_color(theme.surface),
+    );
+}
+
 fn paint_outline(rect: Bounds<Pixels>, radius: Pixels, theme: &Theme, window: &mut Window) {
     window.paint_quad(quad(
         rect,
@@ -4729,7 +5446,7 @@ fn paint_connectors(
 /// One connection handle, a dot on screen, filled in the accent when lit.
 fn paint_connector(spot: Point<Pixels>, lit: bool, theme: &Theme, window: &mut Window) {
     let dot = Bounds::centered_at(spot, size(CONNECTOR_SIZE, CONNECTOR_SIZE));
-    let color = if lit { theme.accent } else { theme.surface };
+    let color = if lit { theme.accent } else { theme.sheet };
     window.paint_quad(
         fill(dot, color)
             .corner_radii(CONNECTOR_SIZE / 2.)
@@ -4838,7 +5555,7 @@ fn paint_box_handles(rect: Bounds<Pixels>, image: bool, theme: &Theme, window: &
     for spot in spots {
         let square = Bounds::centered_at(spot, size(BOX_HANDLE, BOX_HANDLE));
         window.paint_quad(
-            fill(square, theme.surface)
+            fill(square, theme.sheet)
                 .corner_radii(px(2.))
                 .border_widths(px(1.5))
                 .border_color(theme.accent),
@@ -4901,6 +5618,11 @@ impl ViewMap {
 
     pub fn zoom(&self) -> f32 {
         self.zoom
+    }
+
+    /// The page y at the viewport's top.
+    pub fn top(&self) -> Pixels {
+        self.top
     }
 
     pub(super) fn text_zoom(&self) -> f32 {
@@ -4986,18 +5708,23 @@ impl ViewMap {
         }
     }
 
-    /// `reveal`, with `foot` page units at the view's bottom counted as
-    /// out of view, as the Dock covers them.
-    pub fn reveal_over(&self, caret: PageRect, foot: Pixels) -> Pixels {
+    /// `reveal`, with `head` page units at the view's top and `foot` at
+    /// its bottom counted as out of view, as the page's bar and the Dock
+    /// cover them.
+    pub fn reveal_over(&self, caret: PageRect, head: Pixels, foot: Pixels) -> Pixels {
         let viewport = Bounds::new(
             self.viewport.origin,
             size(
                 self.viewport.size.width,
-                (self.viewport.size.height - foot * self.zoom).max(px(1.)),
+                (self.viewport.size.height - (head + foot) * self.zoom).max(px(1.)),
             ),
         );
-        let short = ViewMap { viewport, ..*self };
-        short.reveal(caret)
+        let short = ViewMap {
+            viewport,
+            top: self.top + head,
+            ..*self
+        };
+        short.reveal(caret) - head
     }
 
     /// The top that puts the middle of `caret` at the view's middle.
@@ -5318,7 +6045,8 @@ impl CanvasView {
         self.step(0, around, viewport);
     }
 
-    fn zoom_to(&mut self, zoom: f32, around: Point<Pixels>, viewport: Bounds<Pixels>) {
+    /// Zooms to `zoom` around `around`, as the Zoom dialog's steps do.
+    pub fn zoom_to(&mut self, zoom: f32, around: Point<Pixels>, viewport: Bounds<Pixels>) {
         if !(zoom.is_finite() && zoom > 0.) {
             return;
         }
@@ -5400,6 +6128,9 @@ mod tests {
                 desk: px(10.),
                 head: px(0.),
                 tags: px(0.),
+                top: px(20.),
+                flow: false,
+                least: px(0.),
             },
         }
     }
@@ -5415,6 +6146,7 @@ mod tests {
                     (ix * 2 + 1, px(10.)),
                     (ix * 2 + 2, px(20.)),
                 ],
+                cells: vec![],
             })
             .collect();
         Metrics::Measured(Rc::new(BlockLayout::from_rows(rows, BlockStyle::of(kind))))
@@ -6899,7 +7631,7 @@ mod tests {
         let (Metrics::Measured(full), _) = card(2, Some((1, false)), false) else {
             unreachable!()
         };
-        Metrics::Measured(Rc::new(full.face(side).unwrap()))
+        Metrics::Measured(Rc::new(full.box_face(side).unwrap()))
     }
 
     fn question() -> Metrics {
@@ -7271,8 +8003,8 @@ mod tests {
         assert!(column.card(), "a box is a card");
         assert_eq!(
             PageRect(column.touch()),
-            rect(-16., -12., 216., 38.),
-            "16 at the sides, 12 above and below"
+            rect(-16., -20., 216., 46.),
+            "16 at the sides, 20 above and below, for its grip"
         );
         let view = canvas_view([-100., -100.], 1., 800., 600.);
         let part = |x, y| frame.part_at(at(x, y), &view);
@@ -7288,15 +8020,15 @@ mod tests {
         assert_eq!(part(100., -8.), Some((0, BoxPart::Grip)));
         assert_eq!(part(100., 13.), Some((0, BoxPart::Text)));
         assert_eq!(
-            frame.box_at(at(100., -10.)),
+            frame.box_at(at(100., -18.)),
             Some(0),
             "a press in the padding is on the box"
         );
-        assert_eq!(frame.box_at(at(100., -14.)), None);
+        assert_eq!(frame.box_at(at(100., -22.)), None);
         let [top, right, ..] = frame.connector_spots(0, &view).map(|(_, at)| at.0);
         assert_eq!(
             top.y,
-            px(-12.) - CONNECTOR_TOP,
+            px(-20.) - CONNECTOR_TOP,
             "the dots sit outside the card"
         );
         assert_eq!(right.x, px(216.) + CONNECTOR_RIGHT);

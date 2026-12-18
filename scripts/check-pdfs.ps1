@@ -129,13 +129,13 @@ $steps = @(
     # 5. Ctrl+K finds the PDF by that word.
     Key 'ctrl-k'; Text 'zebra'; Pause 700; Key 'escape'; Pause 200
     # 6. A star and a tag from the row's menu.
-    Wait 'space-row' 0; RightClick 'space-row' 0; Wait 'row-menu-star'; Click 'row-menu-star'; Pause 200
-    RightClick 'space-row' 0; Wait 'row-menu-tags'; Click 'row-menu-tags'; Wait 'tag-picker-field'
+    Wait 'tree-note' 0; RightClick 'tree-note' 0; Wait 'row-menu-star'; Click 'row-menu-star'; Pause 200
+    RightClick 'tree-note' 0; Wait 'row-menu-tags'; Click 'row-menu-tags'; Wait 'tag-picker-field'
     Text 'papers'; Wait 'tag-picker-typed' 6; Key 'enter'; Pause 200; Key 'escape'; Pause 200
     # 7. The second PDF, kept as a copy in Flumen.
     @{ pdf = 'open'; path = $kept; keep = $true }; Pause 400; Wait 'pdf-ready'; Pause 300
     # 8. Storage lists the copy.
-    Click 'rail-gear'; Wait 'settings-section' 4; Click 'settings-section' 4; Wait 'storage-copy' 0; Pause 300; Key 'escape'; Pause 200
+    Click 'rail-gear'; Wait 'settings-section' 5; Click 'settings-section' 5; Wait 'storage-copy' 0; Pause 300; Key 'escape'; Pause 200
 )
 $run = Invoke-Flumen $dir (Save-Replay 'first' $steps)
 Check (Ran $run $steps) "the first replay ran all its steps and quit ($(@(Lines $run 'replay step=*').Count) step lines)"
@@ -148,7 +148,7 @@ Check ((Lines $run 'pdf-copied "Page 1 of the sample"').Count -eq 1) "the headin
 Check ((Lines $run 'pdf-find query="zebra" matches=1').Count -ge 1 -and (Lines $run 'pdf-match query="zebra" page=2').Count -ge 1) 'Ctrl+F finds the word once, on page 3'
 $hits = Lines $run 'search-row * kind=pdf * title="paper" at=page:2 *'
 Check ($hits.Count -ge 1) "Ctrl+K finds the PDF by its text, on page 3 ($(@(Lines $run 'search-row *') | Select-Object -Last 1))"
-$row = Rows $run 'paper' | Select-Object -Last 1
+$row = Rows $run 'paper.pdf' | Select-Object -Last 1
 Check ($row -like '* kind=pdf star=true tags=`["papers"`] *') "the PDF's row shows its icon's kind, its star, and its tag ($row)"
 Check ((Lines $run 'probes-painted names=*storage-copy*').Count -eq 1) "Settings' Storage lists the kept copy"
 $copies = @(Get-ChildItem (Join-Path $dir 'pdfs') -File -ErrorAction SilentlyContinue | ForEach-Object Name)
@@ -158,10 +158,10 @@ Check (($copies -join ',') -eq $keptHash) "the data folder holds one copy, the k
 Move-Item $paper (Join-Path $moved 'paper.pdf')
 $steps = @(
     Wait 'note-name'
-    Wait 'space-row' 1; Click 'space-row' 1; Wait 'pdf-missing'; Pause 200
+    Wait 'tree-note' 1; Click 'tree-note' 1; Wait 'pdf-missing'; Pause 200
     @{ pdf = 'answer'; path = (Join-Path $moved 'paper.pdf') }; Click 'pdf-locate'; Pause 300; Wait 'pdf-ready'; Pause 300
     # 10. The kept PDF to the Trash, then deleted for good after a second press.
-    RightClick 'space-row' 0; Wait 'row-menu-trash'; Click 'row-menu-trash'; Pause 300
+    RightClick 'tree-note' 0; Wait 'row-menu-trash'; Click 'row-menu-trash'; Pause 300
     Click 'notes-filter'; Wait 'filter-toggle' 4; Click 'filter-toggle' 4; Pause 300
     Wait 'row-delete' 0; Click 'row-delete' 0; Pause 200; Click 'row-delete' 0; Pause 600
     Click 'filter-toggle' 4; Pause 300
@@ -169,12 +169,12 @@ $steps = @(
 $run = Invoke-Flumen $dir (Save-Replay 'locate' $steps)
 Check (Ran $run $steps) "the second replay ran all its steps and quit ($(@(Lines $run 'replay step=*').Count) step lines)"
 Check ((Lines $run 'pdf-locate Some(Taken)').Count -eq 1) 'Locate takes the moved file at once, since its bytes are the same'
-$row = Rows $run 'paper' | Select-Object -Last 1
+$row = Rows $run 'paper.pdf' | Select-Object -Last 1
 Check ($row -like '* kind=pdf star=true tags=`["papers"`] *') "the found PDF keeps its star and its tag ($row)"
 $view = Lines $run 'pdf-view space="paper" state=ready *'
 Check ($view.Count -eq 1) "the found PDF shows its pages ($(@(Lines $run 'pdf-view *') -join '; '))"
 $last = Last-Rows $run
-Check ($last.Count -ge 1 -and @($last | Where-Object { $_ -like '* title="kept" *' }).Count -eq 0) "the kept PDF is gone from the list ($($last -join ' | '))"
+Check ($last.Count -ge 1 -and @($last | Where-Object { $_ -like '* title="kept.pdf" *' }).Count -eq 0) "the kept PDF is gone from the list ($($last -join ' | '))"
 $deadline = [DateTime]::Now.AddSeconds(5)
 while ((Test-Path (Join-Path $dir "pdfs\$keptHash")) -and [DateTime]::Now -lt $deadline) { Start-Sleep -Milliseconds 100 }
 Check (-not (Test-Path (Join-Path $dir "pdfs\$keptHash"))) 'deleting the kept PDF for good removed its copy'
@@ -187,7 +187,7 @@ $dump = Dump $dir
 $paperLine = @($dump | Where-Object { $_ -like 'space "paper" pdf *' })
 Check ($paperLine.Count -eq 1 -and $paperLine[0] -like '*pages=12 kept=false*' -and $paperLine[0] -like "*moved*paper.pdf*") "after a restart the PDF note points at the file where Locate found it ($paperLine)"
 Check (@($dump | Where-Object { $_ -like 'space "kept"*' }).Count -eq 0) 'the PDF deleted for good stays gone'
-$row = Rows $run 'paper' | Select-Object -Last 1
+$row = Rows $run 'paper.pdf' | Select-Object -Last 1
 Check ($row -like '* kind=pdf star=true tags=`["papers"`] *') "the restart keeps its star and tag ($row)"
 $db = & "$examples\check_db.exe" $dir
 Check ($db -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($db)"

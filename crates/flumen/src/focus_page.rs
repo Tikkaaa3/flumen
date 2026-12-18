@@ -2,6 +2,7 @@
 //! session works on, the settings behind the gear, and the history of
 //! sessions by day.
 
+use crate::i18n::{tr, trc, tx};
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
@@ -10,7 +11,6 @@ use std::time::Instant;
 
 use flumen_model::{
     Day, Ending, FocusSession, Mode, Page, Phase, Prefs, SessionId, SpaceId, TaskId, Timestamp,
-    Weekday,
 };
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding,
@@ -19,20 +19,20 @@ use gpui::{
 };
 
 use crate::clock::Clock;
+use crate::editor::icons;
 use crate::keys;
 use crate::motion::{self, Tween};
 use crate::picker::{self, Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::{
-    self, CAPTION_FONT, GLYPH_ADD, GLYPH_CLOCK, GLYPH_CLOSE, GLYPH_LINK, LocalTime,
-};
+use crate::platform::{self, LocalTime};
 use crate::replay::{self, probe};
 use crate::report::{
     FaceSnapshot, FocusLayout, FocusReport, HistoryDayLine, HistoryRowLine, HistorySnapshot,
 };
 use crate::shell::AppLibrary;
-use crate::tasks::{Chip, Dismiss, chip_frame, dates, space_chip};
+use crate::tasks::{Chip, Dismiss, chip_frame, dates, space_chip, space_chip_in};
 use crate::theme::Theme;
 use crate::ticker::{Face, FaceState, Ticker, mode_key, state_key, task_titles, timer_verb};
+use crate::ui;
 
 const CONTEXT: &str = "Focus";
 
@@ -40,53 +40,31 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     cx.bind_keys([KeyBinding::new("escape", Dismiss, Some(CONTEXT))]);
 }
 
-/// The gear's glyph in Segoe Fluent Icons.
-pub const GLYPH_SETTINGS: &str = "\u{E713}";
 /// Chip probes are numbered ten per history row.
 const CHIPS_PER_ROW: usize = 10;
 /// How far the buttons beside a countdown move its time.
 const COUNTDOWN_STEP_MS: i64 = 60_000;
 /// How many sessions the history draws before **Show older sessions**.
 const HISTORY_PAGE: usize = 100;
-/// The scroll's first day card, after the fold and the overview.
-const HISTORY_FIRST_CHILD: usize = 2;
 
-/// For a child of the scroll, its height when it was last laid out more
-/// than a viewport away from what shows, or `None` when it is near or
-/// has not been laid out yet.
-fn far_children(scroll: &ScrollHandle) -> impl Fn(usize) -> Option<Pixels> + '_ {
-    let view = scroll.bounds();
-    let offset = scroll.offset().y;
-    let margin = view.size.height;
-    let top = view.top() - offset - margin;
-    let bottom = view.bottom() - offset + margin;
-    move |ix| {
-        let child = scroll.bounds_for_item(ix)?;
-        let far = margin > px(0.) && (child.bottom() < top || child.top() > bottom);
-        far.then_some(child.size.height)
+/// The History line at the foot of the page, under the card.
+const HISTORY_LINE_H: f32 = 44.;
+
+/// A note's icon in a picker, by its kind.
+fn note_glyph(layout: flumen_model::Layout) -> icons::Glyph {
+    use crate::editor::icons::menu;
+    match layout {
+        flumen_model::Layout::Canvas => menu::CANVAS,
+        flumen_model::Layout::Pdf => menu::FILE,
+        flumen_model::Layout::Pages => menu::NOTE,
     }
 }
-/// The History line at the foot of the page, under the card.
-const HISTORY_LINE_H: f32 = 52.;
-/// A task's glyph in Segoe Fluent Icons, as the rail's Tasks has.
-const GLYPH_TASK: &str = "\u{E9D5}";
-/// Studying's glyph in Segoe Fluent Icons, as the notes list's Study has.
-const GLYPH_STUDY: &str = "\u{E7BE}";
 
 enum Popup {
-    Settings,
     Task(Entity<Picker>),
     Spaces(Entity<Picker>),
     /// Every Space chip of a history session.
     Chips(SessionId),
-}
-
-/// Where a popup opens from.
-#[derive(Clone, Copy)]
-enum Place {
-    Gear,
-    Task,
-    Spaces,
 }
 
 /// Where a frame put the card and the History line, in the window.
@@ -135,7 +113,7 @@ impl HistoryFilter {
 
     fn label(self) -> &'static str {
         match self {
-            HistoryFilter::All => "All",
+            HistoryFilter::All => tr("All"),
             HistoryFilter::Mode(mode) => mode_label(mode),
         }
     }
@@ -164,18 +142,18 @@ struct HistorySession {
     id: SessionId,
     time: String,
     range: String,
+    /// Its day, such as "Dec 14".
+    date: String,
     focused: String,
+    /// How long it ran, such as "1 sec" or "25 min".
+    length: String,
     mode: Mode,
-    ending: Option<Ending>,
     task: Option<SharedString>,
     chips: Vec<Chip>,
 }
 
 /// One local day's grouped sessions in Focus History.
 struct HistoryDay {
-    heading: String,
-    total_ms: i64,
-    session_count: usize,
     sessions: Vec<HistorySession>,
 }
 
@@ -194,6 +172,7 @@ struct HistoryStats {
 }
 
 pub struct FocusPage {
+    pub(crate) quiet_view: bool,
     library: Entity<AppLibrary>,
     focus: FocusHandle,
     /// Around the settings menu, which takes the keys as it opens, so
@@ -214,7 +193,9 @@ pub struct FocusPage {
     history_shown: usize,
     /// Whether the history holds more sessions than it draws.
     history_more: bool,
-    /// The page, which scrolls from the card down into the history.
+    /// The history page, which the History line opens in place of the timer.
+    history_open: bool,
+    /// The history page's scroll.
     scroll: ScrollHandle,
     /// Where the last frame put the card and the History line, for
     /// `--report-focus`.
@@ -258,11 +239,11 @@ impl Setting {
 
     fn label(self) -> &'static str {
         match self {
-            Setting::Focus => "Focus",
-            Setting::ShortBreak => "Short break",
-            Setting::LongBreak => "Long break",
-            Setting::LongEvery => "Long break every",
-            Setting::Countdown => "Countdown",
+            Setting::Focus => tr("Focus"),
+            Setting::ShortBreak => tr("Short break"),
+            Setting::LongBreak => tr("Long break"),
+            Setting::LongEvery => tr("Long break every"),
+            Setting::Countdown => tr("Countdown"),
         }
     }
 
@@ -289,8 +270,8 @@ impl Setting {
 
     fn unit(self, value: u16) -> String {
         match self {
-            Setting::LongEvery => format!("{value} intervals"),
-            _ => format!("{value} min"),
+            Setting::LongEvery => trn!("{count} interval", "{count} intervals", value),
+            _ => trf!("{minutes} min", minutes = value),
         }
     }
 
@@ -349,34 +330,35 @@ impl Setting {
 /// Focused time as a person reads it: `25 min`, `1 h 5 min`, or `<1 min`.
 pub fn minutes(ms: i64) -> String {
     if ms < 30_000 {
-        return "<1 min".into();
+        return tr("<1 min").into();
     }
     let total = (ms + 30_000) / 60_000;
     match (total / 60, total % 60) {
-        (0, m) => format!("{m} min"),
-        (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m} min"),
+        (0, m) => trf!("{minutes} min", minutes = m),
+        (h, 0) => trf!("{hours} h", hours = h),
+        (h, m) => trf!("{hours} h {minutes} min", hours = h, minutes = m),
+    }
+}
+
+/// How long a session or a day ran, as the history page says it: "0 min",
+/// "12 sec" under a minute, else as `minutes` does.
+fn span(ms: i64) -> String {
+    match ms {
+        ..=0 => tr("0 min").into(),
+        1..60_000 => trf!("{seconds} sec", seconds = (ms / 1000).max(1)),
+        _ => minutes(ms),
     }
 }
 
 /// A day's line in the history: its focused time and how many sessions,
 /// such as `1 h 20 min in 3 sessions`.
 fn day_total(ms: i64, sessions: usize) -> String {
-    let noun = if sessions == 1 { "session" } else { "sessions" };
-    format!("{} in {sessions} {noun}", minutes(ms))
-}
-
-/// Short 2-letter label for a weekday on the 7-day focus chart.
-fn weekday_short(day: Weekday) -> &'static str {
-    match day {
-        Weekday::Monday => "Mo",
-        Weekday::Tuesday => "Tu",
-        Weekday::Wednesday => "We",
-        Weekday::Thursday => "Th",
-        Weekday::Friday => "Fr",
-        Weekday::Saturday => "Sa",
-        Weekday::Sunday => "Su",
-    }
+    trn!(
+        "{time} in {count} session",
+        "{time} in {count} sessions",
+        sessions,
+        time = minutes(ms)
+    )
 }
 
 /// Local time range of a finished session (`14:05 – 14:30`, or `14:05` when
@@ -466,26 +448,29 @@ fn compute_stats(day_totals: &[(Day, i64, usize)], today: Day) -> HistoryStats {
 /// time and sessions, if any.
 fn today_summary(today: Option<(i64, usize)>) -> String {
     match today {
-        Some((ms, sessions)) if sessions > 0 => format!("Today: {}", day_total(ms, sessions)),
-        _ => "Today: no sessions yet".into(),
+        Some((ms, sessions)) if sessions > 0 => {
+            trf!("Today: {total}", total = day_total(ms, sessions))
+        }
+        _ => tr("Today: no sessions yet").into(),
     }
 }
 
 /// Today at a glance on the History line, such as `Today 1 h 20 min · 3
 /// sessions`.
 fn today_glance(stats: &HistoryStats) -> String {
-    match stats.today_sessions {
-        0 => "Today \u{b7} no sessions yet".into(),
-        1 => format!("Today {} \u{b7} 1 session", minutes(stats.today_ms)),
-        n => format!("Today {} \u{b7} {n} sessions", minutes(stats.today_ms)),
-    }
+    trn!(
+        "Today \u{b7} {time} \u{b7} {count} session",
+        "Today \u{b7} {time} \u{b7} {count} sessions",
+        stats.today_sessions,
+        time = span(stats.today_ms)
+    )
 }
 
 pub fn mode_label(mode: Mode) -> &'static str {
     match mode {
-        Mode::Pomodoro => "Pomodoro",
-        Mode::Stopwatch => "Stopwatch",
-        Mode::Countdown => "Countdown",
+        Mode::Pomodoro => tr("Pomodoro"),
+        Mode::Stopwatch => tr("Stopwatch"),
+        Mode::Countdown => tr("Countdown"),
     }
 }
 
@@ -541,14 +526,22 @@ const fn control(verb: Verb, label: &'static str, primary: bool) -> Control {
     }
 }
 
-const STOP: Control = control(Verb::Stop, "End session", false);
-const RESET: Control = control(Verb::Reset, "Reset", false);
-const IDLE: [Control; 1] = [control(Verb::Start, "Start", true)];
-const FINISHED: [Control; 1] = [control(Verb::Stop, "End session", true)];
-const RUNNING: [Control; 3] = [control(Verb::Pause, "Pause", false), STOP, RESET];
-const PAUSED: [Control; 3] = [control(Verb::Resume, "Resume", true), STOP, RESET];
-const WAITING_FOCUS: [Control; 3] = [control(Verb::StartNext, "Start focus", true), STOP, RESET];
-const WAITING_BREAK: [Control; 3] = [control(Verb::StartNext, "Start break", true), STOP, RESET];
+const STOP: Control = control(Verb::Stop, tx("End session"), false);
+const RESET: Control = control(Verb::Reset, tx("Reset"), false);
+const IDLE: [Control; 1] = [control(Verb::Start, tx("Start"), true)];
+const FINISHED: [Control; 1] = [control(Verb::Stop, tx("End session"), true)];
+const RUNNING: [Control; 3] = [control(Verb::Pause, tx("Pause"), false), STOP, RESET];
+const PAUSED: [Control; 3] = [control(Verb::Resume, tx("Resume"), true), STOP, RESET];
+const WAITING_FOCUS: [Control; 3] = [
+    control(Verb::StartNext, tx("Start focus"), true),
+    STOP,
+    RESET,
+];
+const WAITING_BREAK: [Control; 3] = [
+    control(Verb::StartNext, tx("Start break"), true),
+    STOP,
+    RESET,
+];
 
 /// The timer's buttons for a face, in order.
 pub fn timer_controls(face: &Face) -> &'static [Control] {
@@ -597,7 +590,8 @@ impl FocusPage {
                 page.popup = None;
             } else if !page.shown {
                 // Back on the page, the card shows again, not the history
-                // it was scrolled to, and timer tweens snap to live state.
+                // page, and timer tweens snap to live state.
+                page.history_open = false;
                 page.scroll.set_offset(gpui::point(px(0.), px(0.)));
                 page.snap_tweens = true;
             }
@@ -609,6 +603,7 @@ impl FocusPage {
         FocusPage {
             library,
             focus: cx.focus_handle(),
+            quiet_view: false,
             popup_keys: cx.focus_handle(),
             popup: None,
             history: vec![],
@@ -617,6 +612,7 @@ impl FocusPage {
             today_line: String::new(),
             history_shown: HISTORY_PAGE,
             history_more: false,
+            history_open: false,
             scroll: ScrollHandle::new(),
             placed: Rc::default(),
             shown,
@@ -675,12 +671,21 @@ impl FocusPage {
         });
     }
 
+    /// Choose a task's pick: the session works on that one task, and the
+    /// notes picked stay as they were, so its linked note is no second chip.
+    fn choose_task(&mut self, task: TaskId, cx: &mut Context<Self>) {
+        self.verb("pick", cx, |library, now| {
+            let spaces = library.timer().picks().spaces().clone();
+            library.set_picks(BTreeSet::from([task]), spaces, now)
+        });
+    }
+
     fn open_task_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let library = self.library.clone();
         let picker = cx.new(|cx| {
             Picker::new(
-                "Find a task",
-                "No open task matches.",
+                tr("Find a task"),
+                tr("No open task matches."),
                 ("task-picker-field", "task-picker-item"),
                 move |query, cx| {
                     let library = library.read(cx);
@@ -701,10 +706,15 @@ impl FocusPage {
                 window,
                 cx,
             )
+            .in_dialog("", cx)
         });
-        cx.subscribe(&picker, |page, _, picked: &Picked, cx| {
+        cx.subscribe_in(&picker, window, |page, _, picked: &Picked, window, cx| {
             if let PickKey::Task(task) = picked.key {
-                page.pick_task(task, picked.checked, cx);
+                match picked.checked {
+                    true => page.pick_task(task, true, cx),
+                    false => page.choose_task(task, cx),
+                }
+                page.close_popup(window, cx);
             }
         })
         .detach();
@@ -718,10 +728,11 @@ impl FocusPage {
 
     fn open_space_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let library = self.library.clone();
+        let kinds = self.library.clone();
         let picker = cx.new(|cx| {
             Picker::new(
-                "Find a note",
-                "No note matches.",
+                tr("Find a note"),
+                tr("No note matches."),
                 ("picker-field", "picker-item"),
                 move |query, cx| {
                     let library = library.read(cx);
@@ -731,8 +742,16 @@ impl FocusPage {
                 window,
                 cx,
             )
+            .in_dialog("", cx)
+            .with_icons(move |key, cx| match key {
+                PickKey::Space(id) => kinds
+                    .read(cx)
+                    .space(id)
+                    .map(|space| note_glyph(space.layout())),
+                _ => None,
+            })
         });
-        cx.subscribe(&picker, |page, _, picked: &Picked, cx| {
+        cx.subscribe_in(&picker, window, |page, _, picked: &Picked, window, cx| {
             if let PickKey::Space(space) = picked.key {
                 let mut spaces = page.library.read(cx).timer().picks().spaces().clone();
                 if picked.checked {
@@ -741,6 +760,7 @@ impl FocusPage {
                     spaces.insert(space);
                 }
                 page.set_spaces(spaces, cx);
+                page.close_popup(window, cx);
             }
         })
         .detach();
@@ -758,142 +778,123 @@ impl FocusPage {
         cx.notify();
     }
 
-    /// The open popup's frame, when it opens from `place`.
-    fn popup_from(
-        &self,
-        place: Place,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let (body, anchor) = match (&self.popup, place) {
-            (Some(Popup::Settings), Place::Gear) => (self.settings(theme, cx), Anchor::TopRight),
-            (Some(Popup::Task(picker)), Place::Task) => {
-                (picker.clone().into_any_element(), Anchor::TopLeft)
-            }
-            (Some(Popup::Spaces(picker)), Place::Spaces) => {
-                (picker.clone().into_any_element(), Anchor::TopRight)
-            }
+    /// The open dialog, centred over the page as the design opens Timer
+    /// settings, Choose a task and Choose a note.
+    fn dialog(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (id, probe_name, title, body) = match &self.popup {
+            Some(Popup::Task(picker)) => (
+                "task-picker-dialog",
+                "task-picker",
+                tr("Choose a task"),
+                picker.clone().into_any_element(),
+            ),
+            Some(Popup::Spaces(picker)) => (
+                "space-picker-dialog",
+                "space-picker",
+                tr("Choose a note"),
+                picker.clone().into_any_element(),
+            ),
             _ => return None,
         };
-        let frame = popup_frame(body, anchor, theme, cx, |page, _, cx| {
-            page.popup = None;
-            cx.notify();
-        });
-        let at = div().absolute().top_full();
-        Some(
-            match anchor {
-                Anchor::TopLeft => at.left_0(),
-                _ => at.right_0(),
-            }
-            .child(frame)
-            .into_any_element(),
-        )
-    }
-
-    fn settings(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("timer-settings")
-            .role(Role::Dialog)
-            .aria_label("Timer settings")
-            .track_focus(&self.popup_keys)
-            .w(px(320.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-                div()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .text_size(px(12.))
-                    .text_color(theme.muted)
-                    .child("Lengths apply from the next interval."),
-            )
-            .children(timer_settings(&self.library, false, theme, cx))
-            .into_any_element()
+        Some(crate::context_menu::dialog(
+            id,
+            probe_name,
+            title,
+            body,
+            theme,
+            window,
+            cx,
+            |page, window, cx| page.close_popup(window, cx),
+        ))
     }
 
     /// The card's top: the mode switch, centred, with the gear and its
-    /// panel in the top-right corner. The gear comes first, so `Tab` reaches
-    /// it before the modes, as it did when it sat in the page's header.
+    /// panel and the Quiet view button in the top-right corner. The gear
+    /// comes first, so `Tab` reaches it before the modes, as it did when it
+    /// sat in the page's header. Quiet view keeps only its own button.
     fn card_top(
         &self,
         mode: Option<Mode>,
         idle: bool,
+        quiet: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let settings_open = matches!(self.popup, Some(Popup::Settings));
-        let gear = div()
-            .absolute()
-            .top(px(14.))
-            .right(px(14.))
-            .child(
-                icon_button("focus-gear", GLYPH_SETTINGS, "Timer settings", theme)
-                    .size(px(34.))
-                    .rounded(px(9.))
-                    .text_size(px(16.))
-                    .aria_expanded(settings_open)
-                    .when(settings_open, |gear| gear.bg(theme.selected))
-                    .child(probe("focus-gear", 0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|page, _, window, cx| {
-                        page.popup = match page.popup {
-                            Some(Popup::Settings) => None,
-                            _ => Some(Popup::Settings),
-                        };
-                        // So Escape closes the menu, and Tab reaches its items.
-                        window.focus(&page.popup_keys, cx);
-                        cx.notify();
-                    })),
+        // The timer's settings are one set, in Settings under Focus timer,
+        // where they have room: the gear opens them there.
+        let gear = (!quiet).then(|| {
+            div().relative().child(
+                ui::icon_button(
+                    "focus-gear",
+                    icons::GEAR,
+                    tr("Timer settings"),
+                    ui::H,
+                    ui::Lit::Off,
+                    theme,
+                )
+                .tooltip(crate::key_sheet::tooltip(tr("Timer settings"), &[]))
+                .child(probe("focus-gear", 0))
+                .on_click(cx.listener(|page, _, window, cx| {
+                    page.popup = None;
+                    window.dispatch_action(Box::new(crate::palette::OpenTimerSettings), cx);
+                    cx.notify();
+                })),
             )
-            .children(self.popup_from(Place::Gear, theme, cx));
+        });
+        // Its own element in each view, so the tooltip shown as it is
+        // clicked goes, and the next hover reads Exit quiet view.
+        let (expand_id, name) = match quiet {
+            true => ("quiet-focus-exit", tr("Exit quiet view")),
+            false => ("quiet-focus-enter", tr("Quiet view")),
+        };
+        let expand = ui::icon_button(expand_id, icons::EXPAND, name, ui::H, ui::Lit::Off, theme)
+            .tooltip(crate::key_sheet::tooltip(name, &[]))
+            .child(probe("quiet-focus", 0))
+            .on_click(cx.listener(|page, _, window, cx| {
+                page.quiet_view = !page.quiet_view;
+                page.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                page.close_popup(window, cx);
+            }));
+        let corner = div()
+            .absolute()
+            .top(px(0.))
+            .right(px(12.))
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .children(gear)
+            .child(expand);
+        // The modes as the design's segments; they change only while the
+        // timer is idle.
         let modes: Vec<_> = Mode::ALL
             .into_iter()
             .enumerate()
             .map(|(k, each)| {
                 let selected = Some(each) == mode;
-                let hover = theme.hover;
-                keys::tab_stop(
-                    div().id(SharedString::from(format!("mode-{}", mode_key(each)))),
-                    Role::Tab,
-                    mode_label(each),
+                ui::segment(
+                    keys::tab_stop(
+                        div().id(SharedString::from(format!("mode-{}", mode_key(each)))),
+                        Role::Tab,
+                        mode_label(each),
+                        theme,
+                    )
+                    .aria_selected(selected),
+                    selected,
+                    idle,
                     theme,
                 )
-                .aria_selected(selected)
-                .relative()
-                .flex()
-                .items_center()
-                .h(px(28.))
-                .px(px(16.))
-                .rounded(px(7.))
-                .text_size(px(13.))
-                // The timer mode you're in is a raised segment of the
-                // switch's soft track.
-                .when(selected, |tab| {
-                    tab.bg(theme.surface)
-                        .text_color(theme.text)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .shadow(vec![gpui::BoxShadow {
-                            color: gpui::black().opacity(0.08),
-                            offset: gpui::point(px(0.), px(1.)),
-                            blur_radius: px(2.),
-                            spread_radius: px(0.),
-                            inset: false,
-                        }])
-                })
-                .when(!selected, |tab| tab.text_color(theme.muted))
-                .when(!selected && idle, |tab| tab.hover(move |s| s.bg(hover)))
-                .when(!idle, |tab| tab.opacity(0.6))
                 .child(probe("focus-mode", k))
                 .child(mode_label(each))
                 .when(idle, |tab| {
                     // The picked mode's tab takes it back, so no mode is picked.
-                    tab.on_click(cx.listener(move |page, _, _, cx| {
-                        page.verb("mode", cx, |library, now| match selected {
-                            true => library.clear_timer_mode(now),
-                            false => library.set_timer_mode(each, now),
-                        })
-                    }))
+                    tab.cursor_pointer()
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.verb("mode", cx, |library, now| match selected {
+                                true => library.clear_timer_mode(now),
+                                false => library.set_timer_mode(each, now),
+                            })
+                        }))
                 })
             })
             .collect();
@@ -901,19 +902,14 @@ impl FocusPage {
             .relative()
             .flex()
             .flex_none()
+            .items_center()
             .justify_center()
             .w_full()
-            .pt(px(18.))
-            .child(gear)
-            .child(
-                div()
-                    .flex()
-                    .gap(px(2.))
-                    .p(px(3.))
-                    .rounded(px(10.))
-                    .bg(theme.desk)
-                    .children(modes),
-            )
+            .h(px(60.))
+            .child(corner)
+            .when(!quiet, |top| {
+                top.child(ui::segments("focus-modes", tr("Timer mode"), theme).children(modes))
+            })
             .into_any_element()
     }
 
@@ -941,138 +937,185 @@ impl FocusPage {
             )
         };
         let idle = face.state == FaceState::Idle;
-        let stepper = |id: &'static str, label: &'static str, by_ms: i64, name: &'static str| {
-            let hover = theme.hover;
-            keys::tab_stop(div().id(id), Role::Button, name, theme)
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .h(px(40.))
-                .min_w(px(68.))
-                .px(px(12.))
-                .rounded(px(20.))
-                .border_1()
-                .border_color(theme.border)
-                .text_size(px(12.5))
-                .text_color(theme.muted)
-                .hover(move |s| s.bg(hover))
-                .child(probe(id, 0))
-                .child(label)
-                .cursor_pointer()
+        // Less and more: 32 px round outlined buttons in the third ink.
+        let stepper = |id: &'static str, glyph: icons::Glyph, by_ms: i64, name: &'static str| {
+            round_button(id, glyph, name, ui::H_LG, theme)
+                .tooltip(crate::key_sheet::tooltip(name, &[]))
                 .on_click(cx.listener(move |page, _, _, cx| {
                     page.library.update(cx, |library, cx| {
-                        library.change_countdown(by_ms);
+                        if library.timer().mode() == Mode::Pomodoro {
+                            let prefs = library.prefs();
+                            let value =
+                                (i64::from(prefs.focus_min()) + by_ms.signum()).max(1) as u16;
+                            if let Some(next) = Setting::Focus.set(prefs, value) {
+                                library.set_prefs(next);
+                            }
+                        } else {
+                            library.change_countdown(by_ms);
+                        }
                         cx.notify();
                     });
                 }))
         };
         // Beside the time, as a countdown's time can still change before Start.
-        let steppers = (idle && mode == Some(Mode::Countdown)).then(|| {
+        let steppers = (idle && !self.quiet_view && mode != Some(Mode::Stopwatch)).then(|| {
             (
                 stepper(
                     "focus-time-less",
-                    "\u{2212}1 min",
+                    icons::menu::MINUS,
                     -COUNTDOWN_STEP_MS,
-                    "One minute less",
+                    tr("One minute less"),
                 ),
                 stepper(
                     "focus-time-more",
-                    "+1 min",
+                    icons::menu::PLUS,
                     COUNTDOWN_STEP_MS,
-                    "One minute more",
+                    tr("One minute more"),
                 ),
             )
         });
         let (less, more) = steppers.unzip();
-        let buttons: Vec<AnyElement> = timer_controls(&face)
-            .iter()
-            .enumerate()
-            .map(|(k, control)| {
-                let verb = control.verb;
-                // The first button is the state's main action (Start, Pause,
-                // Resume, the next interval, or End session), filled in the
-                // accent colour.
-                let main = k == 0;
-                let button = match (main, verb) {
-                    (true, _) => filled(verb.probe(), control.label, theme),
-                    (false, Verb::Reset) => quiet(verb.probe(), control.label, theme),
-                    (false, _) => secondary(verb.probe(), control.label, theme),
-                };
-                button
-                    .h(px(44.))
-                    .items_center()
-                    .px(px(22.))
-                    .rounded(px(12.))
-                    .text_size(px(14.5))
-                    .when(main, |button| {
-                        button
-                            .min_w(px(140.))
-                            .text_size(px(16.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        verb.run(&page.library, cx);
-                        if verb == Verb::Start {
-                            page.show_session_note(cx);
-                        }
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        let status_color = motion::lerp_hsla(theme.faint, theme.accent, active_blend);
-        // A running timer shows a small dot before its status.
-        let dot = (face.state == FaceState::Running).then(|| {
-            div()
-                .flex_none()
-                .size(px(7.))
-                .rounded(px(3.5))
-                .bg(theme.accent)
-        });
+        // The state's main action is the large primary button with its
+        // icon; End session and Reset are 40 px round outlined icon buttons,
+        // End session before it and Reset after it, each named in its
+        // tooltip.
+        let mut before: Vec<AnyElement> = vec![];
+        let mut after: Vec<AnyElement> = vec![];
+        for (k, control) in timer_controls(&face).iter().enumerate() {
+            let verb = control.verb;
+            let main = k == 0;
+            let glyph = match verb {
+                Verb::Start | Verb::Resume | Verb::StartNext => icons::PLAY,
+                Verb::Pause => icons::PAUSE,
+                Verb::Stop => icons::STOP,
+                Verb::Reset => icons::RESTART,
+            };
+            let button = match main {
+                true => ui::button_frame(
+                    keys::tab_stop(div().id(verb.probe()), Role::Button, control.label, theme),
+                    ui::Kind::Primary,
+                    ui::Size::Large,
+                    true,
+                    theme,
+                )
+                .min_w(px(116.))
+                .child(probe(verb.probe(), 0))
+                .child(ui::glyph(glyph, ui::ICON))
+                .child(tr(control.label)),
+                false => {
+                    let name = match verb {
+                        Verb::Reset => tr("Reset interval"),
+                        _ => tr(control.label),
+                    };
+                    round_button(verb.probe(), glyph, name, 40., theme)
+                        .tooltip(crate::key_sheet::tooltip(name, &[]))
+                }
+            };
+            let button = button
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    // Only notes picked here take you to them: a task's
+                    // linked note joins the session, and the page stays.
+                    let picked_notes = !page.library.read(cx).timer().picks().spaces().is_empty();
+                    verb.run(&page.library, cx);
+                    if verb == Verb::Start && picked_notes {
+                        page.show_session_note(cx);
+                    }
+                }))
+                .into_any_element();
+            match (main, verb) {
+                (false, Verb::Stop) => before.push(button),
+                _ => after.push(button),
+            }
+        }
+        let buttons: Vec<AnyElement> = before.into_iter().chain(after).collect();
+        // The state in ink after its dot, grey while ready, green with a
+        // soft halo while running, amber while paused or waiting, then a
+        // hairline and the interval in the second ink.
+        let (state, interval) = status;
+        let dot = match face.state {
+            FaceState::Running => theme.ok,
+            FaceState::Paused | FaceState::Waiting => theme.warn,
+            FaceState::Idle | FaceState::Finished => theme.ink_4,
+        };
+        let halo = motion::lerp_hsla(
+            gpui::transparent_black(),
+            theme.ok.opacity(0.22),
+            active_blend,
+        );
         let mut parts = vec![
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .text_size(px(12.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(status_color)
-                .children(dot)
-                .child(status)
+                .gap(px(10.))
+                .text_size(px(ui::TEXT))
+                .text_color(theme.ink_2)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .text_color(theme.ink)
+                        .font_weight(ui::SEMIBOLD)
+                        .child(div().flex_none().size(px(7.)).rounded_full().bg(dot).when(
+                            face.state == FaceState::Running,
+                            |dot| {
+                                dot.shadow(vec![gpui::BoxShadow {
+                                    color: halo,
+                                    offset: gpui::point(px(0.), px(0.)),
+                                    blur_radius: px(0.),
+                                    spread_radius: px(4.),
+                                    inset: false,
+                                }])
+                            },
+                        ))
+                        .child(state),
+                )
+                .when_some(interval, |line, interval| {
+                    line.child(div().w(px(1.)).h(px(14.)).bg(theme.line))
+                        .child(interval)
+                })
                 .into_any_element(),
             div()
                 .flex()
                 .items_center()
-                .gap(px(30.))
+                .gap(px(22.))
+                .mt(px(6.))
+                .mb(px(4.))
                 .children(less)
-                .child(
-                    div()
-                        .text_size(px(digits))
-                        .line_height(px(digits))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(face.time()),
-                )
+                .child(clock(face.time(), digits, theme))
                 .children(more)
                 .into_any_element(),
         ];
-        if let Some(done) = progress {
+        // A stopwatch has no length, so its line stays empty.
+        let line = progress.or((mode == Some(Mode::Stopwatch)).then_some(0.));
+        if let Some(done) = line {
+            parts.push(progress_line(done, theme).into_any_element());
+        }
+        // The caption under the line: when the time ends, what a paused
+        // timer waits for, or what a stopwatch does.
+        let caption = match (face.state, mode) {
+            (FaceState::Paused, _) => Some(tr("Resume to continue").to_owned()),
+            (_, Some(Mode::Stopwatch)) => Some(tr("Count up from zero").to_owned()),
+            (FaceState::Idle | FaceState::Running, _) => {
+                let at = Clock::now(cx)
+                    .as_millis()
+                    .saturating_add(face.seconds.saturating_mul(1000));
+                let end = platform::local_time(Timestamp::from_millis(at));
+                let time = format!("{:02}:{:02}", end.hour, end.minute);
+                Some(match idle {
+                    true => trf!("Finish at {time}", time = time),
+                    false => trf!("Ends at {time}", time = time),
+                })
+            }
+            _ => None,
+        };
+        if let Some(caption) = caption {
             parts.push(
                 div()
-                    .w(px(440.))
-                    .max_w_full()
-                    .h(px(3.))
-                    .rounded(px(2.))
-                    .bg(theme.border)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(gpui::relative(done))
-                            .rounded(px(2.))
-                            .bg(theme.accent),
-                    )
+                    .mt(px(12.))
+                    .text_size(px(ui::TEXT_SM))
+                    .text_color(theme.ink_3)
+                    .child(caption)
                     .into_any_element(),
             );
         }
@@ -1080,7 +1123,8 @@ impl FocusPage {
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(12.))
+                .mt(px(22.))
                 .children(buttons)
                 .into_any_element(),
         );
@@ -1095,61 +1139,56 @@ impl FocusPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hover = theme.hover;
+        let accent_ink = theme.accent_ink;
         div()
             .relative()
             .flex()
             .items_center()
-            .gap(px(7.))
-            .h(px(30.))
-            .pl(px(11.))
-            .pr(px(6.))
-            .rounded(px(15.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
-            .text_size(px(13.))
+            .gap(px(6.))
+            .h(px(ui::H_LG))
+            .pl(px(10.))
+            .pr(px(4.))
+            .rounded(px(ui::R3))
+            .bg(theme.accent_soft)
+            .text_color(theme.accent_ink)
+            .text_size(px(ui::TEXT))
+            .font_weight(ui::MEDIUM)
             .child(probe("focus-task-chip", ix))
-            .child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(12.))
-                    .text_color(theme.muted)
-                    .child(GLYPH_TASK),
-            )
+            .child(icons::icon(
+                icons::menu::TASKS,
+                ui::ICON_SM,
+                theme.accent_ink,
+            ))
             .child(
                 div()
                     .max_w(px(260.))
                     .truncate()
-                    .when(!live, |title| title.line_through().text_color(theme.muted))
+                    .when(!live, |title| title.line_through().text_color(theme.ink_3))
                     .child(title.clone()),
             )
             .when(!live, |chip| {
                 chip.child(
                     div()
-                        .text_size(px(11.))
-                        .text_color(theme.muted)
-                        .child("Deleted"),
+                        .text_size(px(ui::TEXT_XS))
+                        .text_color(theme.ink_3)
+                        .child(tr("Deleted")),
                 )
             })
             .child(
-                keys::tab_stop(
-                    div().id(SharedString::from(format!("focus-task-clear-{id}"))),
-                    Role::Button,
-                    format!("Take {title} off the session"),
+                ui::icon_frame(
+                    keys::tab_stop(
+                        div().id(SharedString::from(format!("focus-task-clear-{id}"))),
+                        Role::Button,
+                        trf!("Take {title} off the session", title = title),
+                        theme,
+                    ),
+                    ui::H_SM,
+                    ui::Lit::Off,
                     theme,
                 )
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(18.))
-                .rounded(px(9.))
-                .font_family(CAPTION_FONT)
-                .text_size(px(8.))
-                .text_color(theme.muted)
-                .hover(move |s| s.bg(hover))
-                .child(GLYPH_CLOSE)
+                .text_color(accent_ink)
+                .tooltip(crate::key_sheet::tooltip(tr("Remove task"), &[]))
+                .child(ui::glyph(icons::menu::CLOSE, ui::ICON_SM))
                 .child(probe("focus-task-clear", ix))
                 .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
@@ -1171,19 +1210,17 @@ impl FocusPage {
     ) -> AnyElement {
         let id = chip.space;
         let title = chip.title.clone();
-        let hover = theme.hover;
+        let accent_ink = theme.accent_ink;
         div()
             .relative()
             .flex()
             .items_center()
-            .gap(px(4.))
-            .h(px(30.))
-            .pl(px(8.))
-            .pr(px(6.))
-            .rounded(px(15.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface)
+            .gap(px(2.))
+            .h(px(ui::H_LG))
+            .pl(px(4.))
+            .pr(px(4.))
+            .rounded(px(ui::R3))
+            .bg(theme.accent_soft)
             .on_key_down(cx.listener(move |page, event: &gpui::KeyDownEvent, _, cx| {
                 let mods = event.keystroke.modifiers;
                 if !mods.control
@@ -1195,31 +1232,29 @@ impl FocusPage {
                     page.unpick_space(id, cx);
                 }
             }))
-            .child(space_chip(
+            .child(space_chip_in(
                 &self.library,
                 "picks".into(),
                 chip,
                 ("focus-space-chip", "focus-space-restore", ix),
+                false,
                 theme,
             ))
             .child(
-                keys::tab_stop(
-                    div().id(SharedString::from(format!("focus-space-clear-{id}"))),
-                    Role::Button,
-                    format!("Take {title} off the session"),
+                ui::icon_frame(
+                    keys::tab_stop(
+                        div().id(SharedString::from(format!("focus-space-clear-{id}"))),
+                        Role::Button,
+                        trf!("Take {title} off the session", title = title),
+                        theme,
+                    ),
+                    ui::H_SM,
+                    ui::Lit::Off,
                     theme,
                 )
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(18.))
-                .rounded(px(9.))
-                .font_family(CAPTION_FONT)
-                .text_size(px(8.))
-                .text_color(theme.muted)
-                .hover(move |s| s.bg(hover))
-                .child(GLYPH_CLOSE)
+                .text_color(accent_ink)
+                .tooltip(crate::key_sheet::tooltip(tr("Remove note"), &[]))
+                .child(ui::glyph(icons::menu::CLOSE, ui::ICON_SM))
                 .child(probe("focus-space-clear", ix))
                 .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
@@ -1269,37 +1304,26 @@ impl FocusPage {
             })
             .collect();
         let label = match tasks.is_empty() {
-            true => "Choose a task",
-            false => "Add a task",
+            true => tr("Choose task"),
+            false => tr("Change task"),
         };
-        let hover = theme.hover;
-        // A text action in the link blue, with a glyph before its word, as
-        // `+ Task` and `Note` are on the Working on line.
-        let glyph_action =
-            |id: &'static str, glyph: &'static str, word: &'static str, name: &'static str| {
-                keys::tab_stop(div().id(id), Role::Button, name, theme)
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(30.))
-                    .px(px(8.))
-                    .rounded(px(7.))
-                    .text_size(px(13.))
-                    .text_color(theme.link)
-                    .hover(move |s| s.bg(hover))
-                    .child(
-                        div()
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(11.))
-                            .child(glyph),
-                    )
-                    .child(word)
-                    .child(probe(id, 0))
-                    .cursor_pointer()
+        let (hover, ink_2) = (theme.hover, theme.ink_2);
+        // A small default button with its icon, as Choose task and Add note
+        // are under the timer's controls.
+        let outlined =
+            |id: &'static str, glyph: icons::Glyph, word: &'static str, name: &'static str| {
+                ui::button_frame(
+                    keys::tab_stop(div().id(id), Role::Button, name, theme),
+                    ui::Kind::Default,
+                    ui::Size::Small,
+                    true,
+                    theme,
+                )
+                .child(ui::glyph(glyph, ui::ICON_SM))
+                .child(word)
+                .child(probe(id, 0))
             };
-        let task_button = glyph_action("focus-task", GLYPH_ADD, "Task", label)
+        let task_button = outlined("focus-task", icons::TASK, label, label)
             .on_click(cx.listener(|page, _, window, cx| page.open_task_picker(window, cx)));
         let task_chips: Vec<AnyElement> = tasks
             .into_iter()
@@ -1311,7 +1335,7 @@ impl FocusPage {
             .enumerate()
             .map(|(k, chip)| self.space_pick_chip(k, chip, theme, cx))
             .collect();
-        // A quieter link on the line under the chips.
+        // A quiet link with its icon on the line under the buttons.
         let small_link = |id: &'static str, name: &'static str| {
             keys::tab_stop(div().id(id), Role::Button, name, theme)
                 .relative()
@@ -1319,29 +1343,24 @@ impl FocusPage {
                 .flex_none()
                 .items_center()
                 .gap(px(6.))
-                .h(px(24.))
-                .px(px(4.))
-                .rounded(px(6.))
-                .text_size(px(12.5))
-                .text_color(theme.link)
-                .hover(move |s| s.bg(hover))
+                .h(px(ui::H))
+                .px(px(8.))
+                .rounded(px(ui::R2))
+                .text_size(px(ui::TEXT))
+                .text_color(theme.ink_3)
+                .hover(move |s| s.bg(hover).text_color(ink_2))
                 .child(probe(id, 0))
                 .cursor_pointer()
         };
         let study_button = (!study_spaces.is_empty()).then(|| {
             let spaces = study_spaces;
-            small_link("focus-study-cards", "Study cards in linked notes")
-                .child(
-                    div()
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(12.))
-                        .child(GLYPH_STUDY),
-                )
-                .child("Study cards")
+            small_link("focus-study-cards", tr("Study cards in linked notes"))
+                .child(ui::glyph(icons::STUDY, ui::ICON_SM))
+                .child(tr("Study cards"))
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(
                         crate::shell::StudySpaces {
-                            title: "Focus session".to_owned(),
+                            title: tr("Focus session").to_owned(),
                             spaces: spaces.clone(),
                         }
                         .boxed_clone(),
@@ -1349,52 +1368,48 @@ impl FocusPage {
                     );
                 })
         });
-        let due_button = small_link("focus-study-due", "Study due cards")
-            .child("Study due cards")
-            .on_click(|_, window, cx| {
-                window.dispatch_action(crate::shell::StudyDue.boxed_clone(), cx);
-            });
-        let task_popup = self.popup_from(Place::Task, theme, cx);
+        // Only for someone who has flashcards: without any there is nothing
+        // to study, so the link stays away.
+        let has_cards = self.library.read(cx).has_cards();
+        let due_button = has_cards.then(|| {
+            small_link("focus-study-due", tr("Study due cards"))
+                .child(ui::glyph(icons::STUDY, ui::ICON_SM))
+                .child(tr("Study due cards"))
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(crate::shell::StudyDue.boxed_clone(), cx);
+                })
+        });
         let spaces_open = matches!(self.popup, Some(Popup::Spaces(_)));
-        let spaces_popup = self.popup_from(Place::Spaces, theme, cx);
-        let note_button = glyph_action("focus-spaces", GLYPH_LINK, "Note", "Add a note")
-            .aria_expanded(spaces_open)
-            .when(spaces_open, |button| button.bg(theme.selected))
-            .on_click(cx.listener(|page, _, window, cx| page.open_space_picker(window, cx)));
-        // The chips, then `+ Task`. The button comes first in the tree, so
-        // `Tab` reaches it before the chips, as it always has, and the row
-        // runs in reverse to draw it after them.
-        let picks = div()
-            .flex()
-            .flex_row_reverse()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .child(task_button)
-                    .children(task_popup),
-            )
-            .when(!task_chips.is_empty() || !chips.is_empty(), |row| {
-                row.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .justify_center()
-                        .items_center()
-                        .gap(px(6.))
-                        .children(task_chips)
-                        .children(chips),
-                )
-            });
+        let note_button = outlined(
+            "focus-spaces",
+            icons::NOTE_PAGE,
+            tr("Add note"),
+            tr("Add a note"),
+        )
+        .aria_expanded(spaces_open)
+        .when(spaces_open, |button| button.bg(theme.press))
+        .on_click(cx.listener(|page, _, window, cx| page.open_space_picker(window, cx)));
+        // The picked tasks in the soft tint, then Choose task, then the
+        // picked notes, then Add note.
         div()
             .flex()
             .flex_col()
             .items_center()
             .gap(px(10.))
-            .mt(px(10.))
+            .mt(px(28.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(8.))
+                    .max_w(px(720.))
+                    .children(task_chips)
+                    .child(task_button)
+                    .children(chips)
+                    .child(note_button),
+            )
             .child(
                 div()
                     .flex()
@@ -1402,35 +1417,10 @@ impl FocusPage {
                     .justify_center()
                     .items_center()
                     .gap(px(6.))
-                    .max_w(px(640.))
-                    .child(
-                        div()
-                            .mr(px(4.))
-                            .text_size(px(12.5))
-                            .text_color(theme.faint)
-                            .child("Working on"),
-                    )
-                    .child(picks)
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .child(note_button)
-                            .children(spaces_popup),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .items_center()
-                    .gap(px(14.))
-                    .text_size(px(12.5))
-                    .text_color(theme.faint)
+                    .text_size(px(ui::TEXT))
+                    .text_color(theme.ink_3)
                     .children(study_button)
-                    .child(due_button)
+                    .children(due_button)
                     .children(next),
             )
     }
@@ -1452,14 +1442,19 @@ impl FocusPage {
         for (day, sessions) in days {
             let total_ms: i64 = sessions.iter().map(|(_, s)| s.worked_ms()).sum();
             let heading = dates::past_heading(day, today);
+            let (_, month, date) = day.civil();
+            let date = trcf!(
+                "date: short month and day",
+                "{month} {day}",
+                month = dates::short_month(month),
+                day = date
+            );
             day_totals.push((day, total_ms, sessions.len()));
             if day == today {
                 today_line = today_summary(Some((total_ms, sessions.len())));
             }
             let mut rows = vec![];
             let mut day_sessions = vec![];
-            let mut filtered_day_ms = 0i64;
-            let mut filtered_day_count = 0usize;
             for (at, session) in sessions {
                 let time = format!("{:02}:{:02}", at.hour, at.minute);
                 let end_local = session.ended_at().map(platform::local_time);
@@ -1488,17 +1483,16 @@ impl FocusPage {
                         .collect(),
                 });
                 if filter.matches(session.mode()) {
-                    filtered_day_ms += session.worked_ms();
-                    filtered_day_count += 1;
                     if shown_count < self.history_shown {
                         day_sessions.push(HistorySession {
                             nth,
                             id: session.id(),
                             time,
                             range,
+                            date: date.clone(),
                             focused: minutes(session.worked_ms()),
+                            length: span(session.worked_ms()),
                             mode: session.mode(),
-                            ending: session.ending(),
                             task: task.map(SharedString::from),
                             chips,
                         });
@@ -1511,9 +1505,6 @@ impl FocusPage {
             }
             if !day_sessions.is_empty() {
                 grouped.push(HistoryDay {
-                    heading: heading.clone(),
-                    total_ms: filtered_day_ms,
-                    session_count: filtered_day_count,
                     sessions: day_sessions,
                 });
             }
@@ -1548,7 +1539,7 @@ impl FocusPage {
             let body = div()
                 .id(format!("history-more-list-{id}"))
                 .role(Role::List)
-                .aria_label("Spaces in this session")
+                .aria_label(tr("Notes in this session"))
                 .track_focus(&self.popup_keys)
                 .max_h(px(260.))
                 .overflow_y_scroll()
@@ -1582,7 +1573,7 @@ impl FocusPage {
                 chip_frame(
                     format!("more-{id}"),
                     Role::Button,
-                    format!("{hidden} more Spaces"),
+                    trn!("{count} more note", "{count} more notes", hidden),
                     theme,
                 )
                 .aria_expanded(open)
@@ -1617,97 +1608,58 @@ impl FocusPage {
             .iter()
             .find(|(_, keys)| keys.contains_focused(window, cx))
             .map(|(id, _)| *id);
-        let day_ix = self.history.iter().position(|day| {
-            day.sessions
-                .iter()
-                .any(|session| Some(session.id) == keys_in)
-        });
-        // Children of `#focus-scroll`: 0 = fold, 1 = history header/stats,
-        // 2.. = day cards.
-        if let Some(day_ix) = day_ix {
-            self.scroll.scroll_to_item(day_ix + 2);
+        let row = self
+            .history
+            .iter()
+            .flat_map(|day| day.sessions.iter())
+            .position(|session| Some(session.id) == keys_in);
+        // The page's column: 0 = the heading, tabs and totals, then a
+        // child per session.
+        if let Some(row) = row {
+            self.scroll.scroll_to_item(row + 1);
         }
     }
 
-    /// The History line's small chart of the last 7 days' focused time,
-    /// today last and in full colour, each day's total in its tooltip.
-    fn week_bars(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let stats = &self.history_stats;
-        if stats.total_sessions == 0 {
-            return None;
-        }
-        let today = Clock::today(cx);
-        let peak = stats
-            .last_7_days
-            .iter()
-            .map(|(_, ms, _)| *ms)
-            .max()
-            .unwrap_or(0);
-        let bars = stats
-            .last_7_days
-            .iter()
-            .enumerate()
-            .map(|(k, &(day, ms, count))| {
-                let height = match ms > 0 && peak > 0 {
-                    true => 4. + 14. * (ms as f32 / peak as f32).clamp(0., 1.),
-                    false => 3.,
-                };
-                let color = match (ms > 0, day == today) {
-                    (false, _) => theme.border,
-                    (true, true) => theme.accent,
-                    (true, false) => theme.accent.opacity(0.42),
-                };
-                let heading = dates::past_heading(day, today);
-                let tip: SharedString = match count {
-                    0 => format!("{heading}: no sessions"),
-                    n => format!("{heading}: {}", day_total(ms, n)),
-                }
-                .into();
-                div()
-                    .id(("focus-history-day", k))
-                    .relative()
-                    .flex()
-                    .items_end()
-                    .justify_center()
-                    .w(px(8.))
-                    .h(px(18.))
-                    .child(probe("focus-history-day", k))
-                    .child(div().w(px(5.)).h(px(height)).rounded(px(1.5)).bg(color))
-                    .tooltip(move |_, cx| cx.new(|_| FocusTip(tip.clone())).into())
-            });
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_end()
-                .h(px(18.))
-                .children(bars)
-                .into_any_element(),
+    /// The Focus history page, as the History line opens it: a back
+    /// button and the heading, the mode tabs, the totals, the bars of the
+    /// last 7 days, then the sessions, newest first.
+    fn history_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let back = ui::icon_button(
+            "history-back",
+            icons::menu::BACK,
+            tr("Back to timer"),
+            ui::H_LG,
+            ui::Lit::Off,
+            theme,
         )
-    }
-
-    /// Top of the History section: title, mode filter tabs, and (when sessions
-    /// exist) the KPI overview + 7-day chart.
-    fn history_overview(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let hover = theme.hover;
-        let filter_tabs = HistoryFilter::ALL.into_iter().map(|filter| {
-            let active = self.history_filter == filter;
-            keys::tab_stop(div().id(filter.key()), Role::Tab, filter.label(), theme)
-                .aria_selected(active)
-                .flex()
-                .items_center()
-                .h(px(26.))
-                .px(px(11.))
-                .rounded(px(6.))
-                .text_size(px(12.))
-                .when(active, |tab| {
-                    tab.bg(theme.selected)
-                        .text_color(theme.text)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                })
-                .when(!active, |tab| {
-                    tab.text_color(theme.muted).hover(move |s| s.bg(hover))
-                })
+        .text_color(theme.ink_2)
+        .tooltip(crate::key_sheet::tooltip(tr("Back to timer"), &[]))
+        .child(probe("history-back", 0))
+        .on_click(cx.listener(|page, _, _, cx| {
+            page.history_open = false;
+            cx.notify();
+        }));
+        let heading = div().flex().items_center().gap(px(6.)).child(back).child(
+            div()
+                .font_family(ui::display_face())
+                .text_size(px(crate::tasks::PAGE_TITLE))
+                .font_weight(ui::BOLD)
+                .text_color(theme.ink)
+                .child(tr("Focus history")),
+        );
+        let tabs = HistoryFilter::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(k, filter)| {
+                let active = self.history_filter == filter;
+                ui::segment(
+                    keys::tab_stop(div().id(filter.key()), Role::Tab, filter.label(), theme)
+                        .aria_selected(active),
+                    active,
+                    true,
+                    theme,
+                )
+                .child(probe("history-filter", k))
                 .child(filter.label())
                 .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
@@ -1715,393 +1667,224 @@ impl FocusPage {
                     page.history_shown = HISTORY_PAGE;
                     cx.notify();
                 }))
-        });
-
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(17.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Focus History"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(theme.faint)
-                            .child("Completed sessions and daily focus totals"),
-                    ),
-            )
-            .when(self.history_stats.total_sessions > 0, |row| {
-                row.child(
-                    div()
-                        .flex()
-                        .gap(px(2.))
-                        .p(px(2.5))
-                        .rounded(px(9.))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.surface)
-                        .children(filter_tabs),
-                )
             });
-
         let stats = &self.history_stats;
-        let summary = (stats.total_sessions > 0).then(|| {
-            let today_value = if stats.today_sessions > 0 {
-                minutes(stats.today_ms)
-            } else {
-                "0 min".to_owned()
-            };
-            let today_sub = match stats.today_sessions {
-                0 => "Ready for a session".to_owned(),
-                1 => "1 session".to_owned(),
-                n => format!("{n} sessions"),
-            };
-
-            let week_value = if stats.week_sessions > 0 {
-                minutes(stats.week_ms)
-            } else {
-                "0 min".to_owned()
-            };
-            let week_active_days = stats
-                .last_7_days
-                .iter()
-                .filter(|(_, _, count)| *count > 0)
-                .count();
-            let week_sub = match (stats.week_sessions, week_active_days) {
-                (0, _) => "No sessions this week".to_owned(),
-                (1, _) => "1 session".to_owned(),
-                (n, days) if days > 0 => {
-                    format!(
-                        "{n} sessions \u{00b7} {}/day",
-                        minutes(stats.week_ms / days as i64)
-                    )
-                }
-                (n, _) => format!("{n} sessions"),
-            };
-
-            let streak_value = match stats.streak_days {
-                0 => "0 days".to_owned(),
-                1 => "1 day".to_owned(),
-                n => format!("{n} days"),
-            };
-            let streak_sub = if stats.streak_days == 0 {
-                if stats.best_streak > 0 {
-                    format!(
-                        "Best: {} {}",
-                        stats.best_streak,
-                        if stats.best_streak == 1 {
-                            "day"
-                        } else {
-                            "days"
-                        }
-                    )
-                } else {
-                    "Focus today to start".to_owned()
-                }
-            } else if stats.best_streak > stats.streak_days {
-                format!("Best: {} days", stats.best_streak)
-            } else {
-                "Personal best".to_owned()
-            };
-
-            let stat_col = |label: &'static str, value: String, sub: String, accent: bool| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.faint)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(20.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(if accent { theme.accent } else { theme.text })
-                            .truncate()
-                            .child(value),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme.muted)
-                            .truncate()
-                            .child(sub),
-                    )
-            };
-
-            let kpi_card = div()
+        let streak = trn!("{count} day", "{count} days", stats.streak_days);
+        let stat = |label: &'static str, value: String, first: bool| {
+            div()
                 .flex()
+                .flex_col()
                 .flex_1()
                 .min_w_0()
-                .items_stretch()
-                .gap(px(16.))
-                .px(px(18.))
-                .py(px(15.))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .child(stat_col(
-                    "TODAY",
-                    today_value,
-                    today_sub,
-                    stats.today_sessions > 0,
-                ))
-                .child(div().w(px(1.)).bg(theme.edge))
-                .child(stat_col("LAST 7 DAYS", week_value, week_sub, false))
-                .child(div().w(px(1.)).bg(theme.edge))
-                .child(stat_col(
-                    "STREAK",
-                    streak_value,
-                    streak_sub,
-                    stats.streak_days > 0,
-                ));
-
-            // Compact 7-day vertical bar chart.
-            let peak_ms = stats
-                .last_7_days
-                .iter()
-                .map(|(_, ms, _)| *ms)
-                .max()
-                .unwrap_or(0);
-            let peak_label = if peak_ms > 0 {
-                format!("Peak {}", minutes(peak_ms))
-            } else {
-                "No activity".to_owned()
-            };
-            let today = Clock::today(cx);
-            let bar_cols = stats.last_7_days.iter().map(|&(day, ms, _)| {
-                let is_today = day == today;
-                let ratio = if peak_ms > 0 && ms > 0 {
-                    (ms as f32 / peak_ms as f32).clamp(0.0, 1.0)
-                } else {
-                    0.0
+                .gap(px(4.))
+                .px(px(20.))
+                .when(!first, |col| col.border_l_1().border_color(theme.line))
+                .child(
+                    div()
+                        .text_size(px(ui::TEXT_SM))
+                        .font_weight(ui::MEDIUM)
+                        .text_color(theme.ink_3)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .font_family(ui::display_face())
+                        .text_size(px(ui::TEXT_TITLE))
+                        .font_weight(ui::SEMIBOLD)
+                        .text_color(theme.ink)
+                        .truncate()
+                        .child(value),
+                )
+        };
+        let totals = div()
+            .flex()
+            .w_full()
+            .mt(px(20.))
+            .py(px(16.))
+            .rounded(px(ui::R4))
+            .border_1()
+            .border_color(theme.line)
+            .bg(theme.raised)
+            .child(stat(tr("Today"), span(stats.today_ms), true))
+            .child(stat(tr("Last 7 days"), span(stats.week_ms), false))
+            .child(stat(tr("Streak"), streak, false));
+        let peak = stats
+            .last_7_days
+            .iter()
+            .map(|(_, ms, _)| *ms)
+            .max()
+            .unwrap_or(0);
+        let today = Clock::today(cx);
+        let last = stats.last_7_days.len().saturating_sub(1);
+        let bars = stats
+            .last_7_days
+            .iter()
+            .enumerate()
+            .map(|(k, &(day, ms, count))| {
+                let height = match peak > 0 && ms > 0 {
+                    true => (74. * ms as f32 / peak as f32).max(4.),
+                    false => 2.,
                 };
-                let bar_h = if ms > 0 { 6. + 36. * ratio } else { 3. };
-                let bar_color = if ms == 0 {
-                    theme.edge
-                } else if is_today {
-                    theme.accent
-                } else {
-                    theme.accent.opacity(0.42)
-                };
+                let heading = dates::past_heading(day, today);
+                let tip: SharedString = match count {
+                    0 => trf!("{day}: no sessions", day = heading),
+                    n => trf!("{day}: {total}", day = heading, total = day_total(ms, n)),
+                }
+                .into();
                 div()
+                    .id(("focus-history-day", k))
+                    .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(6.))
+                    .child(probe("focus-history-day", k))
                     .child(
                         div()
                             .flex()
+                            .flex_1()
+                            .w_full()
                             .items_end()
                             .justify_center()
-                            .w_full()
-                            .h(px(42.))
-                            .child(div().w(px(18.)).h(px(bar_h)).rounded(px(4.)).bg(bar_color)),
+                            .child(div().w(px(32.)).h(px(height)).rounded(px(ui::R1)).bg(
+                                match k == last {
+                                    true => theme.accent,
+                                    false => Theme::mix(theme.raised, theme.accent, 0.35),
+                                },
+                            )),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
-                            .when(is_today, |l| {
-                                l.text_color(theme.accent)
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                            })
-                            .when(!is_today, |l| l.text_color(theme.faint))
-                            .child(weekday_short(day.weekday())),
+                            .text_size(px(ui::TEXT_SM))
+                            .text_color(if k == last { theme.ink } else { theme.ink_3 })
+                            .child(dates::weekday_short(day.weekday())),
                     )
+                    .tooltip(move |_, cx| cx.new(|_| FocusTip(tip.clone())).into())
             });
-
-            let chart_card = div()
+        let week = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .mt(px(12.))
+            .px(px(20.))
+            .py(px(16.))
+            .rounded(px(ui::R4))
+            .border_1()
+            .border_color(theme.line)
+            .bg(theme.raised)
+            .child(
+                div()
+                    .text_size(px(ui::TEXT_SM))
+                    .font_weight(ui::MEDIUM)
+                    .text_color(theme.ink_3)
+                    .child(tr("Daily focus time")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .h(px(100.))
+                    .mt(px(12.))
+                    .children(bars),
+            );
+        let head =
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .child(heading)
+                .child(div().flex().mt(px(20.)).child(
+                    ui::segments("history-filters", tr("Sessions shown"), theme).children(tabs),
+                ))
+                .child(totals)
+                .child(week)
+                .child(
+                    div()
+                        .mt(px(28.))
+                        .mb(px(4.))
+                        .text_size(px(ui::TEXT_SM))
+                        .font_weight(ui::SEMIBOLD)
+                        .text_color(theme.ink_3)
+                        .child(tr("Sessions")),
+                );
+        let mut rows: Vec<AnyElement> = vec![];
+        for day_ix in 0..self.history.len() {
+            for row_ix in 0..self.history[day_ix].sessions.len() {
+                rows.push(self.history_session_row(day_ix, row_ix, theme, cx));
+            }
+        }
+        if rows.is_empty() {
+            let empty = match self.history_stats.total_sessions {
+                0 => tr("No sessions yet. Finish one to see it here.").to_owned(),
+                _ => match self.history_filter {
+                    HistoryFilter::Mode(Mode::Stopwatch) => tr("No Stopwatch sessions yet."),
+                    HistoryFilter::Mode(Mode::Countdown) => tr("No Countdown sessions yet."),
+                    _ => tr("No Pomodoro sessions yet."),
+                }
+                .to_owned(),
+            };
+            rows.push(
+                div()
+                    .py(px(13.))
+                    .text_size(px(ui::TEXT))
+                    .text_color(theme.ink_3)
+                    .child(empty)
+                    .into_any_element(),
+            );
+        }
+        if self.history_more {
+            rows.push(
+                div()
+                    .flex()
+                    .justify_center()
+                    .pt(px(16.))
+                    .child(
+                        ui::button_frame(
+                            keys::tab_stop(
+                                div().id("history-older"),
+                                Role::Button,
+                                tr("Show older sessions"),
+                                theme,
+                            ),
+                            ui::Kind::Default,
+                            ui::Size::Small,
+                            true,
+                            theme,
+                        )
+                        .child(tr("Show older sessions"))
+                        .child(probe("history-older", 0))
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.history_shown += HISTORY_PAGE;
+                            cx.notify();
+                        })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        // The page is 800 px wide at most, centred, and each session is a
+        // child of the scroll of its own, so the keys can scroll to it.
+        let column = || {
+            div()
                 .flex()
                 .flex_col()
                 .flex_none()
-                .w(px(260.))
-                .justify_between()
-                .px(px(16.))
-                .py(px(14.))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme.faint)
-                                .child("7-DAY RHYTHM"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.muted)
-                                .child(peak_label),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_end()
-                        .gap(px(4.))
-                        .pt(px(6.))
-                        .children(bar_cols),
-                );
-
-            div()
-                .flex()
-                .gap(px(12.))
                 .w_full()
-                .child(kpi_card)
-                .child(chart_card)
-        });
-
+                .max_w(px(800.))
+                .mx_auto()
+                .px(px(60.))
+        };
         div()
+            .id("focus-history-page")
+            .track_scroll(&self.scroll)
+            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(14.))
-            .w_full()
-            .max_w(px(900.))
-            .mx_auto()
-            .px(px(28.))
-            .pt(px(20.))
-            .pb(px(6.))
-            .child(header)
-            .children(summary)
-            .into_any_element()
-    }
-
-    /// One local day's heading (with total & proportion bar) and its grouped
-    /// session card.
-    fn history_day_card(
-        &mut self,
-        day_ix: usize,
-        max_day_ms: i64,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let heading = self.history[day_ix].heading.clone();
-        let total_ms = self.history[day_ix].total_ms;
-        let session_count = self.history[day_ix].session_count;
-        let session_len = self.history[day_ix].sessions.len();
-        let noun = if session_count == 1 {
-            "session"
-        } else {
-            "sessions"
-        };
-        let fill_ratio = if max_day_ms > 0 && total_ms > 0 {
-            (total_ms as f32 / max_day_ms as f32).clamp(0.08, 1.0)
-        } else {
-            0.0
-        };
-        let rows: Vec<AnyElement> = (0..session_len)
-            .map(|row_ix| {
-                self.history_session_row(
-                    day_ix,
-                    row_ix,
-                    row_ix == 0,
-                    row_ix + 1 == session_len,
-                    theme,
-                    cx,
-                )
-            })
-            .collect();
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .w_full()
-            .max_w(px(900.))
-            .mx_auto()
-            .px(px(28.))
-            .pt(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(4.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(heading),
-                            )
-                            .child(
-                                div()
-                                    .px(px(7.))
-                                    .py(px(1.5))
-                                    .rounded(px(999.))
-                                    .bg(theme.desk)
-                                    .text_size(px(11.5))
-                                    .text_color(theme.faint)
-                                    .child(format!("{session_count} {noun}")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child(minutes(total_ms)),
-                            )
-                            .child(
-                                div()
-                                    .w(px(54.))
-                                    .h(px(5.))
-                                    .rounded(px(3.))
-                                    .bg(theme.edge)
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(px(54. * fill_ratio))
-                                            .rounded(px(3.))
-                                            .bg(theme.accent),
-                                    ),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface)
-                    .children(rows),
-            )
+            .flex_1()
+            .min_h_0()
+            .child(column().pt(px(60.)).child(head))
+            .children(rows.into_iter().map(|row| column().child(row)))
+            .child(div().flex_none().h(px(60.)))
             .into_any_element()
     }
 
@@ -2109,8 +1892,6 @@ impl FocusPage {
         &mut self,
         day_ix: usize,
         row_ix: usize,
-        first: bool,
-        last: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2120,9 +1901,17 @@ impl FocusPage {
         let time = session.time.clone();
         let range = session.range.clone();
         let focused = session.focused.clone();
+        let length = session.length.clone();
         let mode = session.mode;
-        let ending = session.ending;
         let task = session.task.clone();
+        let meta = format!(
+            "{} \u{b7} {} \u{b7} {range}",
+            match mode {
+                Mode::Pomodoro => tr("Focus"),
+                other => mode_label(other),
+            },
+            session.date
+        );
         let shown = inline_chips(&session.chips);
         let chips_len = session.chips.len();
         let inline: Vec<AnyElement> = session.chips[..shown]
@@ -2147,26 +1936,7 @@ impl FocusPage {
                 cx,
             )
         });
-        let ended_early = mode != Mode::Stopwatch && ending == Some(Ending::Stopped);
-        let status_dot = match (mode, ending) {
-            (_, Some(Ending::Completed)) => div()
-                .flex_none()
-                .size(px(8.))
-                .rounded(px(4.))
-                .bg(theme.ink_green),
-            (Mode::Stopwatch, _) => div()
-                .flex_none()
-                .size(px(8.))
-                .rounded(px(4.))
-                .bg(theme.accent),
-            _ => div()
-                .flex_none()
-                .size(px(8.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(theme.muted),
-        };
-        let hover = theme.hover;
+        let title = task.clone().unwrap_or_else(|| mode_label(mode).into());
         div()
             .id(SharedString::from(format!("session-{id}")))
             .track_focus(
@@ -2175,79 +1945,44 @@ impl FocusPage {
                     .or_insert_with(|| cx.focus_handle()),
             )
             .role(Role::ListItem)
-            .aria_label(format!(
-                "{time}, {focused}, {}, {}",
-                mode_label(mode),
-                task.as_deref().unwrap_or("Free focus")
+            .aria_label(trf!(
+                "{time}, {focused}, {mode}, {task}",
+                time = time,
+                focused = focused,
+                mode = mode_label(mode),
+                task = task.as_deref().unwrap_or(tr("Free focus"))
             ))
             .relative()
             .flex()
             .items_center()
-            .gap(px(14.))
-            .min_h(px(52.))
-            .px(px(16.))
-            .py(px(10.))
-            .when(!first, |row| row.border_t_1().border_color(theme.edge))
-            .when(first, |row| row.rounded_t(px(11.)))
-            .when(last, |row| row.rounded_b(px(11.)))
-            .hover(move |s| s.bg(hover))
+            .gap(px(12.))
+            .py(px(11.))
+            .border_b_1()
+            .border_color(theme.line)
             .child(probe("history-row", nth))
-            .child(status_dot)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .flex_none()
-                    .w(px(108.))
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child(focused),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.faint)
-                            .child(range),
-                    ),
-            )
-            .child(match task {
-                Some(title) => div()
-                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .items_center()
-                    .gap(px(7.))
+                    .gap(px(2.))
                     .child(
                         div()
-                            .flex_none()
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(11.))
-                            .text_color(theme.faint)
-                            .child(GLYPH_TASK),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
                             .truncate()
-                            .text_size(px(13.5))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text)
+                            .text_size(px(ui::TEXT))
+                            .font_weight(ui::MEDIUM)
+                            .text_color(theme.ink)
                             .child(title),
                     )
-                    .into_any_element(),
-                None => div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(13.))
-                    .text_color(theme.faint)
-                    .child("Free focus")
-                    .into_any_element(),
-            })
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(ui::TEXT_SM))
+                            .text_color(theme.ink_3)
+                            .child(meta),
+                    ),
+            )
             .child(
                 div()
                     .flex()
@@ -2259,30 +1994,11 @@ impl FocusPage {
             )
             .child(
                 div()
-                    .flex()
                     .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .when(ended_early, |badges| {
-                        badges.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.faint)
-                                .child("Ended early"),
-                        )
-                    })
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(6.))
-                            .bg(theme.desk)
-                            .border_1()
-                            .border_color(theme.edge)
-                            .text_size(px(11.5))
-                            .text_color(theme.muted)
-                            .child(mode_label(mode)),
-                    ),
+                    .text_size(px(ui::TEXT))
+                    .font_weight(ui::MEDIUM)
+                    .text_color(theme.ink_2)
+                    .child(length),
             )
             .into_any_element()
     }
@@ -2324,221 +2040,418 @@ fn next_event(now: Timestamp, theme: &Theme, cx: &mut App) -> Option<AnyElement>
             .flex()
             .items_center()
             .gap(px(6.))
-            .h(px(24.))
-            .text_size(px(12.5))
-            .text_color(theme.faint)
+            .h(px(ui::H))
+            .px(px(8.))
+            .text_size(px(ui::TEXT))
+            .text_color(theme.ink_3)
             .child(probe("focus-next-event", 0))
-            .child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(12.))
-                    .child(crate::platform::GLYPH_CALENDAR),
-            )
+            .child(icons::icon(icons::CALENDAR, ui::ICON_SM, theme.ink_3))
             .child(text)
             .into_any_element(),
     )
 }
 
-/// The timer's settings, as the Focus page's gear and Settings' Focus timer
-/// section both show them: a stepper for each length and a switch each for
-/// the sound and the notification. Both change the one `Prefs` record, with
-/// the same probes, so a check drives either the same way. `wide` lays them
-/// out as the Settings page's taller rows.
-pub fn timer_settings(
+/// The timer's settings, the one set, as Settings shows them under Focus
+/// timer (the Focus page's gear opens them there): under the head Lengths,
+/// a row per length with its number box and unit, and under When an
+/// interval ends, a switch for the sound and one for the notification,
+/// each group's rows in the page's bordered box.
+pub(crate) fn timer_settings_rows(
     library: &Entity<AppLibrary>,
-    wide: bool,
     theme: &Theme,
     cx: &App,
 ) -> Vec<AnyElement> {
     let prefs = *library.read(cx).prefs();
-    let row_h = if wide { 52. } else { 32. };
-    let mut rows: Vec<AnyElement> = Setting::ALL
-        .into_iter()
-        .map(|setting| {
-            let value = setting.value(&prefs);
-            let (less, more) = setting.probes();
-            let stepper = |name: &'static str, glyph: &'static str, up: bool| {
-                let next = setting.step(value, up);
-                let disabled = next == value;
-                let verb = if up { "Increase" } else { "Decrease" };
-                let library = library.clone();
-                keys::disabled(text_button(name, glyph, theme), disabled)
-                    .aria_label(format!("{verb} {}", setting.label()))
-                    .aria_description(setting.unit(value))
-                    .w(px(if wide { 30. } else { 26. }))
-                    .when(wide, |button| {
-                        button.h(px(30.)).border_1().border_color(theme.border)
-                    })
-                    .justify_center()
-                    .when(disabled, |button| button.text_color(theme.border))
-                    .child(probe(name, 0))
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        library.update(cx, |library, cx| {
-                            // Step from the value now, not the one drawn, so two
-                            // clicks before the next frame count as two.
-                            let next = setting.step(setting.value(library.prefs()), up);
-                            if let Some(changed) = setting.set(library.prefs(), next) {
-                                library.set_prefs(changed);
-                                cx.notify();
-                            }
-                        });
-                    })
-            };
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .h(px(row_h))
-                .px(px(8.))
-                .when(wide, |row| {
-                    row.text_size(px(14.))
-                        .border_b_1()
-                        .border_color(theme.border)
+    let row = |label: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .min_h(px(52.))
+            .px(px(16.))
+            .py(px(9.))
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .font_weight(ui::MEDIUM)
+                    .text_color(theme.ink)
+                    .child(label),
+            )
+    };
+    let mut lengths = vec![];
+    for setting in Setting::ALL {
+        let value = setting.value(&prefs);
+        let unit: SharedString = match setting {
+            Setting::LongEvery => {
+                trnc!("unit after a number", "interval", "intervals", value).into()
+            }
+            _ => trc("unit after a number", "min").into(),
+        };
+        // Other languages' units run longer; every row keeps one width, so
+        // the number boxes stay in a column.
+        let unit_w = if crate::i18n::current() == crate::i18n::Lang::En {
+            52.
+        } else {
+            96.
+        };
+        // The first row carries the probe the timer's settings had as a
+        // dialog, so a check still finds them by it.
+        let first = lengths.is_empty();
+        lengths.push(
+            row(setting.label())
+                .when(first, |row| {
+                    row.relative().child(probe("timer-settings", 0))
                 })
-                .child(setting.label())
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.))
-                        .child(stepper(less, "\u{2212}", false))
-                        .child(
-                            div()
-                                .w(px(if wide { 96. } else { 84. }))
-                                .text_center()
-                                .child(setting.unit(value)),
-                        )
-                        .child(stepper(more, "+", true)),
+                        .gap(px(8.))
+                        .text_size(px(ui::TEXT))
+                        .text_color(theme.ink_3)
+                        .child(number_box(library, setting, value, theme))
+                        .child(div().w(px(unit_w)).child(unit)),
                 )
-                .into_any_element()
-        })
-        .collect();
-    let pref_row = |name: &'static str, label: &'static str, on: bool, sound: bool| {
-        let library = library.clone();
-        switch_row(name, label, on, theme)
-            .h(px(row_h))
-            .when(wide, |row| {
-                row.text_size(px(14.))
-                    .rounded_none()
-                    .border_b_1()
-                    .border_color(theme.border)
-            })
-            .cursor_pointer()
-            .on_click(move |_, _, cx| {
-                library.update(cx, |library, cx| {
-                    let prefs = *library.prefs();
-                    let (sound, notify) = if sound {
-                        (!on, prefs.notify())
-                    } else {
-                        (prefs.sound(), !on)
-                    };
-                    if let Some(changed) = Prefs::new(
-                        prefs.focus_min(),
-                        prefs.short_break_min(),
-                        prefs.long_break_min(),
-                        prefs.long_every(),
-                        prefs.countdown_min(),
-                        sound,
-                        notify,
-                    )
-                    .map(|next| {
-                        next.with_reminder_mode(prefs.reminder_mode())
-                            .with_hold_reminders_in_focus(prefs.hold_reminders_in_focus())
-                            .with_move_every_min(prefs.move_every_min())
-                    }) {
-                        library.set_prefs(changed);
-                        cx.notify();
-                    }
-                });
-                if !sound && !on && !replay::probing(cx) {
-                    platform::register_toasts();
-                }
-            })
-            .into_any_element()
-    };
-    if !wide {
-        rows.push(
-            div()
-                .h(px(1.))
-                .my(px(4.))
-                .bg(theme.border)
                 .into_any_element(),
         );
     }
-    rows.push(pref_row(
-        "pref-sound",
-        "Sound when an interval ends",
-        prefs.sound(),
+    let ends = vec![
+        rows_switch(
+            library,
+            "pref-sound",
+            tr("Sound when an interval ends"),
+            prefs.sound(),
+            true,
+            theme,
+            row,
+        ),
+        rows_switch(
+            library,
+            "pref-notify",
+            tr("Notification when an interval ends"),
+            prefs.notify(),
+            false,
+            theme,
+            row,
+        ),
+    ];
+    let mut rows = crate::settings::group(tr("Lengths"), lengths, false, theme);
+    rows.extend(crate::settings::group(
+        tr("When an interval ends"),
+        ends,
         true,
-    ));
-    rows.push(pref_row(
-        "pref-notify",
-        "Notification when an interval ends",
-        prefs.notify(),
-        false,
+        theme,
     ));
     rows
 }
 
-/// A settings row: its label, and a switch showing `on`, with a probe named
-/// `name`. The caller says what a click does.
-pub fn switch_row(
+/// A switch row of the gear's dialog, its probe `name`.
+fn rows_switch(
+    library: &Entity<AppLibrary>,
     name: &'static str,
     label: &'static str,
     on: bool,
+    sound: bool,
     theme: &Theme,
-) -> Stateful<gpui::Div> {
-    let hover = theme.hover;
-    keys::tab_stop(div().id(name), Role::Switch, label, theme)
+    row: impl Fn(&'static str) -> gpui::Div,
+) -> AnyElement {
+    let library = library.clone();
+    // A tab stop, so the keys reach it past the lengths' number boxes.
+    keys::tab_stop(row(label).id(name), Role::Switch, label, theme)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .relative()
-        .flex()
-        .items_center()
-        .justify_between()
-        .h(px(32.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .hover(move |s| s.bg(hover))
         .child(probe(name, 0))
-        .child(label)
         .child(switch(on, theme))
+        .cursor_pointer()
+        .on_click(move |_, _, cx| set_end_pref(&library, sound, !on, cx))
+        .into_any_element()
 }
 
-/// A switch's track and knob, showing `on`.
+/// Turns the sound (`sound`) or the notification at an interval's end to
+/// `on`.
+fn set_end_pref(library: &Entity<AppLibrary>, sound: bool, on: bool, cx: &mut App) {
+    library.update(cx, |library, cx| {
+        let prefs = *library.prefs();
+        let (sound, notify) = if sound {
+            (on, prefs.notify())
+        } else {
+            (prefs.sound(), on)
+        };
+        if let Some(changed) = Prefs::new(
+            prefs.focus_min(),
+            prefs.short_break_min(),
+            prefs.long_break_min(),
+            prefs.long_every(),
+            prefs.countdown_min(),
+            sound,
+            notify,
+        )
+        .map(|next| {
+            next.with_reminder_mode(prefs.reminder_mode())
+                .with_hold_reminders_in_focus(prefs.hold_reminders_in_focus())
+                .with_move_every_min(prefs.move_every_min())
+        }) {
+            library.set_prefs(changed);
+            cx.notify();
+        }
+    });
+    if !sound && on && !replay::probing(cx) {
+        platform::register_toasts();
+    }
+}
+
+/// A length's number box, as the design's number input: the value, and the
+/// up and down arrows at its right that step it, with the `pref-*-more`
+/// and `pref-*-less` probes. Up and Down step it while it has the keys.
+fn number_box(
+    library: &Entity<AppLibrary>,
+    setting: Setting,
+    value: u16,
+    theme: &Theme,
+) -> impl IntoElement {
+    let (less, more) = setting.probes();
+    let (hover, ink) = (theme.hover, theme.ink);
+    let step = move |library: &Entity<AppLibrary>, up: bool, cx: &mut App| {
+        library.update(cx, |library, cx| {
+            // Step from the value now, not the one drawn, so two clicks
+            // before the next frame count as two.
+            let next = setting.step(setting.value(library.prefs()), up);
+            if let Some(changed) = setting.set(library.prefs(), next) {
+                library.set_prefs(changed);
+                cx.notify();
+            }
+        });
+    };
+    let arrow = |name: &'static str, glyph: icons::Glyph, up: bool| {
+        let library = library.clone();
+        div()
+            .id(name)
+            .role(Role::Button)
+            .aria_label(match up {
+                true => trf!("Increase {setting}", setting = setting.label()),
+                false => trf!("Decrease {setting}", setting = setting.label()),
+            })
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(16.))
+            .h(px(13.))
+            .rounded(px(3.))
+            .text_color(theme.ink_3)
+            .hover(move |s| s.bg(hover).text_color(ink))
+            .child(ui::glyph(glyph, 12.))
+            .child(probe(name, 0))
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                step(&library, up, cx);
+            })
+    };
+    let keys_library = library.clone();
+    let accent = theme.accent;
+    let line_3 = theme.ink_4;
+    keys::tab_stop(
+        div().id(SharedString::from(format!("pref-box-{less}"))),
+        Role::SpinButton,
+        setting.label(),
+        theme,
+    )
+    .key_context(keys::SPIN)
+    .aria_description(setting.unit(value))
+    .flex()
+    .flex_none()
+    .items_center()
+    .justify_between()
+    .w(px(72.))
+    .h(px(ui::H_LG))
+    .pl(px(10.))
+    .pr(px(4.))
+    .rounded(px(ui::R2))
+    .border_1()
+    .border_color(theme.line_2)
+    .bg(theme.sheet)
+    .text_size(px(ui::TEXT))
+    .text_color(theme.ink)
+    .hover(move |s| s.border_color(line_3))
+    .focus_visible(move |s| s.border_color(accent))
+    .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
+        let up = match event.keystroke.key.as_str() {
+            "up" => true,
+            "down" => false,
+            _ => return,
+        };
+        cx.stop_propagation();
+        step(&keys_library, up, cx);
+    })
+    .child(value.to_string())
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .child(arrow(more, icons::CHEVRON_UP, true))
+            .child(arrow(less, icons::CHEVRON_DOWN, false)),
+    )
+}
+
+/// A switch's track and knob, showing `on`: the shared switch.
 pub fn switch(on: bool, theme: &Theme) -> impl IntoElement {
+    crate::ui::switch(on, theme)
+}
+
+/// The last seven days' focus as small bars, oldest first, today's in the
+/// accent, each as tall as its share of the week's best day.
+fn week_bars(days: &[(Day, i64, usize)], theme: &Theme) -> gpui::Div {
+    const TALL: f32 = 16.;
+    let best = days.iter().map(|(_, ms, _)| *ms).max().unwrap_or(0).max(1) as f32;
+    let last = days.len().saturating_sub(1);
     div()
+        .flex()
+        .items_end()
+        .gap(px(3.))
+        .h(px(TALL))
+        .mr(px(6.))
+        .children(days.iter().enumerate().map(|(k, (_, ms, _))| {
+            let tall = (*ms as f32 / best * TALL).max(2.);
+            div()
+                .flex_none()
+                .w(px(4.))
+                .h(px(tall))
+                .rounded(px(1.))
+                .bg(if k == last {
+                    theme.accent
+                } else {
+                    theme.line_2
+                })
+        }))
+}
+
+/// A round outlined icon button, `size` px across, for the timer's End
+/// session and Reset and the time's less and more, with a probe named `id`.
+fn round_button(
+    id: &'static str,
+    glyph: icons::Glyph,
+    name: &'static str,
+    size: f32,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
+    let (hover, ink) = (theme.hover, theme.ink);
+    keys::tab_stop(div().id(id), Role::Button, name, theme)
+        .relative()
         .flex()
         .flex_none()
         .items_center()
-        .w(px(34.))
-        .h(px(18.))
-        .p(px(2.))
-        .rounded(px(9.))
-        .bg(if on { theme.accent } else { theme.muted })
-        .when(on, |track| track.justify_end())
-        .child(div().size(px(14.)).rounded(px(7.)).bg(theme.surface))
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.line_2)
+        .bg(theme.raised)
+        .text_color(theme.ink_2)
+        .hover(move |s| s.bg(hover).text_color(ink))
+        .cursor_pointer()
+        .child(probe(id, 0))
+        .child(ui::glyph(
+            glyph,
+            if size < 36. { ui::ICON } else { ui::ICON_LG },
+        ))
 }
 
-/// The timer's main button, filled in the accent colour, with a probe
-/// named `id`.
-fn filled(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
-    keys::tab_stop(div().id(id), Role::Button, label, theme)
+/// The progress line's length.
+const LINE_W: f32 = 420.;
+
+/// The session's progress: a 4 px line on the well, filled with the
+/// logo's spectrum, each colour fixed by its place on the line, so the
+/// fill shows more of the spectrum as the time runs.
+fn progress_line(done: f32, theme: &Theme) -> gpui::Div {
+    const STEPS: usize = 6;
+    let step = LINE_W / STEPS as f32;
+    let spectrum = div()
+        .flex()
+        .w(px(LINE_W))
+        .h_full()
+        .children((0..STEPS).map(|k| {
+            let (from, to) = (
+                theme.spectrum(k as f32 / STEPS as f32),
+                theme.spectrum((k + 1) as f32 / STEPS as f32),
+            );
+            div()
+                .flex_none()
+                .w(px(step))
+                .h_full()
+                .bg(gpui::linear_gradient(
+                    90.,
+                    gpui::linear_color_stop(from, 0.),
+                    gpui::linear_color_stop(to, 1.),
+                ))
+        }));
+    div()
+        .w(px(LINE_W))
+        .max_w_full()
+        .h(px(4.))
+        .rounded(px(2.))
+        .bg(theme.well)
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(done.clamp(0., 1.)))
+                .rounded(px(2.))
+                .overflow_hidden()
+                .child(spectrum),
+        )
+}
+
+/// The time, in the design's tight, heavy digits: Segoe UI Variable's
+/// display cut, each figure drawn a little into the one before, as the
+/// sketch's `-0.062em` tracking sets them. The figures are drawn in
+/// greyscale, as ClearType's coloured edges show on glyphs this large.
+fn clock(time: String, size: f32, theme: &Theme) -> impl IntoElement {
+    let track = size * 0.062;
+    let grey = canvas(
+        |_, _, _| (),
+        |_, _, _, cx| {
+            let was = cx.text_rendering_mode();
+            CLOCK_MODE.with(|mode| mode.set(Some(was)));
+            cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+        },
+    )
+    .absolute()
+    .size_0();
+    let back = canvas(
+        |_, _, _| (),
+        |_, _, _, cx| {
+            if let Some(was) = CLOCK_MODE.with(|mode| mode.take()) {
+                cx.set_text_rendering_mode(was);
+            }
+        },
+    )
+    .absolute()
+    .size_0();
+    div()
         .relative()
         .flex()
-        .justify_center()
-        .px(px(18.))
-        .py(px(7.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.accent)
-        .bg(theme.accent)
-        .text_color(theme.on_accent)
-        .text_size(px(14.))
-        .hover(|s| s.opacity(0.9))
-        .child(probe(id, 0))
-        .child(label)
+        .items_center()
+        .pr(px(track))
+        .font_family(ui::display_face())
+        .text_size(px(size))
+        .line_height(px(size * 1.04))
+        .font_weight(ui::SEMIBOLD)
+        .text_color(theme.ink)
+        .child(grey)
+        .children(time.chars().enumerate().map(|(k, figure)| {
+            div()
+                .flex_none()
+                .when(k > 0, |figure| figure.ml(px(-track)))
+                .child(figure.to_string())
+        }))
+        .child(back)
+}
+
+thread_local! {
+    /// The text mode the clock found, which it puts back after its digits.
+    static CLOCK_MODE: Cell<Option<gpui::TextRenderingMode>> = const { Cell::new(None) };
 }
 
 /// A tooltip on the Focus page: a line of detail.
@@ -2547,56 +2460,38 @@ struct FocusTip(SharedString);
 impl Render for FocusTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        div()
-            .px(px(6.))
-            .py(px(3.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .text_size(px(12.))
-            .child(self.0.clone())
+        crate::ui::tip(self.0.clone(), None, theme)
     }
 }
 
-/// A button with no frame, for an action that undoes the others, such as
-/// the timer's **Reset**.
-fn quiet(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
-    let hover = theme.hover;
-    keys::tab_stop(div().id(id), Role::Button, label, theme)
-        .relative()
-        .flex()
-        .justify_center()
-        .px(px(18.))
-        .py(px(7.))
-        .rounded(px(6.))
-        .text_color(theme.muted)
-        .text_size(px(14.))
-        .hover(move |s| s.bg(hover))
-        .child(probe(id, 0))
-        .child(label)
-}
-
-/// The card's status line over the time, such as `READY` or `FOCUS ·
-/// INTERVAL 2 OF 4`. `done` focus intervals of the Pomodoro cycle have
+/// The card's status line over the time: the state, such as `Ready` or
+/// `Focus`, and in a Pomodoro's focus interval which one it is, such as
+/// `Interval 2 of 4`. `done` focus intervals of the Pomodoro cycle have
 /// finished, and a long break comes after `every`.
-fn status_text(face: Face, mode: Mode, done: u8, every: u8) -> String {
+fn status_text(face: Face, mode: Mode, done: u8, every: u8) -> (String, Option<String>) {
     let text = match (face.state, face.phase) {
-        (FaceState::Idle, _) => "Ready",
-        (FaceState::Finished, _) => "Time's up",
-        (FaceState::Paused, _) => "Paused",
-        (FaceState::Waiting, Some(Phase::Focus)) => "Back to focus",
-        (FaceState::Waiting, _) => "Break time",
-        (FaceState::Running, Some(Phase::ShortBreak)) => "Short break",
-        (FaceState::Running, Some(Phase::LongBreak)) => "Long break",
-        (FaceState::Running, _) if mode == Mode::Pomodoro => {
-            let nth = done.saturating_add(1).min(every.max(1));
-            return format!("FOCUS \u{b7} INTERVAL {nth} OF {every}");
-        }
+        (FaceState::Idle, _) => tr("Ready"),
+        (FaceState::Finished, _) => tr("Time’s up"),
+        (FaceState::Paused, _) => tr("Paused"),
+        (FaceState::Waiting, Some(Phase::Focus)) => tr("Back to focus"),
+        (FaceState::Waiting, _) => tr("Break time"),
+        (FaceState::Running, Some(Phase::ShortBreak)) => tr("Short break"),
+        (FaceState::Running, Some(Phase::LongBreak)) => tr("Long break"),
+        (FaceState::Running, _) if mode == Mode::Pomodoro => tr("Focus"),
         (FaceState::Running, _) => mode_label(mode),
     };
-    text.to_uppercase()
+    let in_focus = matches!(face.phase, None | Some(Phase::Focus));
+    let interval = (mode == Mode::Pomodoro
+        && in_focus
+        && matches!(
+            face.state,
+            FaceState::Idle | FaceState::Running | FaceState::Paused
+        ))
+    .then(|| {
+        let nth = done.saturating_add(1).min(every.max(1));
+        trf!("Interval {nth} of {every}", nth = nth, every = every)
+    });
+    (text.to_owned(), interval)
 }
 
 /// How much of the interval has gone, from 0 to 1, for the bar under the
@@ -2614,60 +2509,18 @@ fn progress(mode: Mode, state: FaceState, elapsed: Option<i64>, left: Option<i64
     })
 }
 
-/// The outlined button of a page's other actions, with a probe named `id`.
+/// The default button of a page's other actions, with a probe named `id`.
 pub fn secondary(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
-    let hover = theme.hover;
-    keys::tab_stop(div().id(id), Role::Button, label, theme)
-        .relative()
-        .flex()
-        .justify_center()
-        .min_w(px(96.))
-        .px(px(18.))
-        .py(px(7.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .text_size(px(14.))
-        .hover(move |s| s.bg(hover))
-        .child(probe(id, 0))
-        .child(label)
-}
-
-fn icon_button(
-    id: &'static str,
-    glyph: &'static str,
-    name: &'static str,
-    theme: &Theme,
-) -> Stateful<gpui::Div> {
-    let hover = theme.hover;
-    keys::tab_stop(div().id(id), Role::Button, name, theme)
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(28.))
-        .rounded(px(6.))
-        .font_family(CAPTION_FONT)
-        .text_size(px(13.))
-        .text_color(theme.muted)
-        .hover(move |s| s.bg(hover))
-        .child(glyph)
-}
-
-fn text_button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
-    let hover = theme.hover;
-    keys::tab_stop(div().id(id), Role::Button, label, theme)
-        .relative()
-        .flex()
-        .items_center()
-        .h(px(26.))
-        .px(px(10.))
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .hover(move |s| s.bg(hover))
-        .child(label)
+    ui::button_frame(
+        keys::tab_stop(div().id(id), Role::Button, label, theme),
+        ui::Kind::Default,
+        ui::Size::Medium,
+        true,
+        theme,
+    )
+    .min_w(px(96.))
+    .child(probe(id, 0))
+    .child(label)
 }
 
 impl Focusable for FocusPage {
@@ -2734,7 +2587,14 @@ impl Render for FocusPage {
         // in a 1280 Ã— 800 window, and smaller in a short one so the card's
         // controls still fit above the History line.
         let tall = f32::from(window.viewport_size().height);
-        let digits = ((tall - 440.) * 0.55).clamp(56., 176.);
+        let quiet = self.quiet_view;
+        let wide = f32::from(window.viewport_size().width);
+        let digits = if quiet {
+            ((tall - 300.) * 0.52).clamp(52., 210.)
+        } else {
+            ((tall - 464.) * 0.52).clamp(52., 132.)
+        }
+        .min(((wide - 220.) / face.time().len() as f32 * 1.6).max(44.));
         let idle = face.state == FaceState::Idle;
         let next = next_event(now, &theme, cx);
         let reporting = cx.has_global::<FocusReport>();
@@ -2758,7 +2618,7 @@ impl Render for FocusPage {
                 }))
             })
             .child(probe("focus-card", 0))
-            .child(self.card_top(mode, idle, &theme, cx))
+            .child(self.card_top(mode, idle, quiet, &theme, cx))
             .child(
                 div()
                     .flex()
@@ -2768,9 +2628,9 @@ impl Render for FocusPage {
                     .w_full()
                     .items_center()
                     .justify_center()
-                    .gap(px(if tall < 640. { 12. } else { 22. }))
                     .px(px(24.))
-                    .pb(px(16.))
+                    .pt(px(if tall < 640. { 4. } else { 20. }))
+                    .pb(px(if tall < 640. { 8. } else { 40. }))
                     .children(self.face(
                         face,
                         mode,
@@ -2780,25 +2640,26 @@ impl Render for FocusPage {
                         &theme,
                         cx,
                     ))
-                    .child(self.working_on(next, &theme, cx)),
+                    .when(!quiet, |card| card.child(self.working_on(next, &theme, cx))),
             );
         let hover = theme.hover;
         let history_line = keys::tab_stop(
             div().id("focus-history"),
             Role::Button,
-            format!("History. {}", self.today_line),
+            trf!("History. {today}", today = self.today_line),
             &theme,
         )
         .relative()
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(14.))
+        .gap(px(10.))
         .h(px(HISTORY_LINE_H))
-        .px(px(28.))
+        .px(px(24.))
         .border_t_1()
-        .border_color(theme.edge)
-        .text_color(theme.muted)
+        .border_color(theme.line)
+        .text_size(px(ui::TEXT))
+        .text_color(theme.ink_3)
         .hover(move |s| s.bg(hover))
         .when(reporting, |line| {
             line.child(note_bounds(&self.placed, |placed, at| {
@@ -2806,209 +2667,59 @@ impl Render for FocusPage {
             }))
         })
         .child(probe("focus-history", 0))
+        .child(icons::icon(icons::menu::HISTORY, ui::ICON, theme.ink_3))
         .child(
             div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(13.))
-                .text_color(theme.muted)
-                .child(GLYPH_CLOCK),
+                .font_weight(ui::SEMIBOLD)
+                .text_color(theme.ink)
+                .child(trc("focus sessions", "History")),
         )
-        .child(
-            div()
-                .text_size(px(14.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child("History"),
-        )
-        .child(
-            div()
-                .text_size(px(12.5))
-                .child(today_glance(&self.history_stats)),
-        )
+        .child(div().child(today_glance(&self.history_stats)))
         .child(div().flex_1())
-        .children(self.week_bars(&theme, cx))
-        .child(
-            div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(12.))
-                .text_color(theme.muted)
-                .child(platform::GLYPH_DOWN),
-        )
+        .child(week_bars(&self.history_stats.last_7_days, &theme))
+        .child(icons::icon(icons::menu::RIGHT, ui::ICON, theme.ink_3))
         .cursor_pointer()
         .on_click(cx.listener(|page, _, _, cx| {
-            // Up to the history overview cleanly under the top of the viewport.
-            let fold = page.scroll.bounds().size.height;
-            page.scroll.set_offset(gpui::point(px(0.), -fold));
+            page.history_open = true;
+            page.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
         }));
-        // The card and the History line fill the page, and the history's
-        // overview and day cards follow below them, out of sight until you
-        // scroll or click the line.
-        let fold = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w_full()
-            .h_full()
-            .child(card)
-            .child(history_line);
-        let overview = self.history_overview(&theme, cx);
-        let max_day_ms = self
-            .history
-            .iter()
-            .map(|day| day.total_ms)
-            .max()
-            .unwrap_or(0);
-        // Only the day cards near the viewport are built; one further away
-        // keeps the height it had when last drawn, so a long history costs
-        // a frame what a screenful does.
-        let scroll = self.scroll.clone();
-        let far = far_children(&scroll);
-        let mut day_cards: Vec<AnyElement> = (0..self.history.len())
-            .map(|ix| match far(ix + HISTORY_FIRST_CHILD) {
-                Some(height) => div().flex_none().w_full().h(height).into_any_element(),
-                None => self.history_day_card(ix, max_day_ms, &theme, cx),
-            })
-            .collect();
-        if day_cards.is_empty() {
-            let empty_card = if self.history_stats.total_sessions == 0 {
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(24.))
-                    .py(px(36.))
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(38.))
-                            .rounded(px(19.))
-                            .bg(theme.desk)
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(16.))
-                            .text_color(theme.muted)
-                            .child(GLYPH_CLOCK),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.5))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("No focus sessions yet"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(theme.muted)
-                            .child("Finish a Pomodoro, Countdown, or Stopwatch session to see your daily timeline here."),
-                    )
-                    .into_any_element()
-            } else {
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(18.))
-                    .py(px(18.))
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface)
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(theme.muted)
-                            .child(format!(
-                                "No {} sessions in your history yet.",
-                                self.history_filter.label()
-                            )),
-                    )
-                    .child(
-                        text_button("history-filter-reset", "Show all modes", &theme)
-                            .text_color(theme.link)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.history_filter = HistoryFilter::All;
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element()
-            };
-            day_cards.push(
-                div()
-                    .w_full()
-                    .max_w(px(900.))
-                    .mx_auto()
-                    .px(px(28.))
-                    .pt(px(10.))
-                    .child(empty_card)
-                    .into_any_element(),
-            );
-        }
-        if self.history_more {
-            day_cards.push(
-                div()
-                    .flex()
-                    .justify_center()
-                    .w_full()
-                    .max_w(px(900.))
-                    .mx_auto()
-                    .px(px(28.))
-                    .pt(px(16.))
-                    .child(
-                        text_button("history-older", "Show older sessions", &theme)
-                            .px(px(14.))
-                            .py(px(6.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.surface)
-                            .text_color(theme.text)
-                            .child(probe("history-older", 0))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.history_shown += HISTORY_PAGE;
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
+        let history_open = self.history_open && !quiet;
+        let body = match history_open {
+            true => self.history_page(&theme, cx),
+            false => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(card)
+                .when(!quiet, |el| el.child(history_line))
+                .into_any_element(),
+        };
+        let dialog = self.dialog(&theme, window, cx);
         div()
             .key_context(CONTEXT)
             .id("focus-page")
             .role(Role::Main)
-            .aria_label("Focus")
+            .aria_label(tr("Focus"))
             .track_focus(&self.focus)
-            .on_action(cx.listener(|page, _: &Dismiss, window, cx| page.close_popup(window, cx)))
+            .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
+                if page.popup.is_none() {
+                    page.quiet_view = false;
+                    page.history_open = false;
+                    page.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                }
+                page.close_popup(window, cx)
+            }))
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(
-                div()
-                    .id("focus-scroll")
-                    .track_scroll(&self.scroll)
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(fold)
-                    .child(overview)
-                    .children(day_cards)
-                    // Room under the last card. Padding on the page would
-                    // shorten the fold, so the history would peek in.
-                    .child(div().flex_none().h(px(32.))),
-            )
-            .when(reporting, |page| {
+            .child(body)
+            .children(dialog)
+            .when(reporting && !history_open, |page| {
                 // Last, so the card and the line have noted where they are.
                 let placed = self.placed.clone();
                 page.child(
@@ -3100,20 +2811,29 @@ mod tests {
             seconds: 0,
         };
         let running = face(FaceState::Running, Some(Phase::Focus));
+        let line =
+            |state: &str, interval: Option<&str>| (state.to_owned(), interval.map(str::to_owned));
         assert_eq!(
             status_text(face(FaceState::Idle, None), Mode::Pomodoro, 0, 4),
-            "READY"
+            line("Ready", Some("Interval 1 of 4"))
+        );
+        assert_eq!(
+            status_text(face(FaceState::Idle, None), Mode::Countdown, 0, 4),
+            line("Ready", None)
         );
         assert_eq!(
             status_text(running, Mode::Pomodoro, 1, 4),
-            "FOCUS \u{b7} INTERVAL 2 OF 4"
+            line("Focus", Some("Interval 2 of 4"))
         );
         assert_eq!(
             status_text(running, Mode::Pomodoro, 5, 4),
-            "FOCUS \u{b7} INTERVAL 4 OF 4",
+            line("Focus", Some("Interval 4 of 4")),
             "a cycle shortened since never reads past its end"
         );
-        assert_eq!(status_text(running, Mode::Countdown, 0, 4), "COUNTDOWN");
+        assert_eq!(
+            status_text(running, Mode::Countdown, 0, 4),
+            line("Countdown", None)
+        );
         assert_eq!(
             status_text(
                 face(FaceState::Running, Some(Phase::ShortBreak)),
@@ -3121,7 +2841,7 @@ mod tests {
                 1,
                 4
             ),
-            "SHORT BREAK"
+            line("Short break", None)
         );
     }
 
@@ -3162,13 +2882,18 @@ mod tests {
         };
         assert_eq!(
             today_glance(&today(4_800_000, 3)),
-            "Today 1 h 20 min \u{b7} 3 sessions"
+            "Today \u{b7} 1 h 20 min \u{b7} 3 sessions"
         );
         assert_eq!(
             today_glance(&today(1_500_000, 1)),
-            "Today 25 min \u{b7} 1 session"
+            "Today \u{b7} 25 min \u{b7} 1 session"
         );
-        assert_eq!(today_glance(&today(0, 0)), "Today \u{b7} no sessions yet");
+        assert_eq!(
+            today_glance(&today(0, 0)),
+            "Today \u{b7} 0 min \u{b7} 0 sessions"
+        );
+        assert_eq!(span(1_000), "1 sec");
+        assert_eq!(span(0), "0 min");
     }
 
     #[test]

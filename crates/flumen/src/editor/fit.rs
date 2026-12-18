@@ -1,9 +1,5 @@
-//! Text boxes that fit their text, as on a whiteboard. A box that is as
-//! wide as its widest line, with no row wrapped, stays that way as it is
-//! written in: typing grows it to the right and deleting shrinks it. Once
-//! a handle has given it another width it wraps there instead, until it
-//! fits its text again. A new box starts fitting. Nothing is stored for
-//! this: whether a box fits is read from its width and its text.
+//! New text boxes wrap at their initial width. Fit to text explicitly
+//! follows future edits. Older boxes use their measured width until resized.
 //!
 //! Boxes with a card, a code block, or an image keep their width: a card
 //! and a code block are panels, and an image box is the image's width. A
@@ -45,8 +41,12 @@ pub(super) fn fits_kind(kind: BlockKind) -> bool {
     )
 }
 
-/// The width a box needs for a widest line of `widest` units, insets
-/// included.
+/// A new box's width with its frame, as the design's: 0.405 of the pane,
+/// from 146 to 228 units, so it fits in a split pane.
+pub(super) fn starting_width(pane: f32) -> f32 {
+    (pane * 0.405).clamp(146., 228.)
+}
+
 fn fit_width(widest: f32) -> f32 {
     (widest + CARET_ROOM)
         .ceil()
@@ -147,6 +147,9 @@ impl DocumentEditor {
         if label_shape(doc, textbox).is_some() {
             return None;
         }
+        if let Some(fixed) = doc.textbox(textbox)?.fixed_width() {
+            return (!fixed).then_some(textbox);
+        }
         let width = doc.textbox(textbox).map(TextBox::width);
         if let Some((fitted, at)) = self.fitted
             && fitted == textbox
@@ -161,6 +164,9 @@ impl DocumentEditor {
     /// and holds only text that may fit, as the frame last placed it.
     pub(super) fn fits_text(&self, textbox: BoxId, cx: &App) -> bool {
         let doc = self.document(cx);
+        if let Some(fixed) = doc.textbox(textbox).and_then(TextBox::fixed_width) {
+            return !fixed;
+        }
         let Some(frame) = self.frame.as_ref() else {
             return false;
         };
@@ -196,6 +202,75 @@ impl DocumentEditor {
     /// Gives `textbox` the width its text needs now, joining the edit just
     /// made, so one undo takes back both.
     pub(super) fn fit_box(&mut self, textbox: BoxId, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_text_width(textbox, false, window, cx);
+    }
+
+    /// Fit to text, as a switch: on, the box follows its text's width, and
+    /// the width it had is kept; off, it goes back to that width, fixed, as
+    /// a drag of its corner leaves it. Each is one undo step.
+    /// Puts `boxes` back to a new box's width, as the design's Default box
+    /// does, their text deciding their height.
+    pub(super) fn default_box_width(
+        &mut self,
+        boxes: &[BoxId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = f32::from(self.view.viewport().size.width);
+        self.begin_input();
+        for &id in boxes {
+            let [pad, _] = self.document(cx).box_pad(id);
+            self.unfit.remove(&id);
+            self.commit(
+                self.canvas_selected(),
+                flumen_model::Edit::ResizeBox {
+                    id,
+                    width: starting_width(pane) - pad * 2.,
+                    height: Some(None),
+                },
+                window,
+                cx,
+            );
+        }
+        self.fitted = None;
+    }
+
+    pub(super) fn toggle_fit(
+        &mut self,
+        textbox: BoxId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.document(cx).textbox(textbox).map(TextBox::width) else {
+            return;
+        };
+        if !self.fits_text(textbox, cx) {
+            self.unfit.insert(textbox, current);
+            self.apply_text_width(textbox, true, window, cx);
+            return;
+        }
+        let width = self.unfit.remove(&textbox).unwrap_or(current);
+        self.begin_input();
+        self.commit(
+            self.canvas_selected(),
+            flumen_model::Edit::ResizeBox {
+                id: textbox,
+                width,
+                height: None,
+            },
+            window,
+            cx,
+        );
+        self.fitted = None;
+    }
+
+    pub(super) fn apply_text_width(
+        &mut self,
+        textbox: BoxId,
+        explicit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let doc = self.document(cx);
         let Some(current) = doc.textbox(textbox).map(TextBox::width) else {
             return;
@@ -219,7 +294,11 @@ impl DocumentEditor {
                 panel = true;
                 break;
             }
-            let layout = layout::shape_with(block, room, text);
+            // The title's bold and the body's smaller text measure as
+            // they show.
+            let lead =
+                super::surface::block_room(doc, block).map_or_else(Default::default, |r| r.lead);
+            let layout = layout::shape_with(block, room.with_lead(lead), text);
             let style = &layout.style;
             for row in 0..layout.rows().len() {
                 widest = widest.max(f32::from(
@@ -235,6 +314,19 @@ impl DocumentEditor {
             true => return,
             false => fit_width(widest),
         };
+        if explicit {
+            if !panel && label_shape(doc, textbox).is_none() {
+                self.begin_input();
+                self.commit(
+                    self.canvas_selected(),
+                    flumen_model::Edit::FitTextBox { id: textbox, width },
+                    window,
+                    cx,
+                );
+                self.fitted = None;
+            }
+            return;
+        }
         if (width - current).abs() <= SLACK {
             self.fitted = Some((textbox, current));
             return;
@@ -256,6 +348,12 @@ impl DocumentEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_box_width_uses_the_initial_pane_only() {
+        assert_eq!(starting_width(210.), 146.);
+        assert_eq!(starting_width(500.), 202.5);
+        assert_eq!(starting_width(900.), 228.);
+    }
 
     #[test]
     fn a_fitting_box_is_its_widest_line_and_room_for_the_caret() {

@@ -1,19 +1,21 @@
 //! **Open**: one way in for every file Flumen shows. A PDF opens as a PDF
 //! note. An image makes a new note space holding it, a Markdown or text
 //! file a new note page from it, a `.canvas` file a note space, and a
-//! `.tsv` file a note page of its flashcards, each named after the file. A
+//! `.tsv` or `.csv` file a note page of its flashcards, each named after
+//! the file. A
 //! folder brings in every file of those kinds in it (`open_folder.rs`). The
 //! new tab page's **Open**, the notes bar's `+`, a drop on the window, and
 //! Explorer's **Open with** all come here.
 
+use crate::i18n::{tr, trc, tx};
 use std::path::{Path, PathBuf};
 
 use std::time::{Duration, Instant};
 
 use flumen_model::{
     CanvasNodeSpec, CanvasSpec, DEFAULT_AI_TAG, Document, FrontMatter, ImportNote, SpaceId,
-    VaultBuild, hash_tags, parse_canvas_markdown, parse_cards_tsv, parse_markdown_report,
-    read_front_matter,
+    VaultBuild, hash_tags, parse_canvas_markdown, parse_cards_csv, parse_cards_tsv,
+    parse_markdown_report, read_front_matter,
 };
 use gpui::{
     App, Entity, Global, InteractiveElement, IntoElement, ParentElement, Role,
@@ -34,14 +36,14 @@ use crate::theme::Theme;
 /// kind alone.
 const KINDS: &[FileKind] = &[
     (
-        "Files Flumen opens",
-        "*.pdf;*.png;*.jpg;*.jpeg;*.jfif;*.gif;*.webp;*.bmp;*.md;*.markdown;*.txt;*.canvas;*.tsv",
+        tx("Files Flumen opens"),
+        "*.pdf;*.png;*.jpg;*.jpeg;*.jfif;*.gif;*.webp;*.bmp;*.md;*.markdown;*.txt;*.canvas;*.tsv;*.csv",
     ),
-    ("PDFs", "*.pdf"),
-    ("Images", "*.png;*.jpg;*.jpeg;*.jfif;*.gif;*.webp;*.bmp"),
-    ("Markdown and text", "*.md;*.markdown;*.txt"),
-    ("JSON Canvas", "*.canvas"),
-    ("Flashcards (TSV)", "*.tsv"),
+    (tx("PDFs"), "*.pdf"),
+    (tx("Images"), "*.png;*.jpg;*.jpeg;*.jfif;*.gif;*.webp;*.bmp"),
+    (tx("Markdown and text"), "*.md;*.markdown;*.txt"),
+    (tx("JSON Canvas"), "*.canvas"),
+    (tx("Flashcards (TSV or CSV)"), "*.tsv;*.csv"),
 ];
 
 const IMAGES: [&str; 7] = ["png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp"];
@@ -104,7 +106,7 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         Some(Kind::Text)
     } else if ext == "canvas" {
         Some(Kind::Canvas)
-    } else if ext == "tsv" {
+    } else if ext == "tsv" || ext == "csv" {
         Some(Kind::Cards)
     } else {
         None
@@ -118,7 +120,7 @@ pub fn pick_folder_and_open(library: Entity<AppLibrary>, window: &mut Window, cx
     if let Some(answer) = cx.global_mut::<PdfAnswer>().0.take() {
         match answer {
             Ok(path) => open_picked(vec![path], library, cx),
-            Err(error) => say(format!("The folder wasn't opened: {error}"), cx),
+            Err(error) => say(trf!("The folder wasn’t opened: {error}", error = error), cx),
         }
         return;
     }
@@ -131,7 +133,9 @@ pub fn pick_folder_and_open(library: Entity<AppLibrary>, window: &mut Window, cx
     cx.spawn(async move |cx| match answer.recv().await {
         Ok(Ok(Some(path))) => cx.update(|cx| open_picked(vec![path], library, cx)),
         Ok(Ok(None)) | Err(_) => {}
-        Ok(Err(error)) => cx.update(|cx| say(format!("The folder dialog failed: {error}"), cx)),
+        Ok(Err(error)) => {
+            cx.update(|cx| say(trf!("The folder dialog failed: {error}", error = error), cx))
+        }
     })
     .detach();
 }
@@ -143,7 +147,7 @@ pub fn pick_and_open(library: Entity<AppLibrary>, window: &mut Window, cx: &mut 
     if let Some(answer) = cx.global_mut::<PdfAnswer>().0.take() {
         match answer {
             Ok(path) => open_picked(vec![path], library, cx),
-            Err(error) => say(format!("The file wasn't opened: {error}"), cx),
+            Err(error) => say(trf!("The file wasn’t opened: {error}", error = error), cx),
         }
         return;
     }
@@ -155,7 +159,9 @@ pub fn pick_and_open(library: Entity<AppLibrary>, window: &mut Window, cx: &mut 
     let answer = platform::pick_files(owner, KINDS);
     cx.spawn(async move |cx| match answer.recv().await {
         Ok(Ok(paths)) => cx.update(|cx| open_picked(paths, library, cx)),
-        Ok(Err(error)) => cx.update(|cx| say(format!("The open dialog failed: {error}"), cx)),
+        Ok(Err(error)) => {
+            cx.update(|cx| say(trf!("The open dialog failed: {error}", error = error), cx))
+        }
         Err(_) => {}
     })
     .detach();
@@ -196,36 +202,57 @@ fn open_each(paths: Vec<PathBuf>, library: Entity<AppLibrary>, ask: bool, cx: &m
     }
     if !refused.is_empty() {
         say(
-            format!(
-                "Flumen opens PDFs, images, Markdown and text files, JSON Canvas files, flashcards (TSV), and folders, so it didn't open {}.",
-                refused.join(", ")
+            trf!(
+                "Flumen opens PDFs, images, Markdown and text files, JSON Canvas files, flashcards (TSV or CSV), and folders, so it didn’t open {files}.",
+                files = refused.join(", ")
             ),
             cx,
         );
     }
 }
 
-/// Reads a `.tsv` flashcard file and adds its cards to `into`, or to a new
-/// note page named after the file, which opens.
+/// Reads a `.tsv` or `.csv` flashcard file and adds its cards to `into`,
+/// or to a new note page named after the file, which opens. A `.csv`
+/// file's first column is the question and its second the answer.
 pub fn open_cards(path: PathBuf, into: Option<SpaceId>, library: Entity<AppLibrary>, cx: &mut App) {
     let name = file_name(&path);
+    let csv = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"));
     let read = cx.background_executor().spawn(async move {
         let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
         if meta.len() > MAX_TSV_BYTES {
-            return Err("it is larger than 16 MB".to_owned());
+            return Err(tr("it is larger than 16 MB").to_owned());
         }
         let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-        Ok(parse_cards_tsv(&String::from_utf8_lossy(&bytes)))
+        let text = String::from_utf8_lossy(&bytes);
+        match csv {
+            true => parse_cards_csv(&text).map_err(|_| {
+                tr("no row holds a question in its first column and an answer in its second")
+                    .to_owned()
+            }),
+            false => Ok(parse_cards_tsv(&text)),
+        }
     });
     cx.spawn(async move |cx| {
         let cards = read.await;
         cx.update(|cx| {
             let cards = match cards {
                 Ok(cards) if cards.is_empty() => {
-                    return say(format!("{name} holds no flashcards."), cx);
+                    return say(trf!("{name} holds no flashcards.", name = name), cx);
                 }
                 Ok(cards) => cards,
-                Err(error) => return say(format!("{name} can't be opened: {error}."), cx),
+                Err(error) => {
+                    return say(
+                        trf!(
+                            "{name} can’t be opened: {error}.",
+                            name = name,
+                            error = error
+                        ),
+                        cx,
+                    );
+                }
             };
             let now = Clock::now(cx);
             let added = library.update(cx, |library, cx| {
@@ -240,9 +267,16 @@ pub fn open_cards(path: PathBuf, into: Option<SpaceId>, library: Entity<AppLibra
                 added
             });
             let line = match added {
-                Ok(1) => format!("Added 1 card from {name}."),
-                Ok(count) => format!("Added {count} cards from {name}."),
-                Err(()) => format!("The cards in {name} couldn't be added to this note."),
+                Ok(count) => trn!(
+                    "Added {count} card from {name}.",
+                    "Added {count} cards from {name}.",
+                    count,
+                    name = name
+                ),
+                Err(()) => trf!(
+                    "The cards in {name} couldn’t be added to this note.",
+                    name = name
+                ),
             };
             if probing(cx) {
                 println!("open-cards file={name:?} {line:?}");
@@ -268,7 +302,16 @@ fn open_canvas(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
         cx.update(|cx| {
             let (spec, frames, left_out) = match read {
                 Ok(read) => read,
-                Err(error) => return say(format!("{name} can't be opened: {error}."), cx),
+                Err(error) => {
+                    return say(
+                        trf!(
+                            "{name} can’t be opened: {error}.",
+                            name = name,
+                            error = error
+                        ),
+                        cx,
+                    );
+                }
             };
             let now = Clock::now(cx);
             let wts = WindowTextSystem::new(cx.text_system().clone());
@@ -280,10 +323,20 @@ fn open_canvas(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
                 made
             });
             if made.is_err() {
-                return say(format!("{name} can't be opened as a note space."), cx);
+                return say(
+                    trf!("{name} can’t be opened as a note space.", name = name),
+                    cx,
+                );
             }
             if !left_out.is_empty() {
-                say(format!("Opened {name}. {}", left_line(&left_out)), cx);
+                say(
+                    trf!(
+                        "Opened {name}. {left_out}",
+                        name = name,
+                        left_out = left_line(&left_out)
+                    ),
+                    cx,
+                );
             }
         });
     })
@@ -306,7 +359,10 @@ fn withheld_tags(cx: &App) -> Vec<String> {
 
 /// The notice's words for a withheld tag a file named.
 fn left_off_line(tag: &str) -> String {
-    format!("The tag {tag} was left off; tag notes yourself to share them with AI apps.")
+    trf!(
+        "The tag {tag} was left off; tag notes yourself to share them with AI apps.",
+        tag = tag
+    )
 }
 
 /// Counts what dropped folder `path` holds on a background thread, then
@@ -321,7 +377,7 @@ fn ask_folder(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
         let files = count.await;
         cx.update(|cx| {
             if files == 0 {
-                return say(format!("{name} holds nothing Flumen opens."), cx);
+                return say(trf!("{name} holds nothing Flumen opens.", name = name), cx);
             }
             if probing(cx) {
                 println!("open-folder-ask name={name:?} files={files}");
@@ -353,13 +409,12 @@ fn answer_folder(open: bool, cx: &mut App) {
 /// the folder Vault? 120 files", with **Cancel** and **Open**.
 pub fn folder_ask_bar(theme: &Theme, cx: &mut App) -> Option<impl IntoElement + use<>> {
     let ask = cx.try_global::<FolderAsking>()?.0.as_ref()?;
-    let text = format!(
-        "Open the folder {}? {}",
-        ask.name,
-        match ask.files {
-            1 => "1 file".to_owned(),
-            n => format!("{} files", thousands(n)),
-        }
+    let text = trn!(
+        "Open the folder {name}? {count} file",
+        "Open the folder {name}? {count} files",
+        ask.files,
+        name = ask.name,
+        count = thousands(ask.files)
     );
     let button = |id: &'static str, label: &'static str, open: bool, theme: &Theme| {
         let hover = theme.hover;
@@ -396,8 +451,8 @@ pub fn folder_ask_bar(theme: &Theme, cx: &mut App) -> Option<impl IntoElement + 
             .text_size(px(13.))
             .child(div().flex_1().child(text))
             .child(probe("folder-ask", 0))
-            .child(button("folder-ask-cancel", "Cancel", false, theme))
-            .child(button("folder-ask-open", "Open", true, theme)),
+            .child(button("folder-ask-cancel", tr("Cancel"), false, theme))
+            .child(button("folder-ask-open", tr("Open"), true, theme)),
     )
 }
 
@@ -427,12 +482,12 @@ fn open_folder(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
     let busy = cx.default_global::<FolderBusy>();
     if busy.0 {
         return say(
-            "Flumen is still opening a folder; open this one when it's done.".into(),
+            tr("Flumen is still opening a folder; open this one when it’s done.").into(),
             cx,
         );
     }
     busy.0 = true;
-    say(format!("Opening {name}\u{2026}"), cx);
+    say(trf!("Opening {name}\u{2026}", name = name), cx);
     if probing(cx) {
         watch_gaps(cx);
     }
@@ -474,10 +529,13 @@ fn open_folder(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
                 if !done {
                     let n = total - build.left();
                     say(
-                        format!(
-                            "Opening {name}\u{2026} {} of {} notes",
-                            thousands(n),
-                            thousands(total)
+                        trn!(
+                            "Opening {name}\u{2026} {done} of {count} note",
+                            "Opening {name}\u{2026} {done} of {count} notes",
+                            total,
+                            name = name,
+                            done = thousands(n),
+                            count = thousands(total)
                         ),
                         cx,
                     );
@@ -507,15 +565,13 @@ fn open_folder(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
             left_out.extend(
                 made.emptied
                     .iter()
-                    .map(|title| format!("the drawing of {title} (it came in empty)")),
+                    .map(|title| trf!("the drawing of {title} (it came in empty)", title = title)),
             );
             if made.stopped > 0 {
-                left_out.push(format!(
-                    "{} (their folder was deleted while they came in)",
-                    match made.stopped {
-                        1 => "1 note".to_owned(),
-                        n => format!("{n} notes"),
-                    }
+                left_out.push(trn!(
+                    "{count} note (its folder was deleted while it came in)",
+                    "{count} notes (their folder was deleted while they came in)",
+                    made.stopped
                 ));
             }
             if probing(cx) {
@@ -530,20 +586,22 @@ fn open_folder(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
                 );
             }
             let mut line = match made.notes.len() {
-                0 => format!("{name} holds nothing Flumen opens."),
-                1 => format!("Opened {name}: 1 note, in the folder {folder}."),
-                n => format!(
-                    "Opened {name}: {} notes, in the folder {folder}.",
-                    thousands(n)
+                0 => trf!("{name} holds nothing Flumen opens.", name = name),
+                n => trn!(
+                    "Opened {name}: {count} note, in the folder {folder}.",
+                    "Opened {name}: {count} notes, in the folder {folder}.",
+                    n,
+                    name = name,
+                    folder = folder,
+                    count = thousands(n)
                 ),
             };
             if plan.changed > 0 {
-                line.push_str(&format!(
-                    " Flumen changed what it has no place for in {}.",
-                    match plan.changed {
-                        1 => "1 file".to_owned(),
-                        n => format!("{n} files"),
-                    }
+                line.push(' ');
+                line.push_str(&trn!(
+                    "Flumen changed what it has no place for in {count} file.",
+                    "Flumen changed what it has no place for in {count} files.",
+                    plan.changed
                 ));
             }
             if let Some(tag) = &made.left_off {
@@ -584,9 +642,16 @@ fn watch_gaps(cx: &mut App) {
 fn left_line(left_out: &[String]) -> String {
     let mut parts: Vec<String> = left_out.iter().take(NOTES_SHOWN).cloned().collect();
     if left_out.len() > NOTES_SHOWN {
-        parts.push(format!("and {} more", left_out.len() - NOTES_SHOWN));
+        parts.push(trn!(
+            "and {count} more",
+            "and {count} more",
+            left_out.len() - NOTES_SHOWN
+        ));
     }
-    format!("Left out: {}.", parts.join("; "))
+    trf!(
+        "Left out: {list}.",
+        list = parts.join(trc("list separator", "; "))
+    )
 }
 
 /// Stores the image and makes a note space holding it at its own size, up
@@ -605,7 +670,16 @@ fn open_image(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
         cx.update(|cx| {
             let image = match stored {
                 Ok(image) => image,
-                Err(error) => return say(format!("{name} can't be opened: {error}."), cx),
+                Err(error) => {
+                    return say(
+                        trf!(
+                            "{name} can’t be opened: {error}.",
+                            name = name,
+                            error = error
+                        ),
+                        cx,
+                    );
+                }
             };
             let spec = CanvasSpec {
                 nodes: vec![CanvasNodeSpec {
@@ -634,7 +708,10 @@ fn open_image(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
                 made
             });
             if made.is_err() {
-                say(format!("{name} can't be opened as a note space."), cx);
+                say(
+                    trf!("{name} can’t be opened as a note space.", name = name),
+                    cx,
+                );
             }
         });
     })
@@ -652,7 +729,7 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
     let read = cx.background_executor().spawn(async move {
         let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
         if meta.len() > MAX_TEXT_BYTES {
-            return Err("it is larger than 4 MB, the most Flumen opens as a note".to_owned());
+            return Err(tr("it is larger than 4 MB, the most Flumen opens as a note").to_owned());
         }
         let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&bytes);
@@ -692,7 +769,16 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
         cx.update(|cx| {
             let (blocks, notes, tags, cards, front) = match parsed {
                 Ok(parsed) => parsed,
-                Err(error) => return say(format!("{name} can't be opened: {error}."), cx),
+                Err(error) => {
+                    return say(
+                        trf!(
+                            "{name} can’t be opened: {error}.",
+                            name = name,
+                            error = error
+                        ),
+                        cx,
+                    );
+                }
             };
             let now = Clock::now(cx);
             let withheld = withheld_tags(cx);
@@ -717,12 +803,17 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
             }
             let notice = match (changed_notice(&name, &notes), left_off) {
                 (Some(notice), Some(tag)) => Some(Notice {
-                    line: format!("{} {}", notice.line, left_off_line(&tag)),
+                    line: trf!(
+                        "{notice} {left_off}",
+                        notice = notice.line,
+                        left_off = left_off_line(&tag)
+                    ),
                     ..notice
                 }),
-                (None, Some(tag)) => Some(Notice::line(format!(
-                    "Opened {name}. {}",
-                    left_off_line(&tag)
+                (None, Some(tag)) => Some(Notice::line(trf!(
+                    "Opened {name}. {left_off}",
+                    name = name,
+                    left_off = left_off_line(&tag)
                 ))),
                 (notice, None) => notice,
             };
@@ -747,7 +838,7 @@ fn card_offer(
     if cards == 0 {
         return notice;
     }
-    let notice = notice.unwrap_or_else(|| Notice::line(format!("Opened {name}.")));
+    let notice = notice.unwrap_or_else(|| Notice::line(trf!("Opened {name}.", name = name)));
     let run = move |cx: &mut App| {
         let now = Clock::now(cx);
         library.update(cx, |library, cx| {
@@ -763,7 +854,7 @@ fn card_offer(
     Some(Notice {
         line: format!("{} {}", notice.line, card_offer_line(cards)),
         action: Some(crate::pdf::NoticeAction {
-            label: "Make them cards".into(),
+            label: tr("Make them cards").into(),
             run: std::rc::Rc::new(run),
         }),
         ..notice
@@ -772,10 +863,11 @@ fn card_offer(
 
 /// How many callouts read as flashcards, as the notice says it.
 fn card_offer_line(cards: usize) -> String {
-    match cards {
-        1 => "1 callout reads as a flashcard.".to_owned(),
-        n => format!("{n} callouts read as flashcards."),
-    }
+    trn!(
+        "{count} callout reads as a flashcard.",
+        "{count} callouts read as flashcards.",
+        cards
+    )
 }
 
 /// The notice for what an import changed, or `None` when it kept all: a
@@ -784,29 +876,35 @@ fn changed_notice(name: &str, notes: &[ImportNote]) -> Option<Notice> {
     if notes.is_empty() {
         return None;
     }
-    let count = match notes.len() {
-        1 => "1 thing changed".to_owned(),
-        n => format!("{n} things changed"),
-    };
+    let count = trn!(
+        "{count} thing changed",
+        "{count} things changed",
+        notes.len()
+    );
     let details = notes
         .iter()
         .map(|note| {
-            format!(
-                "Line {}: {} became {}",
-                note.line, note.construct, note.became
+            trf!(
+                "Line {line}: {was} became {now}",
+                line = note.line,
+                was = note.construct,
+                now = note.became
             )
         })
         .collect();
-    Some(Notice::line(format!("Opened {name}. {count}.")).with_details(details))
+    Some(
+        Notice::line(trf!("Opened {name}. {count}.", name = name, count = count))
+            .with_details(details),
+    )
 }
 
 /// Why an image wasn't stored, in words.
 fn put_error(error: flumen_store::PutError) -> String {
     match error {
         flumen_store::PutError::NotAnImage => {
-            "it isn't a PNG, JPEG, GIF, WebP, or BMP image".into()
+            tr("it isn’t a PNG, JPEG, GIF, WebP, or BMP image").into()
         }
-        flumen_store::PutError::TooLarge => "the image is too large".into(),
+        flumen_store::PutError::TooLarge => tr("the image is too large").into(),
         flumen_store::PutError::Io(error) => error.to_string(),
     }
 }
@@ -840,6 +938,8 @@ mod tests {
         assert_eq!(kind_of(Path::new("shot.JPEG")), Some(Kind::Image));
         assert_eq!(kind_of(Path::new("notes.markdown")), Some(Kind::Text));
         assert_eq!(kind_of(Path::new("todo.txt")), Some(Kind::Text));
+        assert_eq!(kind_of(Path::new("deck.tsv")), Some(Kind::Cards));
+        assert_eq!(kind_of(Path::new("Flashcards.CSV")), Some(Kind::Cards));
         assert_eq!(kind_of(Path::new("song.mp3")), None);
         assert_eq!(kind_of(Path::new("README")), None);
     }

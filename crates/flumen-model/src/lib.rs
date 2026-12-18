@@ -59,7 +59,8 @@ pub use callout::{
 };
 pub use card_image::{CardDisplay, card_display, image_token, image_tokens};
 pub use cards_tsv::{
-    cards_tsv_file_name, export_cards_tsv, group_cards_tsv_file_name, parse_cards_tsv,
+    CsvCardsError, cards_tsv_file_name, export_cards_tsv, group_cards_tsv_file_name,
+    parse_cards_csv, parse_cards_tsv,
 };
 pub use cloze::{
     ClozeFace, ClozeSpan, NoteFace, RenderedCloze, cloze_indices, has_clozes,
@@ -146,8 +147,8 @@ pub use shape::{
     ShapeKind, clean_frame_title, second_color,
 };
 pub use space::{
-    DETAILS_MAX, Detail, KEY_CHARS_MAX, Layout, Lifecycle, NAME_CHARS_MAX, NAMES_MAX, Space, Title,
-    VALUE_CHARS_MAX,
+    Cover, DETAILS_MAX, Detail, KEY_CHARS_MAX, Layout, Lifecycle, NAME_CHARS_MAX, NAMES_MAX, Space,
+    Title, VALUE_CHARS_MAX,
 };
 pub use table::{
     ColAlign, Table, TableOp, caret_cell, cell_at, tab_separated, table_cells, table_text,

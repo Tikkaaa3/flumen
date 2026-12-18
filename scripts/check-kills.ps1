@@ -147,14 +147,14 @@ $steps = @(
     @{ down = (View 500 500) }, @{ up = (View 500 500) }
     (Text 'Another box of words.'), (Key 'enter'), (Text 'with a second line.')
     (Key 'ctrl-2'), (Wait 'space-row' 0)
-    (RightClick 'space-row' 0), (Wait 'row-menu-rename'), (Click 'row-menu-rename'), (Wait 'row-rename-field')
+    (RightClick 'space-row' 0), (Wait 'row-menu-rename'), (Click 'row-menu-rename'), (Wait 'note-rename')
     (Text 'Renamed Canvas'), (Key 'enter'), (Wait 'row-title' 0)
     (RightClick 'space-row' 0), (Wait 'row-menu-trash'), (Click 'row-menu-trash'), (Wait 'spaces-list-keys')
     (Click 'new-pages'), (Wait 'space-trash'), (Text 'Kill pages two'), (Key 'enter')
     (Text '[] Toggle me'), (Key 'enter'), (Key 'backspace'), (Text 'Typing in the replacement Space while saves run.')
     @{ down = (Block 0 0 -17) }, @{ up = (Block 0 0 -17) }
     (Key 'ctrl-4'), (Wait 'tasks-add'), (Click 'tasks-add'), (Text 'Another typed kill task'), (Key 'enter'), (Wait 'task-row' 0)
-    (Click 'task-check' 0), (Click 'tasks-view' 2), (Wait 'tasks-done'), (Click 'tasks-done'), (Click 'tasks-view' 0), (Wait 'tasks-add')
+    (Click 'task-check' 0), (Click 'tasks-view' 2), (Wait 'tasks-done'), (Click 'tasks-view' 0), (Wait 'tasks-add')
     (Key 'ctrl-1'), (Wait 'home-capture'), (Text 'A draft line that autosaves.'), (Key 'shift-enter'), (Text 'Second draft line.')
 )
 $stepCount = Save-Replay $replayPath $steps

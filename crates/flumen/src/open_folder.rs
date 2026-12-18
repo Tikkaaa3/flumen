@@ -7,6 +7,7 @@
 //! an embed or a canvas's file node only ever names a file the walk found,
 //! and nothing is written into the folder.
 
+use crate::i18n::tr;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -93,15 +94,16 @@ fn walk(root: &Path, left_out: &mut Vec<String>) -> Vec<Found> {
     while let Some((dir, prefix, depth)) = stack.pop() {
         dirs += 1;
         if dirs > MAX_DIRS {
-            left_out.push(format!(
-                "every folder past the first {MAX_DIRS} (Flumen stopped looking there)"
+            left_out.push(trf!(
+                "every folder past the first {count} (Flumen stopped looking there)",
+                count = MAX_DIRS
             ));
             break;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            left_out.push(format!(
-                "{} (Flumen couldn't read the folder)",
-                shown(&prefix)
+            left_out.push(trf!(
+                "{folder} (Flumen couldn’t read the folder)",
+                folder = shown(&prefix)
             ));
             continue;
         };
@@ -118,7 +120,11 @@ fn walk(root: &Path, left_out: &mut Vec<String>) -> Vec<Found> {
                     continue;
                 }
                 if depth + 1 > MAX_DEPTH {
-                    left_out.push(format!("{rel} (more than {MAX_DEPTH} folders deep)"));
+                    left_out.push(trf!(
+                        "{folder} (more than {depth} folders deep)",
+                        folder = rel,
+                        depth = MAX_DEPTH
+                    ));
                     continue;
                 }
                 stack.push((entry.path(), format!("{rel}/"), depth + 1));
@@ -138,21 +144,25 @@ fn walk(root: &Path, left_out: &mut Vec<String>) -> Vec<Found> {
         }
     }
     if links > 0 {
-        left_out.push(format!(
-            "{} (Flumen doesn't follow links)",
-            count(links, "link")
+        left_out.push(trn!(
+            "{count} link (Flumen doesn’t follow links)",
+            "{count} links (Flumen doesn’t follow links)",
+            links
         ));
     }
     if other > 0 {
-        left_out.push(format!(
-            "{} Flumen doesn't open, such as PDFs",
-            count(other, "other file")
+        left_out.push(trn!(
+            "{count} other file Flumen doesn’t open, such as PDFs",
+            "{count} other files Flumen doesn’t open, such as PDFs",
+            other
         ));
     }
     if over > 0 {
-        left_out.push(format!(
-            "{} past the first {MAX_FILES}",
-            count(over, "more file")
+        left_out.push(trn!(
+            "{count} more file past the first {most}",
+            "{count} more files past the first {most}",
+            over,
+            most = MAX_FILES
         ));
     }
     // Path order, a Markdown file before another file of its name, so a
@@ -171,15 +181,8 @@ fn walk(root: &Path, left_out: &mut Vec<String>) -> Vec<Found> {
 
 fn shown(prefix: &str) -> String {
     match prefix.trim_end_matches('/') {
-        "" => "The folder".to_owned(),
+        "" => tr("The folder").to_owned(),
         name => name.to_owned(),
-    }
-}
-
-fn count(n: usize, noun: &str) -> String {
-    match n {
-        1 => format!("1 {noun}"),
-        n => format!("{n} {noun}s"),
     }
 }
 
@@ -326,10 +329,10 @@ fn pieces(body: &str, from: &str, index: &Index, found: &[Found]) -> Vec<Piece> 
 fn read_text(path: &Path) -> Result<String, String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !meta.is_file() {
-        return Err("it isn't a file".into());
+        return Err(tr("it isn’t a file").into());
     }
     if meta.len() > MAX_TEXT_BYTES {
-        return Err("it is larger than 4 MB".into());
+        return Err(tr("it is larger than 4 MB").into());
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&bytes);
@@ -386,7 +389,7 @@ impl Stored<'_> {
         {
             Ok(image) => Some(image),
             Err(why) => {
-                left_out.push(format!("{} ({why})", found[ix].rel));
+                left_out.push(trf!("{file} ({why})", file = found[ix].rel, why = why));
                 None
             }
         };
@@ -398,10 +401,10 @@ impl Stored<'_> {
 fn read_image(path: &Path) -> Result<Vec<u8>, String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !meta.is_file() {
-        return Err("it isn't a file".into());
+        return Err(tr("it isn’t a file").into());
     }
     if meta.len() > MAX_IMAGE_BYTES {
-        return Err("it is larger than 25 MB".into());
+        return Err(tr("it is larger than 25 MB").into());
     }
     flumen_store::read_image_file(path).map_err(put_error)
 }
@@ -410,9 +413,9 @@ fn read_image(path: &Path) -> Result<Vec<u8>, String> {
 fn put_error(error: flumen_store::PutError) -> String {
     match error {
         flumen_store::PutError::NotAnImage => {
-            "it isn't a PNG, JPEG, GIF, WebP, or BMP image".into()
+            tr("it isn’t a PNG, JPEG, GIF, WebP, or BMP image").into()
         }
-        flumen_store::PutError::TooLarge => "the image is too large".into(),
+        flumen_store::PutError::TooLarge => tr("the image is too large").into(),
         flumen_store::PutError::Io(error) => error.to_string(),
     }
 }
@@ -438,7 +441,7 @@ pub fn canvas_spec(
     find: &mut dyn FnMut(&str) -> Linked,
     left_out: &mut Vec<String>,
 ) -> Result<(CanvasSpec, Frames), String> {
-    let obj = value.as_object().ok_or("it isn't a JSON Canvas file")?;
+    let obj = value.as_object().ok_or(tr("it isn’t a JSON Canvas file"))?;
     let empty = vec![];
     let nodes = obj.get("nodes").and_then(Value::as_array).unwrap_or(&empty);
     let mut text_nodes = vec![];
@@ -507,7 +510,10 @@ pub fn canvas_spec(
                     }
                     Linked::Missing => {
                         let name = file.rsplit('/').next().unwrap_or(file);
-                        left_out.push(format!("{name} on the canvas (Flumen can't show it)"));
+                        left_out.push(trf!(
+                            "{name} on the canvas (Flumen can’t show it)",
+                            name = name
+                        ));
                         out.insert("text".into(), json!(escape(name)));
                     }
                 }
@@ -558,7 +564,7 @@ pub fn canvas_spec(
                 continue;
             }
             other => {
-                left_out.push(format!("a {other} node on the canvas"));
+                left_out.push(trf!("a {other} node on the canvas", other = other));
                 continue;
             }
         }
@@ -652,7 +658,7 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
                 let text = match read_text(&file.path) {
                     Ok(text) => text,
                     Err(why) => {
-                        left_out.push(format!("{} ({why})", file.rel));
+                        left_out.push(trf!("{file} ({why})", file = file.rel, why = why));
                         continue;
                     }
                 };
@@ -702,12 +708,13 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
             }
             FileKind::Canvas => {
                 let parsed = read_text(&file.path).and_then(|text| {
-                    serde_json::from_str::<Value>(&text).map_err(|e| format!("it isn't JSON: {e}"))
+                    serde_json::from_str::<Value>(&text)
+                        .map_err(|e| trf!("it isn’t JSON: {error}", error = e))
                 });
                 let value = match parsed {
                     Ok(value) => value,
                     Err(why) => {
-                        left_out.push(format!("{} ({why})", file.rel));
+                        left_out.push(trf!("{file} ({why})", file = file.rel, why = why));
                         continue;
                     }
                 };
@@ -729,7 +736,7 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
                     Ok((spec, frames)) => {
                         notes.push((ix, Card::default(), VaultBody::Canvas { spec, frames }))
                     }
-                    Err(why) => lost.push(format!("{} ({why})", file.rel)),
+                    Err(why) => lost.push(trf!("{file} ({why})", file = file.rel, why = why)),
                 }
                 left_out.extend(lost);
             }
@@ -773,9 +780,10 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
         ));
     }
     if stored.budget.past > 0 {
-        left_out.push(format!(
-            "{} (Flumen stopped reading after 1 GB)",
-            count(stored.budget.past, "more file")
+        left_out.push(trn!(
+            "{count} more file (Flumen stopped reading after 1 GB)",
+            "{count} more files (Flumen stopped reading after 1 GB)",
+            stored.budget.past
         ));
     }
     notes.sort_by_key(|(ix, ..)| *ix);
@@ -806,7 +814,8 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
 /// name, as **Open** links `[[Title]]`.
 pub fn read_canvas_file(path: &Path, store: &ImageStore) -> Result<CanvasRead, String> {
     let text = read_text(path)?;
-    let value: Value = serde_json::from_str(&text).map_err(|e| format!("it isn't JSON: {e}"))?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|e| trf!("it isn’t JSON: {error}", error = e))?;
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut left_out = vec![];
     let mut find = |target: &str| {

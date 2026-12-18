@@ -166,7 +166,10 @@ foreach ($w in $walks) {
     $timed = [Collections.Generic.List[object]]::new()
     $at = 0
     foreach ($line in $run.Lines) {
-        if ($line -like 'replay step=*' -or $line -like 'probes-painted *') { continue }
+        # A line a step printed, such as a palette command's or a copy's,
+        # comes after that step's own line, and takes its time.
+        if ($line -match '^replay step=\d+ \S+ unix-ms=(\d+)$') { $at = [long]$Matches[1]; continue }
+        if ($line -like 'probes-painted *') { continue }
         if ($line -match ' unix-ms=(\d+)') { $at = [long]$Matches[1] } elseif ($line -match '^\S+ snapshot=') { $at = $null }
         $timed.Add([pscustomobject]@{ At = $at; Line = $line; Ix = $timed.Count })
     }

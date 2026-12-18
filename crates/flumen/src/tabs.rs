@@ -20,11 +20,12 @@
 pub(crate) mod history;
 mod state;
 
+use crate::i18n::tr;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use flumen_model::{Layout, NoteFilter, NoteSort, Page, Review, Space, SpaceId};
+use flumen_model::{FolderId, Layout, NoteFilter, NoteSort, Page, Space, SpaceId};
 use flumen_store::Writer;
 use gpui::{
     Action, AnyElement, App, Bounds, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
@@ -35,12 +36,12 @@ use gpui::{
 pub use state::{Pane, Shows, Tab, Tabs};
 
 use crate::clock::Clock;
+use crate::context_menu::MenuRow;
 use crate::editor::{DocumentEditor, MoveCapture, editor_dock};
 use crate::keys;
 use crate::loads::{self, LoadQueue};
 use crate::pdf::PdfView;
 
-use crate::platform::{CAPTION_FONT, GLYPH_ADD, GLYPH_CLOSE};
 use crate::replay::probe;
 use crate::report::{FocusReport, Report, SessionSnapshot, TabsSnapshot};
 use crate::search::ToggleSearch;
@@ -50,6 +51,7 @@ use crate::spaces::tree::TreePrefs;
 use crate::spaces::{BAR_WIDTH, NoteItem, NoteMenu, SavedFilter, display_title, saved};
 use crate::theme::Theme;
 use crate::titlebar;
+use crate::ui;
 
 actions!(
     tabs,
@@ -66,22 +68,30 @@ actions!(
     ]
 );
 
-/// The widest and narrowest a tab's name and buttons get between its two
-/// slanted edges. Tabs fit their names up to the widest, shrink together
-/// to the narrowest, then the strip scrolls.
-const TAB_MAX: f32 = 176.;
-const TAB_MIN: f32 = 40.;
-/// How wide each slanted `/` edge is. Neighbours overlap by one edge, so
-/// they share it.
-const FLARE: f32 = 14.;
-/// The tab's height, which leaves 4 px of the title bar above it.
-const TAB_HEIGHT: f32 = 32.;
-/// The app mark's column, as wide as the rail under it.
-const MARK_WIDTH: f32 = 52.;
+/// The widest a tab grows for a long name, and the narrowest a tab with a
+/// very short name is. A tab is as wide as its icon, its name and the room
+/// its `x` takes, between the two.
+const TAB_WIDTH: f32 = 190.;
+const TAB_MIN: f32 = 84.;
+/// A tab this wide or narrower keeps its width in a full strip, so a short
+/// name ("New tab", "Ideas") is never cut for a few pixels; wider tabs give
+/// up the room, down to this width, before the strip scrolls.
+const TAB_KEEP: f32 = 112.;
+/// The room kept at a tab's end for its `x`, whether it shows or not.
+const TAB_CLOSE_ROOM: f32 = 20.;
+/// A tab's padding at its start and end, and the room after its icon.
+const TAB_PAD_LEFT: f32 = 10.;
+const TAB_PAD_RIGHT: f32 = 6.;
+const TAB_ICON_GAP: f32 = 8.;
+/// A tab: a 28 px pill centred in the 44 px strip.
+const TAB_HEIGHT: f32 = 28.;
+const TAB_CORNER: f32 = 8.;
+/// The room between two tabs in the strip.
+const TAB_GAP: f32 = 3.;
 /// Each pane keeps at least this much of the width while split.
 const PANE_MIN: f32 = 280.;
 /// The line between the panes.
-const DIVIDER: f32 = 5.;
+const DIVIDER: f32 = 1.;
 /// How far an arrow key moves the divider, as a share of the width.
 const DIVIDER_STEP: f32 = 0.02;
 /// How much of the page the right part takes, where a dropped tab opens
@@ -97,6 +107,9 @@ const FILE: &str = "tabs.json";
 const NOTES_BAR: &str = "notes_bar";
 /// The key in the tabs file that holds each open note's zoom.
 const ZOOMS: &str = "zooms";
+/// The key in the tabs file that holds the notes a New action made, which
+/// leave for good if their last tab closes with them untouched.
+const MADE_NEW: &str = "made_new";
 /// The keys in the tabs file for the notes bar's width, its tree, and its
 /// saved filters, kept with whether it is open.
 const NOTES_BAR_WIDTH: &str = "notes_bar_width";
@@ -275,6 +288,10 @@ pub struct Workspace {
     /// Each open note's zoom, which goes with the note into any pane and is
     /// kept in the tabs file. A note space's view the library keeps too.
     zooms: HashMap<SpaceId, f32>,
+    /// The notes a New action made, with the folder each was made in, as
+    /// the library last told: kept in the tabs file so the rule holds over
+    /// a restart.
+    made_new: HashMap<SpaceId, Option<FolderId>>,
     /// Whether the notes bar shows beside the content.
     bar_open: bool,
     /// Whether the bar showed when the notes gave way to the Flumen or
@@ -288,6 +305,11 @@ pub struct Workspace {
     /// The notes bar's saved filters, in the order they were saved.
     saved_filters: Vec<SavedFilter>,
     menu: Option<Menu>,
+    /// Where the strip's Tab actions menu opened, while it shows.
+    strip_menu: Option<Point<Pixels>>,
+    /// Whether a page that is not a tab, such as Settings, covers the
+    /// tabs, so none of them looks like where you are.
+    covered: bool,
     /// The tab under the pointer, which shows its `x`, and its place. A
     /// tab that moved since, as when one before it closed, shows none.
     hovered_tab: Option<(usize, Tab)>,
@@ -339,6 +361,9 @@ impl Workspace {
             }
         };
         let zooms = state::zooms_from_json(saved.as_ref().and_then(|value| value.get(ZOOMS)));
+        let marks = state::made_new_from_json(saved.as_ref().and_then(|value| value.get(MADE_NEW)));
+        library.update(cx, |library, _| library.restore_made_new(marks));
+        let made_new: HashMap<SpaceId, Option<FolderId>> = library.read(cx).made_new().collect();
         let session_tabs = sync_session_tabs(&mut tabs, library.read(cx));
         let restricted = tabs.is_hiding();
         let bar_open = saved
@@ -404,12 +429,15 @@ impl Workspace {
             failed: HashMap::new(),
             moves,
             zooms,
+            made_new,
             bar_open,
             bar_on_return: None,
             bar_width,
             tree,
             saved_filters,
             menu: None,
+            strip_menu: None,
+            covered: false,
             hovered_tab: None,
             dragging: false,
             dropping: None,
@@ -583,7 +611,7 @@ impl Workspace {
     /// another looks as it would in a tab of its own.
     fn content_width(&self, window: &Window) -> Pixels {
         let bar = if self.bar_open { self.bar_width } else { 0. };
-        window.viewport_size().width - px(MARK_WIDTH + bar)
+        window.viewport_size().width - px(crate::shell::RAIL_WIDTH + bar)
     }
 
     /// The editor of `note`, made now when its document is in memory, else
@@ -956,6 +984,24 @@ impl Workspace {
         self.focus_keyed_soon(window, cx);
     }
 
+    /// Tab actions' Close other tabs: every tab but the one you work in.
+    pub fn close_others(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keep = self.tabs.active();
+        for ix in (0..self.tabs.tabs().len()).rev() {
+            if self.tabs.tabs().get(ix).is_some_and(|tab| *tab != keep) {
+                self.close(ix, window, cx);
+            }
+        }
+    }
+
+    /// Tab actions' Close tabs to the right of the one you work in.
+    pub fn close_to_the_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.tabs.active_index();
+        for ix in (active + 1..self.tabs.tabs().len()).rev() {
+            self.close(ix, window, cx);
+        }
+    }
+
     pub fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let library = self.library.read(cx);
         let live = |id: SpaceId| {
@@ -1121,6 +1167,67 @@ impl Workspace {
             self.store.keep_version(*id);
             false
         });
+        self.discard_untouched_new(cx);
+    }
+
+    /// A note a New action made, which no tab holds any more, goes for good
+    /// if it was never touched, with no toast and no Trash entry, so
+    /// opening a new note and closing it leaves no "Untitled" behind. One
+    /// touched stays and forgets it was new. A note the library hasn't
+    /// read is read first; one still storing images waits.
+    fn discard_untouched_new(&mut self, cx: &mut Context<Self>) {
+        let held: HashSet<SpaceId> = self.tabs.notes().chain(self.tabs.hidden_notes()).collect();
+        let left: Vec<SpaceId> = self
+            .library
+            .read(cx)
+            .made_new()
+            .map(|(id, _)| id)
+            .filter(|id| !held.contains(id) && !self.storing_images(*id, cx))
+            .collect();
+        let mut unread = vec![];
+        if !left.is_empty() {
+            self.library.update(cx, |library, cx| {
+                let mut gone = false;
+                for id in left {
+                    gone |= library.discard_untouched_new(id);
+                    if library.document(id).is_none()
+                        && let Some(space) = library.space(id)
+                        && library.made_new().any(|(marked, _)| marked == id)
+                    {
+                        unread.push((id, space.layout()));
+                    }
+                }
+                if gone {
+                    cx.notify();
+                }
+            });
+        }
+        for (id, layout) in unread {
+            let store = self.store.clone();
+            cx.spawn(async move |workspace, cx| {
+                let Ok(doc) = store.load_document(id, layout).await else {
+                    return;
+                };
+                let _ = workspace.update(cx, |workspace, cx| {
+                    if workspace.tabs.place(id).is_some() || workspace.storing_images(id, cx) {
+                        return;
+                    }
+                    let now = Clock::now(cx);
+                    workspace.library.update(cx, |library, cx| {
+                        if library.document(id).is_none() {
+                            library.attach_document(doc, now);
+                        }
+                        if library.discard_untouched_new(id) {
+                            cx.notify();
+                        }
+                    });
+                    workspace.made_new = workspace.library.read(cx).made_new().collect();
+                    workspace.save(cx);
+                });
+            })
+            .detach();
+        }
+        self.made_new = self.library.read(cx).made_new().collect();
     }
 
     /// The left pane's share of the width, which the next start brings
@@ -1184,6 +1291,7 @@ impl Workspace {
         value[NOTES_TREE] = self.tree.to_json();
         value[SAVED_FILTERS] = saved::to_json(&self.saved_filters);
         value[ZOOMS] = state::zooms_to_json(&self.zooms);
+        value[MADE_NEW] = state::made_new_to_json(&self.made_new);
         let text = value.to_string();
         if text == self.written {
             return;
@@ -1263,12 +1371,12 @@ impl Workspace {
 
     fn name(&self, tab: Tab, cx: &App) -> SharedString {
         match tab {
-            Tab::New => "New tab".into(),
+            Tab::New => tr("New tab").into(),
             Tab::Note(id) => self
                 .library
                 .read(cx)
                 .space(id)
-                .map_or("Untitled".into(), display_title),
+                .map_or(tr("Untitled").into(), crate::spaces::shown_title),
         }
     }
 
@@ -1286,8 +1394,8 @@ impl Workspace {
     fn label(&self, tab: Tab, cx: &App) -> SharedString {
         let name = self.name(tab, cx);
         match self.pane_mark(tab, cx) {
-            Some(Pane::Left) => format!("{name}, left pane").into(),
-            Some(Pane::Right) => format!("{name}, right pane").into(),
+            Some(Pane::Left) => trf!("{name}, left pane", name = name).into(),
+            Some(Pane::Right) => trf!("{name}, right pane", name = name).into(),
             None => name,
         }
     }
@@ -1295,7 +1403,7 @@ impl Workspace {
     fn shows_name(&self, shows: Shows, cx: &App) -> SharedString {
         match shows {
             Shows::Tab(tab) => self.name(tab, cx),
-            Shows::Recent => "Recent notes".into(),
+            Shows::Recent => tr("Recent notes").into(),
         }
     }
 
@@ -1422,21 +1530,21 @@ impl Workspace {
 /// How a tab draws, from where its note is on screen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TabLook {
-    /// The tab you work in: filled, flowing into the page below, with the
-    /// accent `/` edge and a bold name.
+    /// The tab you work in: a filled, lifted pill with a hairline edge
+    /// and a semibold name.
     Keyed,
-    /// On screen in the other pane: filled, without the accent edge.
+    /// On screen in the other pane: no fill, its name in the full ink.
     Shown,
-    /// Every other tab: just its name between slanted lines.
+    /// Every other tab: no fill, its name in the third ink.
     Plain,
 }
 
 /// What the title bar and the content area draw from the workspace.
 impl Workspace {
-    /// How `tab` draws. While the Focus or Tasks page is in front no tab
-    /// is on screen, so none is filled.
+    /// How `tab` draws. While the Focus or Tasks page, or Settings, is in
+    /// front no tab is on screen, so none is filled.
     fn look(&self, tab: Tab, cx: &App) -> TabLook {
-        if !self.tabs_shown(cx) {
+        if self.covered || !self.tabs_shown(cx) {
             return TabLook::Plain;
         }
         match self.tabs.pane_of(tab) {
@@ -1446,43 +1554,36 @@ impl Workspace {
         }
     }
 
-    /// The colour of the page under a filled tab, so the tab flows into
-    /// it: a note page's and a PDF's desk, a note space's sheet, or the new
-    /// tab page.
-    fn tab_fill(&self, tab: Tab, theme: &Theme, cx: &App) -> gpui::Hsla {
-        let Tab::Note(note) = tab else {
-            return theme.background;
-        };
-        match self.library.read(cx).space(note).map(Space::layout) {
-            Some(Layout::Canvas) => theme.surface,
-            Some(Layout::Pages | Layout::Pdf) | None => theme.desk,
-        }
-    }
-
-    /// The title bar: the app mark over the rail, the tabs and `+`, empty
-    /// bar that drags the window, the split button, and the window's
-    /// buttons.
-    pub fn title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The tab strip over the sheet: the notes bar's button, the tabs and
+    /// `+`, empty bar that drags the window, the split button, Tab
+    /// actions, and the window's buttons. The app mark is the rail's.
+    pub fn title_bar(
+        &mut self,
+        quiet: bool,
+        covered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::editor::icons::menu as icon;
+        use crate::ui::{H, Lit, icon_button, icon_frame};
         let theme = *cx.global::<Theme>();
+        self.covered = covered;
         self.observe(cx);
         self.settle_drag(cx);
         let all = self.tabs.tabs().to_vec();
         let count = all.len();
+        let looks: Vec<TabLook> = all.iter().map(|tab| self.look(*tab, cx)).collect();
         let tabs: Vec<AnyElement> = all
             .iter()
             .enumerate()
-            .map(|(ix, tab)| {
-                let look = self.look(*tab, cx);
-                self.tab(ix, *tab, look, &theme, cx)
-            })
+            .map(|(ix, tab)| self.tab(ix, *tab, looks[ix], &theme, window, cx))
             .collect();
-        let hover = theme.hover;
         let gap_line = |gap: usize, theme: &Theme| {
             div()
                 .absolute()
-                .top(px(6.))
+                .top(px(2.))
                 .bottom(px(2.))
-                .left(px(if gap == 0 { 2. } else { FLARE / 2. - 1. }))
+                .left(px(if gap == 0 { 0. } else { -1. }))
                 .w(px(2.))
                 .rounded(px(1.))
                 .bg(theme.accent)
@@ -1490,142 +1591,171 @@ impl Workspace {
         };
         // The title bar's buttons stay out of the Tab walk, as the rail does:
         // Ctrl+T and Ctrl+\ are their keys.
-        let plus = div()
-            .id("tab-new")
-            .role(Role::Button)
-            .aria_label(crate::key_sheet::tip(
-                "New tab",
-                &[crate::key_sheet::Way::Bound(
-                    crate::key_sheet::boxed::<NewTab>,
-                    crate::key_sheet::ANYWHERE,
-                )],
-                cx,
-            ))
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(28.))
-            .mb(px(3.))
-            .ml(px(2.))
-            .rounded(px(7.))
-            .font_family(CAPTION_FONT)
-            .text_size(px(11.))
-            .text_color(theme.muted)
-            .hover(move |s| s.bg(hover))
-            .tooltip(crate::key_sheet::tooltip(
-                "New tab",
-                &[crate::key_sheet::Way::Bound(
-                    crate::key_sheet::boxed::<NewTab>,
-                    crate::key_sheet::ANYWHERE,
-                )],
-            ))
-            .child(GLYPH_ADD)
-            .child(probe("tab-new", 0))
-            .when(self.dropping == Some(Drop::Gap(count)), |plus| {
-                plus.child(gap_line(count, &theme).left(px(-3.)))
-            })
-            .on_drag_move(
-                cx.listener(move |workspace, event: &DragMoveEvent<NoteDrag>, _, cx| {
-                    if event.bounds.contains(&event.event.position) {
-                        workspace.drag_over(Some(Drop::Gap(count)), cx);
-                    }
-                }),
-            )
-            .cursor_pointer()
-            .on_click(cx.listener(|workspace, _, window, cx| workspace.new_tab(window, cx)));
+        let plus = icon_frame(
+            div()
+                .id("tab-new")
+                .role(Role::Button)
+                .aria_label(crate::key_sheet::tip(
+                    tr("New tab"),
+                    &[crate::key_sheet::Way::Bound(
+                        crate::key_sheet::boxed::<NewTab>,
+                        crate::key_sheet::ANYWHERE,
+                    )],
+                    cx,
+                )),
+            H,
+            Lit::Off,
+            &theme,
+        )
+        .ml(px(4.))
+        .tooltip(crate::key_sheet::tooltip(
+            tr("New tab"),
+            &[crate::key_sheet::Way::Bound(
+                crate::key_sheet::boxed::<NewTab>,
+                crate::key_sheet::ANYWHERE,
+            )],
+        ))
+        .child(crate::ui::glyph(icon::PLUS, crate::ui::ICON))
+        .child(probe("tab-new", 0))
+        .when(self.dropping == Some(Drop::Gap(count)), |plus| {
+            plus.child(gap_line(count, &theme).left(px(-5.)))
+        })
+        .on_drag_move(
+            cx.listener(move |workspace, event: &DragMoveEvent<NoteDrag>, _, cx| {
+                if event.bounds.contains(&event.event.position) {
+                    workspace.drag_over(Some(Drop::Gap(count)), cx);
+                }
+            }),
+        )
+        .on_click(cx.listener(|workspace, _, window, cx| workspace.new_tab(window, cx)));
         let split_open = self.tabs.is_split();
-        let split_color = if split_open {
-            theme.accent
-        } else {
-            theme.muted
+        let split_name = match split_open {
+            true => tr("Split off"),
+            false => tr("Split"),
         };
-        let split = div()
-            .id("tab-split")
-            .role(Role::Button)
-            .aria_label(crate::key_sheet::tip(
-                match split_open {
-                    true => "Split off",
-                    false => "Split",
-                },
-                &[crate::key_sheet::Way::Bound(
-                    crate::key_sheet::boxed::<SplitPane>,
-                    crate::key_sheet::ANYWHERE,
-                )],
-                cx,
-            ))
-            .aria_toggled(match split_open {
-                true => gpui::Toggled::True,
-                false => gpui::Toggled::False,
-            })
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .w(px(44.))
-            .h_full()
-            .hover(move |s| s.bg(hover))
-            .when(split_open, |b| b.bg(theme.accent_soft))
-            .tooltip(crate::key_sheet::tooltip(
-                match split_open {
-                    true => "Split off",
-                    false => "Split",
-                },
-                &[crate::key_sheet::Way::Bound(
-                    crate::key_sheet::boxed::<SplitPane>,
-                    crate::key_sheet::ANYWHERE,
-                )],
-            ))
-            .child(split_icon(split_color))
-            .child(probe("tab-split", 0))
-            .cursor_pointer()
-            .on_click(cx.listener(|workspace, _, window, cx| workspace.split(window, cx)));
+        let split_keys = [crate::key_sheet::Way::Bound(
+            crate::key_sheet::boxed::<SplitPane>,
+            crate::key_sheet::ANYWHERE,
+        )];
+        let split = icon_frame(
+            div()
+                .id("tab-split")
+                .role(Role::Button)
+                .aria_label(crate::key_sheet::tip(split_name, &split_keys, cx))
+                .aria_toggled(match split_open {
+                    true => gpui::Toggled::True,
+                    false => gpui::Toggled::False,
+                }),
+            H,
+            if split_open { Lit::On } else { Lit::Off },
+            &theme,
+        )
+        .tooltip(crate::key_sheet::tooltip(split_name, &split_keys))
+        .child(crate::ui::glyph(icon::SPLIT, crate::ui::ICON))
+        .child(probe("tab-split", 0))
+        .on_click(cx.listener(|workspace, _, window, cx| workspace.split(window, cx)));
+        // The notes bar's own button, first in the strip where the eye
+        // starts: it shows or hides the bar, and its tooltip names the key.
+        // Lit while the bar shows beside the tabs.
+        let bar_open = self.bar_open();
+        let bar_name = match bar_open {
+            true => tr("Hide notes bar"),
+            false => tr("Show notes bar"),
+        };
+        let bar_keys = [crate::key_sheet::Way::Bound(
+            crate::key_sheet::boxed::<crate::shell::ShowNotes>,
+            crate::key_sheet::ANYWHERE,
+        )];
+        let bar_lit = bar_open && !covered && self.tabs_shown(cx);
+        let bar_toggle = icon_frame(
+            div()
+                .id("notes-bar-toggle")
+                .role(Role::Button)
+                .aria_label(crate::key_sheet::tip(bar_name, &bar_keys, cx))
+                .aria_toggled(match bar_open {
+                    true => gpui::Toggled::True,
+                    false => gpui::Toggled::False,
+                }),
+            H,
+            if bar_lit { Lit::On } else { Lit::Off },
+            &theme,
+        )
+        .tooltip(crate::key_sheet::tooltip(bar_name, &bar_keys))
+        .child(crate::ui::glyph(icon::SIDEBAR, crate::ui::ICON))
+        .child(probe("notes-bar-toggle", 0))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::shell::ToggleNotes), cx));
+        let strip_open = self.strip_menu.is_some();
+        let actions = icon_button(
+            "tab-actions",
+            icon::MORE,
+            tr("Tab actions"),
+            H,
+            if strip_open { Lit::Open } else { Lit::Off },
+            &theme,
+        )
+        // Out of the Tab walk with the strip's other buttons.
+        .tab_index(-1)
+        .aria_expanded(strip_open)
+        .tooltip(crate::key_sheet::tooltip(tr("Tab actions"), &[]))
+        .child(probe("tab-actions", 0))
+        .on_click(cx.listener(|workspace, event: &gpui::ClickEvent, _, cx| {
+            workspace.menu = None;
+            workspace.strip_menu = match workspace.strip_menu {
+                Some(_) => None,
+                None => Some(event.position()),
+            };
+            cx.notify();
+        }));
         let menu = self.menu_element(&theme, cx);
-        div()
+        let strip_menu = self.strip_menu_element(&theme, cx);
+        let row = div()
             .flex()
-            .flex_none()
-            .h(px(titlebar::MAIN_HEIGHT))
-            .w_full()
-            .items_end()
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .child(app_mark(&theme))
-            .child(
-                div()
-                    .id("tab-strip")
-                    .role(Role::TabList)
-                    .aria_label("Tabs")
-                    .flex()
-                    .flex_shrink(1.)
-                    .min_w_0()
-                    .h_full()
-                    .items_end()
-                    .pl(px(4.))
-                    .overflow_x_scroll()
-                    .track_scroll(&self.strip_scroll)
-                    .children(tabs)
-                    .child(plus)
-                    // Off the strip, the drag no longer lands in it.
-                    .on_drag_move(cx.listener(
-                        |workspace, event: &DragMoveEvent<NoteDrag>, _, cx| {
-                            let off = !event.bounds.contains(&event.event.position);
-                            if off && matches!(workspace.dropping, Some(Drop::Gap(_))) {
-                                workspace.drag_over(None, cx);
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .items_center()
+            .when(!quiet, |bar| {
+                bar.child(div().flex_none().pl(px(6.)).pr(px(6.)).child(bar_toggle))
+            })
+            .when(!quiet, |bar| {
+                bar.child(
+                    div()
+                        .id("tab-strip")
+                        .role(Role::TabList)
+                        .aria_label(tr("Tabs"))
+                        .flex()
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        // The pills sit centred in the row, apart from
+                        // the sheet below.
+                        .h_full()
+                        .pl(px(2.))
+                        .gap(px(TAB_GAP))
+                        .items_center()
+                        .overflow_x_scroll()
+                        .track_scroll(&self.strip_scroll)
+                        .children(tabs)
+                        .child(plus)
+                        // Off the strip, the drag no longer lands in it.
+                        .on_drag_move(cx.listener(
+                            |workspace, event: &DragMoveEvent<NoteDrag>, _, cx| {
+                                let off = !event.bounds.contains(&event.event.position);
+                                if off && matches!(workspace.dropping, Some(Drop::Gap(_))) {
+                                    workspace.drag_over(None, cx);
+                                }
+                            },
+                        ))
+                        .on_drop(cx.listener(|workspace, drag: &NoteDrag, window, cx| {
+                            match workspace.dropping {
+                                Some(at @ Drop::Gap(_)) => workspace.drop_at(drag, at, window, cx),
+                                _ => {
+                                    workspace.dragging = false;
+                                    cx.notify();
+                                }
                             }
-                        },
-                    ))
-                    .on_drop(cx.listener(|workspace, drag: &NoteDrag, window, cx| {
-                        match workspace.dropping {
-                            Some(at @ Drop::Gap(_)) => workspace.drop_at(drag, at, window, cx),
-                            _ => {
-                                workspace.dragging = false;
-                                cx.notify();
-                            }
-                        }
-                    })),
-            )
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -1633,10 +1763,259 @@ impl Workspace {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
-            .child(split)
-            .child(titlebar::caption_buttons(true, window, cx, &theme))
+            .when(!quiet, |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(2.))
+                        // Tab actions' centre stands a caption button's
+                        // width from Minimise's, as the window's buttons
+                        // stand from each other.
+                        .pr(px(8.))
+                        .child(split)
+                        .child(actions),
+                )
+            })
+            .child(
+                // The window's buttons fill the strip's height, so their
+                // glyphs share one centre line with Split and Tab actions,
+                // and the screen's top edge still reaches Close when
+                // maximised.
+                div()
+                    .flex_none()
+                    .h_full()
+                    .child(titlebar::caption_buttons(true, window, cx, &theme)),
+            );
+        div()
+            .flex()
+            .flex_none()
+            .h(px(titlebar::MAIN_HEIGHT))
+            .w_full()
+            .text_color(theme.text)
+            .child(row)
             .children(menu)
+            .children(strip_menu)
             .into_any_element()
+    }
+
+    /// The design's tab commands, in its order, for the tab at `ix`: New
+    /// tab, Split or Split off, Open beside, Move to the other pane while
+    /// split, Note options, Close tab, Close other tabs, Close tabs to the
+    /// right, Reopen closed tab (muted while there is none), Commands, and
+    /// Keyboard shortcuts, each with its icon. The Tab actions menu (`strip`)
+    /// and a tab's right-click both list them; their probes start
+    /// `tab-actions-` and `tab-menu-`.
+    fn tab_commands(&self, ix: usize, tab: Tab, strip: bool) -> Vec<MenuRow<Self>> {
+        use crate::editor::icons::menu as icon;
+        use crate::key_sheet::{ANYWHERE, boxed};
+        let id = |actions: &'static str, menu: &'static str| if strip { actions } else { menu };
+        let count = self.tabs.tabs().len();
+        let split = self.tabs.is_split();
+        let mut rows = vec![
+            MenuRow::new(
+                id("tab-actions-new", "tab-menu-new"),
+                tr("New tab"),
+                |workspace: &mut Self, window, cx| workspace.new_tab(window, cx),
+            )
+            .icon(icon::PLUS)
+            .bound(boxed::<NewTab>, ANYWHERE),
+            MenuRow::new(
+                id("tab-actions-split", "tab-menu-split"),
+                if split { tr("Split off") } else { tr("Split") },
+                |workspace: &mut Self, window, cx| workspace.split(window, cx),
+            )
+            .icon(icon::SPLIT)
+            .bound(boxed::<SplitPane>, ANYWHERE),
+        ];
+        if let Some(note) = tab.note() {
+            // With one tab and one pane there is nothing to show beside it.
+            rows.push(
+                MenuRow::new(
+                    id("tab-actions-beside", "tab-menu-beside"),
+                    tr("Open beside"),
+                    move |workspace: &mut Self, window, cx| {
+                        workspace.tab_beside(ix, false, window, cx)
+                    },
+                )
+                .icon(icon::PANEL)
+                .enabled(split || count > 1),
+            );
+            if split {
+                rows.push(
+                    MenuRow::new(
+                        id("tab-actions-other", "tab-menu-other"),
+                        tr("Move to the other pane"),
+                        move |workspace: &mut Self, window, cx| {
+                            workspace.tab_beside(ix, true, window, cx)
+                        },
+                    )
+                    .icon(icon::PANEL),
+                );
+            }
+            rows.push(
+                MenuRow::new(
+                    id("tab-actions-options", "tab-menu-options"),
+                    tr("Note options"),
+                    move |workspace: &mut Self, window, cx| {
+                        workspace.activate(ix, window, cx);
+                        window.dispatch_action(
+                            NoteMenu {
+                                space: note,
+                                item: NoteItem::Options,
+                            }
+                            .boxed_clone(),
+                            cx,
+                        );
+                    },
+                )
+                .icon(icon::MORE),
+            );
+        }
+        rows.push(
+            MenuRow::new(
+                id("tab-actions-close", "tab-menu-close"),
+                tr("Close tab"),
+                move |workspace: &mut Self, window, cx| workspace.close(ix, window, cx),
+            )
+            .icon(icon::CLOSE)
+            .bound(boxed::<CloseTab>, ANYWHERE),
+        );
+        if strip && count > 1 {
+            rows.push(MenuRow::new(
+                "tab-actions-close-others",
+                tr("Close other tabs"),
+                |workspace: &mut Self, window, cx| workspace.close_others(window, cx),
+            ));
+        }
+        if strip && self.tabs.active_index() + 1 < count {
+            rows.push(MenuRow::new(
+                "tab-actions-close-right",
+                tr("Close tabs to the right"),
+                |workspace: &mut Self, window, cx| workspace.close_to_the_right(window, cx),
+            ));
+        }
+        rows.extend([
+            MenuRow::new(
+                id("tab-actions-reopen", "tab-menu-reopen"),
+                tr("Reopen closed tab"),
+                |workspace: &mut Self, window, cx| workspace.reopen(window, cx),
+            )
+            .icon(icon::UNDO)
+            .bound(boxed::<ReopenTab>, ANYWHERE)
+            .enabled(self.tabs.has_closed()),
+            MenuRow::new(
+                id("tab-actions-commands", "tab-menu-commands"),
+                tr("Commands"),
+                |_: &mut Self, window, cx| {
+                    window.dispatch_action(crate::palette::TogglePalette.boxed_clone(), cx)
+                },
+            )
+            .icon(icon::SEARCH),
+            MenuRow::new(
+                id("tab-actions-keys", "tab-menu-keys"),
+                tr("Keyboard shortcuts"),
+                |_: &mut Self, window, cx| {
+                    window.dispatch_action(crate::key_sheet::ToggleKeys.boxed_clone(), cx)
+                },
+            ),
+        ]);
+        rows
+    }
+
+    /// The strip's Tab actions menu: every open tab, each with its icon and
+    /// its `x`, the one you work in tinted, then a rule and the tab
+    /// commands for the tab you work in.
+    fn strip_menu_element(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::context_menu::menu_line;
+        let at = self.strip_menu?;
+        let active = self.tabs.active_index();
+        let tabs = self.tabs.tabs().to_vec();
+        let (ink, soft) = (theme.accent_ink, theme.accent_soft);
+        let head: Vec<AnyElement> = tabs
+            .iter()
+            .enumerate()
+            .map(|(ix, &tab)| {
+                let here = ix == active;
+                let close = div()
+                    .id(("tab-actions-tab-close", ix))
+                    .role(Role::Button)
+                    .aria_label(tr("Close tab"));
+                let close = ui::icon_frame(close, ui::H_SM, ui::Lit::Off, theme)
+                    .child(ui::glyph(crate::editor::icons::menu::CLOSE, ui::ICON_SM))
+                    .child(probe("tab-actions-tab-close", ix))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |workspace, _, window, cx| {
+                        cx.stop_propagation();
+                        workspace.close(ix, window, cx);
+                        if workspace.tabs.tabs().is_empty() {
+                            workspace.strip_menu = None;
+                        }
+                        cx.notify();
+                    }));
+                let row = div()
+                    .id(("tab-actions-tab", ix))
+                    .role(Role::MenuItem)
+                    .aria_label(self.name(tab, cx));
+                let icon_ink = if here { ink } else { theme.ink_3 };
+                menu_line(row, true, false, theme)
+                    .pr(px(2.))
+                    .when(here, |row| {
+                        row.bg(soft).text_color(ink).font_weight(ui::MEDIUM)
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(icon_ink)
+                            .child(ui::glyph(self.tab_glyph(tab, cx), ui::ICON)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.name(tab, cx)),
+                    )
+                    .child(close)
+                    .child(probe("tab-actions-tab", ix))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |workspace, _, window, cx| {
+                        workspace.strip_menu = None;
+                        workspace.activate(ix, window, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let tab = *tabs.get(active)?;
+        let rows = self.tab_commands(active, tab, true);
+        Some(crate::context_menu::menu_with_head(
+            "tab-actions-menu",
+            tr("Tab actions"),
+            point(at.x, px(titlebar::MAIN_HEIGHT - 4.)),
+            gpui::Anchor::TopRight,
+            head,
+            rows,
+            theme,
+            |workspace, _| workspace.strip_menu = None,
+            cx,
+        ))
+    }
+
+    /// A tab's kind as the design draws it: a note page, a note space, a
+    /// PDF, or the new tab page's layers.
+    fn tab_glyph(&self, tab: Tab, cx: &App) -> crate::editor::icons::Glyph {
+        use crate::editor::icons::menu as icon;
+        let layout = tab
+            .note()
+            .and_then(|note| self.library.read(cx).space(note).map(Space::layout));
+        match layout {
+            Some(Layout::Pages) => icon::NOTE,
+            Some(Layout::Canvas) => icon::CANVAS,
+            Some(Layout::Pdf) => icon::FILE,
+            None => icon::LAYERS,
+        }
     }
 
     fn tab(
@@ -1645,127 +2024,103 @@ impl Workspace {
         tab: Tab,
         look: TabLook,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = self.name(tab, cx);
+        // As wide as its icon, its whole name in semibold, as the open tab
+        // sets it, and its `x`'s room, at most `TAB_WIDTH`: the hover fill
+        // hugs the name a tab at rest shows, and a tab keeps its width
+        // whether it is open, under the pointer or neither.
+        let width = {
+            let icon = match tab.note() {
+                Some(_) => crate::ui::ICON + TAB_ICON_GAP,
+                None => 0.,
+            };
+            let text = name_width(window, &name);
+            (TAB_PAD_LEFT + icon + text + TAB_CLOSE_ROOM + TAB_PAD_RIGHT + 2.)
+                .ceil()
+                .clamp(TAB_MIN, TAB_WIDTH)
+        };
         let id: SharedString = match tab {
             Tab::Note(note) => format!("tab-{note}").into(),
             Tab::New => "tab-new-page".into(),
         };
         let hovered = self.hovered_tab == Some((ix, tab)) && !self.dragging;
         let keyed = look == TabLook::Keyed;
-        let filled = look != TabLook::Plain;
-        let fill = self.tab_fill(tab, theme, cx);
-        let (stroke, width) = match keyed {
-            true => (theme.accent, 2.),
-            false => (theme.tab_stroke, 1.2),
-        };
-        let hover = theme.hover;
+        let (hover, ink) = (theme.hover, theme.ink);
         let behind = self.behind_dot(tab, ix, theme, cx);
         let has_dot = behind.is_some();
-        // Every tab keeps room for its `x`, so hovering shows it without the
-        // tab growing. The `x` shows on the tab you're in and on hover. A PDF
-        // behind its file shows its dot in that room instead, which turns
-        // into the `x` on hover.
+        // The `x` shows on the tab you're in and on hover, over the end of
+        // the name. A PDF behind its file shows its dot there instead,
+        // which gives way to the `x` on hover.
         let shows_close = hovered || (keyed && !has_dot);
-        let slot = div()
-            .id(SharedString::from(format!("{id}-close")))
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(19.))
-            .rounded(px(5.));
-        let slot = match (shows_close, behind) {
-            (true, _) => slot
-                .role(Role::Button)
-                .aria_label(format!("Close {name}"))
-                .font_family(CAPTION_FONT)
-                .text_size(px(6.5))
-                .text_color(theme.muted)
-                .hover(move |s| s.bg(hover))
-                // Ctrl+W closes the tab you're in, so only its `x` names it.
-                .tooltip(crate::key_sheet::tooltip(
-                    "Close tab",
-                    match keyed {
-                        true => &[crate::key_sheet::Way::Bound(
-                            crate::key_sheet::boxed::<CloseTab>,
-                            crate::key_sheet::ANYWHERE,
-                        )],
-                        false => &[],
-                    },
-                ))
-                .child(GLYPH_CLOSE)
-                .child(probe("tab-close", ix))
-                .cursor_pointer()
-                .on_click(cx.listener(move |workspace, _, window, cx| {
-                    cx.stop_propagation();
-                    workspace.close(ix, window, cx);
-                })),
-            (false, Some(dot)) => slot.child(dot),
-            (false, None) => slot,
-        };
-        // A new tab has no glyph; a note's says its layout.
-        let glyph = match tab {
-            Tab::Note(note) => Some(
-                self.library
-                    .read(cx)
-                    .space(note)
-                    .map_or(GLYPH_ADD, |space| {
-                        crate::spaces::layout_glyph(space.layout())
-                    }),
-            ),
-            Tab::New => None,
-        };
-        // While split, a shown tab's icon says its pane, in the accent for
-        // the pane you work in, as each pane's corner repeats it.
-        let icon = match self.pane_mark(tab, cx) {
-            Some(pane) => Some(
-                pane_icon(
-                    pane,
-                    if keyed { theme.accent } else { theme.muted },
-                    TAB_ICON,
-                )
-                .child(probe("pane-mark", ix))
-                .into_any_element(),
-            ),
-            None => glyph.map(|glyph| {
+        let close = shows_close.then(|| {
+            crate::ui::icon_frame(
                 div()
-                    .flex_none()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .text_color(if keyed { theme.accent } else { theme.faint })
-                    .child(glyph)
-                    .into_any_element()
-            }),
-        };
+                    .id(SharedString::from(format!("{id}-close")))
+                    .role(Role::Button)
+                    .aria_label(trf!("Close {name}", name = name)),
+                crate::ui::H_SM,
+                crate::ui::Lit::Off,
+                theme,
+            )
+            .absolute()
+            .top(px((TAB_HEIGHT - crate::ui::H_SM) / 2.))
+            .right(px(2.))
+            // Ctrl+W closes the tab you're in, so only its `x` names it.
+            .tooltip(crate::key_sheet::tooltip(
+                tr("Close tab"),
+                match keyed {
+                    true => &[crate::key_sheet::Way::Bound(
+                        crate::key_sheet::boxed::<CloseTab>,
+                        crate::key_sheet::ANYWHERE,
+                    )],
+                    false => &[],
+                },
+            ))
+            .child(crate::ui::glyph(
+                crate::editor::icons::menu::CLOSE,
+                crate::ui::ICON_SM,
+            ))
+            .child(probe("tab-close", ix))
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                cx.stop_propagation();
+                workspace.close(ix, window, cx);
+            }))
+        });
+        let dot = behind
+            .filter(|_| !shows_close)
+            .map(|dot| div().absolute().top(px(10.5)).right(px(10.5)).child(dot));
+        // A new tab has no icon; a note's says its layout, in the accent's
+        // ink on the tab you're in: a tab says its pane only in its
+        // accessible name.
+        let icon = tab.note().map(|_| {
+            div()
+                .flex_none()
+                .when(keyed, |icon| icon.text_color(theme.accent_ink))
+                .child(crate::ui::glyph(self.tab_glyph(tab, cx), crate::ui::ICON))
+        });
         let label = self.label(tab, cx);
-        let shape = canvas(
-            |_, _, _| (),
-            move |bounds: Bounds<Pixels>, _, window, _| {
-                paint_tab(bounds, filled.then_some(fill), stroke, width, window);
-            },
-        )
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left_0()
-        .right_0();
         // The accent line where a dragged tab would land, at this tab's left
         // edge. It floats, so it moves nothing.
         let line = (self.dropping == Some(Drop::Gap(ix))).then(|| {
             div()
                 .absolute()
-                .top(px(6.))
+                .top(px(2.))
                 .bottom(px(2.))
-                .left(px(if ix == 0 { 0. } else { FLARE / 2. - 1. }))
+                .left(px(-(TAB_GAP + 2.) / 2.))
                 .w(px(2.))
                 .rounded(px(1.))
                 .bg(theme.accent)
                 .child(probe("tab-drop-line", 0))
         });
+        // The open pill: the sheet in the light theme, the raised step in
+        // the dark one, where the sheet is too close to the chrome.
+        let fill = match theme.dark {
+            true => theme.raised,
+            false => theme.sheet,
+        };
         let weak = cx.weak_entity();
         let drag = NoteDrag {
             tab,
@@ -1780,42 +2135,54 @@ impl Workspace {
             .aria_selected(keyed)
             .relative()
             .flex()
-            .flex_shrink(1.)
-            .min_w(px(TAB_MIN + FLARE * 2.))
+            .flex_grow(0.)
+            // The framework shrinks by this weight times the width, so a
+            // tab gives up room in step with what it has past `TAB_KEEP`:
+            // the wide ones reach it together and the short ones stay whole.
+            .flex_shrink((width - TAB_KEEP).max(0.) / width)
+            .flex_basis(px(width))
+            .min_w(px(width.min(TAB_KEEP)))
             .h(px(TAB_HEIGHT))
-            .when(ix > 0, |tab| tab.ml(px(-FLARE)))
-            .px(px(FLARE))
+            .pl(px(TAB_PAD_LEFT))
+            .pr(px(TAB_PAD_RIGHT))
+            .gap(px(TAB_ICON_GAP))
             .items_center()
-            .text_size(px(12.5))
-            .text_color(if filled { theme.text } else { theme.muted })
-            .when(keyed, |tab| tab.font_weight(gpui::FontWeight::SEMIBOLD))
-            .child(shape)
+            .rounded(px(TAB_CORNER))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .text_size(px(crate::ui::TEXT))
+            .text_color(match look {
+                TabLook::Keyed | TabLook::Shown => theme.ink,
+                TabLook::Plain => theme.ink_3,
+            })
+            .when(keyed, |tab| {
+                tab.bg(fill)
+                    .border_color(theme.line)
+                    .shadow(theme.shadow(1))
+                    .font_weight(crate::ui::SEMIBOLD)
+            })
+            .when(!keyed, |tab| {
+                tab.hover(move |s| s.bg(hover).text_color(ink))
+            })
+            .children(icon)
             .child(
+                // A name too long ends in "...", short of the `x`'s room,
+                // which is kept whether the `x` shows or not, so a tab
+                // keeps its width under the pointer.
                 div()
                     .relative()
-                    .flex()
-                    .flex_shrink(1.)
+                    .flex_1()
                     .min_w_0()
-                    .max_w(px(TAB_MAX))
-                    .h_full()
-                    .px(px(2.))
-                    .gap(px(6.))
-                    .items_center()
-                    .children(icon)
-                    .child(
-                        div()
-                            .relative()
-                            .flex_shrink(1.)
-                            .min_w_0()
-                            .truncate()
-                            .child(name.clone())
-                            .when(keyed, |name| name.child(probe("tab-name", 0)))
-                            .when(look == TabLook::Shown, |name| {
-                                name.child(probe("tab-shown", 0))
-                            }),
-                    )
-                    .child(slot),
+                    .truncate()
+                    .mr(px(TAB_CLOSE_ROOM))
+                    .child(name.clone())
+                    .when(keyed, |name| name.child(probe("tab-name", 0)))
+                    .when(look == TabLook::Shown, |name| {
+                        name.child(probe("tab-shown", 0))
+                    }),
             )
+            .children(dot)
+            .children(close)
             .children(line)
             .child(probe("tab", ix))
             .on_hover(cx.listener(move |workspace, hovered: &bool, _, cx| {
@@ -1846,6 +2213,7 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |workspace, event: &gpui::MouseDownEvent, _, cx| {
+                    workspace.strip_menu = None;
                     workspace.menu = Some(Menu {
                         tab: ix,
                         on: tab,
@@ -1871,9 +2239,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A tab's right-click menu: open its note beside, move it to the other
-    /// pane while split, star it, export it, study its cards, move it to
-    /// the Trash, or close the tab.
+    /// A tab's right-click menu: the tab commands, for that tab.
     fn menu_element(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let ix = menu.tab;
@@ -1881,81 +2247,11 @@ impl Workspace {
         if tab != menu.on {
             return None;
         }
-        let library = self.library.read(cx);
-        let starred = tab
-            .note()
-            .and_then(|note| library.space(note))
-            .is_some_and(Space::is_favorite);
-        let cards = tab
-            .note()
-            .and_then(|note| library.document(note))
-            .is_some_and(|doc| Review::cards(doc).next().is_some());
-        let pdf = tab.note().is_some_and(|note| library.pdf(note).is_some());
-        use crate::context_menu::{MenuRow, menu as context_menu};
         let at = menu.at;
-        // With one tab and one pane there is nothing to show beside it.
-        let mut rows = vec![];
-        if self.tabs.is_split() || self.tabs.tabs().len() > 1 {
-            rows.push(MenuRow::new(
-                "tab-menu-beside",
-                "Open beside",
-                move |workspace: &mut Self, window, cx| workspace.tab_beside(ix, false, window, cx),
-            ));
-        }
-        if self.tabs.is_split() {
-            rows.push(MenuRow::new(
-                "tab-menu-other",
-                "Move to the other pane",
-                move |workspace: &mut Self, window, cx| workspace.tab_beside(ix, true, window, cx),
-            ));
-        }
-        if let Some(note) = tab.note() {
-            let items: &[(NoteItem, &'static str)] = &[
-                (NoteItem::ShowInBar, "tab-menu-show-in-bar"),
-                (NoteItem::Rename, "tab-menu-rename"),
-                (NoteItem::Star, "tab-menu-star"),
-                (NoteItem::History, "tab-menu-history"),
-                (NoteItem::Export, "tab-menu-export"),
-                (NoteItem::Study, "tab-menu-study"),
-                (NoteItem::Trash, "tab-menu-trash"),
-            ];
-            let shown = items
-                .iter()
-                .filter(|(each, _)| *each != NoteItem::Study || cards)
-                .filter(|(each, _)| *each != NoteItem::Export || !pdf);
-            for (k, &(each, id)) in shown.enumerate() {
-                let row = MenuRow::new(id, each.label(starred), move |_: &mut Self, window, cx| {
-                    window.dispatch_action(
-                        NoteMenu {
-                            space: note,
-                            item: each,
-                        }
-                        .boxed_clone(),
-                        cx,
-                    );
-                });
-                rows.push(if k == 0 && !rows.is_empty() {
-                    row.rule()
-                } else {
-                    row
-                });
-            }
-        }
-        rows.push(
-            MenuRow::new(
-                "tab-menu-close",
-                "Close tab",
-                move |workspace: &mut Self, window, cx| workspace.close(ix, window, cx),
-            )
-            .bound(
-                crate::key_sheet::boxed::<CloseTab>,
-                crate::key_sheet::ANYWHERE,
-            )
-            .rule(),
-        );
-        Some(context_menu(
+        let rows = self.tab_commands(ix, tab, false);
+        Some(crate::context_menu::menu(
             "tab-menu",
-            "Tab",
+            tr("Tab"),
             at,
             rows,
             theme,
@@ -1971,6 +2267,7 @@ impl Workspace {
     pub fn content(
         &mut self,
         panes: Vec<(Pane, AnyElement)>,
+        trailing: Option<crate::editor::RibbonEnd>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2014,15 +2311,11 @@ impl Workspace {
                 _ => element,
             };
             let name = match self.tabs.shows(pane) {
-                shows if split => format!(
-                    "{} pane, {}",
-                    match pane {
-                        Pane::Left => "Left",
-                        Pane::Right => "Right",
-                    },
-                    self.shows_name(shows, cx)
-                ),
-                shows => format!("Pane, {}", self.shows_name(shows, cx)),
+                shows if split => match pane {
+                    Pane::Left => trf!("Left pane, {shows}", shows = self.shows_name(shows, cx)),
+                    Pane::Right => trf!("Right pane, {shows}", shows = self.shows_name(shows, cx)),
+                },
+                shows => trf!("Pane, {shows}", shows = self.shows_name(shows, cx)),
             };
             let lit = split && pane == keyed;
             let accent = lit.then(|| {
@@ -2075,6 +2368,13 @@ impl Workspace {
                 .children(toolbar)
                 .children(corner)
                 .children(accent)
+                // The divider's grab reaches into the right pane, drawn
+                // over the pane's note so the note does not take the press.
+                .children((split && pane == Pane::Right).then(|| {
+                    self.divider_grab("pane-divider-beyond", cx)
+                        .left_0()
+                        .w(px(crate::ui::GRAB))
+                }))
                 .child(probe("pane", pane_ix(pane)))
                 // A press anywhere in the pane gives it the keys, before the
                 // note under the pointer hears it.
@@ -2087,7 +2387,7 @@ impl Workspace {
             }
         }
         let overlay = self.dragging.then(|| self.drop_zones(&theme, cx));
-        let ribbon = ribbon.then(|| self.ribbon(&theme, window, cx));
+        let ribbon = ribbon.then(|| self.ribbon(trailing, &theme, window, cx));
         let panes = div()
             .id("panes")
             .relative()
@@ -2125,7 +2425,13 @@ impl Workspace {
     /// with the keyed pane's undo and zoom, that row's tools, and its
     /// settings. It acts on the pane that holds the keys, and while that
     /// pane shows an earlier version only its first line shows, greyed.
-    fn ribbon(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn ribbon(
+        &mut self,
+        trailing: Option<crate::editor::RibbonEnd>,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let note = self.tabs.shows(self.tabs.keyed()).note();
         let in_history = note.is_some() && note == self.history_note();
         let editor = self.keyed_editor(cx);
@@ -2162,17 +2468,44 @@ impl Workspace {
         let target = crate::editor::RibbonTarget {
             editor: editor.clone(),
             corner,
-            inert: in_history.then_some("An earlier version takes no edits"),
+            inert: in_history.then_some(tr("An earlier version takes no edits")),
         };
-        let narrow = f32::from(self.content_width(window)) < crate::editor::RIBBON_NARROW;
-        let modes = crate::editor::ribbon_modes(&target, narrow, theme, cx);
+        let width = f32::from(self.content_width(window));
+        let drawing = editor.as_ref().is_some_and(|e| e.read(cx).is_drawing());
+        let modes = crate::editor::ribbon_modes(&target, width, trailing, theme, window, cx);
         let (tools, settings) = match (editor, in_history) {
             (Some(editor), false) => (
-                crate::editor::ribbon_tools(&editor, theme, cx),
-                editor.update(cx, |editor, cx| editor.settings_line(theme, window, cx)),
+                crate::editor::ribbon_tools(&editor, width, theme, cx),
+                editor.update(cx, |editor, cx| {
+                    editor.settings_line(width, theme, window, cx)
+                }),
             ),
             _ => (None, None),
         };
+        // As in the design: one line, and while drawing a second with the
+        // draw tools, their settings at its right end in a wide pane and on
+        // a third line of their own in a narrower one.
+        let paired = drawing && width >= crate::editor::RIBBON_DRAW_PAIRED;
+        let (right, below) = match paired {
+            true => (settings, None),
+            false => (None, settings),
+        };
+        let mut strip = div().flex().flex_col().w_full().child(modes);
+        if let Some(tools) = tools {
+            strip = strip.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .pl(px(10.))
+                    .pr(px(10.))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(tools)
+                    .children(right.map(|right| div().flex_none().min_w_0().child(right))),
+            );
+        }
+        strip = strip.children(below);
         div()
             .id("ribbon")
             .relative()
@@ -2180,21 +2513,22 @@ impl Workspace {
             .flex_col()
             .flex_none()
             .bg(theme.background)
-            .child(modes)
-            .children(tools)
-            .children(settings)
+            .child(strip)
             .child(probe("ribbon", 0))
             .into_any_element()
     }
 
     /// The line between the panes, which drags to set their widths, and
     /// whose double-click, or `Home`, puts them back to half and half.
+    /// The 1 px hairline between split panes. Its grab is invisible and
+    /// reaches a few pixels to each side: over it, and while it drags,
+    /// only the pointer changes. The grab's right half lies in the right
+    /// pane (see `divider_grab`).
     fn divider(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let accent = theme.accent;
         keys::tab_stop(
             div().id("pane-divider"),
             Role::Splitter,
-            "Pane widths (Left and Right, Home for half and half)",
+            tr("Pane widths (Left and Right, Home for half and half)"),
             theme,
         )
         .track_focus(&self.divider_keys)
@@ -2204,10 +2538,13 @@ impl Workspace {
         .h_full()
         .bg(theme.border)
         .cursor_col_resize()
-        .hover(move |s| s.bg(accent))
+        .child(
+            self.divider_grab("pane-divider-grab", cx)
+                .right_0()
+                .w(px(crate::ui::GRAB + DIVIDER)),
+        )
         .child(probe("pane-divider", 0))
         .on_drag(DividerDrag, |_, _, _, cx| cx.new(|_| Ghost(None)))
-        .cursor_pointer()
         .on_click(cx.listener(|workspace, event: &gpui::ClickEvent, _, cx| {
             if event.click_count() == 2 {
                 workspace.set_share(state::SHARE_HALF, cx);
@@ -2227,6 +2564,28 @@ impl Workspace {
         .into_any_element()
     }
 
+    /// An invisible part of the divider's grab: it drags and double-clicks
+    /// as the divider does, and takes the press from what lies under it.
+    fn divider_grab(
+        &mut self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .occlude()
+            .cursor_col_resize()
+            .on_drag(DividerDrag, |_, _, _, cx| cx.new(|_| Ghost(None)))
+            .on_click(cx.listener(|workspace, event: &gpui::ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    workspace.set_share(state::SHARE_HALF, cx);
+                }
+            }))
+    }
+
     /// Over the panes while a tab or a row is dragged: **Open here** and
     /// **Open beside**, the right 2/5 of the page, or while split **Show
     /// here** on each pane. The place under the pointer is lit.
@@ -2235,15 +2594,15 @@ impl Workspace {
         let share = self.tabs.share();
         let zones: Vec<(Drop, &'static str, &'static str, f32)> = match split {
             false => vec![
-                (Drop::Here, "drop-here", "Open here", 1. - BESIDE_SHARE),
-                (Drop::Beside, "drop-beside", "Open beside", BESIDE_SHARE),
+                (Drop::Here, "drop-here", tr("Open here"), 1. - BESIDE_SHARE),
+                (Drop::Beside, "drop-beside", tr("Open beside"), BESIDE_SHARE),
             ],
             true => vec![
-                (Drop::Pane(Pane::Left), "drop-left", "Show here", share),
+                (Drop::Pane(Pane::Left), "drop-left", tr("Show here"), share),
                 (
                     Drop::Pane(Pane::Right),
                     "drop-right",
-                    "Show here",
+                    tr("Show here"),
                     1. - share,
                 ),
             ],
@@ -2349,26 +2708,29 @@ impl Workspace {
                 keys::tab_stop(
                     div().id(("recent-note", k)),
                     Role::ListItem,
-                    format!("{title}, {}", crate::spaces::layout_label(layout)),
+                    trf!(
+                        "{title}, {kind}",
+                        title = title,
+                        kind = crate::spaces::layout_label(layout)
+                    ),
                     &theme,
                 )
                 .relative()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(10.))
                 .w(px(280.))
+                .h(px(ui::H + 4.))
                 .px(px(10.))
-                .py(px(6.))
-                .rounded(px(6.))
-                .text_size(px(13.))
+                .rounded(px(ui::R2))
+                .text_size(px(ui::TEXT))
+                .text_color(theme.ink)
                 .hover(move |s| s.bg(hover))
                 .child(
                     div()
                         .flex_none()
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(12.))
-                        .text_color(theme.faint)
-                        .child(crate::spaces::layout_glyph(layout)),
+                        .text_color(theme.ink_3)
+                        .child(ui::glyph(layout_icon(layout), ui::ICON)),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(title))
                 .child(probe("recent-note", k))
@@ -2381,29 +2743,20 @@ impl Workspace {
             .collect();
         let empty = rows.is_empty().then(|| {
             div()
-                .text_size(px(13.))
-                .text_color(theme.muted)
-                .child("No other notes yet.")
+                .text_size(px(ui::TEXT))
+                .text_color(theme.ink_3)
+                .child(tr("No other notes yet."))
         });
         let new_page = keys::tab_stop(
             div().id("recent-new"),
             Role::Button,
-            "New note page",
+            tr("New note page"),
             &theme,
         )
-        .relative()
         .w(px(280.))
         .mt(px(6.))
-        .py(px(7.))
-        .flex()
-        .justify_center()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .text_size(px(13.))
-        .hover(move |s| s.bg(hover))
-        .child("New note page")
+        .map(|button| ui::button_frame(button, ui::Kind::Default, ui::Size::Medium, true, &theme))
+        .child(tr("New note page"))
         .child(probe("recent-new", 0))
         .cursor_pointer()
         .on_click(cx.listener(|workspace, _, _, cx| {
@@ -2417,7 +2770,7 @@ impl Workspace {
         div()
             .id("recent-notes")
             .role(Role::List)
-            .aria_label("Recent notes")
+            .aria_label(tr("Recent notes"))
             .track_focus(&self.recent_keys)
             .key_context(keys::ITEMS)
             .flex()
@@ -2426,15 +2779,17 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap(px(2.))
-            .bg(theme.background)
+            .bg(theme.sheet)
             .child(
                 div()
                     .relative()
                     .w(px(280.))
                     .pb(px(6.))
-                    .text_size(px(12.))
-                    .text_color(theme.muted)
-                    .child("Recent notes")
+                    .px(px(10.))
+                    .text_size(px(ui::TEXT_SM))
+                    .font_weight(ui::SEMIBOLD)
+                    .text_color(theme.ink_3)
+                    .child(tr("Recent notes"))
                     .child(probe("recent-notes", 0)),
             )
             .children(rows)
@@ -2456,25 +2811,44 @@ impl Workspace {
         self.focus_keyed_soon(window, cx);
     }
 
-    /// The new tab page: Open finds a note by name, and the two buttons
-    /// make a note.
+    /// The new tab page: the mark, "New tab", then three plain rows, Open
+    /// to find a note by name or browse for a file, a new note space and a
+    /// new note page, each with its icon and its name. Open shows its keys
+    /// as key caps; the two others have no keys of their own.
     pub fn new_tab_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::editor::icons::menu as icon;
+        use crate::key_sheet::{ANYWHERE, boxed, first_keys};
         let theme = *cx.global::<Theme>();
-        let hover = theme.hover;
-        let button = |id: &'static str, label: &'static str| {
+        let (hover, lit) = (theme.hover, theme.accent_ink);
+        let open_keys = first_keys(boxed::<ToggleSearch>, ANYWHERE, cx);
+        let row = |id: &'static str,
+                   label: &'static str,
+                   glyph: crate::editor::icons::Glyph,
+                   hint: Option<SharedString>| {
             keys::tab_stop(div().id(id), Role::Button, label, &theme)
+                .group(id)
                 .relative()
-                .w(px(220.))
-                .py(px(7.))
                 .flex()
-                .justify_center()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .text_size(px(13.))
+                .items_center()
+                .gap(px(12.))
+                .h(px(40.))
+                .pl(px(12.))
+                .pr(px(10.))
+                .rounded(px(ui::R3))
+                .text_size(px(ui::TEXT_MD))
+                .font_weight(ui::MEDIUM)
+                .text_color(theme.ink)
                 .hover(move |s| s.bg(hover))
-                .child(label)
+                .cursor_pointer()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.ink_3)
+                        .group_hover(id, move |s| s.text_color(lit))
+                        .child(ui::glyph(glyph, ui::ICON)),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .children(hint.map(|hint| ui::key_cap(hint, &theme)))
                 .child(probe(id, 0))
         };
         let create = |layout: Layout| {
@@ -2489,10 +2863,29 @@ impl Workspace {
                 });
             }
         };
+        let actions = div()
+            .w(px(320.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                row("new-tab-open", tr("Open"), icon::SEARCH, open_keys).on_click(
+                    |_, window, cx| window.dispatch_action(ToggleSearch.boxed_clone(), cx),
+                ),
+            )
+            .child(
+                row("new-tab-space", tr("New note space"), icon::CANVAS, None)
+                    .on_click(cx.listener(create(Layout::Canvas))),
+            )
+            .child(
+                row("new-tab-page", tr("New note page"), icon::NOTE, None)
+                    .on_click(cx.listener(create(Layout::Pages))),
+            );
         div()
-            .id("new-tab-page")
+            .id("new-tab-content")
+            .size_full()
             .role(Role::Group)
-            .aria_label("New tab")
+            .aria_label(tr("New tab"))
             .track_focus(&self.new_tab_keys)
             .key_context(keys::ITEMS)
             .flex()
@@ -2500,120 +2893,72 @@ impl Workspace {
             .flex_1()
             .items_center()
             .justify_center()
-            .gap(px(10.))
-            .bg(theme.background)
+            .gap(px(6.))
+            .pb(px(60.))
+            .bg(theme.sheet)
+            .child(orbit_tile(42.))
             .child(
-                button("new-tab-open", "Open")
-                    .cursor_pointer()
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(ToggleSearch.boxed_clone(), cx)
-                    }),
+                div()
+                    .mt(px(12.))
+                    .mb(px(14.))
+                    .font_family(ui::display_face())
+                    .font_weight(ui::SEMIBOLD)
+                    .text_size(px(20.))
+                    .text_color(theme.ink)
+                    .child(tr("New tab")),
             )
-            .child(
-                button("new-tab-space", "New note space")
-                    .on_click(cx.listener(create(Layout::Canvas))),
-            )
-            .child(
-                button("new-tab-page", "New note page")
-                    .cursor_pointer()
-                    .on_click(cx.listener(create(Layout::Pages))),
-            )
+            .child(actions)
             .into_any_element()
     }
 }
 
-/// A tab's shape, as the sketch draws it: an S-curved `/` edge `FLARE`
-/// wide on each side, `M0 32 C6 32 8 0 14 0` in a 14 x 32 box, filled with
-/// the page's colour when `fill` is given. The right edge is stroked, the
-/// accent 2 px on the tab you work in, else a thin line between names.
-fn paint_tab(
-    bounds: Bounds<Pixels>,
-    fill: Option<gpui::Hsla>,
-    stroke: gpui::Hsla,
-    width: f32,
-    window: &mut Window,
-) {
-    let (l, r) = (bounds.left(), bounds.right());
-    let (t, b) = (bounds.top(), bounds.bottom());
-    let h = b - t;
-    let f = px(FLARE);
-    // The curve from the bottom left of an edge box at `x` to its top right.
-    let up = |x: Pixels, path: &mut gpui::PathBuilder| {
-        path.cubic_bezier_to(
-            point(x + f, t),
-            point(x + f * (6. / 14.), b),
-            point(x + f * (8. / 14.), t),
-        );
+/// How wide `name` is at a tab's size in semibold.
+fn name_width(window: &Window, name: &str) -> f32 {
+    // The window's root face, which the strip inherits.
+    let font = gpui::Font {
+        fallbacks: crate::i18n::font_fallbacks(),
+        weight: crate::ui::SEMIBOLD,
+        ..gpui::font(crate::ui::text_face())
     };
-    if let Some(color) = fill {
-        let mut path = gpui::PathBuilder::fill();
-        path.move_to(point(l, b));
-        up(l, &mut path);
-        path.line_to(point(r - f, t));
-        path.line_to(point(r, t));
-        // Back down the right edge: from its top right to its bottom left.
-        path.cubic_bezier_to(
-            point(r - f, b),
-            point(r - f * (6. / 14.), t),
-            point(r - f * (8. / 14.), b),
-        );
-        path.close();
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
-    }
-    let mut edge = gpui::PathBuilder::stroke(px(width));
-    let inset = h * (0.5 / 32.);
-    edge.move_to(point(r, t + inset));
-    edge.cubic_bezier_to(
-        point(r - f, b - inset),
-        point(r - f * (6. / 14.), t + inset),
-        point(r - f * (8. / 14.), b - inset),
-    );
-    if let Ok(path) = edge.build() {
-        window.paint_path(path, stroke);
+    let run = gpui::TextRun {
+        len: name.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line =
+        window
+            .text_system()
+            .shape_line(name.to_owned().into(), px(crate::ui::TEXT), &[run], None);
+    f32::from(line.width)
+}
+
+/// A note's icon by its layout, as its tab shows it.
+fn layout_icon(layout: Layout) -> crate::editor::icons::Glyph {
+    use crate::editor::icons::menu as icon;
+    match layout {
+        Layout::Pages => icon::NOTE,
+        Layout::Canvas => icon::CANVAS,
+        Layout::Pdf => icon::FILE,
     }
 }
 
-/// The app mark above the rail: the logo's tile as the icon draws it under
-/// 30 px, paper or slate with the selected Light/Dark theme, its frame in
-/// the accent and its f in the text's colour.
-fn app_mark(theme: &Theme) -> AnyElement {
-    let (frame, ink) = (theme.accent, theme.text);
-    let tile: gpui::Hsla = if theme.dark {
-        gpui::rgb(0x1b1f23).into()
-    } else {
-        gpui::rgb(0xffffff).into()
-    };
-    div()
-        .flex()
-        .flex_none()
-        .w(px(MARK_WIDTH))
-        .h_full()
-        .items_center()
-        .justify_center()
-        .window_control_area(WindowControlArea::Drag)
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds: Bounds<Pixels>, _, window, _| {
-                    let side = f32::from(bounds.size.width);
-                    window.paint_quad(
-                        gpui::fill(bounds, tile)
-                            .corner_radii(px(side * 14. / 64.))
-                            .border_widths(px(side * 5. / 64.))
-                            .border_color(frame),
-                    );
-                    crate::float::paint_tile_mark(bounds, ink, ink, window);
-                },
-            )
-            .size(px(22.)),
-        )
-        .into_any_element()
+/// The Orbit tile `side` px square. Its own light edge keeps its midnight
+/// square apart from the chrome behind it in either theme.
+pub fn orbit_tile(side: f32) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            crate::float::paint_tile_mark(bounds, window);
+        },
+    )
+    .size(px(side))
+    .into_any_element()
 }
 
-/// The width of the pane icon on a tab, and in a pane's corner.
-const TAB_ICON: f32 = 14.;
+/// The width of the pane icon in a pane's corner.
 pub const CORNER_ICON: f32 = 12.;
 
 /// The pane icon: a rounded outline `width` wide with the half of its
@@ -2681,28 +3026,4 @@ pub fn paint_pane_icon(
     };
     let filled = Bounds::new(point(px(x), px(top)), gpui::size(px(fill_w), px(h)));
     window.paint_quad(gpui::fill(filled, color).corner_radii(corners));
-}
-
-/// Two panes side by side.
-fn split_icon(color: gpui::Hsla) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds: Bounds<Pixels>, _, window, _| {
-            let c = bounds.center();
-            let at = |x: f32, y: f32| point(c.x + px(x), c.y + px(y));
-            let mut path = gpui::PathBuilder::stroke(px(1.));
-            path.move_to(at(-7., -5.5));
-            path.line_to(at(7., -5.5));
-            path.line_to(at(7., 5.5));
-            path.line_to(at(-7., 5.5));
-            path.close();
-            path.move_to(at(1.5, -5.5));
-            path.line_to(at(1.5, 5.5));
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .size(px(16.))
-    .into_any_element()
 }

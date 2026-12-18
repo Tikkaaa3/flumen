@@ -2,6 +2,7 @@
 //! the cards in them. A card is a task the list never shows, and the list's
 //! tasks never show here.
 
+use crate::i18n::{tr, tx};
 use flumen_model::{Column, ColumnId, DeletedColumn, LabelId, TagColor};
 use gpui::{
     Div, DragMoveEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, anchored,
@@ -11,33 +12,30 @@ use gpui::{
 use super::card_detail::{COVER_SWATCHES, CardDetail, label_pill};
 use super::*;
 use crate::context_menu::{MenuRow, Swatch, menu};
+use crate::editor::icons::menu as icon;
 use crate::focus_page::minutes;
-use crate::platform::GLYPH_CLOCK;
 use crate::text_field::Edited;
 
 /// The key context of a card, for the keys that move it.
 const BOARD_CARD: &str = "BoardCard";
 /// How wide a column is.
-const COLUMN_WIDTH: f32 = 272.;
+const COLUMN_WIDTH: f32 = 264.;
+/// A card's title: its text size, and the lines it wraps to before it is
+/// cut, whole in a tooltip.
+const CARD_TITLE_SIZE: f32 = 13.5;
+const CARD_TITLE_LINES: usize = 3;
 /// The gap between columns.
-const COLUMN_GAP: f32 = 20.;
+const COLUMN_GAP: f32 = 14.;
 /// How close to the board's left or right edge a drag scrolls it.
 const EDGE: f32 = 56.;
 /// How far one drag move near an edge scrolls the board.
 const EDGE_STEP: f32 = 18.;
 /// How long a card that just landed takes to fade in.
-const ARRIVE: Duration = Duration::from_millis(220);
+const ARRIVE: Duration = crate::ui::SLOW;
 /// A card this many days in one open column shows its days in warning.
 const STUCK_DAYS: i64 = 7;
 /// A day, in milliseconds.
 const DAY_MS: i64 = 86_400_000;
-/// The glyphs a card's face uses besides the task row's.
-const GLYPH_DESCRIPTION: &str = "\u{E8E4}";
-const GLYPH_SINCE: &str = "\u{E823}";
-const GLYPH_FILTER: &str = "\u{E71C}";
-/// The list and board switch's icons: lines, and a box of columns.
-const GLYPH_LIST: &str = "\u{E8FD}";
-const GLYPH_BOARD: &str = "\u{E8C0}";
 
 actions!(board, [CardLeft, CardRight, CardUp, CardDown, DeleteCard]);
 
@@ -79,7 +77,7 @@ impl Render for Ghost {
             .px(px(12.))
             .py(px(9.))
             .rounded(px(8.))
-            .bg(theme.surface)
+            .bg(theme.lane_card)
             .border_1()
             .border_color(theme.accent)
             .text_size(px(13.5))
@@ -133,10 +131,10 @@ impl DueFilter {
 
     fn label(self) -> &'static str {
         match self {
-            DueFilter::Overdue => "Overdue",
-            DueFilter::Today => "Due today",
-            DueFilter::Week => "Next 7 days",
-            DueFilter::NoDate => "No date",
+            DueFilter::Overdue => tr("Overdue"),
+            DueFilter::Today => tr("Due today"),
+            DueFilter::Week => tr("Next 7 days"),
+            DueFilter::NoDate => tr("No date"),
         }
     }
 
@@ -349,7 +347,7 @@ fn gap_in_full(all: &[TaskId], shown: &[TaskId], gap: usize) -> usize {
 /// The column a card sits in, to tell it apart in a picker.
 pub fn card_detail(task: &Task, library: &AppLibrary) -> Option<String> {
     let column = library.column(task.card()?.column())?;
-    Some(format!("Board \u{b7} {}", column.title()))
+    Some(trf!("Board \u{b7} {column}", column = column.title()))
 }
 
 impl TasksPage {
@@ -385,10 +383,10 @@ impl TasksPage {
         self.end_board_field(true, cx);
         self.board.menu = None;
         let (placeholder, text) = match of {
-            FieldFor::Card(_) => ("Card title", String::new()),
-            FieldFor::Column => ("Column name", String::new()),
+            FieldFor::Card(_) => (tr("Card title"), String::new()),
+            FieldFor::Column => (tr("Column name"), String::new()),
             FieldFor::Rename(id) => (
-                "Column name",
+                tr("Column name"),
                 self.library
                     .read(cx)
                     .column(id)
@@ -712,28 +710,29 @@ impl TasksPage {
     pub(super) fn board_status(&self) -> Option<String> {
         let deleted = match &self.board.deleted.as_ref()?.0 {
             BoardUndo::Column(deleted) => deleted,
-            BoardUndo::Cleared(cards) if cards.len() == 1 => {
-                return Some("Cleared 1 done card".into());
-            }
             BoardUndo::Cleared(cards) => {
-                return Some(format!("Cleared {} done cards", cards.len()));
+                return Some(trn!(
+                    "Cleared {count} done card",
+                    "Cleared {count} done cards",
+                    cards.len()
+                ));
             }
         };
         let cards = deleted.cards.len();
+        let title = &deleted.title;
         Some(match (cards, deleted.trashed) {
-            (0, _) => format!("Deleted the column \u{201c}{}\u{201d}", deleted.title),
-            (1, true) => format!("Deleted \u{201c}{}\u{201d} and its card", deleted.title),
-            (_, true) => format!(
-                "Deleted \u{201c}{}\u{201d} and its {cards} cards",
-                deleted.title
+            (0, _) => trf!("Deleted the column \u{201c}{title}\u{201d}", title = title),
+            (_, true) => trn!(
+                "Deleted \u{201c}{title}\u{201d} and its card",
+                "Deleted \u{201c}{title}\u{201d} and its {count} cards",
+                cards,
+                title = title
             ),
-            (1, false) => format!(
-                "Deleted \u{201c}{}\u{201d} and moved its card",
-                deleted.title
-            ),
-            (_, false) => format!(
-                "Deleted \u{201c}{}\u{201d} and moved its {cards} cards",
-                deleted.title
+            (_, false) => trn!(
+                "Deleted \u{201c}{title}\u{201d} and moved its card",
+                "Deleted \u{201c}{title}\u{201d} and moved its {count} cards",
+                cards,
+                title = title
             ),
         })
     }
@@ -759,42 +758,44 @@ impl TasksPage {
         .detach();
     }
 
-    /// The switch between the list and the board, at the top of the page.
-    /// A small pair of icons, each named in its tooltip.
-    pub(super) fn mode_switch(&self, board: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let options = [("List", false, GLYPH_LIST), ("Board", true, GLYPH_BOARD)];
+    /// The switch between the list and the board, at the top right of the
+    /// page: two segments with their icons, the one in use raised.
+    pub(super) fn mode_switch(
+        &self,
+        board: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let options = [
+            (tr("List"), false, icons::menu::LIST),
+            (tr("Board"), true, icons::menu::SPACE),
+        ];
         let buttons = options
             .into_iter()
             .enumerate()
             .map(|(k, (label, on, glyph))| {
                 let selected = on == board;
-                let text = theme.text;
-                keys::tab_stop(
-                    div().id(SharedString::from(format!("tasks-mode-{label}"))),
-                    Role::Tab,
-                    label,
+                ui::segment(
+                    keys::tab_stop(
+                        div().id(SharedString::from(format!("tasks-mode-{label}"))),
+                        Role::Tab,
+                        label,
+                        theme,
+                    )
+                    .aria_selected(selected),
+                    selected,
+                    true,
                     theme,
                 )
-                .aria_selected(selected)
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(30.))
-                .h(px(26.))
-                .rounded(px(6.))
-                .font_family(CAPTION_FONT)
-                .text_size(px(13.))
-                .when(selected, |tab| {
-                    tab.bg(theme.surface).text_color(theme.text).shadow_xs()
-                })
-                .when(!selected, |tab| {
-                    tab.text_color(theme.faint)
-                        .hover(move |s| s.text_color(text))
-                })
+                .px(px(8.))
                 .child(probe("tasks-mode", k))
-                .child(glyph)
-                .tooltip(move |_, cx| cx.new(|_| TaskTip(label)).into())
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(if selected { theme.ink_2 } else { theme.ink_3 })
+                        .child(ui::glyph(glyph, ui::ICON_SM)),
+                )
+                .child(label)
                 .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
                     if page.library.read(cx).ui().tasks_board() != on {
@@ -802,31 +803,7 @@ impl TasksPage {
                     }
                 }))
             });
-        div()
-            .flex()
-            .flex_none()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(8.))
-            .bg(theme.desk)
-            .children(buttons)
-    }
-
-    /// The quiet line under the board's name: how many cards and columns.
-    pub(super) fn board_subtitle(&self, cx: &App) -> String {
-        let library = self.library.read(cx);
-        let columns = library.board_columns();
-        let cards: usize = columns
-            .iter()
-            .map(|c| library.column_cards(c.id()).len())
-            .sum();
-        let plural =
-            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-        format!(
-            "{} \u{b7} {}",
-            plural(cards, "card", "cards"),
-            plural(columns.len(), "column", "columns")
-        )
+        ui::segments("tasks-modes", tr("List or board"), theme).children(buttons)
     }
 
     fn card_facts(
@@ -847,7 +824,9 @@ impl TasksPage {
             due: task
                 .due()
                 .map(|due| (dates::chip(due, today), !task.is_done() && due < today)),
-            estimate: task.estimate().map(|estimate| estimate.progress(worked)),
+            estimate: task
+                .estimate()
+                .map(|estimate| dates::estimate_progress(estimate, worked)),
             repeats: task.repeat().is_some(),
             reminder: task.reminder().is_some() && !task.is_done(),
             notes: library
@@ -870,13 +849,14 @@ impl TasksPage {
     }
 
     /// The board: its columns left to right, then the column that adds one.
+    /// The board and, apart, its filters for the header's second line.
     pub(super) fn board_view(
         &mut self,
         today: Day,
         theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, AnyElement) {
         if !cx.has_active_drag() {
             self.board.card_drop = None;
             self.board.column_drop = None;
@@ -894,7 +874,7 @@ impl TasksPage {
             cards: Vec<(Task, CardFacts)>,
         }
         if self.board.filter.is_none() {
-            let field = cx.new(|cx| TextField::new("Filter cards", cx).compact().bare());
+            let field = cx.new(|cx| TextField::new(tx("Filter cards"), cx).compact().bare());
             let edited = cx.subscribe(&field, |page: &mut Self, _, _: &Edited, cx| {
                 if let Some(filter) = &mut page.board.filter {
                     filter.kept.clear();
@@ -923,6 +903,7 @@ impl TasksPage {
                 .retain(|l| library.label(*l).is_some_and(|l| l.is_live()));
         }
         let filter = self.board.filter.as_ref().filter(|f| f.active(cx));
+        let words = self.filter.is_some();
         let mut total = 0;
         let shown: Vec<Shown> = library
             .board_columns()
@@ -935,6 +916,7 @@ impl TasksPage {
                     cards: cards
                         .into_iter()
                         .filter(|task| filter.is_none_or(|f| f.keeps(task, today, library, cx)))
+                        .filter(|task| self.passes(task.display_title()))
                         .map(|task| {
                             let facts =
                                 Self::card_facts(task, column.is_done(), today, now, library);
@@ -944,7 +926,7 @@ impl TasksPage {
                 }
             })
             .collect();
-        let filtering = filter.is_some();
+        let filtering = filter.is_some() || words;
         let has_done = library.done_column().is_some();
         // A card in its beat shows where it was, checked as it is now.
         let mut shown = shown;
@@ -1072,20 +1054,20 @@ impl TasksPage {
         let no_done = (!has_done).then(|| {
             div()
                 .flex_none()
-                .mx(px(24.))
-                .mt(px(4.))
+                .mx(px(32.))
+                .mb(px(12.))
                 .px(px(12.))
                 .py(px(8.))
-                .rounded(px(8.))
+                .rounded(px(ui::R3))
                 .border_1()
-                .border_color(theme.border)
-                .text_size(px(12.5))
-                .text_color(theme.muted)
-                .child(
+                .border_color(theme.line)
+                .text_size(px(ui::TEXT_SM))
+                .text_color(theme.ink_3)
+                .child(tr(
                     "No column counts as done, so a checked card stays where it is. \
                      To choose one, open a column\u{2019}s \u{b7}\u{b7}\u{b7} menu and pick \
                      \u{201c}Use as the done column\u{201d}.",
-                )
+                ))
         });
         let board = div()
             .id("board")
@@ -1093,15 +1075,15 @@ impl TasksPage {
             .flex_row()
             .items_start()
             .gap(px(COLUMN_GAP))
-            .flex_1()
+            .flex_initial()
             .min_h_0()
             .w_full()
             .overflow_x_scroll()
             .track_scroll(&self.board.scroll)
             .relative()
             .child(probe("board", 0))
-            .px(px(24.))
-            .pt(px(8.))
+            .px(px(32.))
+            .pt(px(0.))
             .pb(px(10.))
             .children(columns)
             .child(add_column)
@@ -1116,13 +1098,14 @@ impl TasksPage {
                     page.drag_near_edge(event.bounds, event.event.position, cx);
                 }),
             );
-        div()
+        // The board keeps the list's column, as the design does, with Add
+        // column under it.
+        let body = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(filter_bar)
             .children(no_done)
             .child(board)
             .children(self.board_scrollbar(theme, cx))
@@ -1154,23 +1137,24 @@ impl TasksPage {
                     }
                 }),
             )
-            .into_any_element()
+            .into_any_element();
+        (filter_bar, body)
     }
 
     fn bar(&self) -> Option<Bar> {
         let max = f32::from(self.board.scroll.max_offset().x);
         let bounds = self.board.scroll.bounds();
         let view = f32::from(bounds.size.width);
-        // The board's padding and gaps overflow it by about 48 pixels when
-        // every column is in sight, and that needs no bar.
-        if max < 64. || view < 1. {
+        // The board's padding overflows it by about 64 pixels when every
+        // column is in sight, and that needs no bar.
+        if max < 80. || view < 1. {
             return None;
         }
-        let track = (view - 48.).max(1.);
+        let track = (view - 64.).max(1.);
         let thumb = (track * view / (view + max)).max(32.).min(track);
         let along = -f32::from(self.board.scroll.offset().x) / max;
         Some(Bar {
-            left: f32::from(bounds.left()) + 24.,
+            left: f32::from(bounds.left()) + 32.,
             track,
             thumb,
             at: along * (track - thumb),
@@ -1301,8 +1285,11 @@ impl TasksPage {
                 .min_w_0()
                 .px(px(6.))
                 .py(px(2.))
-                .rounded(px(5.))
+                .rounded(px(ui::R2))
                 .bg(theme.raised)
+                .shadow(theme.shadow(1))
+                .text_size(px(ui::TEXT))
+                .font_weight(ui::SEMIBOLD)
                 .on_mouse_down_out(cx.listener(|page, _, _, cx| {
                     page.end_board_field(true, cx);
                 }))
@@ -1312,17 +1299,18 @@ impl TasksPage {
             None => keys::tab_stop(
                 div().id(SharedString::from(format!("board-title-{id}"))),
                 Role::Button,
-                format!("Rename {title}"),
+                trf!("Rename {title}", title = title),
                 theme,
             )
             .relative()
             .flex_initial()
             .min_w_0()
-            .px(px(4.))
+            .px(px(2.))
             .py(px(2.))
-            .rounded(px(5.))
-            .text_size(px(13.))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .rounded(px(ui::R1))
+            .text_size(px(ui::TEXT))
+            .font_weight(ui::SEMIBOLD)
+            .text_color(theme.ink)
             .truncate()
             .hover(move |s| s.bg(hover))
             .child(probe("board-column-title", ix))
@@ -1334,21 +1322,32 @@ impl TasksPage {
             }))
             .into_any_element(),
         };
+        // The done column says so with a check in the accent's ink.
         let done_mark = column.is_done().then(|| {
             div()
                 .flex_none()
-                .font_family(CAPTION_FONT)
-                .text_size(px(11.))
-                .text_color(theme.accent)
-                .child(GLYPH_CHECK)
+                .child(icons::icon(icon::CHECK, ui::ICON_SM, theme.accent_ink))
         });
-        let more = icon_button(
-            format!("board-menu-{id}"),
-            "\u{E712}",
-            "Column actions",
+        let shown_count = div()
+            .flex_none()
+            .text_size(px(ui::TEXT_SM))
+            .font_weight(ui::MEDIUM)
+            .text_color(theme.ink_3)
+            .child(cards.len().to_string());
+        let head_group = SharedString::from(format!("board-head-{id}"));
+        let more = ui::icon_button(
+            SharedString::from(format!("board-menu-{id}")),
+            icon::MORE,
+            tr("Column actions"),
+            ui::H_SM,
+            ui::Lit::Off,
             theme,
         )
-        .text_color(theme.faint)
+        // The column's actions show with the pointer on its head; its pen
+        // renames it, as the design's does. Drawn unseen otherwise, so
+        // their probes stay.
+        .opacity(0.)
+        .group_hover(head_group.clone(), |s| s.opacity(1.))
         .child(probe("board-column-menu", ix))
         .on_mouse_down(
             MouseButton::Left,
@@ -1363,34 +1362,45 @@ impl TasksPage {
         )
         .cursor_pointer()
         .on_click(|_, _, cx| cx.stop_propagation());
+        let pen = ui::icon_button(
+            SharedString::from(format!("board-pen-{id}")),
+            icon::PEN,
+            trf!("Rename {title}", title = title),
+            ui::H_SM,
+            ui::Lit::Off,
+            theme,
+        )
+        .opacity(0.)
+        .group_hover(head_group, |s| s.opacity(1.))
+        .child(probe("board-column-rename", ix))
+        .tooltip(crate::key_sheet::tooltip(tr("Rename column"), &[]))
+        .cursor_pointer()
+        .on_click(cx.listener(move |page, _, window, cx| {
+            cx.stop_propagation();
+            page.open_board_field(FieldFor::Rename(id), window, cx);
+        }));
         let drag = ColumnDrag {
             id,
             title: title.clone(),
         };
         let header = div()
             .id(SharedString::from(format!("board-header-{id}")))
+            .group(SharedString::from(format!("board-head-{id}")))
             .relative()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
+            .gap(px(7.))
             .h(px(32.))
-            .pl(px(0.))
-            .pr(px(0.))
-            .border_b_1()
-            .border_color(theme.sheet_border)
+            .pl(px(4.))
+            .pr(px(2.))
             .cursor_grab()
             .child(name)
+            .child(shown_count)
             .children(done_mark)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.))
-                    .text_color(theme.faint)
-                    .child(cards.len().to_string()),
-            )
             .child(div().flex_1())
             .child(more)
+            .child(pen)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |page, event: &MouseDownEvent, _, cx| {
@@ -1442,46 +1452,36 @@ impl TasksPage {
                 .flex_col()
                 .flex_none()
                 .gap(px(5.))
-                .mt(px(8.))
                 .child(
                     div()
                         .relative()
-                        .px(px(12.))
-                        .py(px(10.))
-                        .rounded(px(9.))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border)
+                        .px(px(10.))
+                        .py(px(9.))
+                        .rounded(px(ui::R3))
+                        .bg(theme.raised)
+                        .shadow(vec![gpui::BoxShadow {
+                            color: theme.accent,
+                            offset: gpui::point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(1.),
+                            inset: false,
+                        }])
+                        .text_size(px(13.5))
                         .child(field)
                         .child(probe("board-add-card-field", ix)),
                 )
-                .child(field_hint("Enter adds \u{b7} Esc closes", theme))
+                .child(field_hint(tr("Enter adds \u{b7} Esc closes"), theme))
                 .into_any_element(),
             None => keys::tab_stop(
                 div().id(SharedString::from(format!("board-add-{id}"))),
                 Role::Button,
-                format!("Add a card to {title}"),
+                trf!("Add a card to {title}", title = title),
                 theme,
             )
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .h(px(32.))
-            .px(px(6.))
-            .rounded(px(7.))
-            .text_size(px(12.5))
-            .text_color(theme.faint)
-            .hover(move |s| s.bg(hover))
+            .map(|add| quiet_row(add, 30., theme))
             .child(probe("board-add-card", ix))
-            .child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .child(GLYPH_ADD),
-            )
-            .child("Add card")
+            .child(ui::glyph(icon::PLUS, ui::ICON_SM))
+            .child(tr("Add card"))
             .cursor_pointer()
             .on_click(cx.listener(move |page, _, window, cx| {
                 cx.stop_propagation();
@@ -1495,7 +1495,7 @@ impl TasksPage {
             .id(SharedString::from(format!("board-end-{id}")))
             .relative()
             .flex_none()
-            .min_h(px(if shown == 0 { 48. } else { 14. }))
+            .min_h(px(if shown == 0 { 40. } else { 0. }))
             .when(dropping == Some(shown), |end| {
                 end.child(
                     div()
@@ -1532,6 +1532,30 @@ impl TasksPage {
                 .rounded(px(1.))
                 .bg(theme.accent)
         };
+        let cards_list = div()
+            .id(SharedString::from(format!("board-cards-{id}")))
+            .flex()
+            .flex_col()
+            .flex_shrink(1.)
+            .min_h_0()
+            .gap(px(6.))
+            .overflow_y_scroll()
+            .when_some(cards_scroll.clone(), |list, handle| {
+                list.track_scroll(&handle)
+            })
+            // A column long enough to scroll keeps an up-and-down wheel for
+            // its cards; elsewhere the wheel moves the board sideways.
+            .on_scroll(move |event: &ScrollEvent, window, cx| {
+                let Some(handle) = &cards_scroll else {
+                    return;
+                };
+                let delta = event.delta.pixel_delta(window.line_height());
+                if handle.max_offset().y > px(0.) && delta.y.abs() >= delta.x.abs() {
+                    cx.stop_propagation();
+                }
+            })
+            .children(list)
+            .child(end);
         div()
             .id(SharedString::from(format!("board-column-{id}")))
             .role(Role::Group)
@@ -1542,6 +1566,8 @@ impl TasksPage {
             .flex_none()
             .w(px(COLUMN_WIDTH))
             .max_h_full()
+            // The column's room takes drops below its lane too.
+            .min_h(px(290.))
             .child(probe("board-column", ix))
             .when(column_gap == Some(ix), |c| c.child(line(true)))
             .when(column_gap == Some(ix + 1) && ix + 1 == count, |c| {
@@ -1550,34 +1576,22 @@ impl TasksPage {
             .child(header)
             .children(question)
             .child(
+                // The lane: the fainter well with a hairline and a 12 px
+                // corner, its cards 6 px apart, Add card at its foot.
                 div()
-                    .id(SharedString::from(format!("board-cards-{id}")))
                     .flex()
                     .flex_col()
                     .flex_shrink(1.)
                     .min_h_0()
-                    .gap(px(8.))
-                    .pt(px(8.))
-                    .overflow_y_scroll()
-                    .when_some(cards_scroll.clone(), |list, handle| {
-                        list.track_scroll(&handle)
-                    })
-                    // A column long enough to scroll keeps an up-and-down
-                    // wheel for its cards; elsewhere the wheel moves the
-                    // board sideways.
-                    .on_scroll(move |event: &ScrollEvent, window, cx| {
-                        let Some(handle) = &cards_scroll else {
-                            return;
-                        };
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        if handle.max_offset().y > px(0.) && delta.y.abs() >= delta.x.abs() {
-                            cx.stop_propagation();
-                        }
-                    })
-                    .children(list)
-                    .child(end),
+                    .p(px(6.))
+                    .gap(px(6.))
+                    .rounded(px(ui::R4))
+                    .border_1()
+                    .border_color(theme.line)
+                    .bg(theme.well_2)
+                    .child(cards_list)
+                    .child(add),
             )
-            .child(add)
             .on_drag_move(
                 cx.listener(move |page, event: &DragMoveEvent<ColumnDrag>, _, cx| {
                     let (bounds, at) = (event.bounds, event.event.position);
@@ -1617,18 +1631,13 @@ impl TasksPage {
         let done = task.is_done();
         let inspected = self.inspector.as_ref().is_some_and(|i| i.task == id);
         let highlighted = self.highlight.is_some_and(|(task, _)| task == id);
-        let keys_here = self
-            .board
-            .card_keys
-            .get(&id)
-            .is_some_and(|keys| keys.is_focused(window));
-        let hovered = self.hovered == Some(id) || keys_here;
         let pop = self.check_pops.get(&id).and_then(|started| {
             let t = started.elapsed().as_secs_f32() / motion::CHECK_POP.as_secs_f32();
             (t < 1.).then_some(t)
         });
         let check = check_box_pop(format!("card-check-{id}"), title.clone(), done, pop, theme)
-            .mt(px(1.))
+            // The box always shows in the card's gutter, as the design's.
+            .mt(px(2.))
             .child(probe("board-card-check", nth))
             .cursor_pointer()
             .on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
@@ -1651,11 +1660,24 @@ impl TasksPage {
                 .child(rename.field.clone())
                 .child(probe("board-card-rename", 0))
                 .into_any_element(),
+            // Up to three lines, then cut, with the whole title in a
+            // tooltip.
             None => div()
-                .text_size(px(13.5))
+                .id(SharedString::from(format!("card-title-{id}")))
+                .relative()
+                .text_size(px(CARD_TITLE_SIZE))
                 .line_height(px(19.))
-                .when(done, |t| t.line_through().text_color(theme.faint))
+                .text_color(theme.ink)
+                .line_clamp(CARD_TITLE_LINES)
+                .text_ellipsis()
+                .when(done, |t| t.line_through().text_color(theme.ink_3))
                 .child(title.clone())
+                .child(self.title_room.probe(id))
+                .when(
+                    self.title_room
+                        .cut(id, &title, CARD_TITLE_SIZE, CARD_TITLE_LINES, window),
+                    |t| t.tooltip(super::title_tip(title.clone())),
+                )
                 .into_any_element(),
         };
         // A card that just landed after its beat fades in.
@@ -1685,81 +1707,72 @@ impl TasksPage {
         if let Some((day, overdue)) = &facts.due {
             facts_row.push(
                 div()
+                    .flex()
                     .flex_none()
-                    .text_size(px(11.5))
-                    .text_color(if *overdue {
-                        theme.warning_text
-                    } else {
-                        theme.faint
-                    })
-                    .when(*overdue, |due| due.font_weight(gpui::FontWeight::SEMIBOLD))
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(ui::TEXT_SM))
+                    .text_color(if *overdue { theme.warn } else { theme.ink_3 })
+                    .child(ui::glyph(icon::CALENDAR, 13.))
                     .child(day.clone())
                     .into_any_element(),
             );
         }
-        let glyph = |glyph: &'static str, color| {
+        // A card's facts in one style: a 13 px stroke icon and 12 px text
+        // in the third ink, or a colour that says something.
+        let glyph = |glyph: icons::Glyph, color| {
             div()
                 .flex_none()
-                .font_family(CAPTION_FONT)
-                .text_size(px(11.))
                 .text_color(color)
-                .child(glyph)
+                .child(ui::glyph(glyph, 13.))
                 .into_any_element()
         };
-        if facts.repeats {
-            facts_row.push(glyph(GLYPH_REPEAT, theme.faint));
-        }
-        if facts.reminder {
-            facts_row.push(glyph(GLYPH_BELL, theme.accent));
-        }
-        if let Some(estimate) = &facts.estimate {
-            facts_row.push(
-                div()
-                    .flex_none()
-                    .text_size(px(11.5))
-                    .text_color(theme.faint)
-                    .child(estimate.clone())
-                    .into_any_element(),
-            );
-        }
-        let counted = |glyph: &'static str, text: String, color| {
+        let counted = |glyph: icons::Glyph, text: String, color| {
             div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap(px(4.))
-                .text_size(px(11.5))
+                .text_size(px(ui::TEXT_SM))
                 .text_color(color)
-                .child(
-                    div()
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(11.))
-                        .child(glyph),
-                )
+                .child(ui::glyph(glyph, 13.))
                 .child(text)
                 .into_any_element()
         };
+        if facts.repeats {
+            facts_row.push(glyph(icon::REPEAT, theme.ink_3));
+        }
+        if facts.reminder {
+            facts_row.push(glyph(icon::BELL, theme.accent_ink));
+        }
+        if let Some(estimate) = &facts.estimate {
+            facts_row.push(counted(icon::CLOCK, estimate.clone(), theme.ink_3));
+        }
         if let Some(focused) = &facts.focused {
-            facts_row.push(counted(GLYPH_CLOCK, focused.clone(), theme.faint));
+            facts_row.push(counted(icon::TIMER, focused.clone(), theme.ink_3));
         }
         if facts.described {
-            facts_row.push(glyph(GLYPH_DESCRIPTION, theme.faint));
+            facts_row.push(glyph(icon::PILCROW, theme.ink_3));
         }
         if let Some((checked, all)) = facts.steps {
             let color = if checked == all {
-                theme.accent
+                theme.accent_ink
             } else {
-                theme.faint
+                theme.ink_3
             };
-            facts_row.push(counted(GLYPH_LINE, format!("{checked}/{all}"), color));
+            facts_row.push(counted(icon::CHECKLIST, format!("{checked}/{all}"), color));
         }
         if let Some(days) = facts.days {
             let color = if days >= STUCK_DAYS {
-                theme.warning_text
+                theme.warn
             } else {
-                theme.faint
+                theme.ink_3
             };
-            facts_row.push(counted(GLYPH_SINCE, format!("{days}d"), color));
+            facts_row.push(counted(
+                icon::HISTORY,
+                trf!("{count}d", count = days),
+                color,
+            ));
         }
         if let Some(first) = facts.notes.first() {
             let more = facts.notes.len() - 1;
@@ -1769,39 +1782,26 @@ impl TasksPage {
                     .flex_initial()
                     .min_w_0()
                     .items_center()
-                    .gap(px(3.))
-                    .text_size(px(11.5))
-                    .text_color(theme.link)
+                    .gap(px(4.))
+                    .text_size(px(ui::TEXT_SM))
+                    .text_color(theme.ink_2)
                     .child(
                         div()
                             .flex_none()
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(10.))
-                            .child(GLYPH_LINK),
+                            .text_color(theme.ink_3)
+                            .child(ui::glyph(icon::PAGE, 13.)),
                     )
                     .child(div().truncate().child(first.clone()))
                     .when(more > 0, |chip| chip.child(format!("+{more}")))
                     .into_any_element(),
             );
         }
-        let focus_button = (hovered && !done && self.inspector.is_none()).then(|| {
-            play_button(format!("card-focus-{id}"), "Focus on this card", theme)
-                .absolute()
-                .right(px(8.))
-                .bottom(px(8.))
-                .size(px(24.))
-                .child(probe("board-card-focus", nth))
-                .cursor_pointer()
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    cx.stop_propagation();
-                    page.focus_on(id, cx);
-                }))
-        });
         let drag = CardDrag {
             id,
             title: title.clone(),
         };
-        let edge_hover = theme.tab_stroke;
+        // Under the pointer a card lifts to the medium shadow.
+        let lift = theme.shadow(2);
         let mut card = keys::tab_stop(
             div().id(SharedString::from(format!("card-{id}"))),
             Role::ListItem,
@@ -1818,29 +1818,38 @@ impl TasksPage {
             div()
                 .absolute()
                 .top(px(10.))
-                .right(px(10.))
+                .right(px(9.))
                 .size(px(8.))
                 .rounded(px(2.))
                 .bg(theme.tag_dot(color))
         });
+        // The card: the raised step with an 8 px corner and the resting
+        // shadow; the one open in the panel wears the accent's line.
+        let open_ring = vec![gpui::BoxShadow {
+            color: theme.accent,
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.5),
+            inset: true,
+        }];
         card.relative()
             .flex()
             .flex_none()
-            .gap(px(10.))
-            .pl(px(12.))
-            .pr(px(if cover.is_some() { 24. } else { 12. }))
-            .py(px(10.))
-            .rounded(px(9.))
-            .bg(theme.surface)
-            .border_1()
-            .border_color(if inspected {
-                theme.accent
+            .items_start()
+            .gap(px(9.))
+            .pl(px(10.))
+            .pr(px(if cover.is_some() { 22. } else { 10. }))
+            .py(px(9.))
+            .rounded(px(ui::R3))
+            .bg(theme.raised)
+            .shadow(if inspected {
+                open_ring
             } else {
-                theme.border
+                theme.shadow(1)
             })
-            .when(highlighted, |card| card.bg(theme.selection))
+            .when(highlighted, |card| card.bg(theme.accent_soft_2))
             .when(!highlighted && !inspected, |card| {
-                card.hover(move |s| s.border_color(edge_hover))
+                card.hover(move |s| s.shadow(lift.clone()))
             })
             .cursor_grab()
             .on_hover(cx.listener(move |page, over: &bool, _, cx| page.hover(id, *over, cx)))
@@ -1869,7 +1878,7 @@ impl TasksPage {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(6.))
+                    .gap(px(5.))
                     .child(name)
                     .children(labels)
                     .when(!facts_row.is_empty(), |body| {
@@ -1877,13 +1886,12 @@ impl TasksPage {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(10.))
+                                .gap(px(8.))
                                 .overflow_hidden()
                                 .children(facts_row),
                         )
                     }),
             )
-            .children(focus_button)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |page, event: &MouseDownEvent, _, cx| {
@@ -2052,7 +2060,7 @@ impl TasksPage {
                 let to = *to;
                 choice(
                     format!("board-delete-to-{to}"),
-                    format!("Move to {name}"),
+                    trf!("Move to {name}", name = name),
                     "board-delete-to",
                     k,
                 )
@@ -2083,13 +2091,11 @@ impl TasksPage {
                     .px(px(8.))
                     .pb(px(4.))
                     .text_size(px(13.))
-                    .child(format!(
-                        "Delete \u{201c}{title}\u{201d}? {}",
-                        if cards == 1 {
-                            "Its card goes to:".to_owned()
-                        } else {
-                            format!("Its {cards} cards go to:")
-                        }
+                    .child(trn!(
+                        "Delete \u{201c}{title}\u{201d}? Its card goes to:",
+                        "Delete \u{201c}{title}\u{201d}? Its {count} cards go to:",
+                        cards,
+                        title = title
                     )),
             )
             .when(is_done, |question| {
@@ -2100,8 +2106,8 @@ impl TasksPage {
                         .text_size(px(12.))
                         .text_color(theme.muted)
                         .child(
-                            "This is the done column. Without it, a checked card stays where \
-                             it is until you pick \u{201c}Use as the done column\u{201d} on another.",
+                            tr("This is the done column. Without it, a checked card stays where \
+                             it is until you pick \u{201c}Use as the done column\u{201d} on another."),
                         ),
                 )
             })
@@ -2109,7 +2115,7 @@ impl TasksPage {
             .child(
                 choice(
                     format!("board-delete-trash-{id}"),
-                    "Delete the cards too".into(),
+                    tr("Delete the cards too").into(),
                     "board-delete-trash",
                     0,
                 )
@@ -2123,7 +2129,7 @@ impl TasksPage {
             .child(
                 choice(
                     format!("board-delete-cancel-{id}"),
-                    "Keep the column".into(),
+                    tr("Keep the column").into(),
                     "board-delete-cancel",
                     0,
                 )
@@ -2155,46 +2161,51 @@ impl TasksPage {
         let mut rows = vec![
             MenuRow::new(
                 "board-menu-rename",
-                "Rename",
+                tr("Rename"),
                 move |page: &mut Self, window, cx| {
                     page.open_board_field(FieldFor::Rename(id), window, cx);
                 },
-            ),
+            )
+            .icon(icon::PEN),
             MenuRow::new(
                 "board-menu-done",
                 if done {
-                    "Stop using as the done column"
+                    tr("Stop using as the done column")
                 } else {
-                    "Use as the done column"
+                    tr("Use as the done column")
                 },
                 move |page: &mut Self, _, cx| {
                     page.change(cx, |library, now| library.set_done_column(id, !done, now));
                 },
-            ),
+            )
+            .icon(icon::CHECK),
             MenuRow::new(
                 "board-menu-left",
-                "Move left",
+                tr("Move left"),
                 move |page: &mut Self, _, cx| {
                     page.change(cx, |library, now| library.move_column(id, place - 1, now));
                 },
             )
+            .icon(icon::BACK)
             .enabled(place > 0)
             .rule(),
             MenuRow::new(
                 "board-menu-right",
-                "Move right",
+                tr("Move right"),
                 move |page: &mut Self, _, cx| {
                     page.change(cx, |library, now| library.move_column(id, place + 1, now));
                 },
             )
+            .icon(icon::RIGHT)
             .enabled(place + 1 < count),
             MenuRow::new(
                 "board-menu-delete",
-                "Delete column",
+                tr("Delete column"),
                 move |page: &mut Self, _, cx| {
                     page.ask_delete_column(id, cx);
                 },
             )
+            .icon(icon::TRASH)
             .enabled(count > 1)
             .rule(),
         ];
@@ -2203,15 +2214,16 @@ impl TasksPage {
                 2,
                 MenuRow::new(
                     "board-menu-clear",
-                    "Clear done cards",
+                    tr("Clear done cards"),
                     |page: &mut Self, _, cx| page.clear_done_cards(cx),
                 )
+                .icon(icon::TRASH)
                 .enabled(cards > 0),
             );
         }
         menu(
             "board-menu",
-            "Column actions",
+            tr("Column actions"),
             at,
             rows,
             theme,
@@ -2239,7 +2251,7 @@ impl TasksPage {
         };
         let mut swatches = vec![Swatch::new(
             "card-cover-none",
-            "No colour",
+            tr("No colour"),
             None,
             now.is_none(),
             pick(None),
@@ -2256,28 +2268,31 @@ impl TasksPage {
         let rows = vec![
             MenuRow::new(
                 "card-menu-open",
-                "Open details",
+                tr("Open details"),
                 move |page: &mut Self, window, cx| page.inspect_task(id, None, window, cx),
-            ),
+            )
+            .icon(icon::PANEL),
             MenuRow::new(
                 "card-menu-rename",
-                "Rename",
+                tr("Rename"),
                 move |page: &mut Self, window, cx| page.start_rename(id, true, window, cx),
-            ),
-            MenuRow::swatches("card-menu-color", "Colour", swatches).rule(),
+            )
+            .icon(icon::PEN),
+            MenuRow::swatches("card-menu-color", tr("Colour"), swatches).rule(),
             MenuRow::new(
                 "card-menu-delete",
-                "Delete card",
+                tr("Delete card"),
                 move |page: &mut Self, window, cx| {
                     page.delete(id, cx);
                     window.focus(&page.focus, cx);
                 },
             )
+            .icon(icon::TRASH)
             .rule(),
         ];
         menu(
             "card-menu",
-            "Card actions",
+            tr("Card actions"),
             at,
             rows,
             theme,
@@ -2302,31 +2317,18 @@ impl TasksPage {
         let Some(filter) = &self.board.filter else {
             return div().into_any_element();
         };
-        let hover = theme.hover;
         let open = self.board.filter_menu;
         // One choice in a filter's dropdown, with a tick when it is on.
         let item = |key: String, role: Role, on: bool, k: usize, probe_name: &'static str| {
             keys::tab_stop(div().id(SharedString::from(key.clone())), role, key, theme)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .relative()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(28.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .text_size(px(13.))
-                .hover(move |s| s.bg(hover))
+                .map(|line| crate::context_menu::menu_line(line, true, false, theme))
                 .child(probe(probe_name, k))
         };
         let tick = |on: bool| {
-            div()
-                .flex_none()
-                .w(px(14.))
-                .font_family(CAPTION_FONT)
-                .text_size(px(11.))
-                .text_color(theme.accent)
-                .when(on, |t| t.child(GLYPH_CHECK))
+            div().flex_none().w(px(16.)).when(on, |t| {
+                t.child(icons::icon(icon::CHECK, ui::ICON, theme.accent_ink))
+            })
         };
         let board_labels: Vec<(LabelId, SharedString, TagColor)> = self
             .library
@@ -2342,7 +2344,7 @@ impl TasksPage {
                 let id = *id;
                 let on = filter.labels.contains(&id);
                 item(
-                    format!("Label {title}"),
+                    trf!("Label {title}", title = title),
                     Role::MenuItemCheckBox,
                     on,
                     k,
@@ -2402,37 +2404,11 @@ impl TasksPage {
                 .into_any_element()
             })
             .collect();
-        let search = div()
-            .id("board-filter")
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .w(px(220.))
-            .h(px(30.))
-            .px(px(10.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme.border)
-            .text_size(px(12.5))
-            .cursor_pointer()
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .text_color(theme.faint)
-                    .child(GLYPH_FILTER),
-            )
-            .child(div().flex_1().min_w_0().child(filter.field.clone()))
-            .child(probe("board-filter", 0));
         let labels_on = filter.labels.len();
         let labels_menu = (!board_labels.is_empty()).then(|| {
             let text = match labels_on {
-                0 => "Labels".to_owned(),
-                n => format!("Labels \u{b7} {n}"),
+                0 => tr("Labels").to_owned(),
+                n => trf!("Labels \u{b7} {count}", count = n),
             };
             self.filter_dropdown(
                 FilterMenu::Labels,
@@ -2444,7 +2420,10 @@ impl TasksPage {
                 cx,
             )
         });
-        let due_text = filter.due.map_or("Due", DueFilter::label).to_owned();
+        let due_text = filter
+            .due
+            .map_or(tr("All dates"), DueFilter::label)
+            .to_owned();
         let due_menu = self.filter_dropdown(
             FilterMenu::Due,
             due_text,
@@ -2462,9 +2441,14 @@ impl TasksPage {
                 .gap(px(8.))
                 .text_size(px(12.))
                 .text_color(theme.muted)
-                .child(format!("{showing} of {total} cards"))
+                .child(trn!(
+                    "{showing} of {count} card",
+                    "{showing} of {count} cards",
+                    total,
+                    showing = showing
+                ))
                 .child(
-                    text_button("board-filter-clear".into(), "Clear", theme)
+                    text_button("board-filter-clear".into(), tr("Clear"), theme)
                         .child(probe("board-filter-clear", 0))
                         .cursor_pointer()
                         .on_click(cx.listener(|page, _, _, cx| {
@@ -2476,22 +2460,21 @@ impl TasksPage {
                                 let field = filter.field.clone();
                                 field.update(cx, |f, cx| f.set_text("", cx));
                             }
+                            page.filter = None;
                             cx.notify();
                         })),
                 )
         });
+        // Words filter the board from the header's search icon, as they
+        // do the list.
         div()
             .flex()
             .flex_none()
             .flex_wrap()
             .items_center()
             .gap(px(8.))
-            .px(px(24.))
-            .pt(px(16.))
-            .pb(px(2.))
-            .child(search)
-            .children(labels_menu)
             .child(due_menu)
+            .children(labels_menu)
             .children(clear)
             .into_any_element()
     }
@@ -2513,62 +2496,46 @@ impl TasksPage {
             FilterMenu::Labels => (
                 "board-filter-labels",
                 "board-filter-labels",
-                "Filter by label",
+                tr("Filter by label"),
             ),
             FilterMenu::Due => (
                 "board-filter-dues",
                 "board-filter-dues",
-                "Filter by due date",
+                tr("Filter by due date"),
             ),
         };
-        let hover = theme.hover;
-        let button = keys::tab_stop(div().id(key), Role::Button, name, theme)
-            .aria_expanded(open)
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .h(px(30.))
-            .px(px(10.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(if on || open {
-                theme.tab_stroke
-            } else {
-                theme.border
-            })
-            .text_size(px(12.5))
-            .text_color(if on { theme.text } else { theme.muted })
-            .hover(move |s| s.bg(hover))
-            .child(probe(probe_name, 0))
-            .child(text)
-            .child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(9.))
-                    .text_color(theme.faint)
-                    .child(GLYPH_DOWN),
-            )
-            .cursor_pointer()
-            .on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                // The press that closed this list from outside it was on
-                // this button, so it stays closed.
-                let closed_here = match event {
-                    ClickEvent::Mouse(click) => {
-                        page.board.filter_closed_at == Some(click.down.position)
-                    }
-                    _ => false,
-                };
-                page.board.filter_closed_at = None;
-                page.board.filter_menu = match page.board.filter_menu {
-                    Some(now) if now == which => None,
-                    _ if closed_here => None,
-                    _ => Some(which),
-                };
-                cx.notify();
-            }));
+        // A select as wide as its words, the filter's choice in it.
+        let button = ui::select_frame(
+            keys::tab_stop(div().id(key), Role::Button, name, theme).aria_expanded(open),
+            text,
+            open,
+            true,
+            theme,
+        )
+        .min_w(px(0.))
+        .when(on, |b| {
+            b.font_weight(ui::MEDIUM).text_color(theme.accent_ink)
+        })
+        .child(probe(probe_name, 0))
+        .cursor_pointer()
+        .on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            // The press that closed this list from outside it was on
+            // this button, so it stays closed.
+            let closed_here = match event {
+                ClickEvent::Mouse(click) => {
+                    page.board.filter_closed_at == Some(click.down.position)
+                }
+                _ => false,
+            };
+            page.board.filter_closed_at = None;
+            page.board.filter_menu = match page.board.filter_menu {
+                Some(now) if now == which => None,
+                _ if closed_here => None,
+                _ => Some(which),
+            };
+            cx.notify();
+        }));
         let list = open.then(|| {
             let body = div()
                 .id(SharedString::from(format!("{key}-menu")))
@@ -2581,12 +2548,11 @@ impl TasksPage {
                 .min_w(px(200.))
                 .max_w(px(280.))
                 .p(px(4.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.border)
+                .rounded(px(ui::R_POP))
                 .bg(theme.raised)
-                .text_color(theme.text)
-                .shadow_md()
+                .shadow(theme.shadow(3))
+                .text_size(px(ui::TEXT))
+                .text_color(theme.ink)
                 .cursor_pointer()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(cx.listener(|page, event: &MouseDownEvent, _, cx| {
@@ -2595,7 +2561,7 @@ impl TasksPage {
                     cx.notify();
                 }))
                 .children(items);
-            div().absolute().top(px(34.)).left_0().child(
+            div().absolute().top(px(36.)).left_0().child(
                 deferred(anchored().snap_to_window_with_margin(px(8.)).child(
                     crate::motion::popover_enter(body, "board-filter-enter", -4.),
                 ))
@@ -2612,7 +2578,6 @@ impl TasksPage {
 
     /// The slot after the last column, which adds a column.
     fn add_column_slot(&self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let hover = theme.hover;
         let field = self
             .board
             .field
@@ -2625,46 +2590,24 @@ impl TasksPage {
                 .flex_col()
                 .gap(px(5.))
                 .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .h(px(32.))
-                        .border_b_1()
-                        .border_color(theme.tab_stroke)
-                        .text_size(px(13.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(field)
+                    ui::field_frame(true, theme)
+                        .text_color(theme.ink)
+                        .font_weight(ui::SEMIBOLD)
+                        .child(div().flex_1().min_w_0().child(field))
                         .child(probe("board-add-column-field", 0)),
                 )
-                .child(field_hint("Enter adds \u{b7} Esc closes", theme))
+                .child(field_hint(tr("Enter adds \u{b7} Esc closes"), theme))
                 .into_any_element(),
             None => keys::tab_stop(
                 div().id("board-add-column"),
                 Role::Button,
-                "Add a column",
+                tr("Add a column"),
                 theme,
             )
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(32.))
-            .px(px(4.))
-            .border_b_1()
-            .border_color(theme.tab_stroke)
-            .border_dashed()
-            .text_size(px(13.))
-            .text_color(theme.faint)
-            .hover(move |s| s.bg(hover))
+            .map(|add| quiet_row(add, 34., theme))
             .child(probe("board-add-column", 0))
-            .child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .child(GLYPH_ADD),
-            )
-            .child("Add column")
+            .child(ui::glyph(icon::PLUS, ui::ICON_SM))
+            .child(tr("Add column"))
             .cursor_pointer()
             .on_click(cx.listener(|page, _, window, cx| {
                 cx.stop_propagation();
@@ -2675,7 +2618,9 @@ impl TasksPage {
         div()
             .id("board-add-slot")
             .flex_none()
-            .w(px(200.))
+            .w(px(COLUMN_WIDTH))
+            // In line with the lanes, under an empty head.
+            .pt(px(32.))
             .child(body)
             // A column dropped here lands at the right end.
             .on_drag_move(
@@ -2699,9 +2644,27 @@ impl TasksPage {
 fn field_hint(text: &'static str, theme: &Theme) -> Div {
     div()
         .px(px(6.))
-        .text_size(px(11.5))
-        .text_color(theme.faint)
+        .text_size(px(ui::TEXT_XS))
+        .text_color(theme.ink_3)
         .child(text)
+}
+
+/// A quiet row that adds, as Add card and Add column: `height` tall, its
+/// plus and words in the third ink, the hover fill and `ink` under the
+/// pointer.
+fn quiet_row(row: Stateful<Div>, height: f32, theme: &Theme) -> Stateful<Div> {
+    let (hover, ink) = (theme.hover, theme.ink);
+    row.relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(7.))
+        .h(px(height))
+        .px(px(8.))
+        .rounded(px(ui::R2))
+        .text_size(px(ui::TEXT))
+        .text_color(theme.ink_3)
+        .hover(move |s| s.bg(hover).text_color(ink))
 }
 
 #[cfg(test)]

@@ -11,7 +11,10 @@ pub use board::card_detail;
 // For the keys sheet, which names their keys.
 pub use board::{CardDown, CardLeft, CardRight, CardUp, DeleteCard};
 
+use crate::i18n::{tr, trc, tx};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use flumen_model::{
@@ -21,28 +24,25 @@ use flumen_model::{
 use flumen_store::Writer;
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    HoverListenerMode, KeyBinding, Role, ScrollHandle, SharedString, Stateful, Subscription,
-    Toggled, Window, actions, div, prelude::*, px,
+    HoverListenerMode, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollHandle,
+    SharedString, Stateful, Subscription, Toggled, Window, actions, div, prelude::*, px,
 };
 
 use crate::calendars::strip::{self, StripEvent};
 use crate::clock::Clock;
+use crate::editor::icons;
 use crate::keys;
 use crate::loads::{Applied, LoadQueue, Queued, Settled};
 use crate::motion;
 use crate::picker::{self, Dismissed, PickKey, Picked, Picker};
-use crate::platform::{
-    CAPTION_FONT, GLYPH_ADD, GLYPH_BELL, GLYPH_CHECK, GLYPH_DOWN, GLYPH_LEFT, GLYPH_LINE,
-    GLYPH_LINK, GLYPH_PLAY, GLYPH_REPEAT, GLYPH_RIGHT,
-};
 use crate::replay::probe;
 use crate::report::{CompletionLine, FadedLine, FocusReport, TaskLine, TasksSnapshot};
-use crate::search::ToggleSearch;
 use crate::shell::{AppLibrary, OpenLine};
 use crate::spaces::display_title;
 use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
 use crate::ticker::timer_verb;
+use crate::ui;
 
 actions!(tasks, [Dismiss, RenameSelected, ClearDue]);
 
@@ -59,12 +59,21 @@ const HIGHLIGHT_FOR: Duration = Duration::from_millis(1500);
 const CHIPS_PER_ROW: usize = 10;
 /// How many later times of a repeating task Upcoming shows.
 const FADED_TIMES: usize = 3;
-/// The width of a row's quiet hover Focus button when the inspector is closed.
+/// The room a row's `...` takes at its end, kept by rows without one.
 const ACTIONS_WIDTH: f32 = 30.;
+/// The task details panel, as wide as the design's.
+const SHEET_WIDTH: f32 = 364.;
+/// How far the panel floats in from the page's edges.
+const SHEET_INSET: f32 = 8.;
+/// The room the list leaves at its right while the panel is open.
+const SHEET_ROOM: f32 = SHEET_WIDTH + 3. * SHEET_INSET;
+
+/// The list's column, as wide as the design's, centred on the page.
+const LIST_WIDTH: f32 = 736.;
+/// A view's title, as the Tasks, Focus and Settings pages show it.
+pub const PAGE_TITLE: f32 = 26.;
 /// How many days ahead Upcoming shows a day that has events and no tasks.
 const EVENT_DAYS: i32 = 14;
-/// The search icon's glyph in Segoe Fluent Icons.
-const GLYPH_SEARCH: &str = "\u{E721}";
 
 /// Pushes a day's strip of events once, noting the day as shown.
 type DayStrip<'a> = dyn FnMut(Day, &mut Vec<AnyElement>, &mut HashSet<Day>) + 'a;
@@ -80,9 +89,9 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
 
 fn view_label(view: TasksView) -> &'static str {
     match view {
-        TasksView::Today => "Today",
-        TasksView::Upcoming => "Upcoming",
-        TasksView::All => "All",
+        TasksView::Today => tr("Today"),
+        TasksView::Upcoming => tr("Upcoming"),
+        TasksView::All => tr("All"),
     }
 }
 
@@ -235,7 +244,7 @@ impl Chip {
 
 /// A Space's chip, which opens the Space, or its joined line when it has
 /// one. A trashed Space's chip is struck through with "In Trash" and
-/// Restore, except on a joined line, whose row offers "Restore the Space"
+/// Restore, except on a joined line, whose row offers "Restore the note"
 /// itself. `owner` tells apart chips of one Space on different rows, and
 /// `probes` names the chip's probe and Restore's, with their index.
 pub fn space_chip(
@@ -245,38 +254,89 @@ pub fn space_chip(
     probes: (&'static str, &'static str, usize),
     theme: &Theme,
 ) -> AnyElement {
+    space_chip_in(library, owner, chip, probes, true, theme)
+}
+
+/// [`space_chip`], in the soft accent tint when `tinted`, or bare in the
+/// accent colour for a frame that is tinted itself, as the Focus page's
+/// picked notes are.
+pub fn space_chip_in(
+    library: &Entity<AppLibrary>,
+    owner: String,
+    chip: &Chip,
+    probes: (&'static str, &'static str, usize),
+    tinted: bool,
+    theme: &Theme,
+) -> AnyElement {
     let (chip_probe, restore_probe, nth) = probes;
     let space = chip.space;
     let name = match chip.trashed {
-        true => format!("{}, in Trash", chip.title),
+        true => trf!("{title}, in Trash", title = chip.title),
         false => chip.title.to_string(),
     };
-    // A note's link, in the link blue with no frame, as the sketch shows
-    // a task's note right after its name.
-    let frame = chip_frame(format!("chip-{owner}-{space}"), Role::Link, name, theme)
-        .border_color(gpui::transparent_black())
-        .px(px(4.))
-        .text_size(px(13.))
-        .text_color(theme.link)
-        .child(probe(chip_probe, nth))
-        .child(
-            div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(11.))
-                .when(chip.line.is_some(), |glyph| glyph.text_color(theme.accent))
-                .child(if chip.line.is_some() {
-                    GLYPH_LINE
+    // A note's link, as the design shows a task's note: its page icon in
+    // the third ink and its name in the second, quiet until the pointer
+    // gives it the hover fill and the accent's ink. A joined line's link
+    // shows the line's icon instead. In a tinted frame, as the Focus
+    // page's picked notes, it takes the frame's accent ink.
+    let glyph = match chip.line {
+        Some(_) => icons::menu::LINK,
+        None => icons::menu::PAGE,
+    };
+    let (hover, accent_ink) = (theme.hover, theme.accent_ink);
+    let ink = if tinted {
+        theme.ink_2
+    } else {
+        theme.accent_ink
+    };
+    let frame = keys::tab_stop(
+        div().id(SharedString::from(format!("chip-{owner}-{space}"))),
+        Role::Link,
+        name,
+        theme,
+    )
+    .relative()
+    .flex()
+    .flex_none()
+    .items_center()
+    .gap(px(5.))
+    .h(px(22.))
+    .px(px(6.))
+    .rounded(px(ui::R2))
+    .text_size(px(ui::TEXT_SM))
+    .text_color(ink)
+    .when(!chip.trashed, |frame| {
+        frame.hover(move |s| s.bg(hover).text_color(accent_ink))
+    })
+    .child(probe(chip_probe, nth))
+    .child(
+        div()
+            .flex_none()
+            .text_color(if tinted {
+                theme.ink_3
+            } else {
+                theme.accent_ink
+            })
+            .child(icons::icon(
+                glyph,
+                ui::ICON_SM,
+                if tinted {
+                    theme.ink_3
                 } else {
-                    GLYPH_LINK
-                }),
-        )
-        .child(
-            div()
-                .max_w(px(160.))
-                .truncate()
-                .when(chip.trashed, |title| title.line_through())
-                .child(chip.title.clone()),
-        );
+                    theme.accent_ink
+                },
+            )),
+    )
+    .child(
+        div()
+            .max_w(px(160.))
+            .truncate()
+            .when(chip.trashed, |title| title.line_through())
+            .child(chip.title.clone()),
+    )
+    .when(!chip.trashed, |frame| {
+        frame.tooltip(crate::key_sheet::tooltip(tr("Open the linked note"), &[]))
+    });
     let library = library.clone();
     if !chip.trashed {
         let line = chip.line;
@@ -296,23 +356,23 @@ pub fn space_chip(
     }
     let restore = chip.line.is_none();
     frame
-        .text_color(theme.muted)
-        .child(div().text_size(px(11.)).child("In Trash"))
+        .text_color(theme.ink_3)
+        .child(div().text_size(px(ui::TEXT_XS)).child(tr("In Trash")))
         .when(restore, |frame| {
             frame.child(
                 keys::tab_stop(
                     div().id(SharedString::from(format!("restore-{owner}-{space}"))),
                     Role::Button,
-                    format!("Restore {}", chip.title),
+                    trf!("Restore {title}", title = chip.title),
                     theme,
                 )
                 .relative()
                 .px(px(6.))
-                .rounded(px(8.))
-                .text_color(theme.accent)
+                .rounded(px(ui::R2))
+                .text_color(theme.accent_ink)
                 .hover(|s| s.underline())
                 .child(probe(restore_probe, nth))
-                .child("Restore")
+                .child(tr("Restore"))
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {
                     let now = Clock::now(cx);
@@ -416,9 +476,9 @@ impl RowData {
                 .filter(|space| !library.space(*space).is_some_and(Space::is_active)),
             chips,
             done_at: task.done_at(),
-            estimate: task
-                .estimate()
-                .map(|estimate| estimate.progress(library.time_worked_ms(task.id()))),
+            estimate: task.estimate().map(|estimate| {
+                dates::estimate_progress(estimate, library.time_worked_ms(task.id()))
+            }),
             repeat: task.repeat().map(dates::repeat_summary),
             reminder: task.reminder(),
             reminded: task.reminder_fired(crate::platform::local_to_timestamp),
@@ -449,6 +509,110 @@ impl RowData {
     }
 }
 
+/// The width each task's title had in the last frame, in a list row or on
+/// a board card, so a title cut to fit gets its whole text in a tooltip.
+#[derive(Clone, Default)]
+pub(crate) struct TitleRoom(Rc<RefCell<HashMap<TaskId, f32>>>);
+
+impl TitleRoom {
+    /// Drawn over a title, it keeps the width the title had.
+    pub(crate) fn probe(&self, task: TaskId) -> impl IntoElement + use<> {
+        let room = self.0.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                room.borrow_mut().insert(task, f32::from(bounds.size.width));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// Whether `title`, at `size` px, took more than `lines` lines of the
+    /// width it had in the last frame, so it was cut.
+    pub(crate) fn cut(
+        &self,
+        task: TaskId,
+        title: &str,
+        size: f32,
+        lines: usize,
+        window: &Window,
+    ) -> bool {
+        let Some(width) = self.0.borrow().get(&task).copied().filter(|w| *w > 0.) else {
+            return false;
+        };
+        let font = gpui::Font {
+            fallbacks: crate::i18n::font_fallbacks(),
+            ..gpui::font(ui::text_face())
+        };
+        let run = gpui::TextRun {
+            len: title.len(),
+            font,
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let Ok(shaped) = window.text_system().shape_text(
+            title.to_owned().into(),
+            px(size),
+            &[run],
+            Some(px(width)),
+            None,
+        ) else {
+            return false;
+        };
+        shaped
+            .iter()
+            .map(|line| line.wrap_boundaries().len() + 1)
+            .sum::<usize>()
+            > lines
+    }
+}
+
+/// How wide a cut title's tooltip grows before it wraps.
+const TITLE_TIP_WIDTH: f32 = 360.;
+/// A tooltip's padding at each side, as `ui::tip` draws it.
+const TIP_PAD: f32 = 8.;
+
+/// A cut title's tooltip: the whole title, wrapped.
+struct TitleTip(SharedString);
+
+impl Render for TitleTip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A width of its own, the title's or at most `TITLE_TIP_WIDTH`, so
+        // the text wraps inside it and the tooltip grows to its lines.
+        let font = gpui::Font {
+            fallbacks: crate::i18n::font_fallbacks(),
+            ..gpui::font(ui::text_face())
+        };
+        let run = gpui::TextRun {
+            len: self.0.len(),
+            font,
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window
+            .text_system()
+            .shape_line(self.0.clone(), px(ui::TEXT_SM), &[run], None);
+        let width = (f32::from(line.width) + TIP_PAD * 2. + 2.).min(TITLE_TIP_WIDTH);
+        ui::tip(self.0.clone(), None, cx.global::<Theme>())
+            .flex_col()
+            .items_stretch()
+            .w(px(width))
+            .line_height(gpui::relative(1.4))
+    }
+}
+
+/// The tooltip of a title cut to fit, for `.tooltip`.
+pub(crate) fn title_tip(title: SharedString) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    move |_, cx| cx.new(|_| TitleTip(title.clone())).into()
+}
+
 pub struct TasksPage {
     library: Entity<AppLibrary>,
     focus: FocusHandle,
@@ -459,6 +623,8 @@ pub struct TasksPage {
     hovered: Option<TaskId>,
     /// Whether the last click on a task's box checked a repeating task.
     repeat_checked: bool,
+    /// How wide each title was, for the tooltip on a cut one.
+    title_room: TitleRoom,
     /// Tasks checked here that show a brief beat before moving to Done.
     lingering: HashMap<TaskId, u64>,
     /// Repeating tasks just checked: kept in place with their completed day and
@@ -470,6 +636,12 @@ pub struct TasksPage {
     /// The right-hand Task Inspector for the selected task.
     inspector: Option<plan::InspectorState>,
     done_open: bool,
+    /// The words the list is filtered by, shown as a chip under the tabs.
+    filter: Option<String>,
+    /// The open Filter tasks dialog's field.
+    filter_field: Option<Entity<TextField>>,
+    /// A row's menu from its `...` button: the task and where it opened.
+    row_menu: Option<(TaskId, Point<Pixels>)>,
     deleted: Option<Deleted>,
     completed: Option<Completed>,
     checked: Option<Checked>,
@@ -508,16 +680,13 @@ impl TasksPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let add = cx.new(|cx| TextField::new("Add a task", cx).compact().bare());
-        cx.subscribe_in(&add, window, |page, field, _: &Submitted, window, cx| {
-            let text = field.read(cx).text().to_owned();
-            let today = Clock::today(cx);
-            let due = due_on_add(page.library.read(cx).ui().tasks_view(), today);
-            page.change(cx, |library, now| {
-                library.add_task(&text, due, now);
-            });
-            field.update(cx, |field, cx| field.set_text("", cx));
-            window.focus(&field.focus_handle(cx), cx);
+        let add = cx.new(|cx| {
+            TextField::new(tx("Add a task and press Enter"), cx)
+                .compact()
+                .bare()
+        });
+        cx.subscribe_in(&add, window, |page, _, _: &Submitted, window, cx| {
+            page.add_typed(window, cx)
         })
         .detach();
         cx.on_focus(&add.focus_handle(cx), window, |page, _, cx| {
@@ -541,7 +710,8 @@ impl TasksPage {
         let loading = cx.new(|_| LoadQueue::new(library.clone(), store));
         cx.subscribe(&loading, |page, _, settled, cx| {
             if let Settled::Failed(reason) = settled {
-                page.problem = Some(format!("The Space can\u{2019}t be opened: {reason}").into());
+                page.problem =
+                    Some(trf!("The note can\u{2019}t be opened: {reason}", reason = reason).into());
                 cx.notify();
             }
         })
@@ -554,11 +724,16 @@ impl TasksPage {
             selected: None,
             hovered: None,
             repeat_checked: false,
+            title_room: TitleRoom::default(),
             lingering: HashMap::new(),
             repeat_lingering: HashMap::new(),
             check_pops: HashMap::new(),
             inspector: None,
-            done_open: false,
+            // Done shows its tasks, as the design does; its heading folds it.
+            done_open: true,
+            filter: None,
+            filter_field: None,
+            row_menu: None,
             deleted: None,
             completed: None,
             checked: None,
@@ -575,6 +750,20 @@ impl TasksPage {
             focused: None,
             board: board::BoardState::default(),
         }
+    }
+
+    /// Adds the task typed in the field at the top of the list, due on the
+    /// view's nearest day, and empties the field for the next.
+    fn add_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.add.clone();
+        let text = field.read(cx).text().to_owned();
+        let today = Clock::today(cx);
+        let due = due_on_add(self.library.read(cx).ui().tasks_view(), today);
+        self.change(cx, |library, now| {
+            library.add_task(&text, due, now);
+        });
+        field.update(cx, |field, cx| field.set_text("", cx));
+        window.focus(&field.focus_handle(cx), cx);
     }
 
     fn token(&mut self) -> u64 {
@@ -926,7 +1115,7 @@ impl TasksPage {
         }
         let title = task.title().trim().to_owned();
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Task title", cx).compact();
+            let mut field = TextField::new(tx("Task title"), cx).compact();
             if bare {
                 field = field.bare();
             }
@@ -1017,6 +1206,113 @@ impl TasksPage {
         });
     }
 
+    /// A row's menu from its `...` button: open the task's details, focus
+    /// on it, rename it, set its due date, repeat or estimate, link a note,
+    /// or delete it.
+    fn row_menu_element(
+        &self,
+        id: TaskId,
+        at: Point<Pixels>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::context_menu::{MenuRow, menu};
+        use crate::editor::icons::{Glyph, menu as icon};
+        let done = self.library.read(cx).task(id).is_some_and(Task::is_done);
+        let mut rows = vec![
+            MenuRow::new(
+                "task-menu-open",
+                tr("Open details"),
+                move |page: &mut Self, window, cx| page.inspect_task(id, None, window, cx),
+            )
+            .icon(icon::PANEL),
+        ];
+        if !done {
+            rows.push(
+                MenuRow::new(
+                    "task-menu-focus",
+                    tr("Focus on this task"),
+                    move |page: &mut Self, _, cx| page.focus_on(id, cx),
+                )
+                .icon(icon::FOCUS),
+            );
+        }
+        rows.push(
+            MenuRow::new(
+                "task-menu-rename",
+                tr("Rename"),
+                move |page: &mut Self, window, cx| page.start_rename(id, false, window, cx),
+            )
+            .icon(icon::PEN),
+        );
+        let props: [(&'static str, &'static str, plan::InspectorProp, Glyph); 4] = [
+            (
+                "task-menu-due",
+                tr("Due date\u{2026}"),
+                plan::InspectorProp::Due,
+                icon::CALENDAR,
+            ),
+            (
+                "task-menu-repeat",
+                tr("Repeat\u{2026}"),
+                plan::InspectorProp::Repeat,
+                icon::UNDO,
+            ),
+            (
+                "task-menu-estimate",
+                tr("Estimate\u{2026}"),
+                plan::InspectorProp::Estimate,
+                icon::FOCUS,
+            ),
+            (
+                "task-menu-link",
+                tr("Link a note\u{2026}"),
+                plan::InspectorProp::Notes,
+                icon::NOTE,
+            ),
+        ];
+        for (ix, (row_id, label, prop, glyph)) in props.into_iter().enumerate() {
+            let row = MenuRow::new(row_id, label, move |page: &mut Self, window, cx| {
+                let was_open = page.inspector.as_ref().is_some_and(|insp| insp.task == id);
+                page.inspect_task(id, Some(prop), window, cx);
+                // Linking from the menu is a quick pick: when the picker
+                // closes, the panel it needed closes with it.
+                if let Some(insp) = &mut page.inspector
+                    && prop == plan::InspectorProp::Notes
+                    && !was_open
+                {
+                    insp.from_menu = true;
+                }
+            })
+            .icon(glyph);
+            rows.push(if ix == 0 { row.rule() } else { row });
+        }
+        rows.push(
+            MenuRow::new(
+                "task-menu-delete",
+                tr("Delete task"),
+                move |page: &mut Self, window, cx| {
+                    page.delete(id, cx);
+                    window.focus(&page.focus, cx);
+                },
+            )
+            .icon(icon::TRASH)
+            .rule(),
+        );
+        menu(
+            "task-menu",
+            tr("Task actions"),
+            at,
+            rows,
+            theme,
+            |page: &mut Self, cx| {
+                page.row_menu = None;
+                cx.notify();
+            },
+            cx,
+        )
+    }
+
     fn undo_delete(&mut self, cx: &mut Context<Self>) {
         if let Some(deleted) = self.deleted.take() {
             self.line_verb(LineVerb::Restore(deleted.task), cx);
@@ -1039,6 +1335,90 @@ impl TasksPage {
 
     /// What the view shows, read out of the library. The faded times are
     /// worked out only for Upcoming, the one view that shows them.
+    /// Whether a task's title holds the list's filter, ignoring case.
+    fn passes(&self, title: &str) -> bool {
+        self.filter
+            .as_ref()
+            .is_none_or(|words| title.to_lowercase().contains(&words.to_lowercase()))
+    }
+
+    /// Opens Filter tasks with the filter's words typed in its field.
+    fn open_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = self.filter.clone().unwrap_or_default();
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(tx("Words in a task’s name"), cx)
+                .named(tx("Filter tasks"))
+                .in_bar(13., 20.);
+            field.set_text(&words, cx);
+            field
+        });
+        cx.subscribe_in(&field, window, |page, _, _: &Submitted, window, cx| {
+            page.apply_filter(window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&field, window, |page, _, _: &Cancelled, window, cx| {
+            page.close_filter(window, cx);
+        })
+        .detach();
+        window.focus(&field.focus_handle(cx), cx);
+        self.filter_field = Some(field);
+        cx.notify();
+    }
+
+    /// Filters the list by the dialog's words, or shows it all when none.
+    fn apply_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = &self.filter_field {
+            let words = field.read(cx).text().trim().to_owned();
+            self.filter = (!words.is_empty()).then_some(words);
+        }
+        self.close_filter(window, cx);
+    }
+
+    fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_field = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The Filter tasks dialog: a field and Save, as the design asks.
+    fn filter_dialog(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let field = self.filter_field.as_ref()?;
+        let body = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(crate::context_menu::dialog_field(
+                field,
+                "tasks-filter-field",
+                theme,
+                window,
+                cx,
+            ))
+            .child(
+                crate::context_menu::dialog_primary("tasks-filter-save", tr("Save"), theme)
+                    .child(probe("tasks-filter-save", 0))
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        cx.stop_propagation();
+                        page.apply_filter(window, cx);
+                    })),
+            );
+        Some(crate::context_menu::dialog(
+            "tasks-filter",
+            "tasks-filter",
+            tr("Filter tasks"),
+            body,
+            theme,
+            window,
+            cx,
+            |page: &mut Self, window, cx| page.close_filter(window, cx),
+        ))
+    }
+
     fn listing(&self, today: Day, cx: &App) -> Listing {
         let library = self.library.read(cx);
         let view = library.ui().tasks_view();
@@ -1048,6 +1428,7 @@ impl TasksPage {
             TasksView::All => library.tasks_open(),
         };
         open.retain(|task| !self.repeat_lingering.contains_key(&task.id()));
+        open.retain(|task| self.passes(task.display_title()));
         let lingering = self.lingering.keys().filter_map(|id| library.task(*id));
         let mut entries: Vec<(&Task, Option<Day>, bool)> = listed(view, today, open, lingering)
             .into_iter()
@@ -1093,6 +1474,7 @@ impl TasksPage {
         let done = done_listed(view, today, library.tasks_done(), done_on)
             .into_iter()
             .filter(|task| !self.lingering.contains_key(&task.id()))
+            .filter(|task| self.passes(task.display_title()))
             .map(|task| RowData::read(task, None, library))
             .collect();
         let completions = match view {
@@ -1100,6 +1482,7 @@ impl TasksPage {
                 .completions_done()
                 .into_iter()
                 .filter_map(|completion| CompletionRow::read(completion, library))
+                .filter(|row| self.passes(&row.title))
                 .collect(),
             _ => vec![],
         };
@@ -1110,6 +1493,7 @@ impl TasksPage {
                 library
                     .faded_times(today, FADED_TIMES)
                     .into_iter()
+                    .filter(|(task, _)| self.passes(task.display_title()))
                     .map(|(task, day)| {
                         let first = last_day != Some(day) && !task_days.contains(&day);
                         last_day = Some(day);
@@ -1157,135 +1541,167 @@ impl TasksPage {
         strip::by_day(calendars, &found, from, to)
     }
 
-    /// The page's top: the view's name in large type with a quiet line
-    /// under it, then on the right the view's tabs, the list and board
-    /// switch, and search. The list adds the quiet row that adds a task.
+    /// The page's top, on one line: the Tasks title, the view's segments
+    /// (on the board, its filters), then at the right search, the filter's
+    /// words while one is set, and the list and board segments. The list
+    /// adds the field that adds a task under it.
     fn header(
         &self,
         view: TasksView,
-        board: bool,
-        subtitle: String,
+        board_filters: Option<AnyElement>,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let board = board_filters.is_some();
+        let hover = theme.hover;
         let tabs = TasksView::ALL.into_iter().enumerate().map(|(k, each)| {
             let selected = each == view;
-            let text = theme.text;
-            keys::tab_stop(div().id(each.key()), Role::Tab, view_label(each), theme)
-                .aria_selected(selected)
-                .relative()
-                .flex()
-                .items_center()
-                .h(px(30.))
-                .px(px(1.))
-                .text_size(px(13.))
-                .border_b_2()
-                .when(selected, |tab| {
-                    tab.border_color(theme.text)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                })
-                .when(!selected, |tab| {
-                    tab.border_color(gpui::transparent_black())
-                        .text_color(theme.muted)
-                        .hover(move |s| s.text_color(text))
-                })
-                .child(probe("tasks-view", k))
-                .child(view_label(each))
-                .cursor_pointer()
-                .on_click(cx.listener(move |page, _, _, cx| page.set_view(each, cx)))
+            ui::segment(
+                keys::tab_stop(div().id(each.key()), Role::Tab, view_label(each), theme)
+                    .aria_selected(selected),
+                selected,
+                true,
+                theme,
+            )
+            .child(probe("tasks-view", k))
+            .child(view_label(each))
+            .cursor_pointer()
+            .on_click(cx.listener(move |page, _, _, cx| page.set_view(each, cx)))
         });
-        // The app's search, which finds tasks as well as notes.
-        let find_ways = [crate::key_sheet::Way::Bound(
-            crate::key_sheet::boxed::<ToggleSearch>,
-            crate::key_sheet::ANYWHERE,
-        )];
-        let search = icon_button(
-            "tasks-search".to_owned(),
-            GLYPH_SEARCH,
-            crate::key_sheet::tip("Find a task", &find_ways, cx),
+        // Find tasks: a dialog whose words filter the list.
+        let search = ui::icon_button(
+            "tasks-search",
+            icons::menu::SEARCH,
+            tr("Find tasks"),
+            ui::H,
+            ui::Lit::Off,
             theme,
         )
-        .size(px(30.))
-        .rounded(px(8.))
-        .text_size(px(14.))
         .child(probe("tasks-search", 0))
-        .tooltip(crate::key_sheet::tooltip("Find a task", &find_ways))
-        .cursor_pointer()
-        .on_click(|_, window, cx| window.dispatch_action(ToggleSearch.boxed_clone(), cx));
-        // The quiet row where a task is typed, at the top of the list.
-        let add = div()
-            .relative()
-            .flex()
-            .items_center()
+        .tooltip(crate::key_sheet::tooltip(tr("Find tasks"), &[]))
+        .on_click(cx.listener(|page, _, window, cx| {
+            cx.stop_propagation();
+            page.open_filter(window, cx);
+        }));
+        // The filter's words with an x that shows the whole list again.
+        let filter_chip = self.filter.clone().map(|words| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .h(px(ui::H))
+                .pl(px(10.))
+                .pr(px(2.))
+                .rounded(px(ui::R2))
+                .bg(theme.accent_soft)
+                .text_color(theme.accent_ink)
+                .text_size(px(ui::TEXT))
+                .font_weight(ui::MEDIUM)
+                .child(div().max_w(px(220.)).truncate().child(words))
+                .child(
+                    keys::tab_stop(
+                        div().id("tasks-filter-clear"),
+                        Role::Button,
+                        tr("Clear the filter"),
+                        theme,
+                    )
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(ui::H_SM))
+                    .rounded(px(ui::R2))
+                    .hover(move |s| s.bg(hover))
+                    .child(ui::glyph(icons::menu::CLOSE, ui::ICON_SM))
+                    .child(probe("tasks-filter-clear", 0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        cx.stop_propagation();
+                        page.filter = None;
+                        cx.notify();
+                    })),
+                )
+        });
+        // The framed field where a task is typed: a plus before it, and
+        // its Add button at its end.
+        let typing = self.add.focus_handle(cx).is_focused(window);
+        let add = ui::field_frame(typing, theme)
+            .mt(px(4.))
+            .h(px(38.))
+            .pl(px(12.))
+            .pr(px(4.))
             .gap(px(10.))
-            .h(px(40.))
-            .mt(px(16.))
-            .px(px(10.))
-            .border_b_1()
-            .border_color(theme.sheet_border)
-            .text_size(px(13.5))
             .child(
                 div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(12.))
-                    .text_color(theme.faint)
-                    .child(GLYPH_ADD),
+                    .flex_none()
+                    .text_color(theme.ink_3)
+                    .child(ui::glyph(icons::menu::PLUS, ui::ICON)),
             )
-            .child(div().flex_1().min_w_0().child(self.add.clone()))
             .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(theme.faint)
-                    .child("Enter"),
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(theme.ink)
+                    .child(self.add.clone()),
             )
-            .child(probe("tasks-add", 0));
-        let pad_x = match (board, self.inspector.is_some()) {
-            (true, _) => 24.,
-            (false, true) => 24.,
-            (false, false) => 32.,
+            .child(probe("tasks-add", 0))
+            .child(
+                ui::button_frame(
+                    keys::tab_stop(div().id("tasks-add-button"), Role::Button, tr("Add"), theme),
+                    ui::Kind::Quiet,
+                    ui::Size::Small,
+                    true,
+                    theme,
+                )
+                .h(px(30.))
+                .child(tr("Add"))
+                .child(probe("tasks-add-button", 0))
+                .on_click(cx.listener(|page, _, window, cx| {
+                    cx.stop_propagation();
+                    page.add_typed(window, cx);
+                })),
+            );
+        let pad_x = 32.;
+        // The list's views as segments, or over the board its filters.
+        let second = match board_filters {
+            None => ui::segments("tasks-views", tr("Tasks to show"), theme)
+                .children(tabs)
+                .into_any_element(),
+            Some(filters) => filters,
         };
-        let tabs = (!board).then(|| div().flex().gap(px(18.)).children(tabs));
-        let title = if board { "Board" } else { view_label(view) };
         div()
             .flex()
             .flex_col()
             .flex_none()
             .w_full()
+            .when(!board, |header| header.max_w(px(LIST_WIDTH + 2. * pad_x)))
+            .self_center()
             .px(px(pad_x))
-            .pt(px(22.))
-            .pb(px(if board { 0. } else { 6. }))
+            .pt(px(28.))
+            .pb(px(if board { 14. } else { 6. }))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(16.))
+                    .gap(px(12.))
+                    .mb(px(12.))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .flex_initial()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(22.))
-                                    .line_height(px(28.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(theme.faint)
-                                    .truncate()
-                                    .child(subtitle),
-                            ),
+                            .flex_none()
+                            .font_family(ui::display_face())
+                            .text_size(px(PAGE_TITLE))
+                            .line_height(px(32.))
+                            .font_weight(ui::BOLD)
+                            .text_color(theme.ink)
+                            .child(tr("Tasks")),
                     )
+                    .child(second)
                     .child(div().flex_1())
-                    .children(tabs)
-                    .child(self.mode_switch(board, theme, cx))
-                    .child(search),
+                    .child(search)
+                    .children(filter_chip)
+                    .child(self.mode_switch(board, theme, cx)),
             )
             .when(!board, |header| header.child(add))
     }
@@ -1296,17 +1712,22 @@ impl TasksPage {
         row: &RowData,
         today: Day,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = row.id;
+        // A title cut to the row's width shows whole in a tooltip.
+        let cut = self.title_room.cut(id, &row.title, ui::TEXT_MD, 1, window);
         let read_only = row.trashed_line.is_some();
-        let inspector_open = self.inspector.is_some();
         let inspected = self.inspector.as_ref().is_some_and(|i| i.task == id);
         let renaming = self.rename.as_ref().filter(|r| r.task == id);
-        let hovered = self.hovered == Some(id) || self.keys_in == Some(id);
         let selected = inspected || self.selected == Some(id);
         let highlighted = self.highlight.is_some_and(|(task, _)| task == id);
         let hover = theme.hover;
+        // The row under the pointer, picked or with the keys shows its
+        // quiet actions.
+        let current = selected || self.hovered == Some(id) || self.keys_in == Some(id);
+        let meta_icon = |glyph| icons::icon(glyph, ui::ICON_SM, theme.ink_3);
 
         let pop = self.check_pops.get(&id).and_then(|started| {
             let t = started.elapsed().as_secs_f32() / motion::CHECK_POP.as_secs_f32();
@@ -1351,16 +1772,19 @@ impl TasksPage {
             )
             .aria_selected(selected)
             .relative()
-            .flex_initial()
+            .flex_1()
             .min_w_0()
-            .py(px(2.))
-            .text_size(px(13.5))
+            .py(px(5.))
+            .text_size(px(ui::TEXT_MD))
+            .text_color(theme.ink)
             .truncate()
             .when(row.done, |title| {
-                title.line_through().text_color(theme.muted)
+                title.line_through().text_color(theme.ink_3)
             })
             .child(probe("task-title", ix))
             .child(row.title.clone())
+            .child(self.title_room.probe(id))
+            .when(cut, |title| title.tooltip(title_tip(row.title.clone())))
             // Delete clears the due date from the row as from its chip, since
             // a row under its day's heading shows no chip.
             .when(row.due.is_some() && row.trashed_line.is_none(), |title| {
@@ -1388,28 +1812,33 @@ impl TasksPage {
         let due: Option<AnyElement> = match row.due.filter(|_| show_due) {
             Some(due) => {
                 let shown = if row.under_day {
-                    "Overdue".to_owned()
+                    tr("Overdue").to_owned()
                 } else {
                     dates::chip(due, today)
                 };
                 Some(
                     meta_frame(
                         format!("due-{id}"),
-                        format!(
-                            "Due {}{}{}",
-                            dates::chip(due, today),
-                            if overdue { ", overdue" } else { "" },
-                            row.repeat
-                                .as_ref()
-                                .map_or(String::new(), |repeat| format!(". {repeat}"))
-                        ),
+                        {
+                            let date = dates::chip_in_sentence(due, today);
+                            let due = if overdue {
+                                trf!("Due {date}, overdue", date = date)
+                            } else {
+                                trf!("Due {date}", date = date)
+                            };
+                            match row.repeat.as_ref() {
+                                Some(repeat) => trf!("{due}. {repeat}", due = due, repeat = repeat),
+                                None => due,
+                            }
+                        },
                         theme,
                     )
-                    .when(overdue, |chip| {
-                        chip.text_color(theme.warning_text)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
+                    .text_color(if overdue { theme.warn } else { theme.ink_2 })
+                    // The date keeps its one line: Devanagari's measure can
+                    // fall short of its shaped width and wrap mid-letter.
+                    .whitespace_nowrap()
                     .child(probe("task-due", ix))
+                    .child(meta_icon(icons::menu::CALENDAR))
                     .child(shown)
                     .cursor_pointer()
                     .on_click(cx.listener(move |page, _, window, cx| {
@@ -1423,6 +1852,24 @@ impl TasksPage {
                     .into_any_element(),
                 )
             }
+            // A row with no date says so, muted, in the date's place; a
+            // click sets one.
+            // It shows only while the row is current, as the row's other
+            // actions do.
+            None if !row.under_day && !read_only => Some(
+                meta_frame(format!("due-{id}"), tr("No date"), theme)
+                    .when(!current, |chip| chip.opacity(0.))
+                    .whitespace_nowrap()
+                    .child(probe("task-due", ix))
+                    .child(meta_icon(icons::menu::CALENDAR))
+                    .child(tr("No date"))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        cx.stop_propagation();
+                        page.inspect_task(id, Some(plan::InspectorProp::Due), window, cx);
+                    }))
+                    .into_any_element(),
+            ),
             None => None,
         };
 
@@ -1433,26 +1880,38 @@ impl TasksPage {
                 .flex_none()
                 .items_center()
                 .gap(px(4.))
-                .text_size(px(12.))
-                .text_color(theme.faint)
+                .gap(px(5.))
+                .max_w(px(220.))
+                .text_size(px(ui::TEXT_SM))
+                .text_color(theme.ink_3)
+                .child(meta_icon(icons::menu::REPEAT))
                 .child(
                     div()
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(10.))
-                        .child(GLYPH_REPEAT),
+                        .id(SharedString::from(format!("repeat-{id}")))
+                        .min_w_0()
+                        .truncate()
+                        // Longer in other languages: cut, whole in a tooltip.
+                        .when(crate::i18n::current() != crate::i18n::Lang::En, |line| {
+                            line.tooltip(crate::key_sheet::tooltip(text.clone(), &[]))
+                        })
+                        .child(text.clone()),
                 )
-                .child(text.clone())
         });
 
         let estimate = row.estimate.as_ref().map(|text| {
-            meta_frame(format!("estimate-{id}"), format!("Estimate, {text}"), theme)
-                .child(probe("task-estimate", ix))
-                .child(text.clone())
-                .cursor_pointer()
-                .on_click(cx.listener(move |page, _, window, cx| {
-                    cx.stop_propagation();
-                    page.inspect_task(id, Some(plan::InspectorProp::Estimate), window, cx);
-                }))
+            meta_frame(
+                format!("estimate-{id}"),
+                trf!("Estimate, {text}", text = text),
+                theme,
+            )
+            .child(probe("task-estimate", ix))
+            .child(meta_icon(icons::menu::CLOCK))
+            .child(text.clone())
+            .cursor_pointer()
+            .on_click(cx.listener(move |page, _, window, cx| {
+                cx.stop_propagation();
+                page.inspect_task(id, Some(plan::InspectorProp::Estimate), window, cx);
+            }))
         });
 
         let reminder = row.reminder.filter(|_| !row.done).map(|rem| {
@@ -1466,42 +1925,53 @@ impl TasksPage {
                     offset_days,
                     hour,
                     minute,
-                } if offset_days < 0 => format!("{}d before {hour:02}:{minute:02}", -offset_days),
+                } if offset_days < 0 => trn!(
+                    "{count}d before {time}",
+                    "{count}d before {time}",
+                    -offset_days,
+                    time = format!("{hour:02}:{minute:02}")
+                ),
                 Reminder::OnDue {
                     offset_days,
                     hour,
                     minute,
-                } => format!("+{offset_days}d {hour:02}:{minute:02}"),
+                } => trn!(
+                    "+{count}d {time}",
+                    "+{count}d {time}",
+                    offset_days,
+                    time = format!("{hour:02}:{minute:02}")
+                ),
                 Reminder::At(at) => {
                     let local = crate::platform::local_time(at);
-                    format!(
-                        "{} {:02}:{:02}",
-                        dates::chip(local.day, today),
-                        local.hour,
-                        local.minute
+                    trcf!(
+                        "date: day and time",
+                        "{date} {time}",
+                        date = dates::chip(local.day, today),
+                        time = format!("{:02}:{:02}", local.hour, local.minute)
                     )
                 }
             };
-            let suffix = match (row.reminded, rem) {
-                (true, _) => ", sent",
-                (false, Reminder::OnDue { .. }) if row.repeat.is_some() => ", repeats with task",
-                (false, Reminder::OnDue { .. }) => ", follows due date",
-                (false, Reminder::At(_)) => "",
+            let aria = match (row.reminded, rem) {
+                (true, _) => trf!("Reminder, {time}, sent", time = label),
+                (false, Reminder::OnDue { .. }) if row.repeat.is_some() => {
+                    trf!("Reminder, {time}, repeats with task", time = label)
+                }
+                (false, Reminder::OnDue { .. }) => {
+                    trf!("Reminder, {time}, follows due date", time = label)
+                }
+                (false, Reminder::At(_)) => trf!("Reminder, {time}", time = label),
             };
-            let aria = format!("Reminder, {label}{suffix}");
             meta_frame(format!("reminder-{id}"), aria, theme)
                 .child(probe("task-reminder", ix))
-                .child(
-                    div()
-                        .font_family(CAPTION_FONT)
-                        .text_size(px(10.))
-                        .text_color(if row.reminded {
-                            theme.faint
-                        } else {
-                            theme.accent
-                        })
-                        .child(GLYPH_BELL),
-                )
+                .child(icons::icon(
+                    icons::menu::BELL,
+                    ui::ICON_SM,
+                    if row.reminded {
+                        theme.ink_3
+                    } else {
+                        theme.accent_ink
+                    },
+                ))
                 .child(label)
                 .cursor_pointer()
                 .on_click(cx.listener(move |page, _, window, cx| {
@@ -1526,30 +1996,46 @@ impl TasksPage {
             })
             .collect();
 
-        // Show the single quiet hover Focus button ONLY while the right-hand
-        // inspector is closed, so there is never a duplicate Focus button.
-        let actions = (!inspector_open).then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .justify_end()
-                .w(px(ACTIONS_WIDTH))
-                .when(!hovered, |actions| actions.opacity(0.))
-                .when(renaming.is_none() && !row.done, |actions| {
-                    actions.child(
-                        play_button(format!("focus-{id}"), "Focus on this task", theme)
-                            .when(hovered, |button| button.child(probe("task-focus", ix)))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                cx.stop_propagation();
-                                page.focus_on(id, cx);
-                            })),
-                    )
-                })
+        // The row's `...` plans the task in its details sheet; the row's
+        // actions are its right-click menu.
+        let menu_open = self.row_menu.is_some_and(|(task, _)| task == id);
+        let more = (!read_only).then(|| {
+            keys::tab_stop(
+                div().id(SharedString::from(format!("task-more-{id}"))),
+                Role::Button,
+                trf!("Plan {title}", title = row.title),
+                theme,
+            )
+            .tooltip(crate::key_sheet::tooltip(tr("Plan task"), &[]))
+            .map(|more| {
+                ui::icon_frame(
+                    more,
+                    ui::H,
+                    if menu_open {
+                        ui::Lit::Open
+                    } else {
+                        ui::Lit::Off
+                    },
+                    theme,
+                )
+            })
+            // Drawn on every row so its probe stays, seen only while the
+            // row is current.
+            .when(!current && !menu_open, |more| more.opacity(0.))
+            .child(crate::context_menu::menu_icon(
+                icons::menu::MORE,
+                theme.ink_3,
+            ))
+            .child(probe("task-more", ix))
+            .cursor_pointer()
+            .on_click(cx.listener(move |page, _, window, cx| {
+                cx.stop_propagation();
+                page.inspect_task(id, None, window, cx);
+            }))
         });
 
         let restore_space = row.trashed_line.map(|space| {
-            text_button(format!("restore-space-{id}"), "Restore the Space", theme)
+            text_button(format!("restore-space-{id}"), tr("Restore the note"), theme)
                 .child(probe("task-restore-space", ix))
                 .cursor_pointer()
                 .on_click(cx.listener(move |page, _, _, cx| {
@@ -1566,19 +2052,30 @@ impl TasksPage {
             .relative()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .min_h(px(40.))
-            .px(px(10.))
-            .rounded(px(8.))
-            .when(selected, |row| row.bg(theme.selected))
+            .gap(px(11.))
+            .min_h(px(36.))
+            .pl(px(8.))
+            .pr(px(4.))
+            .rounded(px(ui::R2))
+            .when(selected, |row| row.bg(theme.accent_soft))
             .when(!selected, |row| row.hover(move |s| s.bg(hover)))
-            .when(highlighted, |row| row.bg(theme.selection))
+            .when(highlighted, |row| row.bg(theme.accent_soft_2))
             .on_hover(cx.listener(move |page, over: &bool, _, cx| page.hover(id, *over, cx)))
             .cursor_pointer()
             .on_click(cx.listener(move |page, _, window, cx| {
                 cx.stop_propagation();
                 page.inspect_task(id, None, window, cx);
             }))
+            .when(!read_only, |line| {
+                line.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |page, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        page.row_menu = Some((id, event.position));
+                        cx.notify();
+                    }),
+                )
+            })
             // A key press under a still pointer must not end the hover.
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .child(probe("task-row", ix))
@@ -1587,28 +2084,27 @@ impl TasksPage {
             .child(
                 div()
                     .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(12.))
+                    .children(restore_space)
+                    .children(repeat)
+                    .children(estimate)
+                    .children(reminder),
+            )
+            .child(
+                div()
+                    .flex()
                     .flex_initial()
                     .min_w_0()
                     .items_center()
                     .gap(px(8.))
-                    .max_w(px(if inspector_open { 220. } else { 360. }))
+                    .max_w(px(300.))
                     .overflow_hidden()
                     .children(chips),
             )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(10.))
-                    .children(restore_space)
-                    .children(repeat)
-                    .children(estimate)
-                    .children(reminder)
-                    .children(due),
-            )
-            .children(actions)
+            .children(due)
+            .children(more)
             .into_any_element()
     }
 
@@ -1623,7 +2119,7 @@ impl TasksPage {
     ) -> AnyElement {
         let completion = row.completion;
         let day = dates::short(completion.day());
-        let name = format!("{}, repeat done {day}", row.title);
+        let name = trf!("{title}, repeat done {day}", title = row.title, day = day);
         let check = keys::disabled(
             check_box(format!("completion-check-{}", row.id), name, true, theme),
             !row.undoable,
@@ -1643,19 +2139,21 @@ impl TasksPage {
             .relative()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .min_h(px(40.))
-            .px(px(10.))
+            .gap(px(11.))
+            .min_h(px(36.))
+            .pl(px(8.))
+            .pr(px(4.))
+            .rounded(px(ui::R2))
             .child(probe("completion-row", ix))
             .child(check)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.5))
+                    .text_size(px(ui::TEXT_MD))
                     .truncate()
                     .line_through()
-                    .text_color(theme.muted)
+                    .text_color(theme.ink_3)
                     .child(row.title.clone()),
             )
             .child(
@@ -1663,15 +2161,10 @@ impl TasksPage {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(4.))
-                    .text_size(px(12.))
-                    .text_color(theme.muted)
-                    .child(
-                        div()
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(10.))
-                            .child(GLYPH_REPEAT),
-                    )
+                    .gap(px(5.))
+                    .text_size(px(ui::TEXT_SM))
+                    .text_color(theme.ink_3)
+                    .child(icons::icon(icons::menu::REPEAT, ui::ICON_SM, theme.ink_3))
                     .child(day),
             )
             .child(div().flex_none().w(px(ACTIONS_WIDTH)))
@@ -1686,15 +2179,16 @@ impl TasksPage {
             .relative()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(11.))
             .min_h(px(32.))
-            .px(px(10.))
+            .pl(px(8.))
+            .pr(px(4.))
             .opacity(0.55)
             .role(Role::ListItem)
-            .aria_label(format!(
-                "{}, repeats {}",
-                row.title,
-                dates::chip(row.day, today)
+            .aria_label(trf!(
+                "{title}, repeats {date}",
+                title = row.title,
+                date = dates::chip_in_sentence(row.day, today)
             ))
             .child(probe("task-faded", ix))
             .child(
@@ -1703,25 +2197,22 @@ impl TasksPage {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .size(px(18.))
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
-                    .child(GLYPH_REPEAT),
+                    .size(px(16.))
+                    .child(icons::icon(icons::menu::REPEAT, ui::ICON_SM, theme.ink_3)),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.5))
+                    .text_size(px(ui::TEXT_MD))
                     .truncate()
                     .child(row.title.clone()),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
-                    .text_color(theme.muted)
+                    .text_size(px(ui::TEXT_SM))
+                    .text_color(theme.ink_3)
                     .child(dates::chip(row.day, today)),
             )
             .child(div().flex_none().w(px(ACTIONS_WIDTH)))
@@ -1736,19 +2227,19 @@ impl TasksPage {
             match (&self.deleted, &self.completed, &self.checked, &self.problem) {
                 _ if column.is_some() => column.unwrap_or_default().into(),
                 (Some(deleted), _, _, _) => {
-                    format!("Deleted \u{201c}{}\u{201d}", deleted.title).into()
+                    trf!("Deleted \u{201c}{title}\u{201d}", title = deleted.title).into()
                 }
                 (None, Some(completed), _, _) => {
-                    format!("Completed \u{201c}{}\u{201d}", completed.title).into()
+                    trf!("Completed \u{201c}{title}\u{201d}", title = completed.title).into()
                 }
                 (None, None, Some(checked), _) => match checked.next {
-                    Some(next) => format!(
-                        "Done \u{201c}{}\u{201d}. Next: {}",
-                        checked.title,
-                        dates::short(next)
+                    Some(next) => trf!(
+                        "Done \u{201c}{title}\u{201d}. Next: {date}",
+                        title = checked.title,
+                        date = dates::short(next)
                     )
                     .into(),
-                    None => format!("Done \u{201c}{}\u{201d}", checked.title).into(),
+                    None => trf!("Done \u{201c}{title}\u{201d}", title = checked.title).into(),
                 },
                 (None, None, None, Some(problem)) => problem.clone(),
                 (None, None, None, None) => return None,
@@ -1772,19 +2263,18 @@ impl TasksPage {
                 .right(px(24.))
                 .bottom(px(if board { 30. } else { 16. }))
                 .max_w(px(480.))
-                .h(px(40.))
+                .h(px(38.))
                 .pl(px(14.))
                 .pr(px(6.))
-                .rounded(px(8.))
-                .bg(theme.raised)
-                .border_1()
-                .border_color(theme.border)
-                .shadow_md()
-                .text_size(px(13.))
+                .rounded(px(ui::R_POP))
+                .bg(theme.tip_bg)
+                .text_color(theme.tip_ink)
+                .shadow(theme.shadow(3))
+                .text_size(px(ui::TEXT))
                 .child(div().min_w_0().truncate().child(text))
                 .when(undoable, |line| {
                     line.child(
-                        text_button("tasks-undo".to_owned(), "Undo", theme)
+                        toast_button("tasks-undo", tr("Undo"), theme)
                             .child(probe("tasks-undo", 0))
                             .cursor_pointer()
                             .on_click(cx.listener(|page, _, _, cx| {
@@ -1804,7 +2294,7 @@ impl TasksPage {
                 })
                 .when(!undoable, |line| {
                     line.child(
-                        text_button("tasks-problem".to_owned(), "Dismiss", theme)
+                        toast_button("tasks-problem", tr("Dismiss"), theme)
                             .cursor_pointer()
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.problem = None;
@@ -1863,23 +2353,31 @@ pub fn check_box_pop(
     .flex_none()
     .items_center()
     .justify_center()
-    .size(px(18.))
-    .rounded(px(4.))
-    .border_1()
+    .size(px(16.))
+    .rounded(px(ui::R1))
+    .border(px(1.5))
     .border_color(if done {
-        motion::lerp_hsla(theme.muted, theme.accent, fill_alpha)
+        motion::lerp_hsla(theme.ink_4, theme.accent, fill_alpha)
     } else {
-        theme.muted
+        theme.ink_4
+    })
+    .when(!done, |check| {
+        let accent = theme.accent;
+        check.hover(move |s| s.border_color(accent))
     })
     .when_some(halo, |check, shadows| check.shadow(shadows))
     .when(done, |check| {
-        check.bg(theme.accent.opacity(fill_alpha)).child(
-            div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(11.))
-                .text_color(theme.on_accent.opacity(tick_alpha))
-                .child(GLYPH_CHECK),
-        )
+        check
+            .bg(theme.accent.opacity(fill_alpha))
+            .child(icons::drawn(
+                icons::menu::CHECK,
+                icons::Pen {
+                    size: 11.,
+                    weight: 2.6,
+                    dash: None,
+                },
+                theme.on_accent.opacity(tick_alpha),
+            ))
     })
 }
 
@@ -1910,72 +2408,10 @@ pub fn chip_frame(
 fn meta_frame(id: String, name: impl Into<SharedString>, theme: &Theme) -> Stateful<gpui::Div> {
     chip_frame(id, Role::Button, name, theme)
         .border_color(gpui::transparent_black())
+        .gap(px(5.))
         .px(px(4.))
-        .rounded(px(5.))
-        .text_color(theme.faint)
-}
-
-/// The quiet Play button that starts focus on a row or a card, shown on
-/// hover: the accent glyph in a small bordered square.
-fn play_button(id: String, name: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
-    let stroke = theme.tab_stroke;
-    keys::tab_stop(div().id(SharedString::from(id)), Role::Button, name, theme)
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(26.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface)
-        .font_family(CAPTION_FONT)
-        .text_size(px(11.))
-        .text_color(theme.accent)
-        .hover(move |s| s.border_color(stroke))
-        .child(GLYPH_PLAY)
-}
-
-fn icon_button(
-    id: String,
-    glyph: &'static str,
-    name: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<gpui::Div> {
-    let hover = theme.hover;
-    keys::tab_stop(div().id(SharedString::from(id)), Role::Button, name, theme)
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(24.))
-        .rounded(px(6.))
-        .font_family(CAPTION_FONT)
-        .text_size(px(12.))
-        .text_color(theme.muted)
-        .hover(move |s| s.bg(hover))
-        .child(glyph)
-}
-
-/// The small note a quiet control shows under the pointer.
-struct TaskTip(&'static str);
-
-impl Render for TaskTip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<Theme>();
-        div()
-            .px(px(6.))
-            .py(px(3.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.chrome)
-            .text_color(theme.text)
-            .text_size(px(12.))
-            .child(self.0)
-    }
+        .rounded(px(ui::R1))
+        .text_color(theme.ink_3)
 }
 
 fn text_button(id: String, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
@@ -1985,11 +2421,21 @@ fn text_button(id: String, label: &'static str, theme: &Theme) -> Stateful<gpui:
         .flex_none()
         .px(px(8.))
         .py(px(3.))
-        .rounded(px(6.))
-        .text_size(px(12.))
-        .text_color(theme.accent)
+        .rounded(px(ui::R2))
+        .text_size(px(ui::TEXT_SM))
+        .font_weight(ui::MEDIUM)
+        .text_color(theme.accent_ink)
         .hover(move |s| s.bg(hover))
         .child(label)
+}
+
+/// An action on the floating status line, which is a toast.
+fn toast_button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<gpui::Div> {
+    ui::toast_action(
+        keys::tab_stop(div().id(id), Role::Button, label, theme),
+        theme,
+    )
+    .child(label)
 }
 
 fn menu_item_id(
@@ -2067,7 +2513,7 @@ impl Render for TasksPage {
 
         let mut report_rows: Vec<TaskLine> = rows.iter().map(|row| row.report(today)).collect();
         report_rows.extend(shown_done.iter().map(|row| TaskLine {
-            heading: Some("Done".into()),
+            heading: Some(trc("state", "Done").into()),
             ..row.report(today)
         }));
         let highlight = self
@@ -2116,16 +2562,17 @@ impl Render for TasksPage {
 
         let empty = (rows.is_empty() && faded.is_empty()).then(|| {
             let note = match view {
-                TasksView::Today => "Nothing is due today.",
-                TasksView::Upcoming => "Nothing is due later.",
-                TasksView::All => "No tasks yet. Add one above.",
+                _ if self.filter.is_some() => tr("No task matches the filter."),
+                TasksView::Today => tr("Nothing is due today."),
+                TasksView::Upcoming => tr("Nothing is due later."),
+                TasksView::All => tr("No tasks yet. Add one above."),
             };
             div()
-                .px(px(10.))
-                .pt(px(16.))
+                .px(px(8.))
+                .pt(px(12.))
                 .pb(px(8.))
-                .text_size(px(13.))
-                .text_color(theme.faint)
+                .text_size(px(ui::TEXT))
+                .text_color(theme.ink_3)
                 .child(note)
         });
         let mut list: Vec<AnyElement> = vec![];
@@ -2134,22 +2581,22 @@ impl Render for TasksPage {
         // A day's name, with its date beside it in faint type when the name
         // is a near one such as Today.
         let day_heading = |heading: &String, day: Option<Day>, first: bool| {
-            let near = matches!(heading.as_str(), "Today" | "Tomorrow" | "Yesterday");
+            let near = [tr("Today"), tr("Tomorrow"), tr("Yesterday")].contains(&heading.as_str());
             div()
                 .flex()
                 .items_baseline()
-                .gap(px(8.))
-                .px(px(10.))
-                .pt(px(if first { 16. } else { 22. }))
-                .pb(px(6.))
-                .text_size(px(13.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .gap(px(6.))
+                .px(px(8.))
+                .pt(px(if first { 12. } else { 22. }))
+                .pb(px(4.))
+                .text_size(px(ui::TEXT_SM))
+                .font_weight(ui::SEMIBOLD)
+                .text_color(theme.ink_2)
                 .child(heading.clone())
                 .children(day.filter(|_| near).map(|day| {
                     div()
-                        .text_size(px(12.))
-                        .font_weight(gpui::FontWeight::NORMAL)
-                        .text_color(theme.faint)
+                        .font_weight(ui::MEDIUM)
+                        .text_color(theme.ink_3)
                         .child(dates::short(day))
                 }))
                 .into_any_element()
@@ -2217,7 +2664,7 @@ impl Render for TasksPage {
             if self.reveal == Some(row.id) {
                 reveal = Some(list.len());
             }
-            list.push(self.row(ix, row, today, &theme, cx));
+            list.push(self.row(ix, row, today, &theme, window, cx));
         }
         for (k, time) in later {
             if let Some(heading) = &time.heading {
@@ -2246,30 +2693,30 @@ impl Render for TasksPage {
             keys::tab_stop(
                 div().id("tasks-done"),
                 Role::Button,
-                format!("Done tasks, {count}"),
+                trf!("Done tasks, {count}", count = count),
                 &theme,
             )
             .aria_expanded(open)
             .relative()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .mt(px(18.))
-            .px(px(10.))
-            .h(px(30.))
-            .rounded(px(7.))
-            .text_size(px(12.5))
-            .text_color(theme.muted)
+            .gap(px(4.))
+            .mt(px(22.))
+            .mb(px(2.))
+            .px(px(8.))
+            .rounded(px(ui::R2))
             .hover(move |s| s.bg(hover))
             .child(probe("tasks-done", 0))
-            .child(
-                div()
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(9.))
-                    .child(if open { GLYPH_DOWN } else { GLYPH_RIGHT }),
-            )
-            .child("Done")
-            .child(div().text_color(theme.faint).child(count.to_string()))
+            .child(section_heading(trc("state", "Done"), count, &theme))
+            .child(icons::icon(
+                if open {
+                    icons::menu::DOWN
+                } else {
+                    icons::menu::RIGHT
+                },
+                ui::ICON_SM,
+                theme.ink_3,
+            ))
             .cursor_pointer()
             .on_click(cx.listener(|page, _, _, cx| {
                 page.done_open = !page.done_open;
@@ -2292,7 +2739,14 @@ impl Render for TasksPage {
                     if Some(row.id) == self.reveal {
                         reveal_done = Some(done_rows.len());
                     }
-                    done_rows.push(self.row(first_done + tasks_shown, row, today, &theme, cx));
+                    done_rows.push(self.row(
+                        first_done + tasks_shown,
+                        row,
+                        today,
+                        &theme,
+                        window,
+                        cx,
+                    ));
                     tasks_shown += 1;
                 }
                 (_, Some(row)) => {
@@ -2310,9 +2764,18 @@ impl Render for TasksPage {
             self.reveal = None;
         }
         let status = self.status(false, &theme, cx);
-        let inspector = self.inspector_panel(today, &theme, cx);
-        let pad_x = if inspector.is_some() { 24. } else { 32. };
-        let subtitle = format!("{} \u{b7} {open_count} open", dates::heading(today, today));
+        let inspector = self.inspector_panel(today, &theme, window, cx);
+        // The sheet slides over the list, which stays where it is.
+        let pad_x = 32.;
+        let row_menu = self
+            .row_menu
+            .map(|(id, at)| self.row_menu_element(id, at, &theme, cx));
+        let filter_dialog = self.filter_dialog(&theme, window, cx);
+        let open_heading = div()
+            .mt(px(16.))
+            .mb(px(2.))
+            .px(px(8.))
+            .child(section_heading(trc("state", "Open"), open_count, &theme));
 
         self.page_root(cx)
             .child(
@@ -2324,13 +2787,23 @@ impl Render for TasksPage {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    // The list narrows beside the details panel, so it
+                    // covers no row.
+                    .when(self.inspector.is_some(), |main| main.pr(px(SHEET_ROOM)))
                     .cursor_pointer()
                     .on_click(cx.listener(|page, _, window, cx| {
+                        // A press beside the sheet closes it; the keys stay
+                        // where the press put them, such as the add field.
                         if page.inspector.is_some() {
-                            page.close_inspector(window, cx);
+                            let typing = page.add.focus_handle(cx).is_focused(window);
+                            if typing {
+                                page.dismiss_inspector(cx);
+                            } else {
+                                page.close_inspector(window, cx);
+                            }
                         }
                     }))
-                    .child(self.header(view, false, subtitle, &theme, cx))
+                    .child(self.header(view, None, &theme, window, cx))
                     .child(
                         crate::autoscroll::list(
                             div()
@@ -2345,10 +2818,14 @@ impl Render for TasksPage {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
+                        .w_full()
+                        .max_w(px(LIST_WIDTH + 2. * pad_x))
+                        .self_center()
                         .overflow_y_scroll()
                         .px(px(pad_x))
                         // Room for the status line to float over.
                         .pb(px(72.))
+                        .child(open_heading)
                         .children(empty)
                         .children(list)
                         .children(done_group)
@@ -2358,8 +2835,30 @@ impl Render for TasksPage {
                     .children(status),
             )
             .children(inspector)
+            .children(row_menu)
+            .children(filter_dialog)
             .into_any_element()
     }
+}
+
+/// The list's heading over its open or done tasks: its name at 12 px
+/// semibold in the second ink, the count after it in the third.
+fn section_heading(label: &'static str, count: usize, theme: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(px(24.))
+        .text_size(px(ui::TEXT_SM))
+        .font_weight(ui::SEMIBOLD)
+        .text_color(theme.ink_2)
+        .child(label)
+        .child(
+            div()
+                .font_weight(ui::MEDIUM)
+                .text_color(theme.ink_3)
+                .child(count.to_string()),
+        )
 }
 
 impl TasksPage {
@@ -2369,15 +2868,16 @@ impl TasksPage {
             .key_context(CONTEXT)
             .id("tasks-page")
             .role(Role::Main)
-            .aria_label("Tasks")
+            .aria_label(tr("Tasks"))
             .track_focus(&self.focus)
+            .relative()
             .on_mouse_down_out(cx.listener(|page, _, _, cx| {
                 if page.inspector.is_some() {
                     page.dismiss_inspector(cx);
                 }
             }))
             .on_action(cx.listener(|page, _: &Dismiss, window, cx| {
-                if page.auto.take().is_some() {
+                if page.auto.take().is_some() || page.row_menu.take().is_some() {
                     cx.notify();
                     return;
                 }
@@ -2402,11 +2902,14 @@ impl TasksPage {
                 cx.notify();
             }))
             .on_action(cx.listener(|page, _: &RenameSelected, window, cx| {
+                // F2 renames the task where it is, as a double click does;
+                // a sheet open on it closes first.
                 if let Some(id) = page.selected.or(page.hovered) {
-                    page.inspect_task(id, None, window, cx);
-                    if let Some(insp) = &page.inspector {
-                        window.focus(&insp.title.focus_handle(cx), cx);
+                    if page.inspector.is_some() {
+                        page.dismiss_inspector(cx);
                     }
+                    let board = page.library.read(cx).ui().tasks_board();
+                    page.start_rename(id, board, window, cx);
                 }
             }))
             .flex()
@@ -2426,10 +2929,10 @@ impl TasksPage {
     ) -> AnyElement {
         let view = self.library.read(cx).ui().tasks_view();
         self.sync_card_detail(window, cx);
-        let board = self.board_view(today, theme, window, cx);
+        let (filters, board) = self.board_view(today, theme, window, cx);
         let status = self.status(true, theme, cx);
-        let inspector = self.inspector_panel(today, theme, cx);
-        let subtitle = self.board_subtitle(cx);
+        let inspector = self.inspector_panel(today, theme, window, cx);
+        let filter_dialog = self.filter_dialog(theme, window, cx);
         self.page_root(cx)
             .child(
                 div()
@@ -2440,6 +2943,9 @@ impl TasksPage {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    // The list narrows beside the details panel, so it
+                    // covers no row.
+                    .when(self.inspector.is_some(), |main| main.pr(px(SHEET_ROOM)))
                     .cursor_pointer()
                     .on_click(cx.listener(|page, _, window, cx| {
                         if page.inspector.is_some() {
@@ -2449,11 +2955,12 @@ impl TasksPage {
                             page.end_board_field(true, cx);
                         }
                     }))
-                    .child(self.header(view, true, subtitle, theme, cx))
+                    .child(self.header(view, Some(filters), theme, window, cx))
                     .child(board)
                     .children(status),
             )
             .children(inspector)
+            .children(filter_dialog)
             .into_any_element()
     }
 }

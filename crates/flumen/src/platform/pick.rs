@@ -91,7 +91,7 @@ unsafe fn open_folder(owner: Option<HWND>) -> Result<Option<PathBuf>, String> {
             .SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
             .map_err(error)?;
         dialog
-            .SetTitle(&HSTRING::from("Open a folder"))
+            .SetTitle(&HSTRING::from(crate::i18n::tr("Open a folder")))
             .map_err(error)?;
         if let Err(e) = dialog.Show(owner) {
             if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
@@ -126,7 +126,10 @@ fn show(owner: Option<HWND>, kinds: &[FileKind]) -> Result<Vec<PathBuf>, String>
 unsafe fn open(owner: Option<HWND>, kinds: &[FileKind]) -> Result<Vec<PathBuf>, String> {
     let error = |e: windows::core::Error| e.to_string();
     // The specs point into these, which outlive the dialog.
-    let names: Vec<HSTRING> = kinds.iter().map(|(name, _)| HSTRING::from(*name)).collect();
+    let names: Vec<HSTRING> = kinds
+        .iter()
+        .map(|(name, _)| HSTRING::from(crate::i18n::tr(name)))
+        .collect();
     let patterns: Vec<HSTRING> = kinds.iter().map(|(_, spec)| HSTRING::from(*spec)).collect();
     let specs: Vec<COMDLG_FILTERSPEC> = names
         .iter()

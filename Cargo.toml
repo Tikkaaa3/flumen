@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "spikes/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"
@@ -19,3 +20,17 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
+
+# gpui-pre-windows 0.3.10 with one change: its Direct Manipulation viewport
+# has no rails, so a touchpad pan is free on both axes (see
+# vendor/gpui-pre-windows/src/direct_manipulation.rs). Drop this when gpui-pre
+# offers that itself.
+#
+# gpui-pre-windows and gpui-pre 0.3.10 also carry right-to-left text: runs
+# placed right to left (direct_write.rs) and mixed lines wrapped in typing
+# order with the caret where Windows puts it (gpui-pre's
+# text_system/line_layout_bidi.rs). Carry both over on an upgrade; see
+# docs/architecture.md.
+[patch.crates-io]
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+gpui-pre = { path = "vendor/gpui-pre" }

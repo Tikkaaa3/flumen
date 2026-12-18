@@ -116,6 +116,13 @@ impl Host for AppHost<'_> {
             .ok()
     }
 
+    fn record_managed(&mut self, note: SpaceId) {
+        let _ = self.bridge.update(self.cx, |bridge, cx| {
+            bridge.record_managed([note]);
+            cx.notify();
+        });
+    }
+
     fn saved(&mut self, saved: &[crate::mcp::changes::Change]) {
         let _ = self
             .bridge

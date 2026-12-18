@@ -164,6 +164,11 @@ pub enum Edit {
         width: f32,
         height: Option<Option<f32>>,
     },
+    /// Return a manually sized text box to content-based sizing.
+    FitTextBox {
+        id: BoxId,
+        width: f32,
+    },
     /// Stored image files, as one undo step. On Pages they replace the
     /// range and land as `land_images` says. On a canvas each gets a box of
     /// its own at its origin, above every box, and the new boxes are picked.
@@ -996,6 +1001,7 @@ impl Edit {
             | Edit::Table { .. }
             | Edit::AddStroke { .. }
             | Edit::ResizeBox { .. }
+            | Edit::FitTextBox { .. }
             | Edit::AddImages { .. }
             | Edit::ResizeImage { .. }
             | Edit::MoveImage { .. }
@@ -1506,6 +1512,10 @@ impl Edit {
                     by,
                 })?
             }
+            Edit::FitTextBox { id, width } => Edit::FitTextBox {
+                id: textbox(id)?,
+                width: finite(&[width]).then_some(width)?,
+            },
             Edit::ResizeBox { id, width, height } => Edit::ResizeBox {
                 id: textbox(id)?,
                 width: finite(&[width]).then_some(width)?,
@@ -1619,9 +1629,19 @@ impl Edit {
                 })?
             }
             Edit::RemoveEmptyBox { id, kept } => {
-                let empty = doc
-                    .box_blocks(id)?
-                    .all(|ix| doc.get(ix).is_some_and(Block::is_blank));
+                let empty = doc.box_blocks(id)?.all(|ix| {
+                    doc.get(ix).is_some_and(|block| {
+                        block.is_blank()
+                            || (matches!(
+                                block.kind(),
+                                BlockKind::Paragraph
+                                    | BlockKind::Heading(_)
+                                    | BlockKind::Bulleted
+                                    | BlockKind::Numbered
+                                    | BlockKind::Quote
+                            ) && block.text().trim().is_empty())
+                    })
+                });
                 let inked: BTreeSet<StrokeId> = doc.strokes_in_box(id).map(Stroke::id).collect();
                 let named: BTreeSet<StrokeId> = kept.iter().map(|k| k.id).collect();
                 let exact = named.len() == kept.len()
@@ -1931,8 +1951,12 @@ pub(crate) fn apply(tx: &mut Tx, at: &Selected, edit: &Edit) -> Option<Applied> 
                 class: inserted(*by, &text),
             }
         }
+        Edit::FitTextBox { id, width } => {
+            tx.text_width_mode(*id, *width, false);
+            standalone(at.clone())
+        }
         Edit::ResizeBox { id, width, height } => {
-            tx.resize_box(*id, *width, *height);
+            tx.drag_box(*id, *width, *height);
             standalone(at.clone())
         }
         Edit::AddJoinedBox {

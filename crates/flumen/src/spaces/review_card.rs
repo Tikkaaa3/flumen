@@ -2,6 +2,7 @@
 //! (bold, italic, inline code), cloze blanks and reveals, fenced
 //! syntax-highlighted code blocks, and embedded or attached images.
 
+use crate::i18n::tr;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -338,7 +339,7 @@ pub(super) fn segments_spoken(segments: &[CardSegment]) -> String {
             CardSegment::Image { caption, .. } if !caption.is_empty() => {
                 parts.push(caption.as_str())
             }
-            CardSegment::Image { .. } => parts.push("Image"),
+            CardSegment::Image { .. } => parts.push(tr("Image")),
             _ => {}
         }
     }
@@ -695,7 +696,7 @@ fn render_image_segment(
             .bg(theme.chrome)
             .text_size(px(12.))
             .text_color(theme.muted)
-            .child("Image unavailable")
+            .child(tr("Image unavailable"))
             .into_any_element(),
         None | Some(ReviewImage::Decoding) => div()
             .w(px(220.))
@@ -709,7 +710,7 @@ fn render_image_segment(
             .justify_center()
             .text_size(px(12.))
             .text_color(theme.faint)
-            .child("Loading image\u{2026}")
+            .child(tr("Loading image\u{2026}"))
             .into_any_element(),
     };
 

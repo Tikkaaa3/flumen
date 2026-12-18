@@ -1,9 +1,10 @@
+use crate::i18n::tr;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use flumen_model::{InkColor, TagColor, Tint};
-use gpui::{App, Global, Hsla, WindowAppearance, rgb, rgba};
+use gpui::{App, BoxShadow, Global, Hsla, WindowAppearance, point, px, rgb, rgba};
 
 use crate::highlight::Token;
 
@@ -30,9 +31,9 @@ impl Appearance {
 
     pub fn label(self) -> &'static str {
         match self {
-            Appearance::System => "System",
-            Appearance::Light => "Light",
-            Appearance::Dark => "Dark",
+            Appearance::System => tr("System"),
+            Appearance::Light => tr("Light"),
+            Appearance::Dark => tr("Dark"),
         }
     }
 
@@ -87,40 +88,71 @@ pub fn appearance() -> Appearance {
 }
 
 /// Settings' Accent: the colour of what is marked as where you are, the
-/// buttons that start things, and the app's icon. Red is the default.
+/// buttons that start things, links and the focus ring. Indigo is the
+/// default. The logo keeps its own colours.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Accent {
     #[default]
-    Red,
-    Blue,
+    Indigo,
+    Violet,
+    Rose,
+    Amber,
+    Teal,
 }
 
 /// The Accent setting, as `Accent::ALL`'s index.
 static ACCENT: AtomicU8 = AtomicU8::new(0);
 
+/// Each accent's colours in the light and the dark palette, as the design
+/// gives them: the solid fill, the text and icons on that fill, and the
+/// accent as ink (links, a selected row's icon) on the surfaces.
+pub struct AccentColors {
+    pub solid: u32,
+    pub on_solid: u32,
+    pub ink: u32,
+}
+
 impl Accent {
-    pub const ALL: [Accent; 2] = [Accent::Red, Accent::Blue];
+    pub const ALL: [Accent; 5] = [
+        Accent::Indigo,
+        Accent::Violet,
+        Accent::Rose,
+        Accent::Amber,
+        Accent::Teal,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Accent::Red => "Red",
-            Accent::Blue => "Blue",
+            Accent::Indigo => tr("Indigo"),
+            Accent::Violet => tr("Violet"),
+            Accent::Rose => tr("Rose"),
+            Accent::Amber => tr("Amber"),
+            Accent::Teal => tr("Teal"),
         }
     }
 
     /// The name saved in `appearance.json`.
     fn key(self) -> &'static str {
         match self {
-            Accent::Red => "red",
-            Accent::Blue => "blue",
+            Accent::Indigo => "indigo",
+            Accent::Violet => "violet",
+            Accent::Rose => "rose",
+            Accent::Amber => "amber",
+            Accent::Teal => "teal",
         }
     }
 
+    /// A saved name, the two earlier accents included: `red` reads as
+    /// Rose and `blue` as Indigo.
     fn from_key(key: &str) -> Option<Accent> {
-        Accent::ALL.into_iter().find(|each| each.key() == key)
+        match key {
+            "red" => Some(Accent::Rose),
+            "blue" => Some(Accent::Indigo),
+            key => Accent::ALL.into_iter().find(|each| each.key() == key),
+        }
     }
 
-    /// The setting `appearance.json`'s text holds, Red when it holds none
+    /// The setting `appearance.json`'s text holds, Indigo when it holds none
     /// or the file is unreadable.
     fn read(text: Option<&[u8]>) -> Accent {
         text.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
@@ -131,6 +163,33 @@ impl Accent {
                     .and_then(Accent::from_key)
             })
             .unwrap_or_default()
+    }
+
+    /// This accent's colours in the light (`dark` false) or dark palette.
+    pub const fn colors(self, dark: bool) -> AccentColors {
+        let (solid, on_solid, ink) = match (self, dark) {
+            (Accent::Indigo, false) => (0x4057d8, 0xffffff, 0x3549c2),
+            (Accent::Indigo, true) => (0x93a6ff, 0x0f1220, 0xa9b8ff),
+            (Accent::Violet, false) => (0x7a4bd8, 0xffffff, 0x6a3cc6),
+            (Accent::Violet, true) => (0xb79cff, 0x140f24, 0xc4adff),
+            (Accent::Rose, false) => (0xc9375b, 0xffffff, 0xb82d50),
+            (Accent::Rose, true) => (0xff8fa8, 0x240d14, 0xffa3b7),
+            (Accent::Amber, false) => (0xa45f00, 0xffffff, 0x8f5200),
+            (Accent::Amber, true) => (0xf3b350, 0x211503, 0xf6c170),
+            (Accent::Teal, false) => (0x0b7c70, 0xffffff, 0x0a6d63),
+            (Accent::Teal, true) => (0x4ed3c2, 0x04201c, 0x6adccd),
+        };
+        AccentColors {
+            solid,
+            on_solid,
+            ink,
+        }
+    }
+
+    /// Whether the app's icon, the tray's and the notifications' pictures
+    /// take their warm set, as the earlier red accent's did: Rose and Amber.
+    pub fn warm(self) -> bool {
+        matches!(self, Accent::Rose | Accent::Amber)
     }
 }
 
@@ -157,9 +216,14 @@ pub fn set_accent(choice: Accent, cx: &mut App) {
 /// Reads the Appearance setting saved at `path`, before `Theme::init`.
 /// The Toolbar and Accent settings are read from the same file, and
 /// `toolbar`, from `--toolbar`, replaces it for this launch without being
-/// saved.
-pub fn load_appearance(path: PathBuf, toolbar: Option<ToolbarStyle>) {
+/// saved, as `language` does the Language setting.
+pub fn load_appearance(
+    path: PathBuf,
+    toolbar: Option<ToolbarStyle>,
+    language: Option<crate::i18n::Choice>,
+) {
     let text = std::fs::read(&path).ok();
+    crate::i18n::load(text.as_deref(), language);
     let choice = Appearance::read(text.as_deref());
     CHOSEN.store(choice as u8, Ordering::Relaxed);
     ACCENT.store(Accent::read(text.as_deref()) as u8, Ordering::Relaxed);
@@ -197,8 +261,8 @@ impl ToolbarStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            ToolbarStyle::Dock => "Dock",
-            ToolbarStyle::Ribbon => "Ribbon",
+            ToolbarStyle::Dock => tr("Dock"),
+            ToolbarStyle::Ribbon => tr("Ribbon"),
         }
     }
 
@@ -261,6 +325,11 @@ pub fn set_toolbar_style(choice: ToolbarStyle, cx: &mut App) {
 
 /// Writes one setting into `appearance.json`, keeping every other key the
 /// file holds, so the appearance and the toolbar never undo each other.
+/// The Language setting is saved here too, from `i18n`.
+pub fn save_setting(key: &str, value: &str) {
+    save(key, value);
+}
+
 fn save(key: &str, value: &str) {
     let Some(path) = SAVED_AT.get() else { return };
     let text = merged(std::fs::read(path).ok().as_deref(), key, value);
@@ -290,51 +359,75 @@ pub fn highlight() -> Hsla {
 }
 
 /// The palette for the current Windows light or dark setting.
+///
+/// The design's tokens, by what they are for:
+///
+/// - Surfaces: `chrome` (the rail, the notes bar, the tab strip), `sheet`
+///   (the note or view, the open tab), `raised` (menus, the Dock, cards,
+///   dialogs), `well` and `well_2` (tracks, insets, a lane).
+/// - Lines: `line` (hairlines, a sheet's edge), `line_2` (a field's frame,
+///   a separator that must show).
+/// - Ink: `ink`, `ink_2`, `ink_3` for text and icons, strongest first;
+///   `ink_4` is decoration only, never text.
+/// - States: `hover` and `press` fills over any surface; `accent_soft`
+///   (the accent at 13%) for what is selected, `accent_soft_2` (20%) for a
+///   stronger one, `ring` (55%) for the focus ring.
+/// - `shadow(1..=3)`, `scrim` behind a dialog, `tip_bg` and `tip_ink` for
+///   tooltips and toasts.
+///
+/// The names from before the redesign stay where their meaning holds:
+/// `background` is the sheet, `text` is `ink`, `muted` and `faint` are
+/// `ink_3`, `border` and `edge` are `line`, `surface` is `raised`,
+/// `selected` is `press`, `link` is `accent_ink`.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
+    /// The sheet a note or view sits on.
     pub background: Hsla,
     /// Under the sheets of a Pages Space, darker than the sheet.
     pub desk: Hsla,
+    /// The rail, the notes bar and the tab strip.
     pub chrome: Hsla,
+    /// What lifts off the sheet: dialogs, buttons, a card. As `raised`.
     pub surface: Hsla,
     pub hover: Hsla,
+    /// A pressed control, or one whose menu is open: as `press`.
     pub selected: Hsla,
+    /// Hairlines: as `line`.
     pub border: Hsla,
     /// A flashcard's fill, a shade off `surface` and fainter than a code
-    /// block's `chrome`.
+    /// block's.
     pub card: Hsla,
     /// A code block's fill, a shade off the sheet so it never reads as a
     /// hole in the page, and the language chip on it.
     pub code: Hsla,
     /// The hairline around a code block.
     pub code_border: Hsla,
-    /// A board column: a shade off `background`, darker in light and
-    /// lighter in dark, so it reads as a lane in both.
+    /// A board column: a shade off `background` so it reads as a lane.
     pub lane: Hsla,
-    /// A card on a board column, a step above `lane` in both palettes.
+    /// A card on a board column.
     pub lane_card: Hsla,
+    /// Body text and strong icons: as `ink`.
     pub text: Hsla,
+    /// Quiet text and idle icons: as `ink_3`.
     pub muted: Hsla,
     pub accent: Hsla,
     /// Text and glyphs on an `accent` fill.
     pub on_accent: Hsla,
-    /// A faint `accent` fill behind what is marked as where you are, such as
-    /// the rail's page.
+    /// The accent at 13% over whatever is under it: what is selected.
     pub accent_soft: Hsla,
-    /// Links, and the link-to-task button. They stay blue beside the red
-    /// accent, so a link never reads as a control.
+    /// Links: as `accent_ink`.
     pub link: Hsla,
-    /// What floats over a note: menus, the toolbar, the pill, and chips.
+    /// What floats over a note: menus, the Dock, cards and dialogs.
     pub raised: Hsla,
-    /// The frame around a note page's sheet, lighter than `border`.
+    /// The frame around a note page's sheet: as `line`.
     pub sheet_border: Hsla,
-    /// The slanted line between two tabs that aren't filled.
+    /// The hairline between two idle tabs: as `line_2`.
     pub tab_stroke: Hsla,
-    /// Quieter than `muted`: the zoom level, a tab's kind icon. Still 4.5:1
-    /// against `background`.
+    /// Quieter text, still readable: as `ink_3`.
     pub faint: Hsla,
-    /// The hairline where the content area meets the title bar and rail.
+    /// The hairline where the sheet meets the chrome: as `line`.
     pub edge: Hsla,
+    /// Selected text: the accent at 20%.
     pub selection: Hsla,
     pub warning: Hsla,
     pub warning_text: Hsla,
@@ -342,7 +435,7 @@ pub struct Theme {
     pub ink_red: Hsla,
     pub ink_blue: Hsla,
     pub ink_green: Hsla,
-    /// Code tokens on a code block's `chrome`, each at least 4.5:1 against
+    /// Code tokens on a code block's `code`, each at least 4.5:1 against
     /// it. Calm: low saturation, close to the text's weight.
     pub syntax: Syntax,
     /// Whether this is the dark palette, which the tag colours follow.
@@ -350,6 +443,43 @@ pub struct Theme {
     /// The Accent setting this palette was made with, which the app's
     /// icons follow.
     pub hue: Accent,
+
+    // ---- The redesign's tokens -------------------------------------------
+    /// The note or view's own surface, and the open tab.
+    pub sheet: Hsla,
+    /// A track or an inset: a segmented control's track, a progress bar.
+    pub well: Hsla,
+    /// A fainter inset: a key cap, a board lane, a table's head.
+    pub well_2: Hsla,
+    pub line: Hsla,
+    pub line_2: Hsla,
+    pub ink: Hsla,
+    pub ink_2: Hsla,
+    pub ink_3: Hsla,
+    /// Decoration only, never text: a disabled glyph's ghost, a guide line.
+    pub ink_4: Hsla,
+    pub press: Hsla,
+    /// The accent as text and icons on the surfaces.
+    pub accent_ink: Hsla,
+    /// The accent at 20%: a stronger selection.
+    pub accent_soft_2: Hsla,
+    /// The focus ring: the accent at 55%.
+    pub ring: Hsla,
+    /// Behind a dialog or the finder.
+    pub scrim: Hsla,
+    /// A highlight mark behind text.
+    pub mark: Hsla,
+    pub danger: Hsla,
+    pub ok: Hsla,
+    pub warn: Hsla,
+    /// A tooltip's and a toast's fill and text: dark in the light palette,
+    /// light in the dark one.
+    pub tip_bg: Hsla,
+    pub tip_ink: Hsla,
+    /// A button over a picture, as a cover's: dark glass with white text,
+    /// the same in both palettes.
+    pub glass: Hsla,
+    pub on_glass: Hsla,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -367,36 +497,63 @@ pub struct Syntax {
 
 impl Global for Theme {}
 
+/// The design's bright swatches for the named colours, as its colour card
+/// lists them after the ink: red, orange, yellow, green, teal, blue,
+/// violet, and pink. Text, boxes, borders, connections, and pens share
+/// them, in both palettes.
+pub fn swatch(color: TagColor) -> u32 {
+    match color {
+        TagColor::Red => 0xe05255,
+        TagColor::Orange => 0xf38834,
+        TagColor::Yellow => 0xe6b222,
+        TagColor::Green => 0x49ac66,
+        TagColor::Teal => 0x19a6a0,
+        TagColor::Blue => 0x416ee0,
+        TagColor::Purple => 0x9663df,
+        TagColor::Pink => 0xdb5e9f,
+    }
+}
+
+/// The Windows close button's red under the pointer, the same in both
+/// palettes, with white on it.
+const CLOSE_HOVER: u32 = 0xd1343b;
+
+/// The knob of a switch, white on its track in both palettes while off.
+const KNOB: u32 = 0xffffff;
+
 impl Theme {
-    /// The Flumen light palette with the red accent: paper over cool
-    /// slate greys, agreed on 2026-11-27.
+    /// The Flumen light palette: paper sheets on a cool grey chrome, as the
+    /// redesign gives it, with the Indigo accent.
     pub fn light() -> Theme {
+        let (ink, ink_3) = (rgb(0x181b26).into(), rgb(0x656d82).into());
+        let (line, line_2) = (rgb(0xe3e6ee).into(), rgb(0xcdd2de).into());
+        let (sheet, raised) = (rgb(0xffffff).into(), rgb(0xffffff).into());
+        let press = rgba(0x1820421c).into();
         Theme {
-            background: rgb(0xffffff).into(),
-            desk: rgb(0xf2f4f5).into(),
-            chrome: rgb(0xe4e7ea).into(),
-            surface: rgb(0xffffff).into(),
-            hover: rgba(0x0f19280b).into(),
-            selected: rgba(0x0f192812).into(),
-            border: rgb(0xd8dce1).into(),
-            card: rgb(0xf9fafb).into(),
-            code: rgb(0xf3f5f6).into(),
-            code_border: rgb(0xe3e7ea).into(),
-            lane: rgb(0xf1f3f5).into(),
-            lane_card: rgb(0xffffff).into(),
-            text: rgb(0x16191d).into(),
-            muted: rgb(0x4f5863).into(),
-            // The logo's red, darkened to 6:1 on the sheet.
-            accent: rgb(0xb8372a).into(),
+            background: sheet,
+            desk: rgb(0xf2f3f7).into(),
+            chrome: rgb(0xf2f3f7).into(),
+            surface: raised,
+            hover: rgba(0x1820420f).into(),
+            selected: press,
+            border: line,
+            card: rgb(0xf6f7fa).into(),
+            code: rgb(0xf4f5f9).into(),
+            code_border: line,
+            lane: rgb(0xf6f7fa).into(),
+            lane_card: raised,
+            text: ink,
+            muted: ink_3,
+            accent: rgb(0x4057d8).into(),
             on_accent: rgb(0xffffff).into(),
-            accent_soft: rgba(0xb8372a14).into(),
-            link: rgb(0x1f5fae).into(),
-            raised: rgb(0xffffff).into(),
-            sheet_border: rgb(0xe1e5e9).into(),
-            tab_stroke: rgb(0xaab1ba).into(),
-            faint: rgb(0x616a75).into(),
-            edge: rgb(0xdde1e5).into(),
-            selection: rgba(0xb8372a29).into(),
+            accent_soft: rgba(0x4057d821).into(),
+            link: rgb(0x3549c2).into(),
+            raised,
+            sheet_border: line,
+            tab_stroke: line_2,
+            faint: ink_3,
+            edge: line,
+            selection: rgba(0x4057d833).into(),
             warning: rgb(0xfdf0d5).into(),
             warning_text: rgb(0x6b3d0a).into(),
             ink_red: rgb(0xc4302b).into(),
@@ -405,47 +562,75 @@ impl Theme {
             syntax: Syntax {
                 keyword: rgb(0x8a3a9e).into(),
                 string: rgb(0x2e6b3a).into(),
-                comment: rgb(0x716a65).into(),
-                number: rgb(0xa1501a).into(),
+                comment: rgb(0x6c655f).into(),
+                number: rgb(0x9c4c16).into(),
                 type_: rgb(0x1d6b78).into(),
                 function: rgb(0x2b5aa8).into(),
                 constant: rgb(0xa8402e).into(),
                 operator: rgb(0x9a3f66).into(),
-                punctuation: rgb(0x5c6670).into(),
+                punctuation: rgb(0x58626c).into(),
             },
             dark: false,
-            hue: Accent::Red,
+            hue: Accent::Indigo,
+            sheet,
+            well: rgb(0xeceef4).into(),
+            well_2: rgb(0xf6f7fa).into(),
+            line,
+            line_2,
+            ink,
+            ink_2: rgb(0x474e62).into(),
+            ink_3,
+            ink_4: rgb(0xa0a7b8).into(),
+            press,
+            accent_ink: rgb(0x3549c2).into(),
+            accent_soft_2: rgba(0x4057d833).into(),
+            ring: rgba(0x4057d88c).into(),
+            scrim: rgba(0x14182829).into(),
+            mark: rgb(0xffe9a8).into(),
+            danger: rgb(0xc23535).into(),
+            ok: rgb(0x0f7a5c).into(),
+            warn: rgb(0x9a5b00).into(),
+            tip_bg: rgb(0x1d2130).into(),
+            tip_ink: rgb(0xf2f4fa).into(),
+            glass: rgba(0x1014288c).into(),
+            on_glass: rgb(0xffffff).into(),
         }
+        .with_accent(Accent::Indigo)
     }
 
-    /// The Flumen dark palette with the red accent: slate, each surface a
-    /// step lighter than the frame, agreed on 2026-11-27.
+    /// The Flumen dark palette: three real steps, the chrome darkest, the
+    /// sheet a step up and what is raised a step above that, with the
+    /// Indigo accent.
     pub fn dark() -> Theme {
+        let (ink, ink_3) = (rgb(0xeceef5).into(), rgb(0x9098ac).into());
+        let (line, line_2) = (rgb(0x2a2d39).into(), rgb(0x3c4152).into());
+        let (sheet, raised) = (rgb(0x1a1c24).into(), rgb(0x232631).into());
+        let press = rgba(0xd2dcff21).into();
         Theme {
-            background: rgb(0x1a1d21).into(),
-            desk: rgb(0x141719).into(),
-            chrome: rgb(0x0f1113).into(),
-            surface: rgb(0x1f2327).into(),
-            hover: rgba(0xdce8ff0e).into(),
-            selected: rgba(0xdce8ff17).into(),
-            border: rgb(0x333941).into(),
-            card: rgb(0x22262b).into(),
-            code: rgb(0x141719).into(),
-            code_border: rgb(0x272c32).into(),
-            lane: rgb(0x202428).into(),
-            lane_card: rgb(0x2a2f35).into(),
-            text: rgb(0xeceef0).into(),
-            muted: rgb(0xa1a8b0).into(),
-            accent: rgb(0xe8604c).into(),
-            on_accent: rgb(0x0f1113).into(),
-            accent_soft: rgba(0xe8604c24).into(),
-            link: rgb(0x7db3f0).into(),
-            raised: rgb(0x272c32).into(),
-            sheet_border: rgb(0x272c32).into(),
-            tab_stroke: rgb(0x47505a).into(),
-            faint: rgb(0x8a929c).into(),
-            edge: rgb(0x1f2327).into(),
-            selection: rgba(0xe8604c4d).into(),
+            background: sheet,
+            desk: rgb(0x121419).into(),
+            chrome: rgb(0x121419).into(),
+            surface: raised,
+            hover: rgba(0xd2dcff12).into(),
+            selected: press,
+            border: line,
+            card: rgb(0x1f222b).into(),
+            code: rgb(0x20232d).into(),
+            code_border: line,
+            lane: rgb(0x1f222b).into(),
+            lane_card: raised,
+            text: ink,
+            muted: ink_3,
+            accent: rgb(0x93a6ff).into(),
+            on_accent: rgb(0x0f1220).into(),
+            accent_soft: rgba(0x93a6ff21).into(),
+            link: rgb(0xa9b8ff).into(),
+            raised,
+            sheet_border: line,
+            tab_stroke: line_2,
+            faint: ink_3,
+            edge: line,
+            selection: rgba(0x93a6ff33).into(),
             warning: rgb(0x3a2c12).into(),
             warning_text: rgb(0xf1d596).into(),
             ink_red: rgb(0xf08080).into(),
@@ -460,39 +645,228 @@ impl Theme {
                 function: rgb(0x92b6ec).into(),
                 constant: rgb(0xec9a86).into(),
                 operator: rgb(0xe48ab4).into(),
-                punctuation: rgb(0x8d96a0).into(),
+                punctuation: rgb(0x949daa).into(),
             },
             dark: true,
-            hue: Accent::Red,
+            hue: Accent::Indigo,
+            sheet,
+            well: rgb(0x262a36).into(),
+            well_2: rgb(0x1f222b).into(),
+            line,
+            line_2,
+            ink,
+            ink_2: rgb(0xb9bfce).into(),
+            ink_3,
+            ink_4: rgb(0x5f6679).into(),
+            press,
+            accent_ink: rgb(0xa9b8ff).into(),
+            accent_soft_2: rgba(0x93a6ff33).into(),
+            ring: rgba(0x93a6ff8c).into(),
+            scrim: rgba(0x0000006b).into(),
+            mark: rgba(0xf5b7554d).into(),
+            danger: rgb(0xff938b).into(),
+            ok: rgb(0x58d6ae).into(),
+            warn: rgb(0xf5b755).into(),
+            tip_bg: rgb(0xeceef5).into(),
+            tip_ink: rgb(0x14161d).into(),
+            glass: rgba(0x1014288c).into(),
+            on_glass: rgb(0xffffff).into(),
         }
+        .with_accent(Accent::Indigo)
     }
 
     /// This palette with `accent`'s colours. The greys stay the same; only
-    /// the accent, what sits on it, its faint fill, the selection, and links
-    /// change. Blue's links share the accent's family.
+    /// the accent, what sits on it, its fills, the ring, the selection and
+    /// links change.
     pub fn with_accent(self, accent: Accent) -> Theme {
-        let (accent_rgb, on_accent, soft, selection, link) = match (accent, self.dark) {
-            (Accent::Red, false) => (0xb8372a, 0xffffff, 0xb8372a14, 0xb8372a29, 0x1f5fae),
-            (Accent::Red, true) => (0xe8604c, 0x0f1113, 0xe8604c24, 0xe8604c4d, 0x7db3f0),
-            (Accent::Blue, false) => (0x1d63c4, 0xffffff, 0x1d63c414, 0x1d63c429, 0x1d63c4),
-            (Accent::Blue, true) => (0x4c9be8, 0x0f1113, 0x4c9be824, 0x4c9be852, 0x8cbcf2),
-        };
+        let colors = accent.colors(self.dark);
+        let solid: Hsla = rgb(colors.solid).into();
+        let ink: Hsla = rgb(colors.ink).into();
         Theme {
-            accent: rgb(accent_rgb).into(),
-            on_accent: rgb(on_accent).into(),
-            accent_soft: rgba(soft).into(),
-            selection: rgba(selection).into(),
-            link: rgb(link).into(),
+            accent: solid,
+            on_accent: rgb(colors.on_solid).into(),
+            accent_soft: solid.opacity(0.13),
+            accent_soft_2: solid.opacity(0.20),
+            ring: solid.opacity(0.55),
+            selection: solid.opacity(0.20),
+            link: ink,
+            accent_ink: ink,
             hue: accent,
             ..self
         }
     }
 
-    /// Which of the four app icons suits this palette: `0` light red, `1`
-    /// dark red, `2` light blue, `3` dark blue, in the order build.rs
-    /// embeds them (resource IDs `1` to `4`).
+    /// The design's three shadows: `1` a resting card or button (a hairline
+    /// and a soft drop), `2` the Dock, a hover card, a popover, `3` a menu,
+    /// a dialog, the finder.
+    pub fn shadow(&self, level: u8) -> Vec<BoxShadow> {
+        let drop = |y: f32, blur: f32, spread: f32, color: u32| BoxShadow {
+            color: rgba(color).into(),
+            offset: point(px(0.), px(y)),
+            blur_radius: px(blur),
+            spread_radius: px(spread),
+            inset: false,
+        };
+        let ring = |color: u32| drop(0., 0., 1., color);
+        match (self.dark, level) {
+            (false, 0 | 1) => vec![drop(1., 2., 0., 0x141a3212), ring(0x141a3212)],
+            (false, 2) => vec![drop(8., 22., -6., 0x141a322e), ring(0x141a3214)],
+            (false, _) => vec![drop(22., 56., -12., 0x141a324d), ring(0x141a3214)],
+            (true, 0 | 1) => vec![ring(0xffffff12)],
+            (true, 2) => vec![drop(10., 26., -6., 0x0000008c), ring(0xffffff17)],
+            (true, _) => vec![drop(24., 60., -12., 0x000000b3), ring(0xffffff1a)],
+        }
+    }
+
+    /// A primary button's lift: a soft drop under it and a light edge on
+    /// its top, over the accent fill.
+    pub fn primary_lift(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow {
+                color: rgba(0x141a322e).into(),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(2.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+            BoxShadow {
+                color: rgba(0xffffff29).into(),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: true,
+            },
+        ]
+    }
+
+    /// The focus ring, drawn inside a control's edge so it moves nothing
+    /// and never paints under a control with no fill of its own.
+    pub fn focus_ring(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: self.ring,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset: true,
+        }]
+    }
+
+    /// `color` mixed into `base` by `amount` (0 is `base`), as the design's
+    /// `color-mix` hover fills: a button's surface toward the ink.
+    pub fn mix(base: Hsla, color: Hsla, amount: f32) -> Hsla {
+        let (a, b) = (base.to_rgb(), color.to_rgb());
+        let t = amount.clamp(0., 1.);
+        gpui::Rgba {
+            r: a.r + (b.r - a.r) * t,
+            g: a.g + (b.g - a.g) * t,
+            b: a.b + (b.b - a.b) * t,
+            a: a.a + (b.a - a.a) * t,
+        }
+        .into()
+    }
+
+    /// This palette for controls drawn straight on a picture, as a page's
+    /// bar over its cover. On a dark picture (`light` false): words and
+    /// icons in `on_glass`, the hover and pressed fills as `glass`. On a
+    /// light one: the light palette's dark inks in either palette, since
+    /// the picture decides, with a light hover fill. The sheet's own
+    /// colours stay.
+    pub fn over_picture(&self, light: bool) -> Theme {
+        let (ink, ink_2, fill) = match light {
+            true => {
+                let paper = Theme::light();
+                (paper.ink, paper.ink_2, rgba(0xffffff8c).into())
+            }
+            false => (self.on_glass, self.on_glass, self.glass),
+        };
+        Theme {
+            text: ink,
+            muted: ink,
+            faint: ink_2,
+            ink,
+            ink_2,
+            // Idle icons in full ink: their thin strokes and the `...`'s
+            // dots draw lighter than their colour.
+            ink_3: ink,
+            ink_4: ink_2.opacity(0.5),
+            link: ink,
+            accent_ink: ink,
+            hover: fill,
+            press: fill,
+            selected: fill,
+            border: ink.opacity(0.3),
+            edge: ink.opacity(0.3),
+            line: ink.opacity(0.3),
+            line_2: ink.opacity(0.2),
+            ..*self
+        }
+    }
+
+    /// The shade at the top of a cover where the picture behind the page's
+    /// bar is dark or mid: black at 45%, so the bar's white controls read.
+    pub fn cover_shade(&self) -> Hsla {
+        rgba(0x00000073).into()
+    }
+
+    /// The scrim at the top of a cover where the picture behind the bar is
+    /// light: white at 30%, under the bar's dark controls.
+    pub fn cover_scrim(&self) -> Hsla {
+        rgba(0xffffff4d).into()
+    }
+
+    /// A segmented control's picked option: the raised surface in the
+    /// light palette, a lighter step than the well in the dark one.
+    pub fn segment_on(&self) -> Hsla {
+        match self.dark {
+            true => rgb(0x343949).into(),
+            false => self.raised,
+        }
+    }
+
+    /// The logo's spectrum at `u`, from 0 at its left end to 1 at its
+    /// right: the deeper set on the light palette, the brighter on the
+    /// dark. Only the Focus progress line and the companion's ring use it.
+    pub fn spectrum(&self, u: f32) -> Hsla {
+        let [r, g, b] = crate::platform::spectrum(u, !self.dark);
+        gpui::Rgba {
+            r: r / 255.,
+            g: g / 255.,
+            b: b / 255.,
+            a: 1.,
+        }
+        .into()
+    }
+
+    /// The Windows close button's fill under the pointer.
+    pub fn close_hover(&self) -> Hsla {
+        rgb(CLOSE_HOVER).into()
+    }
+
+    /// A switch's knob: white, or the text on the accent while on.
+    pub fn knob(&self, on: bool) -> Hsla {
+        match on {
+            true => self.on_accent,
+            false => rgb(KNOB).into(),
+        }
+    }
+
+    /// The shadow under a switch's knob.
+    pub fn knob_shadow(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: rgba(0x00000040).into(),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        }]
+    }
+
+    /// Which of the four app icons suits this palette: `0` light warm, `1`
+    /// dark warm, `2` light cool, `3` dark cool, in the order build.rs
+    /// embeds them (resource IDs `1` to `4`). Rose and Amber take the warm
+    /// set the red accent had; the others take the cool one.
     pub fn icon_index(&self) -> u8 {
-        u8::from(self.dark) + if self.hue == Accent::Blue { 2 } else { 0 }
+        u8::from(self.dark) + if self.hue.warm() { 0 } else { 2 }
     }
 
     /// The palette for `appearance`, what Windows says, unless the
@@ -551,13 +925,13 @@ impl Theme {
         rgb(if self.dark { dark } else { light }).into()
     }
 
-    /// A connection's or a border's colour: the text's, or a tag chip's text
-    /// colour, which reads on the canvas in both palettes, or an exact colour
-    /// as it is.
+    /// A text colour's, a box's, a border's, a connection's, or a pen's
+    /// colour: the text's, or one of the design's bright swatches, the same
+    /// in both palettes, or an exact colour as it is.
     pub fn tint(&self, tint: Tint) -> Hsla {
         match tint {
             Tint::Text => self.text,
-            Tint::Tag(color) => self.tag(color).1,
+            Tint::Tag(color) => rgb(swatch(color)).into(),
             Tint::Hex([r, g, b]) => rgb(u32::from_be_bytes([0, r, g, b])).into(),
         }
     }
@@ -583,6 +957,7 @@ impl Theme {
         if let Some(forced) = forced {
             let _ = FORCED.set(forced);
         }
+        crate::ui::init_faces(cx);
         cx.set_global(Theme::for_appearance(cx.window_appearance()));
     }
 }
@@ -684,30 +1059,69 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_accent_reads_back_keeps_the_others_and_defaults_to_red() {
+    fn the_saved_accent_reads_back_keeps_the_others_and_defaults_to_indigo() {
         let file = merged(None, "appearance", "dark");
-        let file = merged(Some(file.as_bytes()), "accent", "blue");
-        assert_eq!(Accent::read(Some(file.as_bytes())), Accent::Blue);
+        let file = merged(Some(file.as_bytes()), "accent", "teal");
+        assert_eq!(Accent::read(Some(file.as_bytes())), Accent::Teal);
         assert_eq!(Appearance::read(Some(file.as_bytes())), Appearance::Dark);
+        for each in Accent::ALL {
+            let file = merged(None, "accent", each.key());
+            assert_eq!(Accent::read(Some(file.as_bytes())), each);
+        }
         for text in [None, Some(&b"not json"[..]), Some(br#"{"accent":"green"}"#)] {
-            assert_eq!(Accent::read(text), Accent::Red);
+            assert_eq!(Accent::read(text), Accent::Indigo);
+        }
+    }
+
+    #[test]
+    fn the_two_earlier_accents_read_as_rose_and_indigo() {
+        assert_eq!(Accent::read(Some(br#"{"accent":"red"}"#)), Accent::Rose);
+        assert_eq!(Accent::read(Some(br#"{"accent":"blue"}"#)), Accent::Indigo);
+    }
+
+    #[test]
+    fn each_accent_sits_at_its_own_index() {
+        for (ix, each) in Accent::ALL.into_iter().enumerate() {
+            assert_eq!(each as usize, ix);
         }
     }
 
     #[test]
     fn an_accent_changes_only_its_colours_and_picks_its_icon() {
         for base in [Theme::light(), Theme::dark()] {
-            assert!(base.with_accent(Accent::Red) == base);
-            let blue = base.with_accent(Accent::Blue);
-            assert_ne!(blue.accent, base.accent);
-            assert_eq!(blue.background, base.background);
-            assert_eq!(blue.text, base.text);
-            assert_eq!(blue.border, base.border);
-            assert_eq!(blue.warning, base.warning);
-            assert_eq!(blue.icon_index(), base.icon_index() + 2);
+            assert!(base.with_accent(Accent::Indigo) == base);
+            let rose = base.with_accent(Accent::Rose);
+            assert_ne!(rose.accent, base.accent);
+            assert_eq!(rose.background, base.background);
+            assert_eq!(rose.text, base.text);
+            assert_eq!(rose.border, base.border);
+            assert_eq!(rose.warning, base.warning);
+            assert_eq!(rose.icon_index() + 2, base.icon_index());
         }
-        assert_eq!(Theme::light().icon_index(), 0);
-        assert_eq!(Theme::dark().icon_index(), 1);
+        assert_eq!(Theme::light().icon_index(), 2);
+        assert_eq!(Theme::dark().icon_index(), 3);
+    }
+
+    #[test]
+    fn every_accent_reads_on_its_own_fill_and_as_ink_on_the_sheet() {
+        for base in [Theme::light(), Theme::dark()] {
+            for each in Accent::ALL {
+                let theme = base.with_accent(each);
+                assert!(contrast(theme.on_accent, theme.accent) >= 4.5, "{each:?}");
+                assert!(contrast(theme.accent_ink, theme.sheet) >= 4.5, "{each:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_ink_levels_read_on_every_surface() {
+        for theme in [Theme::light(), Theme::dark()] {
+            for ground in [theme.chrome, theme.sheet, theme.raised] {
+                assert!(contrast(theme.ink, ground) >= 7.);
+                assert!(contrast(theme.ink_2, ground) >= 4.5);
+                assert!(contrast(theme.ink_3, ground) >= 4.5);
+            }
+        }
     }
 
     #[test]

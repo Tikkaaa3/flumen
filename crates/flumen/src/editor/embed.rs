@@ -11,6 +11,7 @@
 //! so a focus session's rule on which notes open still holds, or the
 //! address through `platform::open_link`.
 
+use crate::i18n::{tr, tx};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -181,29 +182,29 @@ pub fn card_face<'a, P: flumen_model::Persist>(
         page: None,
     };
     if target == here {
-        return muted(last.to_owned(), "A card can\u{2019}t show its own note");
+        return muted(last.to_owned(), tr("A card can\u{2019}t show its own note"));
     }
     let space = library.space(target);
     let title = space.map_or_else(|| last.to_owned(), link_title);
     match (library.note_link_state(target), space.map(Space::layout)) {
         (NoteLinkState::Gone, _) | (_, None) => CardFace {
             title: last.to_owned(),
-            below: Some("Deleted".into()),
+            below: Some(tr("Deleted").into()),
             look: CardLook::Gone,
             live_page: false,
             page: None,
         },
-        (NoteLinkState::Trashed, _) => muted(title, "In the Trash"),
+        (NoteLinkState::Trashed, _) => muted(title, tr("In the Trash")),
         (NoteLinkState::Live, Some(Layout::Canvas)) => CardFace {
             title,
-            below: Some("Note space".into()),
+            below: Some(tr("Note space").into()),
             look: CardLook::Live,
             live_page: false,
             page: None,
         },
         (NoteLinkState::Live, Some(Layout::Pdf)) => CardFace {
             title,
-            below: Some("PDF".into()),
+            below: Some(tr("PDF").into()),
             look: CardLook::Live,
             live_page: false,
             page: None,
@@ -644,6 +645,30 @@ impl DocumentEditor {
         self.open_card_pick(CardPlace::At(origin), window, cx);
     }
 
+    /// **Flashcard** on a note space, as the design's: an empty card in the
+    /// free space nearest the middle of the view at once, with the caret
+    /// in its question.
+    pub(super) fn place_card_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.is_none() || self.pdf {
+            return;
+        }
+        let pane = f32::from(self.view.viewport().size.width);
+        let [px, py] =
+            flumen_model::box_pad(self.next_frame(), flumen_model::BoxHolds::Text, false);
+        let (w, h) = (super::fit::starting_width(pane), 140.);
+        let middle = self.view.to_page(self.view.viewport().center()).coords();
+        let taken = self.taken_on_canvas(cx);
+        let at = free_spot([middle[0] - w / 2., middle[1] - h / 2.], [w, h], &taken);
+        // A pending click centres the card's first row on it.
+        let row = f32::from(super::layout::BlockStyle::of(BlockKind::Card).line_height);
+        let click = PagePoint::new(at[0] + px, at[1] + py + row / 2.);
+        self.pending_kind = BlockKind::Card;
+        self.set_pointer(super::pointer::Pointer::Pending { at: click });
+        self.begin_input();
+        self.start_box("", flumen_model::InsertBy::Typing, window, cx);
+        cx.notify();
+    }
+
     /// Where boxes, shapes, and ink are on the canvas, as `[l, t, r, b]`.
     fn taken_on_canvas(&self, cx: &Context<Self>) -> Vec<[f32; 4]> {
         let Some(frame) = self.frame.as_ref() else {
@@ -681,8 +706,8 @@ impl DocumentEditor {
         cx: &mut Context<Self>,
     ) {
         let field = cx.new(|cx| {
-            TextField::new("Find a note", cx)
-                .named("Note to show")
+            TextField::new(tx("Find a note"), cx)
+                .named(tx("Note to show"))
                 .compact()
         });
         let events = [
@@ -856,7 +881,10 @@ impl DocumentEditor {
             let hover = theme.hover;
             let (label, create) = match &row {
                 Row::Note { title, .. } => (title.clone(), false),
-                Row::Create(name) => (format!("Create note \u{201c}{name}\u{201d}").into(), true),
+                Row::Create(name) => (
+                    trf!("Create note \u{201c}{name}\u{201d}", name = name).into(),
+                    true,
+                ),
             };
             let picked = row.clone();
             div()
@@ -920,7 +948,7 @@ impl DocumentEditor {
                         .pb(px(2.))
                         .text_size(px(11.))
                         .text_color(theme.muted)
-                        .child("Show a note here"),
+                        .child(tr("Show a note here")),
                 )
                 .child(div().px(px(2.)).pb(px(4.)).child(pick.field.clone()))
                 .children(items)
@@ -967,13 +995,13 @@ impl DocumentEditor {
             return;
         }
         let url = cx.new(|cx| {
-            TextField::new("Web address, like example.com", cx)
-                .named("Link card address")
+            TextField::new(tx("Web address, like example.com"), cx)
+                .named(tx("Link card address"))
                 .compact()
         });
         let title = cx.new(|cx| {
-            TextField::new("Title (optional)", cx)
-                .named("Link card title")
+            TextField::new(tx("Title (optional)"), cx)
+                .named(tx("Link card title"))
                 .compact()
         });
         let events = [
@@ -1092,12 +1120,12 @@ impl DocumentEditor {
             false => form.at.y,
         };
         let hint = match form.refused {
-            true => "That isn\u{2019}t a web address a card can open",
-            false => "Flumen opens it in your browser and never fetches it",
+            true => tr("That isn\u{2019}t a web address a card can open"),
+            false => tr("Flumen opens it in your browser and never fetches it"),
         };
         let (word, name) = match form.editing {
-            Some(_) => ("Save", "Save the link card"),
-            None => ("Add", "Add the link card"),
+            Some(_) => (tr("Save"), tr("Save the link card")),
+            None => (tr("Add"), tr("Add the link card")),
         };
         let add = text_button("link-card-add", 0, word, name, false, theme)
             .cursor_pointer()

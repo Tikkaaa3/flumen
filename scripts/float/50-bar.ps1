@@ -145,3 +145,23 @@ $scale = $primaryMon.Dpi / 96.0
 $settled = @($all | Where-Object { $_.View -eq 'capture' -and $_.Menu -eq 'none' } | Group-Object { "$($_.View) $($_.Kind)" } | ForEach-Object { $_.Group[-1] })
 $off = @($settled | Where-Object { [math]::Abs($_.Shape[2] - [math]::Round($_.W * $scale)) -gt 1 })
 Check ($all.Count -ge 4 -and $odd.Count -eq 0 -and $off.Count -eq 0 -and ($all | Where-Object Kind -eq 'card' | Select-Object -First 1).W -eq 720) "every bar size is a multiple of 4 (widths $(@($all.W | Select-Object -Unique) -join ','), heights $(@($all.H | Select-Object -Unique) -join ',')), and its shape is that size at $([math]::Round($scale * 100))%"
+
+# Tags on a quick note: a #word typed tags it, the tag chip's list makes a
+# new tag from its field and picks an existing one by filtering, and the
+# notes the captures land in carry them.
+$tagsDir = New-Data 'bar-tags'
+$steps = @((BarWaitIcon)) + (BarOpen) + @(
+    (BarText 'Plan trip #travel'), (BarClick 'float-tags'), (BarWait 'float-tag-field'), (BarText 'Work'), (BarWait 'float-tag-new'), (BarKey 'enter'), @{ pause = 200 },
+    (BarKey 'escape'), (BarWait 'float-field'), (BarKey 'enter'), (BarGone)) + (BarOpen) + @(
+    (BarText 'Second thought'), (BarKey 'ctrl-t'), (BarWait 'float-tag-field'), (BarText 'wor'), @{ pause = 200 }, (BarClick 'float-tag'), @{ pause = 200 },
+    (BarKey 'escape'), (BarWait 'float-field'), (BarKey 'enter'), (BarWait 'float-saved'), (BarClick 'float-confirm-open'), (BarGone), @{ pause = 400 }, @{ key = 'ctrl-2' }, @{ wait = 'tree-note' }, @{ pause = 400 }, @{ quit = $true })
+$report = Complete-Float (Start-Float $tagsDir 'tags' $steps) 40000
+$rows = @($report.Lines | Where-Object { $_ -match '^spaces-row ' } | Select-Object -Last 40)
+$tripRow = $rows | Where-Object { $_ -match 'title="Plan trip #travel"' } | Select-Object -Last 1
+$secondRow = $rows | Where-Object { $_ -match 'title="Second thought"' } | Select-Object -Last 1
+$tagChips = @(Get-Bars $report | Where-Object Kind -eq 'note' | ForEach-Object Chip | Select-Object -Unique)
+$tagMenus = @(Get-Bars $report | Where-Object Menu -eq 'tags')
+Check (BarRan $report $steps) "the tags replay ran to the end ($(BarShow $report))"
+Check ($tagMenus.Count -ge 1 -and $tagChips -contains '#travel' -and ($tagChips -contains '#Work #travel' -or $tagChips -contains '#travel #Work')) "the chip showed the typed #travel at once, then the new tag Work made from the list's field ($($tagChips -join ', '))"
+Check ([bool]$tripRow -and ($tripRow -match 'tags=\["travel", "Work"\]' -or $tripRow -match 'tags=\["Work", "travel"\]')) "the first note carries travel and Work ($tripRow)"
+Check ([bool]$secondRow -and $secondRow -match 'tags=\["Work"\]') "typing wor in the list found Work, and the second note carries only it ($secondRow)"

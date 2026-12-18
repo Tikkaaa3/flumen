@@ -2906,6 +2906,43 @@ fn seed_cards<P: Persist>(library: &mut Library<P>, space: SpaceId, n: usize) {
         if current.kind() != kind {
             edit(library, &|range| Edit::SetKind { range, kind });
         }
+        // A new card already holds its answer line, and the end is in it,
+        // so the question goes at the card's start, as typing there puts
+        // it, and only the answer at the end.
+        if kind == BlockKind::Card
+            && let Some((question, answer)) = text.split_once('\n')
+        {
+            let start = flumen_model::Point {
+                block: end.block,
+                offset: 0,
+            };
+            let range = library
+                .document(space)
+                .unwrap()
+                .range(start, start)
+                .unwrap();
+            library
+                .edit(
+                    space,
+                    Selection::caret(start).into(),
+                    Edit::Insert {
+                        range,
+                        text: question.to_owned(),
+                        marks: MarkSet::EMPTY,
+                        by: InsertBy::Paste,
+                    },
+                    now,
+                )
+                .expect("the question goes in");
+            edit(library, &|range| Edit::Insert {
+                range,
+                text: answer.to_owned(),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Paste,
+            });
+            previous = Some(kind);
+            continue;
+        }
         edit(library, &|range| Edit::Insert {
             range,
             text: text.clone(),

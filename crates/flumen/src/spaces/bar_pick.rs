@@ -1,15 +1,18 @@
 //! Picking several rows of the notes bar's tree. `Ctrl`+click picks a note
 //! or a folder, or lets it go; `Shift`+click picks the rows between the last
 //! pick and this one; `Ctrl+Space` picks the row with the keys. `Esc` or a
-//! plain click lets go of them all.
+//! plain click lets go of them all, and a plain click on a folder picks it.
 //!
-//! A drag of a picked row moves every pick, `Delete` sends them to the
-//! Trash as one step Undo takes back, and the right-click menu on a picked
-//! row moves, tags, shares, or trashes them all. Each goes through the same
+//! A drag of a picked row moves every pick, `Delete` or `Backspace` sends
+//! them, or the row with the keys, to the Trash as one step Undo takes
+//! back, asking first when a folder is among them how many notes go with
+//! it, and the right-click menu or the `...` on a picked row moves, tags,
+//! shares, or trashes them all. Each goes through the same
 //! library calls that act on one note or folder, so their rules hold here
 //! too. A folder picked with a note or folder inside it takes that one along
 //! instead of moving it on its own.
 
+use crate::i18n::{tr, trc};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -23,7 +26,7 @@ use gpui::{
 
 use super::ai_share::{self, ShareMove, Shared};
 use super::bar_tree::TreeUndo;
-use super::tags::{Control, Popover, menu_item};
+use super::tags::{Control, Popover};
 use super::tree::Row;
 use super::{Notice, SpacesPage};
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
@@ -43,6 +46,9 @@ pub(super) const BAR_KEYS: &str = "SpaceControls NotesBar";
 pub(super) fn bind_keys(cx: &mut impl crate::keys::Bind) {
     let context = Some("NotesTreeRow && !TextField");
     cx.bind_keys([
+        // `Backspace` first, so the keys sheet reads the later `Delete`.
+        KeyBinding::new("backspace", TrashPicked, context),
+        KeyBinding::new("backspace", TrashPicked, Some("NotesBar && !TextField")),
         KeyBinding::new("delete", TrashPicked, context),
         KeyBinding::new("ctrl-space", TogglePick, context),
         KeyBinding::new("delete", TrashPicked, Some("NotesBar && !TextField")),
@@ -205,8 +211,24 @@ pub(super) struct Moved {
     pub(super) refused: usize,
 }
 
+/// Takes note `id` out of Scratch, as a move by hand does: the scratch tag
+/// comes off, and the step that puts it back is returned.
+pub(super) fn leave_scratch<P: Persist>(library: &mut Library<P>, id: SpaceId) -> Option<TreeUndo> {
+    let tag = library.scratch_tag().filter(|_| library.is_scratch(id))?;
+    let (name, color) = library
+        .tag(tag)
+        .map(|t| (t.name().clone(), t.picked_color()))?;
+    library.untag_space(id, tag).ok()?;
+    Some(TreeUndo::Untag {
+        space: id,
+        name,
+        color,
+    })
+}
+
 /// Moves the picks into `target`, each by itself as a single move does.
-/// Nothing moves when `target` is a picked folder or inside one.
+/// A scratch note leaves Scratch, even one already there. Nothing moves
+/// when `target` is a picked folder or inside one.
 pub(super) fn move_all<P: Persist>(
     library: &mut Library<P>,
     picks: &[Pick],
@@ -223,6 +245,10 @@ pub(super) fn move_all<P: Persist>(
             Pick::Note(space) => {
                 let before = library.space_folder(space);
                 if before == target {
+                    if let Some(step) = leave_scratch(library, space) {
+                        moved.undo.push(step);
+                        moved.notes.push(space);
+                    }
                     continue;
                 }
                 if library.set_space_folder(space, target).is_ok() {
@@ -233,6 +259,7 @@ pub(super) fn move_all<P: Persist>(
                         before,
                         tagging,
                     });
+                    moved.undo.extend(leave_scratch(library, space));
                     moved.notes.push(space);
                 } else {
                     moved.refused += 1;
@@ -446,19 +473,77 @@ pub(super) fn untrash_all<P: Persist>(library: &mut Library<P>, trashed: &Trashe
     }
 }
 
+/// What `Delete` asks before it sends a folder to the Trash, its title and
+/// the line under it, saying how many notes go with it; `None` when no
+/// folder is among `picks`, which go at once. `picks` are `roots`.
+pub(super) fn delete_question<P: Persist>(
+    library: &Library<P>,
+    picks: &[Pick],
+) -> Option<(String, String)> {
+    let (notes, folders) = split(picks);
+    let first = *folders.first()?;
+    let mut tree: Vec<FolderId> = Vec::new();
+    for folder in &folders {
+        for inner in library.folder_tree(*folder) {
+            if !tree.contains(&inner) {
+                tree.push(inner);
+            }
+        }
+    }
+    let inside = library
+        .active()
+        .filter(|note| note.folder().is_some_and(|f| tree.contains(&f)))
+        .count();
+    let inner = tree.len() - folders.len();
+    if picks.len() == 1 {
+        let name = library
+            .folder(first)
+            .map(|f| f.name().to_owned())
+            .unwrap_or_default();
+        let detail = match (inside, inner) {
+            (0, 0) => tr("It holds no notes.").to_owned(),
+            (0, _) => trf!(
+                "It holds no notes, only {folders}.",
+                folders = count_words(0, inner)
+            ),
+            _ => trn!(
+                "{things} in it goes to the Trash too.",
+                "{things} in it go to the Trash too.",
+                inside + inner,
+                things = count_words(inside, inner)
+            ),
+        };
+        return Some((
+            trf!("Delete \u{201c}{name}\u{201d}?", name = name),
+            trf!("{detail} Undo brings it back.", detail = detail),
+        ));
+    }
+    let going = notes.len() + inside;
+    Some((
+        trf!(
+            "Delete {things}?",
+            things = count_words(notes.len(), folders.len())
+        ),
+        trn!(
+            "{things} goes to the Trash, with what the folders hold. Undo brings them back.",
+            "{things} go to the Trash, with what the folders hold. Undo brings them back.",
+            going + tree.len(),
+            things = count_words(going, tree.len())
+        ),
+    ))
+}
+
 /// "3 notes and 1 folder".
 pub(super) fn count_words(notes: usize, folders: usize) -> String {
-    let say = |n: usize, one: &str, many: &str| match n {
-        1 => format!("1 {one}"),
-        n => format!("{n} {many}"),
-    };
+    let notes_words = || trn!("{count} note", "{count} notes", notes);
+    let folders_words = || trn!("{count} folder", "{count} folders", folders);
     match (notes, folders) {
-        (_, 0) => say(notes, "note", "notes"),
-        (0, _) => say(folders, "folder", "folders"),
-        _ => format!(
-            "{} and {}",
-            say(notes, "note", "notes"),
-            say(folders, "folder", "folders")
+        (_, 0) => notes_words(),
+        (0, _) => folders_words(),
+        _ => trf!(
+            "{notes} and {folders}",
+            notes = notes_words(),
+            folders = folders_words()
         ),
     }
 }
@@ -504,17 +589,25 @@ pub(super) fn still_shared_line(still: &[(Option<String>, usize, usize)]) -> Opt
     let parts: Vec<String> = still
         .iter()
         .map(|(why, notes, folders)| {
-            let verb = if notes + folders == 1 { "is" } else { "are" };
             let words = count_words(*notes, *folders);
             match why {
-                Some(folder) => {
-                    format!("{words} {verb} still shared through \u{201c}{folder}\u{201d}")
-                }
-                None => format!("{words} {verb} still shared"),
+                Some(folder) => trn!(
+                    "{things} is still shared through \u{201c}{folder}\u{201d}",
+                    "{things} are still shared through \u{201c}{folder}\u{201d}",
+                    notes + folders,
+                    things = words,
+                    folder = folder
+                ),
+                None => trn!(
+                    "{things} is still shared",
+                    "{things} are still shared",
+                    notes + folders,
+                    things = words
+                ),
             }
         })
         .collect();
-    (!parts.is_empty()).then(|| format!("{}.", parts.join("; ")))
+    (!parts.is_empty()).then(|| trf!("{list}.", list = parts.join(trc("list separator", "; "))))
 }
 
 fn split(picks: &[Pick]) -> (Vec<SpaceId>, Vec<FolderId>) {
@@ -557,7 +650,7 @@ fn pick_tag_rows<P: Persist>(library: &Library<P>, notes: &[SpaceId], query: &st
             0,
             PickRow {
                 key: PickKey::NewTag,
-                title: format!("Create tag \u{201c}{}\u{201d}", typed.as_str()).into(),
+                title: trf!("Create tag \u{201c}{name}\u{201d}", name = typed.as_str()).into(),
                 detail: None,
                 checked: false,
             },
@@ -605,12 +698,54 @@ impl SpacesPage {
         true
     }
 
+    /// A plain press of the left button on a tree row: the row lights at
+    /// once, on the press, as picked rows do, so it never waits for the
+    /// release that opens it. Nothing else changes until that release.
+    pub(super) fn press_row(
+        &mut self,
+        pick: Pick,
+        event: &gpui::MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let keys = event.modifiers;
+        if event.button != gpui::MouseButton::Left
+            || keys.control
+            || keys.shift
+            || keys.alt
+            || keys.platform
+            || self.pressed_row == Some(pick)
+        {
+            return;
+        }
+        self.pressed_row = Some(pick);
+        cx.notify();
+    }
+
+    /// The press `press_row` lit ends.
+    pub(super) fn release_row(&mut self, cx: &mut Context<Self>) {
+        if self.pressed_row.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// A plain click on a tree row lets go of the picks, and the row does
     /// what it always does. The row is where a later `Shift`+click starts.
+    /// A folder clicked stays picked, as a file list keeps the row clicked,
+    /// so `Delete` then deletes it; a note clicked shows as the open one.
     pub(super) fn plain_click(&mut self, pick: Pick, cx: &mut Context<Self>) {
-        if !self.picks.is_empty() {
-            self.picks.clear();
-            cx.notify();
+        match pick {
+            Pick::Folder(_) => {
+                if self.picks.items() != [pick] {
+                    self.picks.only(pick);
+                    cx.notify();
+                }
+            }
+            Pick::Note(_) => {
+                if !self.picks.is_empty() {
+                    self.picks.clear();
+                    cx.notify();
+                }
+            }
         }
         self.picks.anchor = Some(pick);
     }
@@ -676,8 +811,9 @@ impl SpacesPage {
                 .folder(folder)
                 .map(|f| f.name().to_owned())
                 .unwrap_or_default();
-            self.notice = Some(Notice::Brief(format!(
-                "\u{201c}{name}\u{201d} can't go into itself or a folder inside it."
+            self.notice = Some(Notice::Brief(trf!(
+                "\u{201c}{name}\u{201d} can’t go into itself or a folder inside it.",
+                name = name
             )));
             cx.notify();
             return;
@@ -695,11 +831,14 @@ impl SpacesPage {
                 .unwrap_or_default();
             let (notes, folders) = split(&picks);
             let question = (
-                format!(
-                    "Share {} with AI apps?",
-                    count_words(notes.len(), folders.len())
+                trf!(
+                    "Share {things} with AI apps?",
+                    things = count_words(notes.len(), folders.len())
                 ),
-                format!("\u{201c}{into}\u{201d} is shared, so connected AI apps will see them."),
+                trf!(
+                    "\u{201c}{into}\u{201d} is shared, so connected AI apps will see them.",
+                    into = into
+                ),
             );
             let act = ShareMove::Undo(TreeUndo::MoveAll { picks, target });
             self.ask_share(question, act, window, cx);
@@ -721,12 +860,15 @@ impl SpacesPage {
         });
         let stayed = match moved.refused {
             0 => String::new(),
-            1 => " One stayed: a folder there has its name.".to_owned(),
-            n => format!(" {n} stayed: folders there have their names."),
+            n => trn!(
+                "One stayed: a folder there has its name.",
+                "{count} stayed: folders there have their names.",
+                n
+            ),
         };
         if moved.undo.is_empty() {
             if !stayed.is_empty() {
-                self.notice = Some(Notice::Brief(stayed.trim_start().to_owned()));
+                self.notice = Some(Notice::Brief(stayed));
                 cx.notify();
             }
             return;
@@ -734,22 +876,68 @@ impl SpacesPage {
         self.open_down_to(target, cx);
         self.flash(None, moved.folders.first().copied(), cx);
         self.flash = moved.notes.iter().copied().collect();
-        let text = format!(
-            "Moved {} to {}.{stayed}",
-            count_words(moved.notes.len(), moved.folders.len()),
-            self.place_name(target, cx)
-        );
+        let things = count_words(moved.notes.len(), moved.folders.len());
+        let mut text = match self.folder_place(target, cx) {
+            Some(place) => trf!("Moved {things} to {place}.", things = things, place = place),
+            None => trf!("Moved {things} to the top level.", things = things),
+        };
+        if !stayed.is_empty() {
+            text.push(' ');
+            text.push_str(&stayed);
+        }
         self.offer_undo(text, TreeUndo::Many(moved.undo), cx);
     }
 
-    /// Sends every pick to the Trash, with Undo on the notice line. With
-    /// nothing picked it does nothing: a row is never trashed for holding
-    /// the keys.
-    pub(super) fn trash_picks(&mut self, cx: &mut Context<Self>) {
-        if self.picks.is_empty() {
+    /// `Delete` or `Backspace` in the bar, and the pick menu's Move to
+    /// Trash: every pick, or with nothing picked the tree row that has the
+    /// keys, goes to the Trash. With nothing picked and no row with the
+    /// keys it does nothing.
+    pub(super) fn delete_picks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picks = if self.picks.is_empty() {
+            match self.keyed_row(window, cx) {
+                Some(row) => vec![row],
+                None => return,
+            }
+        } else {
+            self.picks.items().to_vec()
+        };
+        self.delete_rows(picks, window, cx);
+    }
+
+    /// Sends `picks` to the Trash: notes alone at once, with Undo on the
+    /// notice line; a folder among them first asks, saying how many notes
+    /// go with it, and then goes with all it holds, Undo bringing it back.
+    pub(super) fn delete_rows(
+        &mut self,
+        picks: Vec<Pick>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = self.library.read(cx);
+        let picks = roots(library, &picks);
+        if picks.is_empty() {
             return;
         }
-        let picks = self.picks.items().to_vec();
+        match delete_question(library, &picks) {
+            Some(question) => self.ask_share(question, ShareMove::Trash(picks), window, cx),
+            None => self.trash_rows(picks, cx),
+        }
+    }
+
+    /// The tree row whose own tab stop has the keys, as a walk with the
+    /// arrows leaves them.
+    fn keyed_row(&self, window: &Window, cx: &App) -> Option<Pick> {
+        self.tree_rows.iter().map(Pick::of).find(|pick| match pick {
+            Pick::Note(id) => self.row_has_keys(*id, window, cx),
+            Pick::Folder(id) => self
+                .folder_keys
+                .get(id)
+                .is_some_and(|keys| keys.is_focused(window)),
+        })
+    }
+
+    /// Sends `picks` to the Trash now, with Undo on the notice line.
+    pub(super) fn trash_rows(&mut self, picks: Vec<Pick>, cx: &mut Context<Self>) {
         let mut trashed = Trashed::default();
         self.edit(cx, |library, now| trashed = trash_all(library, &picks, now));
         self.picks.clear();
@@ -758,9 +946,16 @@ impl SpacesPage {
             cx.notify();
             return;
         }
-        let text = format!(
-            "Moved {} to the Trash.",
-            count_words(trashed.notes.len(), trashed.folders.len())
+        // Every note that went, those in the folders too.
+        let notes = trashed.notes.len()
+            + trashed
+                .folders
+                .iter()
+                .map(|folder| folder.notes.len())
+                .sum::<usize>();
+        let text = trf!(
+            "Moved {things} to the Trash.",
+            things = count_words(notes, trashed.folders.len())
         );
         self.offer_undo(text, TreeUndo::Trash(trashed), cx);
     }
@@ -830,20 +1025,28 @@ impl SpacesPage {
                     k: usize,
                     key: &'static str,
                     label: &'static str,
+                    glyph: crate::editor::icons::Glyph,
                     cx: &mut Context<Self>| {
             let handle = page.controls.handle(Control::PickItem(k), cx);
-            menu_item(key, label, &handle, theme).child(probe(key, 0))
+            super::tags::menu_item_icon(key, label, Some(glyph), &handle, theme)
+                .child(probe(key, 0))
         };
+        use crate::editor::icons::menu as icon;
         let mut items = vec![
-            item(self, 0, "pick-move", "Move to\u{2026}", cx)
-                .on_click(
-                    cx.listener(move |page, _, window, cx| page.open_pick_move(at, window, cx)),
-                )
-                .into_any_element(),
+            item(
+                self,
+                0,
+                "pick-move",
+                tr("Move to\u{2026}"),
+                icon::FOLDER,
+                cx,
+            )
+            .on_click(cx.listener(move |page, _, window, cx| page.open_pick_move(at, window, cx)))
+            .into_any_element(),
         ];
         if !notes.is_empty() {
             items.push(
-                item(self, 1, "pick-tags", "Tags\u{2026}", cx)
+                item(self, 1, "pick-tags", tr("Tags\u{2026}"), icon::TAG, cx)
                     .on_click(
                         cx.listener(move |page, _, window, cx| page.open_pick_tags(at, window, cx)),
                     )
@@ -851,12 +1054,12 @@ impl SpacesPage {
             );
         }
         let (key, label) = if shared {
-            ("pick-unshare", "Stop sharing with AI")
+            ("pick-unshare", tr("Stop sharing with AI"))
         } else {
-            ("pick-share", "Share with AI")
+            ("pick-share", tr("Share with AI"))
         };
         items.push(
-            item(self, 2, key, label, cx)
+            item(self, 2, key, label, icon::AI, cx)
                 .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                     let by_key = matches!(event, ClickEvent::Keyboard(_));
                     page.close_popover(by_key, window, cx);
@@ -866,30 +1069,24 @@ impl SpacesPage {
         );
         items.push(super::row_menu::menu_rule(theme));
         items.push(
-            item(self, 3, "pick-trash", "Move to Trash", cx)
+            item(self, 3, "pick-trash", tr("Move to Trash"), icon::TRASH, cx)
                 .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                     let by_key = matches!(event, ClickEvent::Keyboard(_));
                     page.close_popover(by_key, window, cx);
-                    page.trash_picks(cx);
+                    page.delete_picks(window, cx);
                 }))
                 .into_any_element(),
         );
         div()
             .id("pick-menu")
             .role(Role::Menu)
-            .aria_label(format!("{words} picked"))
+            .aria_label(trf!("{things} picked", things = words))
             .flex()
             .flex_col()
             .w(px(210.))
-            .gap(px(2.))
             .child(
-                div()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .text_size(px(11.))
-                    .text_color(theme.faint)
-                    .truncate()
-                    .child(format!("{words} picked")),
+                crate::context_menu::menu_caption(trf!("{things} picked", things = words), theme)
+                    .truncate(),
             )
             .children(items)
             .into_any_element()
@@ -929,10 +1126,16 @@ impl SpacesPage {
             done = share_all(library, &picks, share, now)
         });
         let (steps, notes, folders) = done;
-        let did = if share { "Shared" } else { "Stopped sharing" };
         let mut text = match notes + folders {
             0 => String::new(),
-            _ => format!("{did} {} with AI apps.", count_words(notes, folders)),
+            _ if share => trf!(
+                "Shared {things} with AI apps.",
+                things = count_words(notes, folders)
+            ),
+            _ => trf!(
+                "Stopped sharing {things} with AI apps.",
+                things = count_words(notes, folders)
+            ),
         };
         // What stopping couldn't stop, and why, so the line never says a
         // shared note went private.
@@ -966,8 +1169,8 @@ impl SpacesPage {
         let listed = notes.clone();
         let picker = cx.new(|cx| {
             Picker::new(
-                "Find or create a tag",
-                "No tag matches.",
+                tr("Find or create a tag"),
+                tr("No tag matches."),
                 ("tag-picker-field", "tag-picker-item"),
                 move |query, cx| pick_tag_rows(library.read(cx), &listed, query),
                 window,
@@ -1028,14 +1231,14 @@ impl SpacesPage {
             .collect();
         folders.sort_by_key(|(_, path)| path.to_lowercase());
         let targets: Rc<[(Option<FolderId>, String)]> =
-            std::iter::once((None, "Top level".to_owned()))
+            std::iter::once((None, tr("Top level").to_owned()))
                 .chain(folders)
                 .collect();
         let listed = targets.clone();
         let picker = cx.new(|cx| {
             Picker::new(
-                "Move to a folder",
-                "No folder matches.",
+                tr("Move to a folder"),
+                tr("No folder matches."),
                 ("pick-move-field", "pick-move-item"),
                 move |query, _| {
                     let needle = query.trim().to_lowercase();
@@ -1323,6 +1526,55 @@ mod tests {
         assert_eq!(lib.space_folder(held), Some(inner));
         assert_eq!(lib.folder(inner).and_then(|f| f.parent()), Some(top));
         assert_eq!(lib.space_folder(one), None);
+    }
+
+    #[test]
+    fn delete_asks_only_for_a_folder_and_counts_every_note_that_goes() {
+        let mut lib = open();
+        let work = folder(&mut lib, "Work", None);
+        let plans = folder(&mut lib, "Plans", Some(work));
+        let empty = folder(&mut lib, "Empty", None);
+        let held = note(&mut lib, Some(work));
+        let deep = note(&mut lib, Some(plans));
+        let loose = note(&mut lib, None);
+        let kept = note(&mut lib, None);
+        let ask = |lib: &Lib, picks: &[Pick]| delete_question(lib, &roots(lib, picks));
+
+        // Notes alone go at once, with Undo.
+        assert_eq!(ask(&lib, &[Pick::Note(loose), Pick::Note(kept)]), None);
+        assert_eq!(
+            ask(&lib, &[Pick::Folder(work)]),
+            Some((
+                "Delete \u{201c}Work\u{201d}?".to_owned(),
+                "2 notes and 1 folder in it go to the Trash too. Undo brings it back.".to_owned()
+            ))
+        );
+        assert_eq!(
+            ask(&lib, &[Pick::Folder(empty)]).map(|q| q.1),
+            Some("It holds no notes. Undo brings it back.".to_owned())
+        );
+        // A note inside a picked folder goes with it, so it counts once.
+        assert_eq!(
+            ask(&lib, &[Pick::Folder(work), Pick::Note(deep), Pick::Note(loose)]),
+            Some((
+                "Delete 1 note and 1 folder?".to_owned(),
+                "3 notes and 2 folders go to the Trash, with what the folders hold. Undo brings them back."
+                    .to_owned()
+            ))
+        );
+
+        let picks = roots(&lib, &[Pick::Folder(work), Pick::Note(loose)]);
+        let trashed = trash_all(&mut lib, &picks, t(9));
+        for id in [held, deep, loose] {
+            assert!(!lib.space(id).unwrap().is_active());
+        }
+        assert!(
+            lib.space(kept).unwrap().is_active(),
+            "a note not picked stays"
+        );
+        assert!(lib.folder(empty).is_some(), "a folder not picked stays");
+        untrash_all(&mut lib, &trashed, t(10));
+        assert_eq!(lib.space_folder(deep), Some(plans));
     }
 
     /// The tree's rows as the bar builds them, folders first.

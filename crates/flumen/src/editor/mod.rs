@@ -12,6 +12,7 @@ mod card_clip;
 mod card_face;
 mod code;
 mod connect;
+mod cover;
 mod draw_prefs;
 mod drawings;
 mod drawn;
@@ -52,6 +53,7 @@ mod table_grips;
 mod toolbar;
 mod vim;
 
+use crate::i18n::tr;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -111,12 +113,36 @@ use surface::{
 };
 
 pub use toolbar::dock as editor_dock;
+
+/// How tall the plain strip a note space's head sits on is, in the Dock
+/// style; with the Ribbon the head floats over the canvas.
+pub const CANVAS_HEAD_STRIP: f32 = PAGE_BAR;
+/// Where a note page's title row starts with the Ribbon, which leaves the
+/// page no bar: just under the Ribbon.
+const RIBBON_HEAD_TOP: Pixels = px(24.);
+/// How tall a note page's bar is: the row its undo, zoom, star, Study,
+/// Linked and `...` sit in, above the text, which never runs under them.
+pub const PAGE_BAR: f32 = 42.;
+/// Where the bar's row of controls sits from its top, centred in it.
+pub const PAGE_BAR_ROW_TOP: f32 = (PAGE_BAR - toolbar::CLUSTER_ROW) / 2.;
 pub use toolbar::{
-    Corner, PaneDoes, PanePress, RIBBON_NARROW, RibbonTarget, cluster, cluster_lifts,
-    cluster_width, dock_width, ribbon_modes, ribbon_tools,
+    CLUSTER_ROW, CLUSTER_TOP, Corner, PaneDoes, PanePress, RIBBON_BUTTON, RIBBON_CORNER,
+    RIBBON_COUNT_GAP, RIBBON_COUNT_PAD, RIBBON_DRAW_PAIRED, RIBBON_ICON, RIBBON_TEXT_SIZE,
+    RIBBON_TIMER, RibbonCount, RibbonEnd, RibbonTarget, cluster, cluster_at, cluster_lifts,
+    cluster_width, dock_width, history_at, history_width, ribbon_modes, ribbon_tools, zoom_dialog,
+    zoom_width,
 };
 
 const CONTEXT: &str = "Editor";
+/// Where undo and redo start from a bar's left edge.
+const HISTORY_LEFT: f32 = 8.;
+/// A note page's title row, in page units at 100%.
+/// One line of it: the title's 34 px at a line height of 1.16, and each
+/// further line it wraps to takes as much again.
+pub const FLOW_TITLE_ROW_PX: f32 = 40.;
+/// How far the note's own corner (star, Study, `...`) sits from the pane's
+/// right, as the page places it.
+const CORNER_RIGHT: f32 = 10.;
 /// The editor's context on a canvas with no caret, where `Tab` and
 /// `Shift+Tab` pick the boxes in turn.
 const NO_CARET: &str = "Editor NoCaret";
@@ -149,6 +175,11 @@ const WHEEL_LINE: Pixels = px(26.);
 /// Windows scrolls this many lines per wheel notch unless the person
 /// changed it.
 pub const LINES_PER_NOTCH: f32 = 3.;
+/// `Tab` off a list indents to the next multiple of this many spaces.
+const TAB_STOP: usize = 4;
+/// How far a pinch spreads or closes for a note page to step one zoom
+/// level, as the pinch's summed scale.
+const PAGE_PINCH_STEP: f32 = 0.12;
 /// How much of the mouse's distance past the viewport edge a drag scrolls
 /// per frame.
 const DRAG_SCROLL: f32 = 0.25;
@@ -503,12 +534,18 @@ struct Words {
 
 impl std::fmt::Display for Words {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let noun = if self.all == 1 { "word" } else { "words" };
         let all = grouped(self.all);
-        match self.selected {
-            Some(selected) => write!(f, "{} of {all} {noun}", grouped(selected)),
-            None => write!(f, "{all} {noun}"),
-        }
+        let text = match self.selected {
+            Some(selected) => trn!(
+                "{picked} of {count} word",
+                "{picked} of {count} words",
+                self.all,
+                picked = grouped(selected),
+                count = all
+            ),
+            None => trn!("{count} word", "{count} words", self.all, count = all),
+        };
+        f.write_str(&text)
     }
 }
 
@@ -641,6 +678,9 @@ pub struct DocumentEditor {
     /// The box last fitted to its text and the width that gave it, so
     /// typing faster than frames paint keeps it fitting. See `fit.rs`.
     fitted: Option<(BoxId, f32)>,
+    /// The width each box had when Fit to text was turned on for it, which
+    /// turning it off gives back. See `fit.rs`.
+    unfit: HashMap<BoxId, f32>,
     /// Whether the toolbar's hand is the tool, so the left button pans a
     /// note space.
     hand: bool,
@@ -718,13 +758,48 @@ pub struct DocumentEditor {
     /// on again with `Ctrl+0` or the pill's Fit. It is never saved, and fit
     /// width never changes `page_zoom`.
     page_fit: bool,
+    /// The part of a zoom step the wheel with `Ctrl` or a pinch has turned
+    /// on a note page and not yet taken.
+    page_notches: f32,
+    /// Keeps a touchpad's two-finger scroll on a note page to the axis it
+    /// started on, as a page reads best; the canvas pans freely instead.
+    page_rail: gpui::OngoingScroll,
+    /// The cover the last layout made room for above the title.
+    cover_shown: Option<flumen_model::Cover>,
+    /// Whether the picture behind the page's bar is light at its left end
+    /// and at its right, as the cover's paint last measured it.
+    cover_tone: cover::ToneCache,
+    /// Reposition, while it runs.
+    cover_edit: Option<cover::CoverEdit>,
+    /// Whether the Zoom dialog, from the zoom's percent, is open.
+    zoom_menu: bool,
     /// Whether the last frame showed the note page at fit width.
     page_fitted: bool,
     /// How many lines a note page's head row of tags wrapped to when the
     /// page last drew it, so the first sheet keeps room for each.
     head_rows: usize,
+    /// How many lines a note page's title wrapped to when the page last
+    /// drew it, so the first sheet keeps room for each.
+    head_title_lines: usize,
+    /// Whether a note page's head shows its details line, which its `v`
+    /// opens, so the page keeps room for it.
+    head_details: bool,
+    /// How wide the note's own corner is (star, Study, Linked, `...`), as
+    /// the page last measured it, which the undo and zoom pill sits left
+    /// of, or under when the pane is too narrow for both in one row.
+    corner_width: f32,
+    /// How far a note page's bar has slid away as the page scrolls down.
+    bar_slide: crate::motion::BarSlide,
+    /// Whether the pane last held the page bar shown: a menu, panel or
+    /// picker from it is open.
+    bar_held: bool,
+    /// Hold the bar's undo and redo, and its zoom, so a key on one keeps
+    /// the bar shown.
+    bar_keys: [FocusHandle; 2],
     /// Where on its thumb a drag holds the sideways scrollbar.
     sideways_grab: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
+    /// The note page's scrollbar down its right edge, across frames.
+    page_scrollbar: std::rc::Rc<crate::scrollbar::State>,
     /// The empty paragraph made below a note page's last card, image, or
     /// code, which goes again when the caret leaves it empty.
     end_line: Option<BlockId>,
@@ -884,6 +959,7 @@ impl DocumentEditor {
             text_row: false,
             keep_tool: false,
             fitted: None,
+            unfit: HashMap::new(),
             hand: false,
             pointer: None,
             style: draw_prefs::style(cx),
@@ -919,9 +995,22 @@ impl DocumentEditor {
             page_zoom: 1.,
             page_left: px(0.),
             page_fit: true,
+            page_notches: 0.,
+            page_rail: gpui::OngoingScroll::default(),
+            cover_shown: None,
+            cover_tone: Default::default(),
+            cover_edit: None,
+            zoom_menu: false,
             page_fitted: false,
             head_rows: 1,
+            head_title_lines: 1,
+            head_details: false,
+            corner_width: 0.,
+            bar_slide: Default::default(),
+            bar_held: false,
+            bar_keys: [cx.focus_handle(), cx.focus_handle()],
             sideways_grab: Default::default(),
+            page_scrollbar: Default::default(),
             end_line: None,
             reveal: false,
             centre: false,
@@ -1038,6 +1127,266 @@ impl DocumentEditor {
         self.head_rows
     }
 
+    /// How many lines the note page's title wrapped to when it last drew.
+    pub fn head_title_lines(&self) -> usize {
+        self.head_title_lines
+    }
+
+    /// Tells the editor how many lines the title wrapped to, so the first
+    /// sheet keeps room for each. Whether it changed.
+    pub fn set_head_title_lines(&mut self, lines: usize) -> bool {
+        let lines = lines.max(1);
+        let changed = lines != self.head_title_lines;
+        self.head_title_lines = lines;
+        changed
+    }
+
+    /// Tells the editor whether the head shows its details line. Whether
+    /// it changed.
+    pub fn set_head_details(&mut self, open: bool) -> bool {
+        let changed = open != self.head_details;
+        self.head_details = open;
+        changed
+    }
+
+    /// Whether the head shows its details line, as the page last told it.
+    pub fn head_details(&self) -> bool {
+        self.head_details
+    }
+
+    /// How wide the note's own corner was, as the page last measured it.
+    pub fn corner_width(&self) -> f32 {
+        self.corner_width
+    }
+
+    /// Tells the editor how wide the note's own corner is. Whether it
+    /// changed.
+    pub fn set_corner_width(&mut self, width: f32) -> bool {
+        let changed = (width - self.corner_width).abs() > 0.5;
+        if changed {
+            self.corner_width = width;
+        }
+        changed
+    }
+
+    /// Whether the undo and zoom pill sits under the note's corner, as a
+    /// pane too narrow for both in one row has it.
+    fn cluster_stacked(&self) -> bool {
+        if crate::theme::ribbon() || self.in_history || self.pdf {
+            return false;
+        }
+        let pane = f32::from(self.view.viewport().size.width);
+        let corner = self.corner();
+        // Undo and redo at the bar's left end, the zoom left of the note's
+        // own corner at its right.
+        let row = toolbar::history_width(&corner) + toolbar::zoom_width(&corner, false);
+        // The design keeps the bar one row in a narrow pane, its counts
+        // dropping their words; only a pane too narrow for the row stacks.
+        pane > 0. && row + self.corner_width + 40. > pane
+    }
+
+    /// Where a note page's title row starts on its sheet: under the
+    /// page's bar, as far down the pane as it always sat, or under one row
+    /// of the pane's floating controls where there is no bar. The bar lies
+    /// over the page's top, which keeps the bar's room at every zoom, so
+    /// the bar sliding away moves no text. Under a cover, just under the
+    /// cover's foot, the bar lying on the cover.
+    fn head_top(&self) -> Pixels {
+        let room = self.bar_room();
+        if self.cover_shown.is_some() {
+            return self.cover_foot() + px(cover::COVER_GAP);
+        }
+        match self.page_bar_height() {
+            Some(_) => surface::FLOW_HEAD_TOP - px(PAGE_BAR) + room,
+            // With the Ribbon the page keeps no bar: the title sits just
+            // under the Ribbon.
+            None if crate::theme::ribbon() && !self.in_history => RIBBON_HEAD_TOP,
+            None => surface::FLOW_HEAD_TOP,
+        }
+    }
+
+    /// Where a cover starts down the page, in page units: at the page's
+    /// top, under the bar that lies on it, or with the Ribbon under the
+    /// page's bar, which keeps its own ground there.
+    pub(super) fn cover_start(&self) -> Pixels {
+        match crate::theme::ribbon() {
+            true => self.bar_room(),
+            false => px(0.),
+        }
+    }
+
+    /// How far down the page a cover reaches from the page's top, in page
+    /// units: `COVER_HEIGHT` under the bar that lies on it, or at a small
+    /// zoom enough for the bar, the cover's fade and a strip of picture
+    /// between them; with the Ribbon, `COVER_HEIGHT` under the page's bar.
+    pub(super) fn cover_foot(&self) -> Pixels {
+        let room = self.bar_room();
+        match crate::theme::ribbon() {
+            true => room + px(cover::COVER_HEIGHT),
+            false => px(cover::COVER_HEIGHT).max(room + px(cover::COVER_FADE + cover::COVER_CLEAR)),
+        }
+    }
+
+    /// Whether the note page's bar lies on its cover this frame: the page
+    /// is at or near its top, so the picture, not its fade, is behind the
+    /// whole bar. The bar then has no ground of its own and its controls
+    /// are drawn for a picture. Never with the Ribbon, which keeps its own
+    /// ground.
+    pub fn bar_on_cover(&self) -> bool {
+        let Some(bar) = self.page_bar_height() else {
+            return false;
+        };
+        if self.cover_shown.is_none() || crate::theme::ribbon() {
+            return false;
+        }
+        let zoom = self.view.zoom();
+        let scrolled = self
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.resolve(self.scroll))
+            .map_or(0., |top| f32::from(top) * zoom);
+        let picture = f32::from(self.cover_foot()) * zoom - cover::COVER_FADE * zoom;
+        scrolled <= PAGE_BAR && scrolled + bar <= picture
+    }
+
+    /// What the note page's bar lies on this frame: `None` off the cover,
+    /// else how light the picture is behind its left and right ends.
+    pub fn bar_glass(&self) -> Option<cover::CoverTone> {
+        self.bar_on_cover()
+            .then(|| cover::tone_of(&self.cover_tone))
+    }
+
+    /// The room a note page keeps at its top for its bar, in page units.
+    fn bar_room(&self) -> Pixels {
+        let zoom = surface::clamp_page_zoom(self.page_zoom);
+        px(self.page_bar_height().unwrap_or(0.) / zoom)
+    }
+
+    /// How far up the note page's bar sits this frame, slid away as the
+    /// page scrolls down: 0 while it shows in full.
+    pub fn bar_shift(&self) -> f32 {
+        self.page_bar_height()
+            .map_or(0., |bar| bar * self.bar_slide.away())
+    }
+
+    /// How much of the pane's top the note page's bar covers this frame.
+    fn bar_cover(&self) -> f32 {
+        self.page_bar_height()
+            .map_or(0., |bar| bar - self.bar_shift())
+    }
+
+    /// Settles where the note page's bar is this frame, before the pane
+    /// draws it: away while the page scrolls down, back as it scrolls up or
+    /// reaches its top, and shown while the pointer is in its strip, a key
+    /// is on one of its controls, the Zoom dialog is open, or the page holds
+    /// it (`held`: a menu, panel or picker from the bar). It never slides on
+    /// a note space or a PDF's marks, or with the Ribbon, which holds the
+    /// tools.
+    pub fn settle_bar(&mut self, held: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_bar_height().is_none() || crate::theme::ribbon() {
+            self.bar_slide.show();
+            return;
+        }
+        self.bar_held = held;
+        let was = self.bar_slide.away();
+        if let Some(top) = self
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.resolve(self.scroll))
+        {
+            let zoom = self.view.zoom();
+            self.bar_slide.scrolled(f32::from(top) * zoom, zoom);
+        }
+        let held = held
+            || self.zoom_menu
+            || self
+                .bar_keys
+                .iter()
+                .any(|keys| keys.contains_focused(window, cx));
+        let moving = self.bar_slide.settle(held, Instant::now());
+        crate::motion::redraw_bar(moving || self.bar_slide.away() != was, window);
+    }
+
+    /// Tells the bar whether the pointer at `at` in the window is in its
+    /// strip at the pane's top.
+    fn point_bar(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.page_bar_height().is_none() {
+            return;
+        }
+        let view = self.view.viewport();
+        let inside = at.y >= view.top()
+            && at.y < view.top() + px(PAGE_BAR)
+            && at.x >= view.left()
+            && at.x < view.right();
+        if self.bar_slide.point(inside) {
+            cx.notify();
+        }
+    }
+
+    /// How tall the note page's bar is, which holds the page's controls
+    /// above its text: one row, or two while the pane is too narrow for
+    /// both its undo and zoom and the note's own corner. `None` on a note
+    /// space, a PDF, and in History, and always in the Ribbon style, as the
+    /// Ribbon holds every control of the note it acts on.
+    pub fn page_bar_height(&self) -> Option<f32> {
+        if self.canvas.is_some() || self.pdf || self.in_history || crate::theme::ribbon() {
+            return None;
+        }
+        Some(match self.cluster_stacked() {
+            true => PAGE_BAR + toolbar::CLUSTER_ROW + 6.,
+            false => PAGE_BAR,
+        })
+    }
+
+    /// The note page's bar: the page's own ground, with a hairline under
+    /// it once the text has scrolled up beneath it. It lies over the page's
+    /// top, and slides up out of the pane as the page scrolls down.
+    fn page_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let height = self.page_bar_height()?;
+        let scrolled = self
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.resolve(self.scroll))
+            .is_some_and(|top| top > px(0.5));
+        // On the cover the bar has no ground and no line: the picture shows
+        // through, its shade under the bar's controls.
+        let on_cover = self.bar_on_cover();
+        let ground = match on_cover {
+            true => gpui::transparent_black(),
+            false => theme.background,
+        };
+        Some(
+            div()
+                .id("page-bar")
+                .group("page-bar")
+                .occlude()
+                .absolute()
+                .top(px(-self.bar_shift()))
+                .left_0()
+                .right_0()
+                .h(px(height))
+                .bg(ground)
+                // Under the bar the pointer keeps it shown.
+                .on_mouse_move(cx.listener(|editor, _: &gpui::MouseMoveEvent, _, cx| {
+                    if editor.bar_slide.point(true) {
+                        cx.notify();
+                    }
+                }))
+                .border_b_1()
+                .border_color(match scrolled && !on_cover {
+                    true => theme.border,
+                    false => ground,
+                })
+                // The wheel over the bar scrolls the page under it.
+                .on_scroll(
+                    cx.listener(|editor, event: &ScrollEvent, _, cx| {
+                        editor.scroll_wheel(event, cx)
+                    }),
+                )
+                .children(self.add_cover_button(theme, cx)),
+        )
+    }
+
     /// Tells the editor how many lines the head row of tags wrapped to, so
     /// the first sheet keeps room for each. Whether it changed.
     pub fn set_head_rows(&mut self, rows: usize) -> bool {
@@ -1093,6 +1442,47 @@ impl DocumentEditor {
         ))
     }
 
+    /// The slim scrollbar down a note page's right edge, under its bar:
+    /// how far down the page the view is and how long the page is, kept
+    /// clear of the Dock's room at the foot. A drag or a press on its track
+    /// moves the view there.
+    fn page_scrollbar(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.canvas.is_some() {
+            return None;
+        }
+        let top = px(self.bar_cover());
+        let (read, write) = (cx.entity().downgrade(), cx.entity().downgrade());
+        Some(crate::scrollbar::bar(
+            top,
+            move |cx| {
+                let editor = read.upgrade()?;
+                let editor = editor.read(cx);
+                let frame = editor.frame.as_ref()?;
+                let view = &editor.view;
+                let foot = view.page_length(editor.foot_room());
+                Some(crate::scrollbar::Along {
+                    from: 0.,
+                    to: f32::from(frame.height() + foot),
+                    top: f32::from(view.top()),
+                    span: f32::from(view.height()),
+                })
+            },
+            move |top, cx| {
+                if let Some(editor) = write.upgrade() {
+                    editor.update(cx, |editor, cx| {
+                        let Some(frame) = &editor.frame else {
+                            return;
+                        };
+                        editor.scroll = frame.capture(px(top));
+                        editor.wheeled = Some(Wheeled::Scroll);
+                        cx.notify();
+                    });
+                }
+            },
+            self.page_scrollbar.clone(),
+        ))
+    }
+
     /// Sets a note page's zoom, keeping the caret in view.
     pub fn set_page_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         let zoom = surface::clamp_page_zoom(zoom);
@@ -1107,8 +1497,9 @@ impl DocumentEditor {
 
     /// Where a note page opens: at its kept zoom, else at the zoom that
     /// fits its sheet in `width`, the content area's, up to 100%.
-    pub fn open_page_zoom(&mut self, kept: Option<f32>, width: Pixels) {
-        self.page_zoom = surface::clamp_page_zoom(kept.unwrap_or_else(|| surface::fit_zoom(width)));
+    pub fn open_page_zoom(&mut self, kept: Option<f32>, _width: Pixels) {
+        // The page flows to the pane's width, so it opens at 100%.
+        self.page_zoom = surface::clamp_page_zoom(kept.unwrap_or(1.));
     }
 
     // ---- On a PDF page --------------------------------------------------
@@ -1395,8 +1786,22 @@ impl DocumentEditor {
                         !space.tags().is_empty(),
                     )
                 });
-        let tag_rows = if has_tags { self.head_rows } else { 0 };
-        self.surface = Surface::a4_headed(named, tag_rows);
+        let _ = named;
+        let tag_rows = if has_tags { self.head_rows } else { 1 };
+        let zoom = surface::clamp_page_zoom(self.page_zoom);
+        self.page_fitted = false;
+        self.cover_shown = self.cover_now(cx);
+        if self.cover_shown.is_none() {
+            self.cover_edit = None;
+        }
+        self.surface = Surface::flowing(
+            viewport.size,
+            zoom,
+            self.head_top(),
+            self.head_title_lines,
+            tag_rows,
+            self.head_details,
+        );
         // The head's title stands for a first heading that says it, which
         // takes no room, and no caret stays in it.
         let hidden = self.title_block(cx);
@@ -1406,12 +1811,8 @@ impl DocumentEditor {
                 self.selection = Some(kept);
             }
         }
-        // A pane narrower than the sheet shows it at fit width, from the
-        // pane's width in this frame, so a split or a divider drag fits it
-        // in the frame that gets the new size.
-        let (zoom, fitted) =
-            surface::shown_page_zoom(self.page_zoom, self.page_fit, viewport.size.width);
-        self.page_fitted = fitted;
+        // The page flows to the pane's width at the note's own zoom, so a
+        // split or a divider drag reflows it and never scales it down.
         let fit = self.surface.view_at(viewport, zoom, self.page_left);
         let library = self.library.clone();
         let document = library
@@ -1470,6 +1871,9 @@ impl DocumentEditor {
         // The Dock covers the view's foot, so the last line scrolls above
         // it and the caret is kept clear of it.
         let foot = fit.page_length(self.foot_room());
+        // The bar covers the view's top, so the caret is kept clear of it
+        // whether it shows or not.
+        let bar = fit.page_length(px(self.page_bar_height().unwrap_or(0.)));
         let view_of = |frame: &Frame| {
             let mut desired = frame
                 .resolve(scroll)
@@ -1482,7 +1886,7 @@ impl DocumentEditor {
                 let at = fit.at(desired);
                 desired = match centre {
                     true => at.centre(caret),
-                    false => at.reveal_over(caret, foot),
+                    false => at.reveal_over(caret, bar, foot),
                 };
             }
             let desired = desired.clamp(px(0.), (frame.height() - fit.height() + foot).max(px(0.)));
@@ -1755,10 +2159,7 @@ impl DocumentEditor {
             .iter()
             .nth(ix)
             .expect("a fresh frame has the document's blocks");
-        let room = match block.textbox().and_then(|id| doc.textbox(id)) {
-            Some(textbox) => surface::box_room(px(textbox.width()), textbox.text()),
-            None => self.surface.room(),
-        };
+        let room = surface::block_room(doc, block).unwrap_or_else(|| self.surface.room());
         self.layouts.shape(block, rev, room, window)
     }
 
@@ -2099,6 +2500,7 @@ impl DocumentEditor {
                     Some((frame.index_of(block.id())?, block.kind().callout()?))
                 })
                 .collect(),
+            hover_line: self.pointer_check(cx).and_then(|id| frame.index_of(id)),
             writing: self
                 .selection
                 .filter(|_| focused || self.looks.open())
@@ -2598,6 +3000,11 @@ impl DocumentEditor {
                     cx,
                 );
             }
+            toolbar::Does::Shape(toolbar::Shape::Card)
+                if self.can_preset_canvas_text() && !self.pdf =>
+            {
+                self.place_card_now(window, cx)
+            }
             toolbar::Does::Shape(shape) => {
                 if self.can_preset_canvas_text() {
                     self.pending_kind = shape.applied_to_kind(self.pending_kind);
@@ -2657,10 +3064,57 @@ impl DocumentEditor {
         match does {
             toolbar::PaneDoes::Undo => self.history(false, window, cx),
             toolbar::PaneDoes::Redo => self.history(true, window, cx),
-            toolbar::PaneDoes::ZoomIn => self.zoom_by_keys(Some(1), cx),
-            toolbar::PaneDoes::ZoomOut => self.zoom_by_keys(Some(-1), cx),
-            toolbar::PaneDoes::Fit => self.zoom_to_fit(cx),
+            toolbar::PaneDoes::ZoomMenu => {
+                self.zoom_menu = true;
+                cx.notify();
+            }
         }
+    }
+
+    /// The Zoom dialog's pick: a step, or Fit as the pill's Fit does.
+    fn zoom_pick(&mut self, zoom: Option<f32>, cx: &mut Context<Self>) {
+        self.zoom_menu = false;
+        let Some(zoom) = zoom else {
+            self.zoom_to_fit(cx);
+            return;
+        };
+        if self.canvas.is_none() {
+            self.page_fit = false;
+            self.set_page_zoom(zoom, cx);
+            cx.notify();
+            return;
+        }
+        self.tween_canvas(cx, |view, viewport| {
+            view.zoom_to(zoom, viewport.center(), viewport)
+        });
+    }
+
+    /// The Zoom dialog while it is open, its step lit at the zoom shown.
+    fn zoom_menu(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !self.zoom_menu {
+            return None;
+        }
+        let now = self
+            .canvas
+            .as_ref()
+            .map_or(self.view.zoom(), |canvas| canvas.view.zoom());
+        Some(toolbar::zoom_dialog(
+            now,
+            self.canvas.is_some(),
+            theme,
+            window,
+            cx,
+            |editor, zoom, _, cx| editor.zoom_pick(zoom, cx),
+            |editor, _, cx| {
+                editor.zoom_menu = false;
+                cx.notify();
+            },
+        ))
     }
 
     /// Moves the view with the pane's top when only the top moved, as the
@@ -2706,32 +3160,26 @@ impl DocumentEditor {
     /// the zoom, which says so at fit width since it isn't the note's own.
     pub fn corner(&self) -> toolbar::Corner {
         let zoom = match self.page_fitted {
-            true => format!("Fit \u{b7} {:.0}%", self.view.zoom() * 100.),
+            true => trf!(
+                "Fit \u{b7} {percent}%",
+                percent = format!("{:.0}", self.view.zoom() * 100.)
+            ),
             false => format!("{:.0}%", self.view.zoom() * 100.),
         };
         toolbar::Corner {
-            page: self.page_label().map(Into::into),
+            // A note page is one flowing sheet: no page to show. Its `...`
+            // counts the words.
+            page: None,
             zoom: zoom.into(),
             undo: true,
-            pdf: false,
-            canvas: self.canvas.is_some() && !self.pdf,
         }
-    }
-
-    /// What the pane's corner says on a note page: "Page 1 of 2 · 164
-    /// words", or "12 of 164 words" while a selection holds some. In the
-    /// Dock the words show only where they fit: where they alone would
-    /// raise the corner above the Dock, it says the page alone, and the
-    /// note's `...` menu still counts them.
-    pub fn page_label(&self) -> Option<String> {
-        self.page_text(self.words_fit)
     }
 
     fn page_text(&self, words: bool) -> Option<String> {
         let page = self.page_now?;
         Some(
             match self.words_now.as_ref().map(|(_, w)| w).filter(|_| words) {
-                Some(words) => format!("{page} \u{b7} {words}"),
+                Some(words) => trf!("{page} \u{b7} {words}", page = page, words = words),
                 None => page.to_string(),
             },
         )
@@ -2820,15 +3268,12 @@ impl DocumentEditor {
         }
     }
 
-    /// The room at the foot that something centred over it keeps clear
-    /// of: the Dock, or above the corner when it has risen over the Dock.
-    pub(super) fn foot_clear(&self, cx: &App) -> Pixels {
-        if self.in_history || crate::theme::ribbon() {
-            return px(0.);
-        }
-        match self.cluster_lifts(&self.corner(), cx) {
-            true => toolbar::cluster_room(true, self.dock_two.get()),
-            false => toolbar::dock_room(self.dock_two.get()),
+    /// The zoom controls float at the top and take no room at the foot.
+    pub(super) fn foot_clear(&self, _cx: &App) -> Pixels {
+        if crate::theme::ribbon() {
+            px(0.)
+        } else {
+            self.foot_room()
         }
     }
 
@@ -2849,32 +3294,36 @@ impl DocumentEditor {
         px(room.clamp(80., WIDEST))
     }
 
-    /// How tall the outline may grow: to the pane's corner at the foot in
-    /// the Dock style, so it stays above the corner in a short pane.
+    /// The outline fits between the zoom controls and the Dock.
     pub(super) fn outline_height(&self, cx: &App) -> Pixels {
         const TALLEST: f32 = 420.;
         let pane = f32::from(self.view.viewport().size.height);
         if pane <= 0. {
             return px(TALLEST);
         }
-        let foot = match self.in_history || crate::theme::ribbon() {
-            true => 12.,
-            false => f32::from(toolbar::cluster_room(
-                self.cluster_lifts(&self.corner(), cx),
-                self.dock_two.get(),
-            )),
-        };
+        let foot = f32::from(self.foot_clear(cx)).max(12.);
         px((pane - outline::TOP - foot).clamp(80., TALLEST))
     }
 
-    /// The Dock's corner for this pane, outside History in the Dock style.
-    /// It rises above the Dock in a keyed pane too narrow for both.
-    fn cluster(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    /// The Dock's corner for this pane, outside History in the Dock style:
+    /// on a bar, undo and redo at its left end and the zoom at its right,
+    /// left of the note's own corner. It rises above the Dock in a keyed
+    /// pane too narrow for both.
+    fn cluster(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         if self.in_history || crate::theme::ribbon() {
-            return None;
+            return vec![];
         }
         let corner = self.corner();
-        let lift = self.cluster_lifts(&corner, cx);
+        // On the cover, drawn for the picture behind them: undo and redo
+        // for its left end, the zoom for its right.
+        let glass = self.bar_glass();
+        let (left, right) = match glass {
+            Some(tone) => (
+                theme.over_picture(tone.left),
+                theme.over_picture(tone.right),
+            ),
+            None => (*theme, *theme),
+        };
         let editor = cx.entity().downgrade();
         let press: toolbar::PanePress = std::rc::Rc::new(move |does, window, cx| {
             if let Some(editor) = editor.upgrade() {
@@ -2884,15 +3333,55 @@ impl DocumentEditor {
                 })
             }
         });
-        Some(toolbar::cluster(
+        // In one row with the note's own corner, left of it, or under it
+        // in a pane too narrow for both.
+        // On a note page, in its bar's row, or the bar's second row.
+        let top = match self.page_bar_height() {
+            Some(_) => PAGE_BAR_ROW_TOP,
+            None => toolbar::CLUSTER_TOP,
+        } - self.bar_shift();
+        let at = match self.cluster_stacked() {
+            true => (px(top + toolbar::CLUSTER_ROW + 6.), px(CORNER_RIGHT)),
+            false => (px(top), px(CORNER_RIGHT + self.corner_width + 4.)),
+        };
+        // In a note page's bar, or on a note space's head strip, its
+        // buttons sit flat on the bar, as the note's own corner beside them
+        // does: no pill over the text. Lifted over the Dock, it floats.
+        let flat = self.history_room() > 0.;
+        let [history_keys, zoom_keys] = &self.bar_keys;
+        let history = flat
+            .then(|| {
+                let at = (px(top), px(HISTORY_LEFT));
+                toolbar::history_at(&corner, None, at, history_keys, press.clone(), &left, cx)
+            })
+            .flatten();
+        let zoom = toolbar::cluster_at(
             corner,
-            self.pane_mark,
             None,
-            lift.then_some(self.dock_two.get()),
+            None,
+            at,
+            flat,
+            flat.then_some(zoom_keys),
             press,
-            theme,
+            &right,
             cx,
-        ))
+        );
+        history.into_iter().chain(Some(zoom)).collect()
+    }
+
+    /// How wide undo and redo are at the left end of this pane's bar, with
+    /// the gap after them; 0 where they float in the corner's pill, as over
+    /// the Dock or on a note space too narrow for one row.
+    pub fn history_room(&self) -> f32 {
+        if self.in_history || crate::theme::ribbon() {
+            return 0.;
+        }
+        let flat =
+            self.page_bar_height().is_some() || (self.canvas.is_some() && !self.cluster_stacked());
+        match flat {
+            true => HISTORY_LEFT + toolbar::history_width(&self.corner()) + 6.,
+            false => 0.,
+        }
     }
 
     /// Whether the last Dock drawn for this editor took two lines.
@@ -3068,14 +3557,62 @@ impl DocumentEditor {
                 cx,
             );
         } else if !out {
+            // Off a list, `Tab` indents with spaces to the next stop of
+            // four, which every font shows and every export keeps; a tab
+            // character draws no width. Over a selection in more than one
+            // block it does nothing rather than replace the text.
+            if selection.anchor.block != selection.head.block {
+                return;
+            }
+            let Some(text) = doc.block(selection.head.block).map(|b| b.text().to_owned()) else {
+                return;
+            };
+            let start = selection.anchor.offset.min(selection.head.offset) as usize;
+            let column = text[..start.min(text.len())]
+                .rsplit('\n')
+                .next()
+                .map_or(0, |line| line.chars().count());
+            let spaces = " ".repeat(TAB_STOP - column % TAB_STOP);
             self.begin_input();
             let target = (selection.anchor, selection.head);
-            self.insert(target, "\t", InsertBy::Typing, window, cx);
+            self.insert(target, &spaces, InsertBy::Typing, window, cx);
+        } else if let Some(cut) = self.leading_indent(selection, cx) {
+            // `Shift+Tab` takes one stop of the line's own indent back.
+            let block = selection.head.block;
+            let at = |offset: u32| flumen_model::Point { block, offset };
+            self.begin_input();
+            self.insert((at(0), at(cut)), "", InsertBy::Typing, window, cx);
+            let back = |point: flumen_model::Point| at(point.offset.saturating_sub(cut));
+            self.selection = Some(Selection {
+                anchor: back(selection.anchor),
+                head: back(selection.head),
+            });
+            cx.notify();
         } else if may_leave {
-            // Off a list, `Shift+Tab` moves the keys back, as it did before
-            // lists took it.
+            // With nothing to take back, `Shift+Tab` moves the keys back, the
+            // keyboard's way to the note's controls; `Tab` never leaves.
             window.focus_prev(cx);
         }
+    }
+
+    /// How many bytes of indent `Shift+Tab` takes from the start of the
+    /// caret's line: up to one stop of spaces, or a tab. `None` when the
+    /// selection spans blocks or the line starts with neither.
+    fn leading_indent(&self, selection: Selection, cx: &App) -> Option<u32> {
+        if selection.anchor.block != selection.head.block {
+            return None;
+        }
+        let doc = self.document(cx);
+        let text = doc.block(selection.head.block)?.text();
+        let cut = match text.starts_with('\t') {
+            true => 1,
+            false => text
+                .bytes()
+                .take(TAB_STOP)
+                .take_while(|b| *b == b' ')
+                .count() as u32,
+        };
+        (cut > 0).then_some(cut)
     }
 
     fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
@@ -3661,6 +4198,43 @@ impl DocumentEditor {
             }
             return;
         }
+        // A page card's `×` removes it, with Undo.
+        if event.click_count <= 1
+            && let Some(ix) = frame.face_close_at(at)
+        {
+            let id = frame.id(ix);
+            // Nothing else changes, as in the design: the caret stays where
+            // it was, or there is none, so the next card never opens to
+            // be written in.
+            let kept = self
+                .selection
+                .filter(|at| at.anchor.block != id && at.head.block != id);
+            let selected = match kept {
+                Some(at) => flumen_model::Selected::Text(at),
+                None => flumen_model::Selected::Nothing,
+            };
+            self.commit(
+                selected,
+                flumen_model::Edit::RemoveBlocks {
+                    first: id,
+                    last: id,
+                },
+                window,
+                cx,
+            );
+            // The edit puts the caret where the card was, in what follows
+            // it; it goes back to where it was.
+            if self.selection != kept {
+                self.selection = kept;
+                cx.notify();
+            }
+            return;
+        }
+        // A page card's Done stops writing in it, as Esc does.
+        if event.click_count <= 1 && frame.card_done_at(at).is_some() && self.stop_writing_card(cx)
+        {
+            return;
+        }
         if self.press_card_face(frame, at, event, cx) {
             return;
         }
@@ -3751,6 +4325,8 @@ impl DocumentEditor {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The pointer at the pane's top brings the page's bar back.
+        self.point_bar(event.position, cx);
         self.cards.pointer_moved(event.position);
         if event.pressed_button.is_none() {
             self.hover_links(event.position, cx);
@@ -3881,6 +4457,9 @@ impl DocumentEditor {
         }
         self.close_capture_menu(window, cx);
         self.style = draw_prefs::style(cx);
+        // A pen in the accent's ink takes the accent there is now.
+        let theme = cx.global::<Theme>();
+        self.style.pen.color = ink::follow_accent(self.style.pen.color, theme);
         self.draw = match self.draw {
             Some(_) => None,
             None => Some(Draw::new(Tool::Pen)),
@@ -4440,8 +5019,10 @@ impl DocumentEditor {
             return px(0.);
         };
         let y = drag.position.y;
-        if y < viewport.top() {
-            (y - viewport.top()) * DRAG_SCROLL
+        // The page's bar covers the view's top while it shows.
+        let top = viewport.top() + px(self.bar_cover());
+        if y < top {
+            (y - top) * DRAG_SCROLL
         } else if y > viewport.bottom() {
             (y - viewport.bottom()) * DRAG_SCROLL
         } else {
@@ -4463,7 +5044,22 @@ impl DocumentEditor {
             });
             return;
         }
-        let wheel = event.delta.pixel_delta(WHEEL_LINE);
+        // `Ctrl` with the wheel, or a touchpad's pinch as Windows sends it,
+        // zooms the page a level a notch.
+        if event.modifiers.control {
+            let notches = match event.delta {
+                gpui::ScrollDelta::Lines(lines) => lines.y / LINES_PER_NOTCH,
+                gpui::ScrollDelta::Pixels(pixels) => {
+                    f32::from(pixels.y) / (f32::from(WHEEL_LINE) * LINES_PER_NOTCH)
+                }
+            };
+            self.page_zoom_by(notches, cx);
+            return;
+        }
+        let mut wheel = event.delta.pixel_delta(WHEEL_LINE);
+        if matches!(event.delta, gpui::ScrollDelta::Pixels(_)) {
+            self.page_rail.filter(&mut wheel, event.touch_phase);
+        }
         let (dx, dy) = wheel_across(event.modifiers.shift, wheel);
         self.pan_page_by(f32::from(dx), f32::from(dy), cx);
     }
@@ -4499,10 +5095,15 @@ impl DocumentEditor {
 
 impl Render for DocumentEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Scrolling redraws only the page, so the bar settles here too.
+        self.settle_bar(self.bar_held, window, cx);
         let theme = *cx.global::<Theme>();
         // On a PDF page the pane draws the one pill, with this editor's undo
         // and redo in it.
-        let column = (!self.pdf).then(|| self.cluster(&theme, cx)).flatten();
+        let column = match self.pdf {
+            true => vec![],
+            false => self.cluster(&theme, cx),
+        };
         let foot_status = self.foot_status(&theme, cx);
         let capture_menu = self.capture_menu(&theme, window, cx);
         let lang_menu = self.lang_menu(&theme, window, cx);
@@ -4522,6 +5123,7 @@ impl Render for DocumentEditor {
         self.refresh_find(cx);
         let find_bar = self.find_bar(&theme, cx);
         let outline = self.outline(&theme, cx);
+        let zoom_menu = self.zoom_menu(&theme, window, cx);
         // The popups sit outside the div that holds the key context, so a
         // key their field doesn't bind never reaches an editor action.
         // GPUI dispatches deferred content from where it was declared.
@@ -4537,9 +5139,11 @@ impl Render for DocumentEditor {
             _ => CONTEXT,
         };
         let floating_bar = self.floating_bar(&theme, cx);
-        // The Ribbon shows the settings on its third line, for the pane
-        // that holds the keys; the Dock shows them over the note.
-        let settings_panel = match crate::theme::ribbon() || self.in_history {
+        // What is picked, and the box typed in, take their settings in a
+        // row beside them in both toolbar styles, as in the design; the
+        // Ribbon has the draw settings in its draw row instead.
+        let local = self.draw.is_none() && self.pane_mark.is_none_or(|(_, keyed)| keyed);
+        let settings_panel = match (crate::theme::ribbon() && !local) || self.in_history {
             true => None,
             false => self
                 .settings(&theme, window, cx)
@@ -4622,9 +5226,9 @@ impl Render for DocumentEditor {
             .id("editor")
             .role(Role::MultilineTextInput)
             .aria_label(match (self.pdf, self.canvas.is_some()) {
-                (true, _) => "Marks on the PDF",
-                (false, true) => "Canvas",
-                (false, false) => "Page",
+                (true, _) => tr("Marks on the PDF"),
+                (false, true) => tr("Canvas"),
+                (false, false) => tr("Page"),
             })
             .aria_value(caret_block)
             .key_context(keys)
@@ -4635,6 +5239,14 @@ impl Render for DocumentEditor {
             .flex()
             .flex_col()
             .children(aiming)
+            // `Esc` closes the Zoom dialog before anything else hears it.
+            .capture_key_down(cx.listener(|e, event: &gpui::KeyDownEvent, _, cx| {
+                if e.zoom_menu && event.keystroke.key == "escape" {
+                    e.zoom_menu = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|e, _: &Left, w, cx| {
                 e.horizontal(Dir::Back, Unit::Grapheme, false, w, cx)
             }))
@@ -4953,8 +5565,8 @@ impl Render for DocumentEditor {
                     .on_drop(cx.listener(|editor, paths: &ExternalPaths, window, cx| {
                         // A PDF, a Markdown, text, or `.canvas` file, or a
                         // folder dropped on a note opens as notes of its
-                        // own. Images go into the note, and a `.tsv` file's
-                        // flashcards are added to it.
+                        // own. Images go into the note, and a `.tsv` or
+                        // `.csv` file's flashcards are added to it.
                         use crate::open_file::{Kind, kind_of};
                         let (cards, paths): (Vec<_>, Vec<_>) = paths
                             .paths()
@@ -4979,9 +5591,34 @@ impl Render for DocumentEditor {
                     }))
                     .child(DocumentElement {
                         editor: cx.entity(),
-                    }),
+                    })
+                    .children(self.cover_banner(&theme, cx)),
             )
+            .children(self.page_bar(&theme, cx))
+            .children(self.ribbon_cover_band(&theme, cx))
             .children(self.sideways_bar(cx))
+            .children(self.page_scrollbar(cx))
+            // A note space's head (its name, tags, `+` and `v`) sits on a
+            // plain strip, as in the design, and the dots start under it.
+            // With the Ribbon it floats over the canvas instead.
+            .when(
+                self.canvas.is_some() && !self.pdf && !crate::theme::ribbon(),
+                |keyed| {
+                    keyed.child(
+                        div()
+                            .id("space-head-strip")
+                            .occlude()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(CANVAS_HEAD_STRIP))
+                            .bg(theme.sheet)
+                            .border_b_1()
+                            .border_color(theme.line),
+                    )
+                },
+            )
             .children(column);
         // The popups place themselves from the document area's corner. The
         // foot's link sits there too, so `Enter` on it is not a new line.
@@ -5010,6 +5647,7 @@ impl Render for DocumentEditor {
                 .children(note_pick)
                 .children(card_pick)
                 .children(link_form)
+                .children(zoom_menu)
                 .children(self.auto.as_ref().map(|auto| auto.mark(&theme))),
         )
     }

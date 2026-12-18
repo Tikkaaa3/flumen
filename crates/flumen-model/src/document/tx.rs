@@ -972,6 +972,28 @@ impl<'d> Tx<'d> {
         }
     }
 
+    pub(crate) fn drag_box(&mut self, id: BoxId, width: f32, height: Option<Option<f32>>) {
+        self.resize_box(id, width, height);
+        if !self
+            .doc
+            .box_blocks(id)
+            .is_some_and(|run| self.block(run.start).kind().is_image())
+            && let Some(textbox) = self.doc.box_mut(id)
+        {
+            textbox.set_fixed_width(Some(true));
+        }
+    }
+
+    pub(crate) fn text_width_mode(&mut self, id: BoxId, width: f32, fixed: bool) {
+        self.fit_label_box(id, width);
+        if let Some(textbox) = self.doc.box_mut(id) {
+            textbox.set_fixed_width(Some(fixed));
+            if !fixed {
+                textbox.set_min_height(None);
+            }
+        }
+    }
+
     pub(crate) fn resize_image(&mut self, ix: usize, width: ImageWidth) {
         let block = self.block(ix);
         let (
@@ -1646,6 +1668,7 @@ impl<'d> Tx<'d> {
             .doc
             .textbox(source)
             .map_or(TextBox::NEW_WIDTH, TextBox::width);
+        let fixed = self.doc.textbox(source).and_then(TextBox::fixed_width);
         let (border, fill, text, frame, min_height) = self.doc.textbox(source).map_or(
             (None, None, Default::default(), Default::default(), None),
             |textbox| {
@@ -1672,6 +1695,7 @@ impl<'d> Tx<'d> {
             textbox.set_text(text);
             textbox.set_frame(frame);
             textbox.set_min_height(min_height);
+            textbox.set_fixed_width(fixed);
         });
         id
     }

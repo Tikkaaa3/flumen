@@ -9,6 +9,7 @@
 //! pinned in the store's pinned-versions folder, so Undo restores it as
 //! History's restore does.
 
+use crate::i18n::tr;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -72,7 +73,12 @@ impl Change {
     /// Flumen's notice of it, as `Claude Code saved to Preferences/Git:
     /// "Run tests before pushing."`.
     pub fn notice(&self) -> String {
-        format!("{} saved to {}: {}", self.app, self.path, self.summary)
+        trf!(
+            "{app} saved to {note}: {summary}",
+            app = self.app,
+            note = self.path,
+            summary = self.summary
+        )
     }
 }
 
@@ -120,8 +126,9 @@ pub enum NotUndone {
 impl NotUndone {
     pub fn said(&self) -> String {
         match self {
-            NotUndone::Changed { path, .. } => format!(
-                "{path} changed after that, so Undo would lose the newer change; open its History to pick a version."
+            NotUndone::Changed { path, .. } => trf!(
+                "{note} changed after that, so Undo would lose the newer change; open its History to pick a version.",
+                note = path
             ),
             NotUndone::Failed(why) => why.clone(),
         }
@@ -166,15 +173,15 @@ pub(super) async fn ready<H: Host>(host: &mut H, tag: &str, id: u64) -> Result<R
     let change = host
         .changes(|changes| changes.get(id).cloned())
         .flatten()
-        .ok_or_else(|| failed("That change is no longer in Recent AI changes."))?;
+        .ok_or_else(|| failed(tr("That change is no longer in Recent AI changes.")))?;
     if change.undone {
-        return Err(failed("That change is undone already."));
+        return Err(failed(tr("That change is undone already.")));
     }
     host.load_shared(tag).await;
     let note = change.note;
     let layout = host
         .lib(|lib| lib.space(note).map(|n| n.layout()))
-        .ok_or_else(|| failed("That note is gone."))?;
+        .ok_or_else(|| failed(tr("That note is gone.")))?;
     // A note in the Trash never needs its text, so ask for it whenever
     // it isn't in memory.
     let stored = match host.lib(|lib| lib.document(note).is_none()) {
@@ -200,8 +207,9 @@ pub(super) async fn ready<H: Host>(host: &mut H, tag: &str, id: u64) -> Result<R
             .read_pinned(&path, note, layout)
             .await
             .map_err(|why| {
-                NotUndone::Failed(format!(
-                    "Flumen couldn't read the version it kept from before ({why})."
+                NotUndone::Failed(trf!(
+                    "Flumen couldn’t read the version it kept from before ({why}).",
+                    why = why
                 ))
             })?;
         ready.pinned = Some(pinned);
@@ -280,21 +288,22 @@ pub(super) fn put_back(
             let loaded = match (lib.needs_document(note), stored) {
                 (false, _) => Ok(()),
                 (true, Some(stored)) => crate::loads::attach(lib, note, stored, now),
-                (true, None) => Err("its text isn't loaded".to_owned()),
+                (true, None) => Err(tr("its text isn’t loaded").to_owned()),
             };
             if let Err(why) = loaded {
                 if trashed {
                     lib.trash_space(note, now);
                 }
-                return Err(NotUndone::Failed(format!(
-                    "Flumen couldn't load the note ({why})."
+                return Err(NotUndone::Failed(trf!(
+                    "Flumen couldn’t load the note ({why}).",
+                    why = why
                 )));
             }
             if !lib.restore_version(note, &doc, now) {
                 if trashed {
                     lib.trash_space(note, now);
                 }
-                return Err(failed("Flumen couldn't put that version back."));
+                return Err(failed(tr("Flumen couldn’t put that version back.")));
             }
             if let Some(card) = card {
                 // A note moved out of a shared folder isn't shared now,
@@ -312,7 +321,11 @@ pub(super) fn put_back(
             }
         }
         None if change.made => lib.trash_space(note, now),
-        None => return Err(failed("Flumen kept no version from before this change.")),
+        None => {
+            return Err(failed(tr(
+                "Flumen kept no version from before this change.",
+            )));
+        }
     }
     Ok(change)
 }
@@ -554,8 +567,10 @@ impl Changes {
 
     fn save(&mut self) {
         if let Some(why) = &self.unreadable {
-            self.unsaved = Some(format!(
-                "Flumen couldn't read {FILE} ({why}), so it doesn't write over it"
+            self.unsaved = Some(trf!(
+                "Flumen couldn’t read {file} ({why}), so it doesn’t write over it",
+                file = FILE,
+                why = why
             ));
             return;
         }
@@ -566,7 +581,13 @@ impl Changes {
         let bytes = serde_json::to_vec(&value).unwrap_or_default();
         self.unsaved = flumen_store::write_atomic(&self.data_dir.join(FILE), &bytes)
             .err()
-            .map(|e| format!("Flumen couldn't save {FILE}: {e}"));
+            .map(|e| {
+                trf!(
+                    "Flumen couldn’t save {file}: {error}",
+                    file = FILE,
+                    error = e
+                )
+            });
     }
 
     /// Deletes each pinned version no change in the list keeps. None go
@@ -906,7 +927,7 @@ mod tests {
         assert!(
             changes
                 .unsaved()
-                .is_some_and(|why| why.contains("doesn't write over it")),
+                .is_some_and(|why| why.contains("doesn’t write over it")),
             "{:?}",
             changes.unsaved()
         );

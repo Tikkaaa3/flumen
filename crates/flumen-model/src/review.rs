@@ -7,7 +7,7 @@ use crate::time::Timestamp;
 
 /// How long a card you miss waits before it comes back, in minutes.
 pub const AGAIN_STEP_MINUTES: u32 = 1;
-/// How long a new card you get right waits before it comes back once more,
+/// How long a new card graded Hard waits before it comes back once more,
 /// in minutes.
 pub const LEARN_STEP_MINUTES: u32 = 10;
 
@@ -73,8 +73,9 @@ impl StudyItems {
 /// references and reads their text from the documents live, so it writes
 /// nothing to the documents and follows edits made while it runs.
 ///
-/// It is a time-aware queue: a card you miss waits a minute, and a new card
-/// you get right waits ten minutes for its second sight. A waiting card
+/// It is a time-aware queue: a card you miss waits a minute, a new card
+/// graded Hard waits ten minutes for its second sight, and a card graded
+/// Good or Easy is done for the session. A waiting card
 /// comes up once its time comes, before unseen ones. When only waiting cards
 /// are left, the soonest shows at once rather than the run idling. Two
 /// items of one card (its clozes) never come up back to back while anything
@@ -125,7 +126,7 @@ enum Stage {
     Unseen,
     /// Missed: back after `AGAIN_STEP_MINUTES`.
     Missed,
-    /// A new card got right once: back after `LEARN_STEP_MINUTES`.
+    /// A new card graded Hard once: back after `LEARN_STEP_MINUTES`.
     Learning,
     Done,
     /// Skipped, suspended, or gone from its document.
@@ -141,11 +142,13 @@ impl Item {
         self.stage != Stage::Dropped
     }
 
-    /// Where a grade takes it.
+    /// Where a grade takes it, as a spaced-repetition session does: Again
+    /// brings it back, Hard on a new card shows it once more, and Good or
+    /// Easy is done with it for today.
     fn after(&self, grade: Grade) -> Stage {
         match (grade, self.stage, self.new) {
             (Grade::Again, ..) => Stage::Missed,
-            (_, Stage::Unseen | Stage::Missed, true) => Stage::Learning,
+            (Grade::Hard, Stage::Unseen | Stage::Missed, true) => Stage::Learning,
             _ => Stage::Done,
         }
     }
@@ -294,6 +297,34 @@ impl Review {
         shuffle(&mut due, seed);
         shuffle(&mut new, seed.rotate_left(17));
         shuffle(&mut rest, seed.rotate_left(34));
+        let ordered = due
+            .into_iter()
+            .map(|card| (card, false))
+            .chain(new.into_iter().map(|card| (card, true)))
+            .chain(rest.into_iter().map(|card| (card, false)))
+            .collect();
+        Review::in_order(ordered, now)
+    }
+
+    /// A study session over every card in one order shuffled by `seed`,
+    /// due, new and the rest mixed, and so the cards of several notes too:
+    /// Study all. New cards still take the learning steps. `None` when
+    /// there are none.
+    pub fn study_mixed(items: StudyItems, seed: u64, now: Timestamp) -> Option<Review> {
+        let StudyItems { due, new, rest } = items;
+        let mut ordered: Vec<(CardRef, bool)> = due
+            .into_iter()
+            .map(|card| (card, false))
+            .chain(new.into_iter().map(|card| (card, true)))
+            .chain(rest.into_iter().map(|card| (card, false)))
+            .collect();
+        shuffle(&mut ordered, seed);
+        Review::in_order(ordered, now)
+    }
+
+    /// A session over `ordered`, each card with whether it is new, in that
+    /// order but for two clozes of one card back to back.
+    fn in_order(ordered: Vec<(CardRef, bool)>, now: Timestamp) -> Option<Review> {
         let item = |card, new| Item {
             card,
             new,
@@ -302,11 +333,9 @@ impl Review {
             again: false,
             due_at: 0,
         };
-        let items: Vec<Item> = due
+        let items: Vec<Item> = ordered
             .into_iter()
-            .map(|card| item(card, false))
-            .chain(new.into_iter().map(|card| item(card, true)))
-            .chain(rest.into_iter().map(|card| item(card, false)))
+            .map(|(card, new)| item(card, new))
             .collect();
         if items.is_empty() {
             return None;
@@ -355,8 +384,8 @@ impl Review {
     }
 
     /// Grades the card showing in a multi-document review at `now`: Again
-    /// brings it back after a minute, a new card got right comes back once
-    /// more after ten minutes, and anything else is done for the session.
+    /// brings it back after a minute, a new card graded Hard comes back once
+    /// more after ten minutes, and Good or Easy is done for the session.
     /// Returns `Some(None)` if the showing card vanished and was skipped
     /// without grading, `Some(Some(graded))` if a card was graded, or `None`
     /// if nothing changed (e.g., on the question side or already finished).

@@ -13,7 +13,7 @@ use gpui::{
     Task, anchored, deferred, div, point, px,
 };
 
-use crate::platform::{CAPTION_FONT, GLYPH_DOWN};
+use crate::editor::icons;
 use crate::theme::Theme;
 
 /// How far from the mark the pointer may be before scrolling starts.
@@ -24,8 +24,6 @@ pub const CLICK_SLOP: f32 = 4.;
 const FRAME: Duration = Duration::from_millis(16);
 /// The longest gap one step makes up for, so a stalled frame never jumps.
 const MAX_STEP: Duration = Duration::from_millis(100);
-const GLYPH_UP: &str = "\u{E70E}";
-
 /// Pixels a second for a pointer `offset` pixels from the mark: nothing
 /// inside the dead zone, then faster the further it goes.
 pub fn speed(offset: f32) -> f32 {
@@ -188,13 +186,7 @@ impl Autoscroll {
     /// The mark: a small disc with arrows, where the click was.
     pub fn mark(&self, theme: &Theme) -> AnyElement {
         let size = 26.;
-        let arrow = |glyph: &'static str| {
-            div()
-                .font_family(CAPTION_FONT)
-                .text_size(px(7.))
-                .line_height(px(8.))
-                .child(glyph)
-        };
+        let arrow = |glyph: icons::Glyph| div().flex().child(crate::ui::glyph(glyph, 9.));
         deferred(
             anchored()
                 .position(self.anchor - point(px(size / 2.), px(size / 2.)))
@@ -204,16 +196,16 @@ impl Autoscroll {
                         .rounded(px(size / 2.))
                         .bg(theme.raised)
                         .border_1()
-                        .border_color(theme.muted)
-                        .shadow_md()
+                        .border_color(theme.line_2)
+                        .shadow(theme.shadow(2))
                         .flex()
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .text_color(theme.text)
-                        .child(arrow(GLYPH_UP))
-                        .child(div().size(px(4.)).rounded(px(2.)).bg(theme.text))
-                        .child(arrow(GLYPH_DOWN)),
+                        .text_color(theme.ink_2)
+                        .child(arrow(icons::menu::UP))
+                        .child(div().size(px(4.)).rounded_full().bg(theme.ink_2))
+                        .child(arrow(icons::menu::DOWN)),
                 ),
         )
         .with_priority(2)

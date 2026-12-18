@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use std::path::Path;
 
 use flumen_store::OpenError;
@@ -6,7 +7,7 @@ use gpui::{
     prelude::*, px, size,
 };
 
-use crate::platform::{FirstInstance, UI_FONT};
+use crate::platform::FirstInstance;
 use crate::theme::Theme;
 use crate::titlebar::title_bar;
 
@@ -22,7 +23,7 @@ pub fn open(error: OpenError, data_dir: &Path, claim: FirstInstance, cx: &mut Ap
     let view = ErrorView {
         heading: heading.into(),
         detail: detail.into(),
-        folder: format!("Data folder: {}", data_dir.display()).into(),
+        folder: trf!("Data folder: {folder}", folder = data_dir.display()).into(),
     };
     let bounds = Bounds::centered(None, size(px(520.), px(240.)), cx);
     let handle = cx
@@ -59,21 +60,26 @@ pub fn open(error: OpenError, data_dir: &Path, claim: FirstInstance, cx: &mut Ap
 fn describe(error: &OpenError) -> (&'static str, String) {
     match error {
         OpenError::InUse => (
-            "Flumen is already open",
-            "Another Flumen window is using your data. Switch to it, or close it and open Flumen again.".into(),
+            tr("Flumen is already open"),
+            tr("Another Flumen window is using your data. Switch to it, or close it and open Flumen again.").into(),
         ),
         OpenError::TooNew { found, supported } => (
-            "This data is from a newer Flumen",
-            format!(
-                "It uses data version {found}, and this Flumen reads up to version {supported}. Install the newer Flumen to open it. Nothing was changed."
+            tr("This data is from a newer Flumen"),
+            trf!(
+                "It uses data version {found}, and this Flumen reads up to version {supported}. Install the newer Flumen to open it. Nothing was changed.",
+                found = found,
+                supported = supported
             ),
         ),
         OpenError::Corrupt { reason } => (
-            "Flumen can't read its data",
-            format!("The data file looks damaged ({reason}). Flumen didn't change it."),
+            tr("Flumen can’t read its data"),
+            trf!(
+                "The data file looks damaged ({reason}). Flumen didn’t change it.",
+                reason = reason
+            ),
         ),
         OpenError::Io { reason } => (
-            "Flumen can't open its data folder",
+            tr("Flumen can’t open its data folder"),
             format!("{reason}."),
         ),
     }
@@ -92,9 +98,9 @@ impl Render for ErrorView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
-            .text_color(theme.text)
-            .font_family(UI_FONT)
+            .bg(theme.sheet)
+            .text_color(theme.ink)
+            .map(crate::ui::root_font)
             .child(title_bar("Flumen", false, window, cx, &theme))
             .child(
                 div()
@@ -104,15 +110,22 @@ impl Render for ErrorView {
                     .p(px(24.))
                     .child(
                         div()
-                            .text_size(px(18.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_family(crate::ui::display_face())
+                            .text_size(px(crate::ui::TEXT_TITLE))
+                            .font_weight(crate::ui::SEMIBOLD)
                             .child(self.heading.clone()),
                     )
-                    .child(div().text_size(px(14.)).child(self.detail.clone()))
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(theme.muted)
+                            .text_size(px(crate::ui::TEXT_MD))
+                            .line_height(gpui::relative(1.45))
+                            .text_color(theme.ink_2)
+                            .child(self.detail.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(crate::ui::TEXT_SM))
+                            .text_color(theme.ink_3)
                             .child(self.folder.clone()),
                     ),
             )

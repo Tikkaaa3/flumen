@@ -4,6 +4,7 @@
 //! running Focus interval holds the toast while task reminders are held in
 //! Flumen. While it is off, nothing wakes.
 
+use crate::i18n::tr;
 use std::time::{Duration, Instant};
 
 use flumen_model::{Interval, State};
@@ -51,8 +52,10 @@ pub fn step(sitting_ms: u64, idle_ms: u64, every_min: u16, holding: bool, on_bre
 
 /// What the toast says after `minutes` at the desk.
 pub fn message(minutes: u16) -> String {
-    format!(
-        "You have been at your desk for {minutes} minutes. Stand up, stretch, and look away from the screen for a minute."
+    trn!(
+        "You have been at your desk for {count} minute. Stand up, stretch, and look away from the screen for a minute.",
+        "You have been at your desk for {count} minutes. Stand up, stretch, and look away from the screen for a minute.",
+        minutes
     )
 }
 
@@ -138,7 +141,11 @@ impl MoveReminder {
                     FocusReport::sound(cx, "move");
                 }
                 if !replay::probing(cx) {
-                    platform::notify(platform::Badge::None, "Time to move", message(self.every));
+                    platform::notify(
+                        platform::Badge::None,
+                        tr("Time to move"),
+                        message(self.every),
+                    );
                     if sound {
                         platform::play_wav(chime::wav());
                     }

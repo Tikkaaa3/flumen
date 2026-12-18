@@ -5,6 +5,7 @@
 //! `Esc` leaves the text as typed. The last row makes a note page with the
 //! typed name and links to it.
 
+use crate::i18n::tr;
 use flumen_model::{Edit, LinkTarget, Space, SpaceId, link_title};
 use gpui::{AnyElement, Context, Role, SharedString, Window, div, prelude::*, px};
 
@@ -241,7 +242,10 @@ impl DocumentEditor {
             let hover = theme.hover;
             let (label, create) = match &row {
                 Row::Note { title, .. } => (title.clone(), false),
-                Row::Create(name) => (format!("Create note \u{201c}{name}\u{201d}").into(), true),
+                Row::Create(name) => (
+                    trf!("Create note \u{201c}{name}\u{201d}", name = name).into(),
+                    true,
+                ),
             };
             let picked = row.clone();
             div()
@@ -295,7 +299,7 @@ impl DocumentEditor {
                         .pb(px(2.))
                         .text_size(px(11.))
                         .text_color(theme.muted)
-                        .child("Link to a note"),
+                        .child(tr("Link to a note")),
                 )
                 .children(items)
                 .child(probe("note-pick", 0))

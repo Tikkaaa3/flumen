@@ -3,6 +3,7 @@
 //! Nothing here runs on the main thread, and a panic inside a job fails that
 //! job alone: its PDF shows an error page and the app keeps running.
 
+use crate::i18n::tr;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -40,12 +41,13 @@ impl OpenFailed {
     pub fn message(&self) -> String {
         match self {
             OpenFailed::Password => {
-                "This PDF is protected by a password, which Flumen can't open.".into()
+                tr("This PDF is protected by a password, which Flumen can’t open.").into()
             }
-            OpenFailed::Broken(reason) => format!("This PDF can't be read. {reason}"),
-            OpenFailed::NoPdfium(reason) => format!(
-                "PDFs can't open because PDFium is missing. {reason} \
-                 In a build from source, run scripts/fetch-pdfium.ps1."
+            OpenFailed::Broken(reason) => trf!("This PDF can’t be read. {reason}", reason = reason),
+            OpenFailed::NoPdfium(reason) => trf!(
+                "PDFs can’t open because PDFium is missing. {reason} \
+                 In a build from source, run scripts/fetch-pdfium.ps1.",
+                reason = reason
             ),
         }
     }
@@ -489,10 +491,10 @@ fn open_failed(error: PdfiumError) -> OpenFailed {
             OpenFailed::Password
         }
         PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::FormatError) => {
-            OpenFailed::Broken("It isn't a PDF, or it is damaged.".into())
+            OpenFailed::Broken(tr("It isn’t a PDF, or it is damaged.").into())
         }
         PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::SecurityError) => {
-            OpenFailed::Broken("Its security settings don't allow it.".into())
+            OpenFailed::Broken(tr("Its security settings don’t allow it.").into())
         }
         other => OpenFailed::Broken(format!("{other:?}")),
     }

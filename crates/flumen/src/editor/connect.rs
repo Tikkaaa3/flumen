@@ -2,6 +2,7 @@
 //! box at one of its ends moves, picking one under the pointer, making one
 //! from the keyboard, and the floating bar that changes what is picked.
 
+use crate::i18n::{tr, tx};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1112,19 +1113,22 @@ impl DocumentEditor {
         let name = |id: BoxId| {
             let spoken = self.spoken_box(id, cx);
             match spoken.trim() {
-                "" => "an empty box".to_owned(),
-                words => format!("\u{201c}{words}\u{201d}"),
+                "" => tr("empty box").to_owned(),
+                words => trcf!("quoted name", "\u{201c}{name}\u{201d}", name = words),
             }
         };
-        let aims = match target {
-            Some(to) => format!("at {}. Tab for the next box, Enter joins them", name(*to)),
-            None => "at no other box".to_owned(),
-        };
         Some(
-            format!(
-                "Joining a line from {} {aims}; N makes a new box, F a new flashcard, Esc stops.",
-                name(*from)
-            )
+            match target {
+                Some(to) => trf!(
+                    "Joining a line. From: {from}. To: {to}. Tab for the next box, Enter joins them; N makes a new box, F a new flashcard, Esc stops.",
+                    from = name(*from),
+                    to = name(*to)
+                ),
+                None => trf!(
+                    "Joining a line. From: {from}. No other box to join it to; N makes a new box, F a new flashcard, Esc stops.",
+                    from = name(*from)
+                ),
+            }
             .into(),
         )
     }
@@ -1344,8 +1348,8 @@ impl DocumentEditor {
     ) {
         let field = cx.new(|cx| {
             let mut field = match id {
-                Labelled::Line(_) => TextField::new("Label", cx).named("Connection label"),
-                Labelled::Frame(_) => TextField::new("Title", cx).named("Frame title"),
+                Labelled::Line(_) => TextField::new(tx("Label"), cx).named(tx("Connection label")),
+                Labelled::Frame(_) => TextField::new(tx("Title"), cx).named(tx("Frame title")),
             }
             .compact();
             field.set_text(text, cx);

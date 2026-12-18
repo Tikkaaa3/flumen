@@ -241,6 +241,14 @@ fn used_images_vec(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     for row in card_rows {
         card_text_images(&row?, &mut used);
     }
+    // A note page's cover (migration 44).
+    if version >= 44 {
+        let mut stmt = conn.prepare("SELECT DISTINCT cover FROM space WHERE cover IS NOT NULL")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            used.insert(row?);
+        }
+    }
     // Versions in note history keep the images they show (migration 38).
     if version >= 38 {
         let mut stmt = conn.prepare("SELECT DISTINCT image FROM note_version_image")?;

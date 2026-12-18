@@ -5,6 +5,7 @@
 //! The bar's controls take the keys by `Tab` and `Shift+Tab` and act on
 //! `Enter` or `Space`.
 
+use crate::i18n::{tr, tx};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use flumen_model::{
@@ -21,7 +22,6 @@ use super::bar_pick::Pick;
 use super::row_menu::NoteItem;
 use super::{Notice, SpacesPage, TOGGLES, display_title};
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::{CAPTION_FONT, GLYPH_CLOSE, GLYPH_DOWN, GLYPH_MORE};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Submitted, TextField};
@@ -122,11 +122,11 @@ pub(super) enum Control {
     ShareConfirm,
     /// An item of the menu for the picked rows, by place.
     PickItem(usize),
-    /// A note's details line, and its panel's close, Linked from, and
-    /// each other name's and detail's buttons, by place.
+    /// A note's details line, and its dialog's Add name and Add detail
+    /// and each other name's and detail's buttons, by place.
     DetailsLine,
-    DetailsClose,
-    DetailsLinkedFrom,
+    DetailsAddName,
+    DetailsAddDetail,
     DetailNameRemove(usize),
     DetailKey(usize),
     DetailEdit(usize),
@@ -222,8 +222,8 @@ impl Control {
             Control::ShareConfirm => "share-confirm".into(),
             Control::PickItem(k) => format!("pick-item:{k}"),
             Control::DetailsLine => "details".into(),
-            Control::DetailsClose => "details-close".into(),
-            Control::DetailsLinkedFrom => "details-linked-from".into(),
+            Control::DetailsAddName => "details-add-name".into(),
+            Control::DetailsAddDetail => "details-add-detail".into(),
             Control::DetailNameRemove(k) => format!("details-name-remove:{k}"),
             Control::DetailKey(k) => format!("details-key:{k}"),
             Control::DetailEdit(k) => format!("details-edit:{k}"),
@@ -284,10 +284,11 @@ fn space_name(library: &AppLibrary, id: SpaceId) -> String {
 /// Where a tag picker opened from, which is where the keys go back to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum PickerFrom {
-    /// A row's menu, so the picker stands at the row and closing it gives
-    /// the keys to the row's `...`.
+    /// A row's menu, so closing the Tags dialog gives the keys to the
+    /// row's `...`.
     Row,
-    /// The tag strip below a note page's or note space's title.
+    /// The tag strip below a note page's or note space's title, or the
+    /// note's own menu.
     Heading,
 }
 
@@ -314,23 +315,20 @@ pub(super) enum Popover {
     Delete(TagId),
     /// A row's menu.
     RowMenu(SpaceId),
-    /// A field in place of a row's title.
-    RowRename {
-        space: SpaceId,
-        field: Entity<TextField>,
-        _blur: Subscription,
-    },
     /// The bar's sort menu.
     Sort,
     /// The bar's `+` menu.
     Plus,
-    /// The open note's task picker, from its menu's Link to a task, and
-    /// whether closing it by a key gives the keys back to the `...`, not
-    /// to where they live, the editor or a review.
+    /// A note's task picker, from its menu's Link to a task, or its folder
+    /// picker (`folders`), from Move to folder, at its row (`row`) or at
+    /// its corner, and whether closing it by a key gives the keys back to
+    /// the `...`, not to where they live, the editor or a review.
     Link {
         picker: Entity<Picker>,
         space: SpaceId,
         by_key: bool,
+        folders: bool,
+        row: bool,
     },
     /// The open note's menu, from its `...`.
     NoteMenu(SpaceId),
@@ -346,6 +344,13 @@ pub(super) enum Popover {
     /// A field in place of a tree folder's name.
     FolderRename {
         folder: FolderId,
+        field: Entity<TextField>,
+        _blur: Subscription,
+    },
+    /// A note's name in its tree row, turned into a field by `F2` or the
+    /// row's Rename.
+    NoteRename {
+        space: SpaceId,
         field: Entity<TextField>,
         _blur: Subscription,
     },
@@ -372,11 +377,13 @@ impl Popover {
     pub(super) fn row(&self) -> Option<SpaceId> {
         match self {
             Popover::RowMenu(space)
-            | Popover::RowRename { space, .. }
             | Popover::Picker {
                 space,
                 from: PickerFrom::Row,
                 ..
+            }
+            | Popover::Link {
+                space, row: true, ..
             } => Some(*space),
             _ => None,
         }
@@ -388,31 +395,28 @@ impl Popover {
         match self {
             Popover::Rename { field, .. }
             | Popover::FolderRename { field, .. }
-            | Popover::RowRename { field, .. }
+            | Popover::NoteRename { field, .. }
             | Popover::SaveFilter { field, .. } => Some(field),
             _ => None,
         }
     }
 
-    /// The row picker, while it is open.
+    /// The picker that stands at a row, while it is open: the task or
+    /// folder picker. The tags' is the Tags dialog.
     pub(super) fn row_picker(&self) -> Option<&Entity<Picker>> {
         match self {
-            Popover::Picker {
-                picker,
-                from: PickerFrom::Row,
-                ..
+            Popover::Link {
+                picker, row: true, ..
             } => Some(picker),
             _ => None,
         }
     }
 
-    /// The heading tag picker for `space`, while it is open.
+    /// The Tags dialog's picker for `space`, while it is open.
     pub(super) fn heading_picker(&self, space: SpaceId) -> Option<&Entity<Picker>> {
         match self {
             Popover::Picker {
-                picker,
-                space: at,
-                from: PickerFrom::Heading,
+                picker, space: at, ..
             } if *at == space => Some(picker),
             _ => None,
         }
@@ -428,7 +432,12 @@ impl Popover {
             Popover::Picker { space, .. } => format!("row-tags:{}", space_name(library, *space)),
             Popover::Sort => "sort".into(),
             Popover::Plus => "new".into(),
-            Popover::Link { space, .. } => format!("link:{}", space_name(library, *space)),
+            Popover::Link {
+                space,
+                folders: false,
+                ..
+            } => format!("link:{}", space_name(library, *space)),
+            Popover::Link { space, .. } => format!("move:{}", space_name(library, *space)),
             Popover::NoteMenu(space) => format!("note-menu:{}", space_name(library, *space)),
             Popover::Menu(tag) => format!("menu:{}", name(*tag)),
             Popover::FolderMenu(folder) => {
@@ -436,6 +445,9 @@ impl Popover {
             }
             Popover::FolderRename { folder, .. } => {
                 format!("folder-rename:{:?}", library.folder_path(*folder))
+            }
+            Popover::NoteRename { space, .. } => {
+                format!("row-rename:{}", space_name(library, *space))
             }
             Popover::Manage => "manage".into(),
             Popover::Rename { tag, .. } => format!("rename:{}", name(*tag)),
@@ -448,9 +460,6 @@ impl Popover {
                     space_name(library, *space),
                     items.join(",")
                 )
-            }
-            Popover::RowRename { space, .. } => {
-                format!("row-rename:{}", space_name(library, *space))
             }
             Popover::SaveFilter { at: None, .. } => "save-filter".into(),
             Popover::SaveFilter { at: Some(k), .. } => format!("saved-filter-name:{k}"),
@@ -532,7 +541,7 @@ pub(super) fn typed_probe(picker: &Entity<Picker>, cx: &App) -> AnyElement {
 }
 
 fn quoted(name: &str) -> String {
-    format!("\u{201c}{name}\u{201d}")
+    trcf!("quoted name", "\u{201c}{name}\u{201d}", name = name)
 }
 
 /// What the tag picker lists for `query`, whose first row `Enter` picks.
@@ -578,7 +587,7 @@ fn tag_rows(library: &AppLibrary, space: SpaceId, query: &str) -> Listed {
     to_add.sort_by_key(|tag| !named(tag));
     let create = (!library.tags().any(named)).then(|| PickRow {
         key: PickKey::NewTag,
-        title: format!("Create tag {}", quoted(typed.as_str())).into(),
+        title: trf!("Create tag {name}", name = quoted(typed.as_str())).into(),
         detail: None,
         checked: false,
     });
@@ -618,22 +627,32 @@ pub(super) fn menu_item(
     handle: &FocusHandle,
     theme: &Theme,
 ) -> Stateful<gpui::Div> {
+    menu_item_icon(id, label, None, handle, theme)
+}
+
+/// `menu_item` with the design's 16 px icon before its words, as every
+/// menu of the design draws its items: the shared menu row, red under
+/// the pointer when it deletes or throws away.
+pub(crate) fn menu_item_icon(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    icon: Option<crate::editor::icons::Glyph>,
+    handle: &FocusHandle,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
+    use crate::context_menu::{is_danger, menu_lead, menu_line};
     let label: SharedString = label.into();
-    let (hover, selected) = (theme.hover, theme.selected);
-    div()
+    let danger = is_danger(&label);
+    let press = theme.press;
+    let line = div()
         .id(id.into())
         .role(Role::MenuItem)
         .cursor_pointer()
         .aria_label(label.clone())
-        .track_focus(handle)
-        .relative()
-        .flex()
-        .items_center()
-        .h(px(28.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .hover(move |s| s.bg(hover))
-        .focus(move |s| s.bg(selected))
+        .track_focus(handle);
+    menu_line(line, true, danger, theme)
+        .focus_visible(move |s| s.bg(press))
+        .children(icon.map(|glyph| menu_lead(glyph, true, danger, theme)))
         .child(label)
 }
 
@@ -679,13 +698,14 @@ impl SpacesPage {
         let library = self.library.clone();
         let picker = cx.new(|cx| {
             Picker::new(
-                "Find or create a tag",
-                "No tag matches.",
+                tr("Find or create a tag"),
+                tr("No tag matches."),
                 ("tag-picker-field", "tag-picker-item"),
                 move |query, cx| tag_rows(library.read(cx), space, query),
                 window,
                 cx,
             )
+            .in_dialog(tr("Add"), cx)
         });
         cx.subscribe(&picker, move |page, picker, picked: &Picked, cx| {
             let name = match picked.key {
@@ -741,6 +761,9 @@ impl SpacesPage {
         let back = match &popover {
             Popover::Sort => Some(Control::Sort),
             Popover::Plus => Some(Control::Plus),
+            Popover::Link {
+                space, row: true, ..
+            } => Some(Control::RowMore(*space)),
             Popover::Link { by_key: true, .. } => Some(Control::NoteMore),
             Popover::Link { by_key: false, .. } => None,
             Popover::NoteMenu(_) => Some(Control::NoteMore),
@@ -750,7 +773,7 @@ impl SpacesPage {
                 ..
             }
             | Popover::RowMenu(space)
-            | Popover::RowRename { space, .. } => Some(Control::RowMore(*space)),
+            | Popover::NoteRename { space, .. } => Some(Control::RowMore(*space)),
             Popover::Picker {
                 from: PickerFrom::Heading,
                 ..
@@ -869,71 +892,95 @@ impl SpacesPage {
             );
             (tags, counts)
         };
-        let (hover, accent) = (theme.hover, theme.accent);
+        let hover = theme.hover;
         let has_filter = self.filter.kind.is_some()
             || !self.filter.tags.is_empty()
             || self.filter.favorites
             || self.filter.scratch
             || self.filter.trash;
 
-        // A section's name on the left of its line, which gives way to
-        // what stands on the right.
-        let section = |title: &'static str| {
+        let divider = || div().flex_none().h(px(1.)).bg(theme.line);
+        let ring = theme.focus_ring();
+        let ink = theme.ink;
+        // The design's choices: outlined round chips, 24 px, that fill
+        // with the selected tint, in the accent's ink, while on.
+        let option = |id: SharedString, label: &'static str, on: bool| {
+            let ring = ring.clone();
             div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(11.))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.muted)
-                .child(title)
-        };
-        let divider = || div().flex_none().h(px(1.)).mx(px(-10.)).bg(theme.edge);
-
-        // 1. The header: its name, Clear while anything narrows, and close.
-        let clear = has_filter.then(|| {
-            div()
-                .id("fp-clear-all")
-                .role(Role::Button)
-                .aria_label("Clear all filters")
+                .id(id)
+                .role(Role::CheckBox)
+                .aria_label(label)
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
-                .h(px(22.))
+                .h(px(crate::ui::H_SM))
+                .px(px(9.))
+                .rounded(px(crate::ui::R_FULL))
+                .border_1()
+                .text_size(px(crate::ui::TEXT_SM))
+                .map(|b| match on {
+                    true => b
+                        .bg(theme.accent_soft)
+                        .border_color(theme.ring)
+                        .text_color(theme.accent_ink)
+                        .font_weight(crate::ui::SEMIBOLD),
+                    false => b
+                        .border_color(theme.line_2)
+                        .text_color(theme.ink_2)
+                        .hover(move |s| s.bg(hover).text_color(ink)),
+                })
+                .focus_visible(move |s| s.shadow(ring.clone()))
+                .cursor_pointer()
+                .child(label)
+        };
+
+        // 1. The header: the design's title, Clear while anything narrows,
+        // and close.
+        let clear = has_filter.then(|| {
+            div()
+                .id("fp-clear-all")
+                .relative()
+                .child(probe("filter-clear", 0))
+                .role(Role::Button)
+                .aria_label(tr("Clear all filters"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(crate::ui::H_SM))
                 .px(px(7.))
-                .rounded(px(5.))
-                .text_size(px(11.))
-                .text_color(accent)
+                .rounded(px(crate::ui::R2))
+                .text_size(px(crate::ui::TEXT_SM))
+                .font_weight(crate::ui::MEDIUM)
+                .text_color(theme.accent_ink)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
-                .child("Clear")
+                .child(tr("Clear"))
                 .on_click(cx.listener(|page, _, _, cx| {
                     page.clear_filters();
                     cx.notify();
                 }))
         });
-        let close = div()
-            .id("fp-done")
-            .role(Role::Button)
-            .aria_label("Close the filter")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(22.))
-            .rounded(px(5.))
-            .font_family(CAPTION_FONT)
-            .text_size(px(9.))
-            .text_color(theme.muted)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .child(GLYPH_CLOSE)
-            .on_click(cx.listener(|page, _, window, cx| {
-                page.filter_open = false;
-                page.popover = None;
-                window.focus(&page.list_focus, cx);
-                cx.notify();
-            }));
+        let close = crate::ui::icon_frame(
+            div()
+                .id("fp-done")
+                .role(Role::Button)
+                .aria_label(tr("Close the filter")),
+            crate::ui::H_SM,
+            crate::ui::Lit::Off,
+            theme,
+        )
+        .child(crate::ui::glyph(
+            crate::editor::icons::menu::CLOSE,
+            crate::ui::ICON_SM,
+        ))
+        .on_click(cx.listener(|page, _, window, cx| {
+            page.filter_open = false;
+            page.popover = None;
+            window.focus(&page.list_focus, cx);
+            cx.notify();
+        }));
         let header = div()
             .flex()
             .items_center()
@@ -942,68 +989,56 @@ impl SpacesPage {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child("Filter"),
+                    .truncate()
+                    .text_size(px(crate::ui::TEXT))
+                    .font_weight(crate::ui::SEMIBOLD)
+                    .text_color(theme.ink)
+                    .child(tr("Filter & saved filters")),
             )
             .children(clear)
             .child(close);
 
-        // 2. The kind of note: All | Pages (toggle 0) | Spaces (toggle 1) |
-        // PDFs (toggle 5).
-        let seg_items: [(Option<Layout>, &'static str, Option<usize>); 4] = [
-            (None, "All", None),
-            (Some(Layout::Pages), "Pages", Some(0)),
-            (Some(Layout::Canvas), "Spaces", Some(1)),
-            (Some(Layout::Pdf), "PDFs", Some(5)),
-        ];
-        let seg_buttons: Vec<AnyElement> = seg_items
-            .into_iter()
-            .map(|(kind, label, toggle_ix)| {
-                let active = self.filter.kind == kind;
-                let mut btn = div()
-                    .id(SharedString::from(format!("fp-kind-{label}")))
-                    .role(Role::CheckBox)
-                    .aria_label(label)
-                    .aria_toggled(if active {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .relative()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .justify_center()
-                    .h(px(24.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_size(px(11.))
-                    .font_weight(if active {
-                        gpui::FontWeight::SEMIBOLD
-                    } else {
-                        gpui::FontWeight::NORMAL
-                    })
-                    .text_color(if active { theme.text } else { theme.muted })
-                    .cursor_pointer()
-                    .when(active, |b| b.bg(theme.surface).shadow_xs())
-                    .when(!active, |b| b.hover(move |s| s.text_color(theme.text)))
-                    .child(label);
-                if let Some(k) = toggle_ix {
-                    let handle = self.controls.handle(Control::Toggle(k), cx);
-                    btn = btn
-                        .track_focus(&handle)
-                        .focus_visible(move |s| s.border_color(accent))
-                        .child(probe("filter-toggle", k));
+        // 2. The design's one row of options: All, the kinds (toggles 0,
+        // 1 and 5), Scratch (3), Trash (4) and Changed by AI (6). A kind
+        // is one of its kinds; the others each add to it. Favorites
+        // (toggle 2) is the Starred row at the top of the tree.
+        let none = self.filter.kind.is_none()
+            && !self.filter.scratch
+            && !self.filter.trash
+            && self.changed_by_ai.is_none();
+        let all = option("fp-kind-All".into(), tr("All"), none).on_click(cx.listener(
+            |page, _, _, cx| {
+                page.filter.kind = None;
+                if matches!(
+                    page.places.on,
+                    Some(super::Quick::Scratch | super::Quick::Trash)
+                ) {
+                    page.set_place(None);
                 }
-                btn.on_click(cx.listener(move |page, _, _, cx| {
-                    page.filter.kind = match kind {
-                        None => None,
-                        Some(k) => (page.filter.kind != Some(k)).then_some(k),
-                    };
+                page.set_changed_by_ai(false, cx);
+                page.clear_notice(cx);
+                page.popover = None;
+                cx.notify();
+            },
+        ));
+        let kinds: [(Layout, &'static str, usize); 3] = [
+            (Layout::Pages, tr("Pages"), 0),
+            (Layout::Canvas, tr("Spaces"), 1),
+            (Layout::Pdf, tr("PDFs"), 5),
+        ];
+        let kind_buttons: Vec<AnyElement> = kinds
+            .into_iter()
+            .map(|(kind, label, k)| {
+                let handle = self.controls.handle(Control::Toggle(k), cx);
+                option(
+                    format!("fp-kind-{label}").into(),
+                    label,
+                    self.filter.kind == Some(kind),
+                )
+                .track_focus(&handle)
+                .child(probe("filter-toggle", k))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.filter.kind = (page.filter.kind != Some(kind)).then_some(kind);
                     page.clear_notice(cx);
                     page.popover = None;
                     cx.notify();
@@ -1011,66 +1046,24 @@ impl SpacesPage {
                 .into_any_element()
             })
             .collect();
-        let type_seg = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(8.))
-            .bg(theme.selected)
-            .children(seg_buttons);
-
-        // 3. What else to show: Scratch (toggle 3), Trash (toggle 4), and
-        // Changed by AI (toggle 6). Favorites (toggle 2) is the Starred row
-        // at the top of the tree.
         let flag_items: [(usize, &'static str, bool); 3] = [
-            (3, "Scratch", self.filter.scratch),
-            (4, "Trash", self.filter.trash),
-            (6, "Changed by AI", self.changed_by_ai.is_some()),
+            (3, tr("Scratch"), self.filter.scratch),
+            (4, tr("Trash"), self.filter.trash),
+            (6, tr("Changed by AI"), self.changed_by_ai.is_some()),
         ];
         let flag_buttons: Vec<AnyElement> = flag_items
             .into_iter()
             .map(|(k, label, picked)| {
                 let handle = self.controls.handle(Control::Toggle(k), cx);
-                div()
-                    .id(SharedString::from(format!("filter-{}", TOGGLES[k].1)))
+                option(format!("filter-{}", TOGGLES[k].1).into(), label, picked)
+                    .aria_label(tr(TOGGLES[k].0))
                     .track_focus(&handle)
-                    .role(Role::CheckBox)
-                    .aria_label(TOGGLES[k].0)
-                    .aria_toggled(if picked {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .relative()
-                    .flex()
-                    // Changed by AI keeps its whole name; the short ones share
-                    // what is left.
-                    .map(|b| if k == 6 { b.flex_none() } else { b.flex_1() })
-                    .min_w_0()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.))
-                    .h(px(24.))
-                    .px(px(if k == 6 { 9. } else { 6. }))
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(if picked { accent } else { theme.border })
-                    .when(picked, |b| b.bg(theme.accent_soft))
-                    .text_size(px(11.))
-                    .text_color(if picked { accent } else { theme.muted })
-                    .cursor_pointer()
-                    .when(!picked, |b| {
-                        b.hover(move |s| s.bg(hover).text_color(theme.text))
-                    })
-                    .focus_visible(move |s| s.border_color(accent))
                     .child(probe("filter-toggle", k))
-                    .child(div().min_w_0().truncate().child(label))
                     .on_click(cx.listener(move |page, _, _, cx| {
                         match k {
-                            3 => page.filter.scratch = !page.filter.scratch,
+                            3 => page.set_place((!picked).then_some(super::Quick::Scratch)),
                             6 => page.set_changed_by_ai(!picked, cx),
-                            _ => page.filter.trash = !page.filter.trash,
+                            _ => page.set_place((!picked).then_some(super::Quick::Trash)),
                         }
                         page.clear_notice(cx);
                         page.popover = None;
@@ -1079,10 +1072,14 @@ impl SpacesPage {
                     .into_any_element()
             })
             .collect();
-        let flags_row = div()
+        let options_row = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(px(5.))
+            .gap(px(4.))
+            .mt(px(-2.))
+            .child(all)
+            .children(kind_buttons)
             .children(flag_buttons);
 
         // 4. The tags, each a chip with how many listed notes carry it.
@@ -1097,14 +1094,19 @@ impl SpacesPage {
         let has_tags = !chips.is_empty();
         let manage = self.controls.handle(Control::Manage, cx);
         let manage_open = matches!(self.popover, Some(Popover::Manage));
+        // The design's Manage tags is a centred dialog.
         let manage_popup = manage_open.then(|| {
-            div().absolute().top_full().right_0().child(popup_frame(
-                self.manage_menu(carried, theme, cx),
-                Anchor::TopRight,
+            let body = self.manage_menu(carried, theme, cx);
+            crate::context_menu::dialog(
+                "manage-tags-dialog",
+                "manage-tags",
+                tr("Manage tags"),
+                body,
                 theme,
+                window,
                 cx,
                 |page, window, cx| page.close_popover(false, window, cx),
-            ))
+            )
         });
         let more = div()
             .relative()
@@ -1114,24 +1116,25 @@ impl SpacesPage {
                     .id("filter-manage")
                     .track_focus(&manage)
                     .role(Role::Button)
-                    .aria_label("Manage tags")
+                    .aria_label(tr("Manage tags"))
                     .aria_expanded(manage_open)
                     .relative()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .size(px(22.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .font_family(CAPTION_FONT)
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded(px(crate::ui::R2))
+                    .text_size(px(crate::ui::TEXT_SM))
+                    .font_weight(crate::ui::MEDIUM)
+                    .text_color(theme.ink_2)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .when(manage_open, |more| more.bg(theme.selected))
-                    .focus_visible(move |s| s.border_color(accent))
-                    .child(GLYPH_MORE)
+                    .hover(move |s| s.bg(hover).text_color(ink))
+                    .when(manage_open, |more| more.bg(theme.press).text_color(ink))
+                    .focus_visible({
+                        let ring = ring.clone();
+                        move |s| s.shadow(ring.clone())
+                    })
+                    .child(tr("Manage"))
                     .child(probe("filter-manage", 0))
                     .capture_any_mouse_down(cx.listener(|page, _, _, _| {
                         page.pressed_open = matches!(page.popover, Some(Popover::Manage));
@@ -1158,51 +1161,57 @@ impl SpacesPage {
             )
             .children(manage_popup);
 
-        // All or any of the picked tags: it only means something once two
-        // are picked.
-        let match_toggle = (self.filter.tags.len() >= 2).then(|| {
-            let option = |id: &'static str, label: &'static str, mode: TagMatch| {
+        // The design shows Match all and Match any always.
+        // Match all or any: the design's segmented control.
+        let match_row = {
+            let pick = |id: &'static str, label: &'static str, mode: TagMatch| {
                 let on = self.filter.tag_match == mode;
-                div()
-                    .id(id)
-                    .role(Role::RadioButton)
-                    .aria_label(format!("Match {label} picked tags"))
-                    .aria_selected(on)
-                    .flex()
-                    .items_center()
-                    .h(px(18.))
-                    .px(px(6.))
-                    .rounded(px(4.))
-                    .text_size(px(10.5))
-                    .text_color(if on { theme.text } else { theme.muted })
-                    .cursor_pointer()
-                    .when(on, |b| b.bg(theme.surface).shadow_xs())
-                    .child(label)
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.filter.tag_match = mode;
-                        cx.notify();
-                    }))
+                crate::ui::segment(
+                    div()
+                        .id(id)
+                        .role(Role::RadioButton)
+                        .aria_label(label)
+                        .aria_selected(on),
+                    on,
+                    true,
+                    theme,
+                )
+                .cursor_pointer()
+                // A longer language shortens the two choices rather than
+                // push them out of the card; the tooltip shows the whole.
+                .flex_shrink(1.)
+                .min_w_0()
+                .overflow_hidden()
+                .when(crate::i18n::current() != crate::i18n::Lang::En, |pick| {
+                    pick.tooltip(move |_, cx| cx.new(|_| super::bar_tree::IconTip(label)).into())
+                })
+                .child(div().min_w_0().truncate().child(label))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.filter.tag_match = mode;
+                    cx.notify();
+                }))
             };
-            div()
-                .id("fp-logic-toggle")
-                .role(Role::RadioGroup)
-                .aria_label("Match")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(1.))
-                .p(px(2.))
-                .rounded(px(6.))
-                .bg(theme.selected)
-                .child(option("fp-match-all", "all", TagMatch::All))
-                .child(option("fp-match-any", "any", TagMatch::Any))
-        });
+            div().flex().min_w_0().child(
+                crate::ui::segments("fp-logic-toggle", tr("Match"), theme)
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .max_w_full()
+                    .child(pick("fp-match-all", tr("Match all"), TagMatch::All))
+                    .child(pick("fp-match-any", tr("Match any"), TagMatch::Any)),
+            )
+        };
         let tags_head = div()
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(section("Tags"))
-            .children(match_toggle)
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(crate::ui::TEXT_XS))
+                    .font_weight(crate::ui::SEMIBOLD)
+                    .text_color(theme.ink_3)
+                    .child(tr("Tags")),
+            )
             .child(more);
         // Many tags scroll up and down inside the card, so the tree stays
         // in sight under it.
@@ -1217,7 +1226,7 @@ impl SpacesPage {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(4.))
                     .child(probe("filter-chips", chips.len()))
                     .children(chips),
             );
@@ -1231,9 +1240,9 @@ impl SpacesPage {
                     library
                         .tag(picked_tags[0])
                         .map(|t| format!("#{}", t.name().as_str()))
-                        .unwrap_or_else(|| "Tag".to_owned())
+                        .unwrap_or_else(|| tr("Tag").to_owned())
                 } else {
-                    format!("{} tags", picked_tags.len())
+                    trn!("{count} tag", "{count} tags", picked_tags.len())
                 };
                 let spaces = library
                     .notes(&self.filter)
@@ -1244,45 +1253,62 @@ impl SpacesPage {
                 (title, spaces)
             };
             let handle = self.controls.handle(Control::StudyFiltered, cx);
-            let label = format!("Study {title}");
-            div()
-                .id("filter-study-tags")
-                .track_focus(&handle)
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .relative()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .justify_center()
-                .h(px(26.))
-                .px(px(10.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .text_size(px(11.5))
-                .text_color(theme.text)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .focus_visible(move |s| s.border_color(accent))
-                .child(div().min_w_0().truncate().child(label))
-                .child(probe("filter-study-tags", 0))
-                .on_click(cx.listener(move |page, _, window, cx| {
-                    page.start_multi_review(
-                        title.clone(),
-                        spaces.clone(),
-                        super::review::ReviewMode::Due,
-                        window,
-                        cx,
-                    );
-                }))
-                .into_any_element()
+            let label = trf!("Study {title}", title = title);
+            let ring = ring.clone();
+            crate::ui::button_frame(
+                div()
+                    .id("filter-study-tags")
+                    .track_focus(&handle)
+                    .role(Role::Button)
+                    .aria_label(label.clone()),
+                crate::ui::Kind::Default,
+                crate::ui::Size::Small,
+                true,
+                theme,
+            )
+            .flex_shrink(1.)
+            .min_w_0()
+            .focus_visible(move |s| s.shadow(ring.clone()))
+            .child(div().min_w_0().truncate().child(label))
+            .child(probe("filter-study-tags", 0))
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.start_multi_review(
+                    title.clone(),
+                    spaces.clone(),
+                    super::review::ReviewMode::Due,
+                    window,
+                    cx,
+                );
+            }))
+            .into_any_element()
         });
 
         // 5. The saved filters.
         let saved_count = self.workspace.read(cx).saved_filters().len();
         let saved_list = self.saved_rows(theme, window, cx);
+
+        // The design's last line: Show N notes closes the card; the list
+        // follows every pick as it is made.
+        let shown = self.listed(self.library.read(cx)).len();
+        let show = crate::ui::button_frame(
+            div().id("filter-show").role(Role::Button).aria_label(trn!(
+                "Show {count} note",
+                "Show {count} notes",
+                shown
+            )),
+            crate::ui::Kind::Primary,
+            crate::ui::Size::Medium,
+            true,
+            theme,
+        )
+        .child(trn!("Show {count} note", "Show {count} notes", shown))
+        .child(probe("filter-show", 0))
+        .on_click(cx.listener(|page, _, window, cx| {
+            page.filter_open = false;
+            page.popover = None;
+            window.focus(&page.list_focus, cx);
+            cx.notify();
+        }));
 
         div()
             .id("notes-filter-card")
@@ -1292,61 +1318,61 @@ impl SpacesPage {
             .gap(px(10.))
             .mx(px(8.))
             .mb(px(8.))
-            .px(px(10.))
-            .pt(px(8.))
-            .pb(px(10.))
-            .rounded(px(10.))
+            .p(px(12.))
+            .rounded(px(crate::ui::R_POP))
             .bg(theme.raised)
-            .border_1()
-            .border_color(theme.border)
-            .shadow_sm()
+            .shadow(theme.shadow(3))
             .child(header)
-            .child(type_seg)
-            .child(flags_row)
-            .when(has_tags, |panel| {
-                panel.child(divider()).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(7.))
-                        .child(tags_head)
-                        .child(tag_list),
-                )
-            })
-            .when(study_filtered.is_some() || save.is_some(), |panel| {
+            .child(options_row)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(tags_head)
+                    .child(match_row)
+                    .when(has_tags, |tags| tags.child(tag_list)),
+            )
+            .child(divider())
+            .when(saved_list.is_some(), |panel| {
                 panel.child(
                     div()
                         .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.))
-                        .children(save)
-                        .children(study_filtered),
-                )
-            })
-            .when(saved_list.is_some(), |panel| {
-                panel.child(divider()).child(
-                    div()
-                        .flex()
                         .flex_col()
-                        .gap(px(6.))
+                        .gap(px(2.))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
-                                .child(section("Saved filters"))
+                                .pb(px(2.))
+                                .text_size(px(crate::ui::TEXT_XS))
+                                .font_weight(crate::ui::SEMIBOLD)
+                                .text_color(theme.ink_3)
+                                .child(tr("Saved filters"))
                                 .child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(10.5))
-                                        .text_color(theme.faint)
+                                        .font_weight(crate::ui::REGULAR)
                                         .child(saved_count.to_string()),
                                 ),
                         )
                         .children(saved_list),
                 )
             })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(save)
+                    .children(study_filtered)
+                    .child(div().flex_1())
+                    // On a line of its own when the bar is narrow, still at
+                    // the right, as the design's last line.
+                    .child(show.ml_auto()),
+            )
             .into_any_element()
     }
 
@@ -1378,8 +1404,8 @@ impl SpacesPage {
         }
         let handle = self.controls.handle(Control::Chip(tag), cx);
         let picked = self.filter.tags.contains(&tag);
-        let accent = theme.accent;
-        let dot = theme.tag_dot(color);
+        let ring = theme.focus_ring();
+        let (line, ink) = (theme.line, theme.ink);
         let dim = self.filter.tag_match == TagMatch::All
             && !self.filter.tags.is_empty()
             && !picked
@@ -1388,7 +1414,6 @@ impl SpacesPage {
             &self.popover,
             Some(Popover::Menu(at) | Popover::Delete(at)) if *at == tag
         );
-        let hover = theme.hover;
         let popup = match &self.popover {
             Some(Popover::Menu(at)) if *at == tag => Some(self.chip_menu(theme, cx)),
             Some(Popover::Delete(at)) if *at == tag => {
@@ -1419,73 +1444,44 @@ impl SpacesPage {
                     })
                     .key_context(CHIP)
                     .group(FILTER_CHIP)
-                    .h(px(24.))
+                    // The design's tag chip: 22 px on the well, its `#` alone
+                    // in the tag's colour; the selected tint while picked.
+                    .gap(px(1.))
+                    .h(px(22.))
                     .pl(px(7.))
-                    .pr(px(3.))
-                    .gap(px(5.))
-                    .rounded(px(6.))
+                    .pr(px(8.))
+                    .rounded(px(11.))
                     .border_color(gpui::transparent_black())
-                    .text_size(px(11.5))
-                    .when(picked, |chip| {
-                        chip.bg(theme.selected)
-                            .text_color(theme.text)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
-                    .when(!picked, |chip| {
-                        chip.text_color(theme.muted)
-                            .hover(move |s| s.bg(hover).text_color(theme.text))
+                    .text_size(px(crate::ui::TEXT_SM))
+                    .map(|chip| match picked {
+                        true => chip
+                            .bg(theme.accent_soft)
+                            .border_color(theme.ring)
+                            .text_color(theme.accent_ink)
+                            .font_weight(crate::ui::SEMIBOLD),
+                        false => chip
+                            .bg(theme.well)
+                            .text_color(theme.ink_2)
+                            .hover(move |s| s.bg(line).text_color(ink)),
                     })
                     .when(dim, |chip| chip.opacity(0.4))
-                    .focus_visible(move |s| s.border_color(accent))
+                    .when(menu_open, |chip| chip.bg(theme.line).text_color(ink))
+                    .focus_visible(move |s| s.shadow(ring.clone()))
                     .cursor_pointer()
-                    .child(div().flex_none().size(px(6.)).rounded(px(3.)).bg(dot))
                     .child(probe("filter-tag", k))
                     .child(
                         div()
+                            .flex_none()
+                            .font_weight(crate::ui::BOLD)
+                            .text_color(theme.tag_dot(color))
+                            .child("#"),
+                    )
+                    .child(
+                        div()
                             .min_w_0()
-                            .max_w(px(132.))
+                            .max_w(px(160.))
                             .truncate()
-                            .child(format!("#{name}")),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(10.5))
-                            .font_weight(gpui::FontWeight::NORMAL)
-                            .text_color(theme.faint)
-                            .child(live_count.to_string()),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("filter-tag-menu-{tag}")))
-                            .relative()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(18.))
-                            .rounded(px(9.))
-                            .font_family(CAPTION_FONT)
-                            .text_size(px(7.))
-                            .opacity(if menu_open { 0.9 } else { 0.3 })
-                            .group_hover(FILTER_CHIP, |s| s.opacity(0.75))
-                            .hover(|s| s.opacity(1.).bg(gpui::black().opacity(0.08)))
-                            .child(GLYPH_DOWN)
-                            .child(probe("filter-tag-menu", k))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                // Or the press would focus the chip after the
-                                // menu took the keys.
-                                window.prevent_default();
-                            })
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |page, _, window, cx| {
-                                cx.stop_propagation();
-                                if matches!(page.popover, Some(Popover::Menu(at)) if at == tag) {
-                                    page.close_popover(true, window, cx);
-                                } else {
-                                    page.open_menu(tag, window, cx);
-                                }
-                            })),
+                            .child(name.clone()),
                     )
                     .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {
@@ -1544,9 +1540,8 @@ impl SpacesPage {
             .flex()
             .flex_col()
             .w(px(200.))
-            .gap(px(2.))
             .child(
-                menu_item("tag-menu-study", "Study cards", &study, theme)
+                menu_item("tag-menu-study", tr("Study cards"), &study, theme)
                     .child(probe("tag-menu-study", 0))
                     .cursor_pointer()
                     .on_click(cx.listener(move |page, _, window, cx| {
@@ -1556,7 +1551,7 @@ impl SpacesPage {
                             let title = library
                                 .tag(tag)
                                 .map(|t| format!("#{}", t.name().as_str()))
-                                .unwrap_or_else(|| "Tag".to_owned());
+                                .unwrap_or_else(|| tr("Tag").to_owned());
                             let spaces: Vec<SpaceId> = library
                                 .active()
                                 .filter(|s| s.layout() != Layout::Pdf && s.tags().contains(&tag))
@@ -1573,8 +1568,9 @@ impl SpacesPage {
                         );
                     })),
             )
+            .child(crate::context_menu::menu_rule(theme))
             .child(
-                menu_item("tag-menu-rename", "Rename", &rename, theme)
+                menu_item("tag-menu-rename", tr("Rename"), &rename, theme)
                     .child(probe("tag-menu-rename", 0))
                     .cursor_pointer()
                     .on_click(
@@ -1582,21 +1578,15 @@ impl SpacesPage {
                     ),
             )
             .child(
-                menu_item("tag-menu-delete", "Delete\u{2026}", &delete, theme)
+                menu_item("tag-menu-delete", tr("Delete\u{2026}"), &delete, theme)
                     .child(probe("tag-menu-delete", 0))
                     .cursor_pointer()
                     .on_click(
                         cx.listener(move |page, _, window, cx| page.ask_delete(tag, window, cx)),
                     ),
             )
-            .child(
-                div()
-                    .px(px(8.))
-                    .pt(px(6.))
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
-                    .child("Colour"),
-            )
+            .child(crate::context_menu::menu_rule(theme))
+            .child(crate::context_menu::menu_caption(tr("Colour"), theme))
             .child(swatches)
             .into_any_element()
     }
@@ -1623,8 +1613,8 @@ impl SpacesPage {
                 let (fill, text) = theme.tag(shown);
                 let on = picked == color;
                 let label = match color {
-                    Some(color) => color.label(),
-                    None => "From its name",
+                    Some(color) => tr(color.label()),
+                    None => tr("From its name"),
                 };
                 div()
                     .id(SharedString::from(format!("tag-swatch-{k}")))
@@ -1658,7 +1648,7 @@ impl SpacesPage {
         div()
             .id("tag-swatches")
             .role(Role::RadioGroup)
-            .aria_label("Colour")
+            .aria_label(tr("Colour"))
             .flex()
             .flex_wrap()
             .gap(px(4.))
@@ -1668,7 +1658,7 @@ impl SpacesPage {
             .into_any_element()
     }
 
-    fn manage_menu(
+    pub(super) fn manage_menu(
         &mut self,
         carried: &Carried,
         theme: &Theme,
@@ -1703,122 +1693,125 @@ impl SpacesPage {
         {
             self.manage_color = None;
         }
-        let rows: Vec<AnyElement> = tags
-            .into_iter()
-            .enumerate()
-            .map(|(k, (tag, name, count, color, picked, auto))| {
-                let rename = self.controls.handle(Control::ManageRename(tag), cx);
-                let delete = self.controls.handle(Control::ManageDelete(tag), cx);
-                let colour = self.controls.handle(Control::ManageColor(tag), cx);
-                let open = self.manage_color == Some(tag);
-                let swatches = open.then(|| {
-                    let swatches = self.swatches(tag, picked, auto, theme, cx);
-                    div().pl(px(22.)).child(swatches)
-                });
-                let (fill, text) = theme.tag(color);
-                let accent = theme.accent;
-                let dot = div()
-                    .id(SharedString::from(format!("manage-colour-{tag}")))
-                    .track_focus(&colour)
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!(
-                        "Colour of {name}: {}",
-                        color.label()
-                    )))
-                    .aria_expanded(open)
-                    .relative()
-                    .flex_none()
-                    .size(px(16.))
-                    .rounded(px(8.))
-                    .bg(fill)
-                    .border_2()
-                    .border_color(if open { text } else { fill })
-                    .focus_visible(move |s| s.border_color(accent))
-                    .cursor_pointer()
-                    .child(probe("manage-colour", k))
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.manage_color = (page.manage_color != Some(tag)).then_some(tag);
-                        cx.notify();
-                    }));
-                let link = |id: String, label, handle: &FocusHandle| {
-                    let (hover, accent) = (theme.hover, theme.accent);
-                    div()
-                        .id(SharedString::from(id))
-                        .track_focus(handle)
+        let rows: Vec<AnyElement> =
+            tags.into_iter()
+                .enumerate()
+                .map(|(k, (tag, name, count, color, picked, auto))| {
+                    let rename = self.controls.handle(Control::ManageRename(tag), cx);
+                    let delete = self.controls.handle(Control::ManageDelete(tag), cx);
+                    let colour = self.controls.handle(Control::ManageColor(tag), cx);
+                    let open = self.manage_color == Some(tag);
+                    let swatches = open.then(|| {
+                        let swatches = self.swatches(tag, picked, auto, theme, cx);
+                        div().pl(px(22.)).child(swatches)
+                    });
+                    let (fill, text) = theme.tag(color);
+                    let accent = theme.accent;
+                    let _ = count;
+                    let dot = div()
+                        .id(SharedString::from(format!("manage-colour-{tag}")))
+                        .track_focus(&colour)
                         .role(Role::Button)
-                        .aria_label(label)
+                        .aria_label(SharedString::from(trf!(
+                            "Colour of {name}: {colour}",
+                            name = name,
+                            colour = tr(color.label())
+                        )))
+                        .aria_expanded(open)
                         .relative()
                         .flex_none()
-                        .px(px(8.))
-                        .py(px(3.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(gpui::transparent_black())
-                        .text_size(px(12.))
-                        .text_color(theme.muted)
-                        .hover(move |s| s.bg(hover))
+                        .size(px(20.))
+                        .rounded(px(10.))
+                        .bg(fill)
+                        .border_2()
+                        .border_color(if open { text } else { fill })
                         .focus_visible(move |s| s.border_color(accent))
-                        .child(label)
-                };
-                let line = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .h(px(30.))
-                    .pl(px(8.))
-                    .child(dot)
-                    .child(div().flex_1().min_w_0().pl(px(4.)).truncate().child(name))
-                    .child(
+                        .cursor_pointer()
+                        .child(probe("manage-colour", k))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.manage_color = (page.manage_color != Some(tag)).then_some(tag);
+                            cx.notify();
+                        }));
+                    let button = |id: String, label: SharedString, handle: &FocusHandle| {
+                        let hover = theme.hover;
                         div()
+                            .id(SharedString::from(id))
+                            .track_focus(handle)
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .relative()
+                            .flex()
                             .flex_none()
-                            .pr(px(6.))
-                            .text_size(px(12.))
-                            .text_color(theme.muted)
-                            .child(match count {
-                                0 => "In the Trash".to_owned(),
-                                1 => "1 note".to_owned(),
-                                n => format!("{n} notes"),
-                            }),
-                    )
-                    .child(
-                        link(format!("manage-rename-{tag}"), "Rename", &rename)
-                            .child(probe("manage-rename", k))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |page, _, window, cx| {
-                                page.start_rename(tag, window, cx)
-                            })),
-                    )
-                    .child(
-                        link(format!("manage-delete-{tag}"), "Delete", &delete)
+                            .items_center()
+                            .justify_center()
+                            .h(px(32.))
+                            .rounded(px(crate::ui::R2))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .hover(move |s| s.bg(hover))
+                            .focus_visible(move |s| s.border_color(accent))
+                    };
+                    // The design's row: the colour well, #name, Rename, and a
+                    // bin that asks before it deletes.
+                    let line = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .h(px(44.))
+                        .child(dot)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(14.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(format!("#{name}")),
+                        )
+                        .child(
+                            button(format!("manage-rename-{tag}"), tr("Rename").into(), &rename)
+                                .px(px(10.))
+                                .child(tr("Rename"))
+                                .child(probe("manage-rename", k))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |page, _, window, cx| {
+                                    page.start_rename(tag, window, cx)
+                                })),
+                        )
+                        .child(
+                            button(
+                                format!("manage-delete-{tag}"),
+                                trf!("Delete #{name}", name = name).into(),
+                                &delete,
+                            )
+                            .w(px(32.))
+                            .child(crate::context_menu::menu_icon(
+                                crate::editor::icons::menu::TRASH,
+                                theme.muted,
+                            ))
                             .child(probe("manage-delete", k))
                             .cursor_pointer()
-                            .on_click(cx.listener(move |page, _, window, cx| {
-                                page.ask_delete(tag, window, cx)
-                            })),
-                    );
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(line)
-                    .children(swatches)
-                    .into_any_element()
-            })
-            .collect();
+                            .on_click(cx.listener(
+                                move |page, _, window, cx| page.ask_delete(tag, window, cx),
+                            )),
+                        );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(line)
+                        .children(swatches)
+                        .into_any_element()
+                })
+                .collect();
         div()
             .id("manage-tags")
             .flex()
             .flex_col()
-            .w(px(320.))
-            .max_h(px(360.))
+            .max_h(px(420.))
             .overflow_y_scroll()
-            .child(
-                div()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .text_size(px(12.))
-                    .text_color(theme.muted)
-                    .child("Tags"),
-            )
             .children(rows)
             .into_any_element()
     }
@@ -1835,10 +1828,11 @@ impl SpacesPage {
             .read(cx)
             .tag(tag)
             .map_or(String::new(), |tag| tag.name().as_str().to_owned());
-        let carried = match count {
-            1 => "1 note carries it. It keeps everything else.".to_owned(),
-            n => format!("{n} notes carry it. They keep everything else."),
-        };
+        let carried = trn!(
+            "{count} note carries it. It keeps everything else.",
+            "{count} notes carry it. They keep everything else.",
+            count
+        );
         let keep = self.controls.handle(Control::KeepTag, cx);
         let delete = self.controls.handle(Control::ConfirmDelete, cx);
         div()
@@ -1850,7 +1844,7 @@ impl SpacesPage {
             .child(
                 div()
                     .text_size(px(14.))
-                    .child(format!("Delete the tag {}?", quoted(&name))),
+                    .child(trf!("Delete the tag {name}?", name = quoted(&name))),
             )
             .child(
                 div()
@@ -1864,7 +1858,7 @@ impl SpacesPage {
                     .justify_end()
                     .gap(px(8.))
                     .child(
-                        popover_button("delete-keep", "Cancel", &keep, theme)
+                        popover_button("delete-keep", tr("Cancel"), &keep, theme)
                             .child(probe("delete-keep", 0))
                             .cursor_pointer()
                             .on_click(cx.listener(|page, _, window, cx| {
@@ -1872,7 +1866,7 @@ impl SpacesPage {
                             })),
                     )
                     .child(
-                        popover_button("delete-confirm", "Delete", &delete, theme)
+                        popover_button("delete-confirm", tr("Delete"), &delete, theme)
                             .text_color(theme.ink_red)
                             .child(probe("delete-confirm", 0))
                             .cursor_pointer()
@@ -1902,7 +1896,7 @@ impl SpacesPage {
         }
         self.notice = deleted
             .is_ok()
-            .then(|| Notice::Brief(format!("Deleted the tag {}.", quoted(name))));
+            .then(|| Notice::Brief(trf!("Deleted the tag {name}.", name = quoted(name))));
         window.focus(&self.list_focus, cx);
     }
 
@@ -1916,7 +1910,7 @@ impl SpacesPage {
             return;
         };
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Tag name", cx).compact();
+            let mut field = TextField::new(tx("Tag name"), cx).compact();
             field.set_text(&name, cx);
             field
         });
@@ -1960,9 +1954,10 @@ impl SpacesPage {
     ) {
         let refused = match TagName::parse(text) {
             Ok(name) => Ok(name),
-            Err(TagNameError::Blank) => Err("A tag needs a name.".to_owned()),
-            Err(TagNameError::TooLong) => Err(format!(
-                "A tag name holds at most {TAG_NAME_MAX} characters."
+            Err(TagNameError::Blank) => Err(tr("A tag needs a name.").to_owned()),
+            Err(TagNameError::TooLong) => Err(trf!(
+                "A tag name holds at most {max} characters.",
+                max = TAG_NAME_MAX
             )),
         };
         let name = match refused {
@@ -1984,15 +1979,17 @@ impl SpacesPage {
         let shares =
             super::ai_share::tag_rename_shares(self.library.read(cx), tag, name.as_str(), &scope);
         if shares > 0 {
-            let notes = match shares {
-                1 => "1 note".to_owned(),
-                n => format!("{n} notes"),
-            };
             let question = (
-                format!("Share {notes} with AI apps?"),
-                format!(
-                    "#{} is the tag that shares notes with AI apps, so connected AI apps will see the {notes} this tag is on.",
-                    name.as_str()
+                trn!(
+                    "Share {count} note with AI apps?",
+                    "Share {count} notes with AI apps?",
+                    shares
+                ),
+                trn!(
+                    "#{tag} is the tag that shares notes with AI apps, so connected AI apps will see the {count} note this tag is on.",
+                    "#{tag} is the tag that shares notes with AI apps, so connected AI apps will see the {count} notes this tag is on.",
+                    shares,
+                    tag = name.as_str()
                 ),
             );
             self.ask_share(
@@ -2027,10 +2024,10 @@ impl SpacesPage {
             Ok(Renamed::InPlace) => {
                 match old.as_deref().map(TagName::from_stored) {
                     Some(Ok(before)) if before.as_str() != name.as_str() => {
-                        let text = format!(
-                            "Renamed {} to {}.",
-                            quoted(before.as_str()),
-                            quoted(name.as_str())
+                        let text = trf!(
+                            "Renamed {old} to {new}.",
+                            old = quoted(before.as_str()),
+                            new = quoted(name.as_str())
                         );
                         self.offer_undo(
                             text,
@@ -2051,10 +2048,10 @@ impl SpacesPage {
                     self.filter.tags.insert(into);
                 }
                 self.saved_tag_gone(tag, Some(into), cx);
-                self.notice = Some(Notice::Brief(format!(
-                    "Merged {} into {}.",
-                    quoted(old.as_deref().unwrap_or_default()),
-                    quoted(name.as_str())
+                self.notice = Some(Notice::Brief(trf!(
+                    "Merged {old} into {new}.",
+                    old = quoted(old.as_deref().unwrap_or_default()),
+                    new = quoted(name.as_str())
                 )));
                 into
             }

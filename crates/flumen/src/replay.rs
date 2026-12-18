@@ -1103,10 +1103,10 @@ async fn one_step(
             let editor = open_editor(shell, cx).await?;
             let adds = step.adds_images();
             let before = cx.update(|cx| editor.read(cx).intakes().finished);
-            if let EditorStep::Pick(paths) = step {
+            if let EditorStep::Pick(paths, with) = step {
                 editor.update(cx, |editor, _| editor.answer_pick(paths));
                 let button = ProbeAt {
-                    name: "bar-image".into(),
+                    name: with.unwrap_or_else(|| "bar-image".into()),
                     nth: 0,
                 };
                 on(Target::Main, cx, |window, cx| {

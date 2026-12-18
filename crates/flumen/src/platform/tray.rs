@@ -14,6 +14,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use super::desk::{FirstInstance, Hwnd};
+use crate::i18n::{tr, tx};
 
 /// What Windows tells the app.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,15 +42,16 @@ pub enum TrayItem {
 
 /// The menu, top to bottom: each row's item, its name, and its label. The
 /// name is the row's menu id, and replay steps and report lines use it too.
+/// The labels are English; the menu shows them in the language in use.
 const ROWS: [(TrayItem, &str, &str); 4] = [
-    (TrayItem::Toggle, "toggle", "Hide companion"),
-    (TrayItem::Capture, "capture", "Quick capture"),
-    (TrayItem::Open, "open", "Open Flumen"),
-    (TrayItem::Quit, "quit", "Quit Flumen"),
+    (TrayItem::Toggle, "toggle", tx("Hide companion")),
+    (TrayItem::Capture, "capture", tx("Quick capture")),
+    (TrayItem::Open, "open", tx("Open Flumen")),
+    (TrayItem::Quit, "quit", tx("Quit Flumen")),
 ];
 
 /// The toggle row's label while the icon is hidden.
-const SHOW_COMPANION: &str = "Show companion";
+const SHOW_COMPANION: &str = tx("Show companion");
 
 impl TrayItem {
     #[cfg(test)]
@@ -169,13 +171,19 @@ pub struct Tray(Option<RealTray>);
 struct RealTray {
     icon: TrayIcon,
     toggle: Option<MenuItem>,
+    /// Every row, top to bottom, to write again when the language changes.
+    rows: Vec<MenuItem>,
+    /// Whether the toggle row says "Hide companion".
+    shown: std::cell::Cell<bool>,
+    /// Only Open and Quit, for the silent `--tray` launch.
+    minimal: bool,
 }
 
 impl Tray {
-    pub fn new(_: &OsEvents, icon_shown: bool, dark: bool) -> Result<Tray, String> {
+    pub fn new(_: &OsEvents, icon_shown: bool) -> Result<Tray, String> {
         let items: Vec<MenuItem> = ROWS
             .iter()
-            .map(|(_, name, label)| MenuItem::with_id(*name, *label, true, None))
+            .map(|(_, name, label)| MenuItem::with_id(*name, tr(label), true, None))
             .collect();
         let rows: Vec<&dyn tray_icon::menu::IsMenuItem> = items
             .iter()
@@ -184,14 +192,17 @@ impl Tray {
         let menu = Menu::with_items(&rows).map_err(|error| error.to_string())?;
         let icon = TrayIconBuilder::new()
             .with_tooltip("Flumen")
-            .with_icon(tray_image(dark)?)
+            .with_icon(tray_image()?)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()
             .map_err(|error| error.to_string())?;
         let tray = Tray(Some(RealTray {
             icon,
-            toggle: items.into_iter().next(),
+            toggle: items.first().cloned(),
+            rows: items,
+            shown: std::cell::Cell::new(icon_shown),
+            minimal: false,
         }));
         tray.set_icon_shown(icon_shown);
         Ok(tray)
@@ -199,11 +210,11 @@ impl Tray {
 
     /// Minimal tray icon for silent `--tray` mode when the floating companion
     /// is disabled: shows only **Open Flumen** and **Quit Flumen**.
-    pub fn new_minimal(_: &OsEvents, dark: bool) -> Result<Tray, String> {
+    pub fn new_minimal(_: &OsEvents) -> Result<Tray, String> {
         let items: Vec<MenuItem> = ROWS
             .iter()
             .filter(|(item, _, _)| matches!(item, TrayItem::Open | TrayItem::Quit))
-            .map(|(_, name, label)| MenuItem::with_id(*name, *label, true, None))
+            .map(|(_, name, label)| MenuItem::with_id(*name, tr(label), true, None))
             .collect();
         let rows: Vec<&dyn tray_icon::menu::IsMenuItem> = items
             .iter()
@@ -211,18 +222,24 @@ impl Tray {
             .collect();
         let menu = Menu::with_items(&rows).map_err(|error| error.to_string())?;
         let icon = TrayIconBuilder::new()
-            .with_tooltip("Flumen (Local AI)")
-            .with_icon(tray_image(dark)?)
+            .with_tooltip(tr("Flumen (Local AI)"))
+            .with_icon(tray_image()?)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()
             .map_err(|error| error.to_string())?;
-        Ok(Tray(Some(RealTray { icon, toggle: None })))
+        Ok(Tray(Some(RealTray {
+            icon,
+            toggle: None,
+            rows: items,
+            shown: std::cell::Cell::new(false),
+            minimal: true,
+        })))
     }
 
     /// True if this tray icon was created with the minimal (companion-off) menu.
     pub fn is_minimal(&self) -> bool {
-        self.0.as_ref().is_some_and(|tray| tray.toggle.is_none())
+        self.0.as_ref().is_some_and(|tray| tray.minimal)
     }
 
     /// Adds nothing to the tray, for replays and checks.
@@ -239,28 +256,49 @@ impl Tray {
         if let Some(tray) = &self.0
             && let Some(toggle) = &tray.toggle
         {
-            toggle.set_text(if shown { ROWS[0].2 } else { SHOW_COMPANION });
+            tray.shown.set(shown);
+            toggle.set_text(tr(if shown { ROWS[0].2 } else { SHOW_COMPANION }));
         }
     }
 
-    /// Updates the tray icon to match the selected Light/Dark theme, and the
-    /// Accent setting, which it reads itself.
-    pub fn set_dark(&self, dark: bool) {
+    /// Writes every row again in the language in use, after it changed.
+    pub fn relabel(&self) {
+        let Some(tray) = &self.0 else { return };
+        let labels = ROWS.iter().filter(|(item, _, _)| {
+            !tray.minimal || matches!(item, TrayItem::Open | TrayItem::Quit)
+        });
+        for (row, (item, _, label)) in tray.rows.iter().zip(labels) {
+            let label = match item {
+                TrayItem::Toggle if !tray.shown.get() => SHOW_COMPANION,
+                _ => *label,
+            };
+            row.set_text(tr(label));
+        }
+        if tray.minimal {
+            let _ = tray.icon.set_tooltip(Some(tr("Flumen (Local AI)")));
+        }
+    }
+
+    /// Draws the tray icon again for the taskbar's theme as it is now. Called
+    /// when the app's theme changes, which is when Windows' own often has.
+    pub fn redraw(&self) {
         if let Some(tray) = &self.0
-            && let Ok(icon) = tray_image(dark)
+            && let Ok(icon) = tray_image()
         {
             let _ = tray.icon.set_icon(Some(icon));
         }
     }
 }
 
-/// The companion's tray icon: the app tile, the logo's f, rendered in the
-/// selected Light or Dark palette so it follows Settings → Appearance while
-/// staying legible on both light and dark Windows taskbars.
-fn tray_image(dark: bool) -> Result<Icon, String> {
-    let n = 32u32;
-    let blue = crate::theme::accent() == crate::theme::Accent::Blue;
-    Icon::from_rgba(super::art::tile_rgba(dark, blue, n), n, n).map_err(|error| error.to_string())
+/// The companion's tray icon: the logo's f alone, with no tile, drawn at
+/// the very size the tray shows it so Windows never shrinks it. The stem is
+/// white on a dark taskbar and ink on a light one, by the taskbar's own
+/// theme and not the app's, and the wave keeps the logo's colours.
+fn tray_image() -> Result<Icon, String> {
+    let n = super::desk::small_icon_px().clamp(16, 64);
+    let dark = super::art::windows_dark();
+    let ink = if dark { [255.; 3] } else { [27., 31., 46.] };
+    Icon::from_rgba(super::art::glyph_rgba(ink, !dark, n), n, n).map_err(|error| error.to_string())
 }
 
 /// Why a hotkey was not registered.
@@ -563,8 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_images_build_for_light_and_dark_themes() {
-        assert!(tray_image(false).is_ok());
-        assert!(tray_image(true).is_ok());
+    fn the_tray_image_builds_at_the_tray_s_own_size() {
+        assert!(tray_image().is_ok());
     }
 }

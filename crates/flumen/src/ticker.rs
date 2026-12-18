@@ -5,6 +5,7 @@
 //! to focus`, then `Flumen`, the app's name. A verb that finds an interval ended rings the
 //! chime, unless the sound is off.
 
+use crate::i18n::tr;
 use std::time::Duration;
 
 use flumen_model::{Chime, Mode, Phase, Prefs, State, TaskId, Timer, Timestamp};
@@ -99,11 +100,11 @@ impl Face {
     pub fn title(&self) -> String {
         match (self.state, self.phase) {
             (FaceState::Idle, _) => "Flumen".into(),
-            (FaceState::Running, _) => format!("{} \u{b7} Flumen", self.time()),
-            (FaceState::Paused, _) => format!("Paused {} \u{b7} Flumen", self.time()),
-            (FaceState::Waiting, Some(Phase::Focus)) => "Back to focus \u{b7} Flumen".into(),
-            (FaceState::Waiting, _) => "Break time \u{b7} Flumen".into(),
-            (FaceState::Finished, _) => "Time's up \u{b7} Flumen".into(),
+            (FaceState::Running, _) => trf!("{time} \u{b7} Flumen", time = self.time()),
+            (FaceState::Paused, _) => trf!("Paused {time} \u{b7} Flumen", time = self.time()),
+            (FaceState::Waiting, Some(Phase::Focus)) => tr("Back to focus \u{b7} Flumen").into(),
+            (FaceState::Waiting, _) => tr("Break time \u{b7} Flumen").into(),
+            (FaceState::Finished, _) => tr("Time’s up \u{b7} Flumen").into(),
         }
     }
 }
@@ -215,14 +216,14 @@ fn toast_text(state: State) -> (&'static str, &'static str) {
     match state {
         State::Waiting {
             next: Phase::ShortBreak,
-        } => ("Focus interval done", "Time for a short break."),
+        } => (tr("Focus interval done"), tr("Time for a short break.")),
         State::Waiting {
             next: Phase::LongBreak,
-        } => ("Focus interval done", "Time for a long break."),
-        State::Waiting { next: Phase::Focus } => ("Break over", "Time to focus again."),
-        State::Idle => ("Countdown done", "The countdown has ended."),
+        } => (tr("Focus interval done"), tr("Time for a long break.")),
+        State::Waiting { next: Phase::Focus } => (tr("Break over"), tr("Time to focus again.")),
+        State::Idle => (tr("Countdown done"), tr("The countdown has ended.")),
         State::Running { .. } | State::Paused { .. } => {
-            ("Interval done", "The next one has started.")
+            (tr("Interval done"), tr("The next one has started."))
         }
     }
 }
@@ -260,6 +261,12 @@ pub struct Ticker {
 impl Ticker {
     pub fn new(library: Entity<AppLibrary>, window: &mut Window, cx: &mut Context<Self>) -> Ticker {
         cx.observe_in(&library, window, |ticker, _, window, cx| {
+            ticker.refresh(window, cx)
+        })
+        .detach();
+        // The window's title speaks the interface language: a new choice
+        // retitles it at once.
+        cx.observe_global_in::<crate::i18n::LanguageChanged>(window, |ticker, window, cx| {
             ticker.refresh(window, cx)
         })
         .detach();
@@ -457,7 +464,7 @@ mod tests {
         assert_eq!(face.state, FaceState::Finished);
         assert_eq!(
             (face.time(), face.title()),
-            ("00:00".to_owned(), "Time's up \u{b7} Flumen".to_owned())
+            ("00:00".to_owned(), "Time’s up \u{b7} Flumen".to_owned())
         );
     }
 

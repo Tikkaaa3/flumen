@@ -40,7 +40,8 @@ pub struct SaveAsk {
     /// The name it starts with, without an extension.
     pub name: String,
     pub kinds: Vec<SaveKind>,
-    /// The **Background** dropdown's items, the first picked at the start.
+    /// The **Background** dropdown's items, already in the language in
+    /// use, the first picked at the start.
     pub backdrops: Vec<&'static str>,
 }
 
@@ -174,7 +175,11 @@ impl IFileDialogEvents_Impl for TypeWatch_Impl {
 unsafe fn show(owner: Option<HWND>, ask: &SaveAsk) -> Result<Option<Saved>, String> {
     let error = |e: windows::core::Error| e.to_string();
     // The specs point into these, which outlive the dialog.
-    let names: Vec<HSTRING> = ask.kinds.iter().map(|k| HSTRING::from(k.name)).collect();
+    let names: Vec<HSTRING> = ask
+        .kinds
+        .iter()
+        .map(|k| HSTRING::from(crate::i18n::tr(k.name)))
+        .collect();
     let patterns: Vec<HSTRING> = ask.kinds.iter().map(|k| HSTRING::from(k.pattern)).collect();
     let specs: Vec<COMDLG_FILTERSPEC> = names
         .iter()
@@ -193,7 +198,9 @@ unsafe fn show(owner: Option<HWND>, ask: &SaveAsk) -> Result<Option<Saved>, Stri
         dialog
             .SetOptions(FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM)
             .map_err(error)?;
-        dialog.SetTitle(&HSTRING::from(ask.title)).map_err(error)?;
+        dialog
+            .SetTitle(&HSTRING::from(crate::i18n::tr(ask.title)))
+            .map_err(error)?;
         if !specs.is_empty() {
             dialog.SetFileTypes(&specs).map_err(error)?;
             dialog.SetFileTypeIndex(1).map_err(error)?;
@@ -212,7 +219,7 @@ unsafe fn show(owner: Option<HWND>, ask: &SaveAsk) -> Result<Option<Saved>, Stri
         if has_backdrop {
             let customize: IFileDialogCustomize = dialog.cast().map_err(error)?;
             customize
-                .StartVisualGroup(GROUP, &HSTRING::from("Background"))
+                .StartVisualGroup(GROUP, &HSTRING::from(crate::i18n::tr("Background")))
                 .map_err(error)?;
             customize.AddComboBox(COMBO).map_err(error)?;
             for (ix, label) in ask.backdrops.iter().enumerate() {

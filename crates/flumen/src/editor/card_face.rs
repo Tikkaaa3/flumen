@@ -7,6 +7,7 @@
 //! writes nothing and adds no undo step, and a flipped card shows its
 //! question again once the note is closed.
 
+use crate::i18n::{tr, trc, tx};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -29,7 +30,7 @@ use super::surface::{
     CARD_LETTER_X, Frame, Metrics, PANEL_RADIUS, PagePoint, Text, ViewMap, label, letter_ink,
     paint_label,
 };
-use super::{DocumentEditor, connect};
+use super::{DocumentEditor, connect, icons};
 use crate::motion;
 use crate::report::{CardFaceLine, PageReport};
 use crate::theme::Theme;
@@ -39,10 +40,17 @@ const FLIP: Duration = motion::CARD_FLIP;
 /// How far a press may move, in window pixels, and still be a click.
 const CLICK_SLOP: f32 = 4.;
 
-pub const NO_QUESTION: &str = "No question yet";
-pub const NO_ANSWER: &str = "No answer yet";
-pub const SHOW_ANSWER: &str = "Show answer";
-pub const HIDE_ANSWER: &str = "Hide answer";
+pub const NO_QUESTION: &str = tx("No question yet");
+pub const NO_ANSWER: &str = tx("No answer yet");
+pub const SHOW_ANSWER: &str = tx("Show answer");
+pub const HIDE_ANSWER: &str = tx("Show question");
+/// A page card's strip: its name, as in the design.
+pub const FLASHCARD: &str = tx("Flashcard");
+/// How much shorter a page card's strip is than its header row, which
+/// leaves a little room above the side's text.
+const HEADER_GAP: Pixels = px(6.);
+/// A page card's corners, as in the design's flashcard.
+pub(super) const PAGE_CARD_RADIUS: Pixels = px(10.);
 
 /// What the open note's cards show. It holds no text.
 #[derive(Default)]
@@ -158,11 +166,11 @@ impl CardFaces {
         {
             return Metrics::Measured(kept.face.clone());
         }
-        // On a page the answer opens below the question; in a box the
-        // card turns over in place, so its box and lines stay put.
+        // A card shows as in the design on a page and in a box alike; in a
+        // box both sides take the longer one's rows, so the box stays put.
         let face = match block.textbox() {
             None => full.page_face(side),
-            Some(_) => full.face(side),
+            Some(_) => full.box_face(side),
         };
         let Some(face) = face else {
             return metrics;
@@ -235,7 +243,7 @@ impl CardFaces {
     /// What a screen reader reads for a block: a face's side, or the text.
     pub fn spoken(&self, block: &Block) -> String {
         if block.kind() == BlockKind::Divider {
-            return "Divider".to_owned();
+            return tr("Divider").to_owned();
         }
         if let Some(callout) = block.kind().callout() {
             return super::callout::spoken(callout, block.text());
@@ -295,7 +303,7 @@ fn spoken(text: &str, side: Side) -> String {
     let parts = CardParts::of(text);
     let question = part(parts.question);
     let question = if question.is_empty() {
-        NO_QUESTION
+        tr(NO_QUESTION)
     } else {
         question
     };
@@ -303,8 +311,16 @@ fn spoken(text: &str, side: Side) -> String {
         Side::Question => question.to_owned(),
         Side::Answer => {
             let answer = parts.answer.map_or("", part);
-            let answer = if answer.is_empty() { NO_ANSWER } else { answer };
-            format!("{question}\nAnswer: {answer}")
+            let answer = if answer.is_empty() {
+                tr(NO_ANSWER)
+            } else {
+                answer
+            };
+            trf!(
+                "{question}\nAnswer: {answer}",
+                question = question,
+                answer = answer
+            )
         }
     }
 }
@@ -321,8 +337,20 @@ pub struct FacePiece {
     pub text_top: Option<Pixels>,
     /// On a page, the band that shows or hides the answer, across the face.
     pub band: Option<Bounds<Pixels>>,
-    /// On a page with the answer shown, where it starts.
-    pub answer_top: Option<Pixels>,
+    /// On a page, the strip across the card's top, while the piece holds
+    /// it, with the card's name and its `×`.
+    pub header: Option<Bounds<Pixels>>,
+    /// On a page, the `×` in the strip that removes the card.
+    pub close: Option<Bounds<Pixels>>,
+}
+
+/// A page card's strip in a frame `frame`, for a header row `row` tall,
+/// and its `×`.
+pub fn page_header(frame: Bounds<Pixels>, row: Pixels) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let strip = Bounds::new(frame.origin, size(frame.size.width, row - HEADER_GAP));
+    let side = strip.size.height;
+    let close = Bounds::new(point(strip.right() - side, strip.top()), size(side, side));
+    (strip, close)
 }
 
 /// The frame while it turns: it narrows to a line and opens again.
@@ -351,12 +379,20 @@ pub fn paint_face(
     edge: Hsla,
     text: Text,
     done: Option<f32>,
+    picked: bool,
+    on_canvas: bool,
     view: &ViewMap,
     theme: &Theme,
     window: &mut Window,
 ) {
     // A page's face shows the question, the band, and below it the answer.
     let paged = face.rows.band.is_some();
+    if paged {
+        // On a note space the card is raised as the boxes are; on a page
+        // it is the page's own paper.
+        let paper = if on_canvas { theme.raised } else { theme.sheet };
+        return paint_page_face(face, style, text, done, picked, paper, view, theme, window);
+    }
     let answer = face.rows.side == Side::Answer && !paged;
     let frame = done.map_or(face.frame, |done| turning(face.frame, done));
     let radius = PANEL_RADIUS * view.zoom();
@@ -408,7 +444,16 @@ pub fn paint_face(
         colors: &[],
     };
     let letter_size = super::surface::card_letter_size(style);
-    let letter = label(if answer { "A" } else { "Q" }.into(), letter_size, window);
+    let letter = label(
+        if answer {
+            trc("card letter", "A")
+        } else {
+            trc("card letter", "Q")
+        }
+        .into(),
+        letter_size,
+        window,
+    );
     painter::text(
         &letter_ink(&letter, style),
         letter_size,
@@ -417,7 +462,11 @@ pub fn paint_face(
         window,
     );
     if face.rows.blank {
-        let words = if answer { NO_ANSWER } else { NO_QUESTION };
+        let words = if answer {
+            tr(NO_ANSWER)
+        } else {
+            tr(NO_QUESTION)
+        };
         let words = label(words.into(), style.font_size, window);
         paint_label(
             &words,
@@ -427,77 +476,204 @@ pub fn paint_face(
             window,
         );
     }
-    if paged {
-        paint_band(face, style, view, theme, window);
-    }
 }
 
-/// A page card's band, the one press that shows its answer below it or
-/// hides it again, and the answer's letter once it shows.
-fn paint_band(
+/// A card on a page, as in the design: a card with a hairline edge and a
+/// small "Flashcard" caption with its icon and the `×` that removes it
+/// across its top, then the side showing, in its text's weight, then a
+/// dashed line and "Show answer", or after a flip "Show question", as a
+/// quiet button. The card the caret is on wears the accent's line and a
+/// soft ring of it.
+#[expect(clippy::too_many_arguments, reason = "what one face paints with")]
+fn paint_page_face(
     face: &FacePiece,
     style: &BlockStyle,
+    text: Text,
+    done: Option<f32>,
+    picked: bool,
+    paper: Hsla,
     view: &ViewMap,
     theme: &Theme,
     window: &mut Window,
 ) {
-    let place = |x: Pixels, top: Pixels| Place {
+    let frame = done.map_or(face.frame, |done| turning(face.frame, done));
+    let radius = PAGE_CARD_RADIUS * view.zoom();
+    let round = |own: bool| if own { radius } else { px(0.) };
+    let line = |own: bool| if own { px(1.) } else { px(0.) };
+    if picked && done.is_none() {
+        let ring = px(3.);
+        let shown = view.rect(frame);
+        let grow = |own: bool| if own { ring } else { px(0.) };
+        let outer = Bounds::from_corners(
+            point(shown.left() - ring, shown.top() - grow(face.top)),
+            point(shown.right() + ring, shown.bottom() + grow(face.bottom)),
+        );
+        let wide = |own: bool| if own { radius + ring } else { px(0.) };
+        window.paint_quad(fill(outer, page_tint(theme)).corner_radii(Corners {
+            top_left: wide(face.top),
+            top_right: wide(face.top),
+            bottom_right: wide(face.bottom),
+            bottom_left: wide(face.bottom),
+        }));
+    }
+    window.paint_quad(
+        fill(view.rect(frame), paper)
+            .corner_radii(Corners {
+                top_left: round(face.top),
+                top_right: round(face.top),
+                bottom_right: round(face.bottom),
+                bottom_left: round(face.bottom),
+            })
+            .border_widths(Edges {
+                top: line(face.top),
+                right: px(1.),
+                bottom: line(face.bottom),
+                left: px(1.),
+            })
+            .border_color(if picked { theme.accent } else { theme.line }),
+    );
+    if let (Some(strip), None) = (face.header, done) {
+        paint_page_strip(strip, face.close, text, view, theme, window);
+    }
+    let shows = done.map_or(1., text_shows);
+    if shows <= 0. || text != Text::Glyphs {
+        return;
+    }
+    let place = |x: Pixels, top: Pixels, line_height: Pixels| Place {
         origin: view.point(point(x, top)),
-        line_height: style.line_height,
+        line_height,
         zoom: view.zoom(),
         text_zoom: view.text_zoom(),
     };
-    let open = face.rows.side == Side::Answer;
-    if let Some(band) = face.band {
-        let strip = Bounds::new(
-            point(band.left() + px(1.), band.top()),
-            size(band.size.width - px(2.), band.size.height),
-        );
-        window.paint_quad(fill(view.rect(strip), theme.hover));
-        let (words, color) = match open {
-            true => (HIDE_ANSWER, theme.muted),
-            false => (SHOW_ANSWER, theme.accent),
+    if let Some(top) = face.text_top
+        && face.rows.blank
+    {
+        let words = match face.rows.side {
+            Side::Question => tr(NO_QUESTION),
+            Side::Answer => tr(NO_ANSWER),
         };
         let words = label(words.into(), style.font_size, window);
         paint_label(
             &words,
             style.font_size,
-            place(face.frame.left() + style.inset, band.top()),
-            color,
+            place(face.frame.left() + style.inset, top, style.line_height),
+            theme.muted.opacity(shows),
             window,
         );
     }
-    let Some(top) = face.answer_top else {
+    let Some(band) = face.band else {
         return;
     };
-    let ink = Ink {
-        text: theme.accent,
-        strike: theme.accent,
-        underline: None,
-        links: &[],
-        struck: &[],
-        strikes: &[],
-        colors: &[],
+    // A dashed line across the text's width, then the quiet button.
+    let left = face.frame.left() + style.inset;
+    let right = face.frame.right() - style.inset;
+    let y = band.top() + px(5.);
+    let mut rule = view.rect(Bounds::from_corners(point(left, y), point(right, y)));
+    rule.size.height = px(1.);
+    window.paint_quad(gpui::quad(
+        rule,
+        px(0.),
+        gpui::transparent_black(),
+        Edges {
+            top: px(1.),
+            ..Default::default()
+        },
+        theme.line_2,
+        gpui::BorderStyle::Dashed,
+    ));
+    let words = match face.rows.side {
+        Side::Question => tr(SHOW_ANSWER),
+        Side::Answer => tr(HIDE_ANSWER),
     };
-    let letter_size = super::surface::card_letter_size(style);
-    let letter = label("A".into(), letter_size, window);
-    painter::text(
-        &letter_ink(&letter, style),
-        letter_size,
-        place(face.frame.left() + CARD_LETTER_X * style.scale, top),
-        &ink,
+    let link = theme.ink_2.opacity(shows);
+    let icon = px(14.);
+    let below = band.size.height - px(5.);
+    let mid = y + below / 2. + px(1.);
+    let at = view.rect(Bounds::new(point(left, mid - icon / 2.), size(icon, icon)));
+    let pen = icons::Pen::sized(f32::from(at.size.width));
+    icons::paint(icons::FLIP, pen, link, at, window);
+    let size_words = px(crate::ui::TEXT_SM);
+    let words = label(words.into(), size_words, window);
+    paint_label(
+        &words,
+        size_words,
+        place(left + icon + px(6.), mid - below / 2., below),
+        link,
         window,
     );
-    if face.rows.answer.is_some_and(|(_, blank)| blank) {
-        let words = label(NO_ANSWER.into(), style.font_size, window);
-        paint_label(
-            &words,
-            style.font_size,
-            place(face.frame.left() + style.inset, top),
-            theme.muted,
-            window,
-        );
+}
+
+/// The soft accent of the ring round a picked card and its editable form,
+/// and of the editable form's Done button.
+pub(super) fn page_tint(theme: &Theme) -> Hsla {
+    theme.accent_soft
+}
+
+/// A page card's tinted strip inside its border, with the stacked-card
+/// icon, "Flashcard", and its `×`, on a face and on the editable form alike.
+pub(super) fn paint_page_strip(
+    strip: Bounds<Pixels>,
+    close: Option<Bounds<Pixels>>,
+    text: Text,
+    view: &ViewMap,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    // No band: the caption sits on the card itself, quiet.
+    if text != Text::Glyphs {
+        return;
     }
+    let icon = px(13.);
+    let mid = strip.center().y;
+    let at = view.rect(Bounds::new(
+        point(strip.left() + px(14.), mid - icon / 2.),
+        size(icon, icon),
+    ));
+    let pen = icons::Pen::sized(f32::from(at.size.width));
+    icons::paint(icons::CARD, pen, theme.ink_3, at, window);
+    let name_size = px(11.5);
+    let name = label_weighted(tr(FLASHCARD), name_size, gpui::FontWeight::SEMIBOLD, window);
+    let place = Place {
+        origin: view.point(point(strip.left() + px(33.), strip.top())),
+        line_height: strip.size.height,
+        zoom: view.zoom(),
+        text_zoom: view.text_zoom(),
+    };
+    paint_label(&name, name_size, place, theme.ink_3, window);
+    if let Some(close) = close {
+        let side = px(14.);
+        let at = view.rect(Bounds::new(
+            point(close.center().x - side / 2., close.center().y - side / 2.),
+            size(side, side),
+        ));
+        let pen = icons::Pen::sized(f32::from(at.size.width));
+        // Quiet until it is wanted: the line's colour, which the
+        // pointer never needs to find, as the card's other controls.
+        icons::paint(icons::CLOSE, pen, theme.ink_4, at, window);
+    }
+}
+
+/// `words` shaped in the interface's face at `size` and `weight`.
+fn label_weighted(
+    words: &'static str,
+    size: Pixels,
+    weight: gpui::FontWeight,
+    window: &Window,
+) -> gpui::ShapedLine {
+    let run = gpui::TextRun {
+        len: words.len(),
+        font: gpui::Font {
+            weight,
+            ..gpui::font(crate::ui::text_face())
+        },
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(words.into(), size, &[run], None)
 }
 
 impl DocumentEditor {
@@ -726,7 +902,11 @@ impl DocumentEditor {
         let over = view.to_page(window.mouse_position());
         // On a page only the band takes a click.
         let pressable = match frame.on_sheets() {
-            true => frame.face_band_at(over).is_some(),
+            true => {
+                frame.face_band_at(over).is_some()
+                    || frame.face_close_at(over).is_some()
+                    || frame.card_done_at(over).is_some()
+            }
             false => frame.face_at(over).is_some(),
         };
         (free && pressable).then_some(CursorStyle::PointingHand)

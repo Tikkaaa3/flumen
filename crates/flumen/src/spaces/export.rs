@@ -5,6 +5,7 @@
 //! document loads if it isn't in memory, and rendering and atomic file writes
 //! happen on the background executor.
 
+use crate::i18n::{tr, trc, tx};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,11 +49,11 @@ impl ExportFormat {
     /// Its line in the save dialog's "Save as type" list.
     fn kind(self) -> SaveKind {
         let (name, pattern) = match self {
-            ExportFormat::Markdown => ("Markdown", "*.md"),
-            ExportFormat::JsonCanvas => ("JSON Canvas", "*.canvas"),
-            ExportFormat::Svg(_) => ("SVG image", "*.svg"),
-            ExportFormat::Png(_) => ("PNG image", "*.png"),
-            ExportFormat::CardsTsv => ("Flashcards (TSV)", "*.tsv"),
+            ExportFormat::Markdown => (tx("Markdown"), "*.md"),
+            ExportFormat::JsonCanvas => (tx("JSON Canvas"), "*.canvas"),
+            ExportFormat::Svg(_) => (tx("SVG image"), "*.svg"),
+            ExportFormat::Png(_) => (tx("PNG image"), "*.png"),
+            ExportFormat::CardsTsv => (tx("Flashcards (TSV)"), "*.tsv"),
         };
         SaveKind {
             name,
@@ -109,8 +110,16 @@ fn chosen_format(path: &Path, kind: usize, formats: &[ExportFormat]) -> ExportFo
         .unwrap_or(formats[0])
 }
 
-/// The Background dropdown's items, in `CanvasBackground::ALL`'s order.
-const BACKDROPS: [&str; 3] = ["Light", "Dark", "Transparent"];
+/// The Background dropdown's items, in `CanvasBackground::ALL`'s order,
+/// in the language in use. A background's "Light" is its own entry, apart
+/// from the app's light look.
+fn backdrops() -> Vec<&'static str> {
+    vec![
+        trc("background", "Light"),
+        trc("background", "Dark"),
+        tr("Transparent"),
+    ]
+}
 
 impl SpacesPage {
     /// Takes what a replayed `export` step answers, as the save dialog
@@ -153,7 +162,11 @@ impl SpacesPage {
                         }
                         Ok(()) => {}
                         Err(reason) => page.say(
-                            format!("Couldn't export \u{201c}{title}\u{201d}: {reason}"),
+                            trf!(
+                                "Couldn’t export \u{201c}{title}\u{201d}: {reason}",
+                                title = title,
+                                reason = reason
+                            ),
                             cx,
                         ),
                     }
@@ -183,11 +196,11 @@ impl SpacesPage {
             return;
         }
         let ask = SaveAsk {
-            title: "Export",
+            title: tx("Export"),
             folder: platform::documents_dir(),
             name: flumen_model::file_stem(&note),
             kinds: formats.iter().map(|f| f.kind()).collect(),
-            backdrops: BACKDROPS.to_vec(),
+            backdrops: backdrops(),
         };
         // Busy while the dialog is open, so a second one never opens over
         // it; a cancel or a failure clears it.
@@ -207,9 +220,10 @@ impl SpacesPage {
                         page.export_at(note, format.on(backdrop), Ok(saved.path), cx);
                     }
                     Ok(Ok(None)) | Err(_) => cx.notify(),
-                    Ok(Err(error)) => {
-                        page.say(format!("Couldn't open the save dialog: {error}"), cx)
-                    }
+                    Ok(Err(error)) => page.say(
+                        trf!("Couldn’t open the save dialog: {error}", error = error),
+                        cx,
+                    ),
                 }
             });
         })
@@ -226,7 +240,8 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) {
         let extension = format.extension();
-        match answer.map_err(|error| format!("Couldn't open the save dialog: {error}")) {
+        match answer.map_err(|error| trf!("Couldn’t open the save dialog: {error}", error = error))
+        {
             Ok(path) => match export_path(path, extension) {
                 Ok(path) => self.export_space(space, format, path, cx),
                 Err(refusal) => self.say(refusal, cx),
@@ -257,7 +272,11 @@ impl SpacesPage {
             let _ = page.update(cx, |page, cx| match loaded {
                 Ok(()) => page.export_loaded(space, format, path, cx),
                 Err(reason) => page.finish(
-                    format!("Couldn't export \u{201c}{title}\u{201d}: {reason}"),
+                    trf!(
+                        "Couldn’t export \u{201c}{title}\u{201d}: {reason}",
+                        title = title,
+                        reason = reason
+                    ),
                     cx,
                 ),
             });
@@ -276,9 +295,9 @@ impl SpacesPage {
             let library = self.library.read(cx);
             let Some(document) = library.document(space.id()).cloned() else {
                 return self.finish(
-                    format!(
-                        "Couldn't export \u{201c}{}\u{201d}: its document isn't open",
-                        display_title(&space)
+                    trf!(
+                        "Couldn’t export \u{201c}{title}\u{201d}: its document isn’t open",
+                        title = display_title(&space)
                     ),
                     cx,
                 );
@@ -315,15 +334,15 @@ impl SpacesPage {
                 .any(|(b, _)| b.kind() == BlockKind::Card && b.has_text())
         {
             return self.finish(
-                format!(
-                    "No flashcards in \u{201c}{}\u{201d} to export.",
-                    display_title(&space)
+                trf!(
+                    "No flashcards in \u{201c}{title}\u{201d} to export.",
+                    title = display_title(&space)
                 ),
                 cx,
             );
         }
         let Some(images) = cx.try_global::<Images>().map(|images| images.0.clone()) else {
-            return self.finish("Couldn't export: no image folder is open".into(), cx);
+            return self.finish(tr("Couldn’t export: no image folder is open").into(), cx);
         };
         let text_system = cx.text_system().clone();
         let title = display_title(&space).to_string();
@@ -351,8 +370,12 @@ impl SpacesPage {
                     );
                 }
                 let line = match &result {
-                    Ok(()) => format!("Exported to {}", path.display()),
-                    Err(error) => format!("Couldn't export \u{201c}{title}\u{201d}: {error}"),
+                    Ok(()) => trf!("Exported to {file}", file = path.display()),
+                    Err(error) => trf!(
+                        "Couldn’t export \u{201c}{title}\u{201d}: {error}",
+                        title = title,
+                        error = error
+                    ),
                 };
                 page.finish(line, cx);
             });
@@ -376,7 +399,9 @@ impl SpacesPage {
         }
         if let Some(answer) = self.answered_export.take() {
             self.answered_backdrop = None;
-            match answer.map_err(|error| format!("Couldn't open the save dialog: {error}")) {
+            match answer
+                .map_err(|error| trf!("Couldn’t open the save dialog: {error}", error = error))
+            {
                 Ok(path) => match export_path(path, "tsv") {
                     Ok(path) => self.export_multi_cards_at(title, spaces, path, cx),
                     Err(refusal) => self.say(refusal, cx),
@@ -392,7 +417,7 @@ impl SpacesPage {
         let file = group_cards_tsv_file_name(&title);
         let kind = ExportFormat::CardsTsv.kind();
         let ask = SaveAsk {
-            title: "Export TSV",
+            title: tx("Export TSV"),
             folder: platform::documents_dir(),
             name: file.strip_suffix(".tsv").unwrap_or(&file).to_owned(),
             kinds: vec![kind],
@@ -410,9 +435,10 @@ impl SpacesPage {
                         Err(refusal) => page.say(refusal, cx),
                     },
                     Ok(Ok(None)) | Err(_) => cx.notify(),
-                    Ok(Err(error)) => {
-                        page.say(format!("Couldn't open the save dialog: {error}"), cx)
-                    }
+                    Ok(Err(error)) => page.say(
+                        trf!("Couldn’t open the save dialog: {error}", error = error),
+                        cx,
+                    ),
                 }
             });
         })
@@ -502,7 +528,13 @@ impl SpacesPage {
             out
         };
         if cards.is_empty() {
-            return self.finish(format!("No flashcards in {title} to export."), cx);
+            return self.finish(
+                trf!(
+                    "No flashcards in \u{201c}{title}\u{201d} to export.",
+                    title = title
+                ),
+                cx,
+            );
         }
         let at = path.clone();
         let writing = cx.background_executor().spawn(async move {
@@ -521,8 +553,8 @@ impl SpacesPage {
                     );
                 }
                 let line = match result {
-                    Ok(()) => format!("Exported cards to {}", path.display()),
-                    Err(error) => format!("Couldn't export cards: {error}"),
+                    Ok(()) => trf!("Exported cards to {file}", file = path.display()),
+                    Err(error) => trf!("Couldn’t export cards: {error}", error = error),
                 };
                 page.finish(line, cx);
             });
@@ -533,7 +565,7 @@ impl SpacesPage {
     fn refuse_while_exporting(&mut self, cx: &mut Context<Self>) -> bool {
         if self.exporting {
             self.say(
-                "Couldn't export: another export is already running".into(),
+                tr("Couldn’t export: another export is already running").into(),
                 cx,
             );
         }
@@ -573,9 +605,10 @@ fn export_path(path: PathBuf, extension: &str) -> Result<PathBuf, String> {
         let name = candidate
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "The file".into());
-        return Err(format!(
-            "{name} already exists, pick it in the dialog to replace it"
+            .unwrap_or_else(|| tr("The file").into());
+        return Err(trf!(
+            "{name} already exists. Pick it in the dialog to replace it.",
+            name = name
         ));
     }
     Ok(candidate)
@@ -704,19 +737,19 @@ mod tests {
         std::fs::write(base.join("Plan.md"), b"keep me").unwrap();
         assert_eq!(
             export_path(base.join("Plan"), "md"),
-            Err("Plan.md already exists, pick it in the dialog to replace it".into())
+            Err("Plan.md already exists. Pick it in the dialog to replace it.".into())
         );
 
         std::fs::write(base.join("Sketch.svg"), b"<svg/>").unwrap();
         assert_eq!(
             export_path(base.join("Sketch"), "svg"),
-            Err("Sketch.svg already exists, pick it in the dialog to replace it".into())
+            Err("Sketch.svg already exists. Pick it in the dialog to replace it.".into())
         );
 
         std::fs::create_dir_all(base.join("Board files")).unwrap();
         assert_eq!(
             export_path(base.join("Board"), "md"),
-            Err("Board.md already exists, pick it in the dialog to replace it".into())
+            Err("Board.md already exists. Pick it in the dialog to replace it.".into())
         );
         // Self-contained SVG/PNG exports do not write a sibling "Board files" folder.
         assert_eq!(

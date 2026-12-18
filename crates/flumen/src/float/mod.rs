@@ -24,7 +24,7 @@ use gpui::{
     WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 
-pub use glass::{Mark as RingMark, paint_tile_mark};
+pub use glass::paint_tile_mark;
 pub use prefs::load as load_bar_prefs;
 pub use quick::Kept;
 
@@ -400,10 +400,15 @@ impl Float {
             }
         })
         .detach();
-        cx.observe_global::<Theme>(|float, cx| {
-            let dark = cx.global::<Theme>().dark;
+        cx.observe_global::<Theme>(|float, _| {
             if let Some(tray) = &float.tray {
-                tray.set_dark(dark);
+                tray.redraw();
+            }
+        })
+        .detach();
+        cx.observe_global::<crate::i18n::LanguageChanged>(|float, _| {
+            if let Some(tray) = &float.tray {
+                tray.relabel();
             }
         })
         .detach();
@@ -479,6 +484,11 @@ impl Float {
     /// For the settings popover's status line.
     pub fn hotkey_status(&self) -> &HotkeyStatus {
         &self.hotkey
+    }
+
+    /// Settings' **Preview**: the capture bar, as the hotkey opens it.
+    pub fn preview_capture(&self) {
+        self.events.send(FloatEvent::Hotkey);
     }
 
     /// Called from the quit hook, before the writer flushes. It lets go of
@@ -625,7 +635,7 @@ impl Float {
                     // keep a minimal tray icon (Open Flumen / Quit Flumen) so the
                     // user can reach or quit Flumen without popping the window.
                     if self.tray.is_none() {
-                        self.tray = self.new_minimal_tray(cx.global::<Theme>().dark);
+                        self.tray = self.new_minimal_tray();
                     }
                 } else {
                     self.tray = None;
@@ -638,7 +648,7 @@ impl Float {
             }
             Wanted::On { icon_shown, hotkey } => {
                 if self.tray.as_ref().is_none_or(Tray::is_minimal) {
-                    self.tray = self.new_tray(icon_shown, cx.global::<Theme>().dark);
+                    self.tray = self.new_tray(icon_shown);
                 }
                 if let Some(tray) = &self.tray {
                     tray.set_icon_shown(icon_shown);
@@ -691,20 +701,20 @@ impl Float {
         };
     }
 
-    fn new_tray(&self, icon_shown: bool, dark: bool) -> Option<Tray> {
+    fn new_tray(&self, icon_shown: bool) -> Option<Tray> {
         if !self.system_wide {
             return Some(Tray::pretend());
         }
-        Tray::new(&self.os_events, icon_shown, dark)
+        Tray::new(&self.os_events, icon_shown)
             .inspect_err(|error| eprintln!("flumen: no tray icon: {error}"))
             .ok()
     }
 
-    fn new_minimal_tray(&self, dark: bool) -> Option<Tray> {
+    fn new_minimal_tray(&self) -> Option<Tray> {
         if !self.system_wide {
             return Some(Tray::pretend());
         }
-        Tray::new_minimal(&self.os_events, dark)
+        Tray::new_minimal(&self.os_events)
             .inspect_err(|error| eprintln!("flumen: no tray icon: {error}"))
             .ok()
     }

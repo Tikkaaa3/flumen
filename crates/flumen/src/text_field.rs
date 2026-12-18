@@ -148,7 +148,19 @@ fn selected_spans(rows: &[Row], selected: &Range<u32>) -> Vec<(usize, Range<Pixe
         let to = selected.end.min(row.bytes.end);
         let breaks = rows.get(ix + 1).is_some_and(|next| next.line != row.line);
         let past_break = breaks && selected.start <= row.bytes.end && selected.end > row.bytes.end;
-        if from < to || past_break {
+        if !row.cells.is_empty() {
+            // A row with right-to-left text: the selected clusters wherever
+            // they stand, and the break's 4 px at the row's end.
+            spans.extend(
+                crate::rows::spans(rows, ix, from, to)
+                    .into_iter()
+                    .map(|span| (ix, span)),
+            );
+            if past_break {
+                let end = x_for(rows, ix, row.bytes.end);
+                spans.push((ix, end..end + px(4.)));
+            }
+        } else if from < to || past_break {
             let from = from.min(row.bytes.end);
             let end = x_for(rows, ix, to.max(from)) + px(if past_break { 4. } else { 0. });
             spans.push((ix, x_for(rows, ix, from)..end));
@@ -162,6 +174,29 @@ fn selected_spans(rows: &[Row], selected: &Range<u32>) -> Vec<(usize, Range<Pixe
 /// by a line break.
 fn enter_commits(marked: Option<&Range<usize>>) -> bool {
     marked.is_some_and(|marked| !marked.is_empty())
+}
+
+/// What a press on a field does to its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Press {
+    /// Places the caret where the press is and starts a drag that selects.
+    Caret,
+    /// Moves the selection's end to where the press is, as `Shift` does.
+    Extend,
+    /// Selects the whole text, as a double-click on a name renamed in
+    /// place does.
+    Whole,
+}
+
+/// What a press with `click_count` does, with `Shift` held or not, in a
+/// field where a double-click selects the whole text or one where it
+/// doesn't.
+fn press_kind(click_count: usize, shift: bool, whole_on_double: bool) -> Press {
+    match (whole_on_double && click_count >= 2, shift) {
+        (true, _) => Press::Whole,
+        (false, true) => Press::Extend,
+        (false, false) => Press::Caret,
+    }
 }
 
 /// Ending the platform's IME composition. GPUI can't end one on request,
@@ -223,6 +258,7 @@ fn blank_row() -> Vec<Row> {
         line: 0,
         bytes: 0..0,
         stops: vec![(0, px(0.))],
+        cells: vec![],
     }]
 }
 
@@ -308,6 +344,9 @@ pub struct TextField {
     placeholder_size: Option<f32>,
     /// Whether Enter is asking GPUI to end the IME's composition.
     ending: Ending,
+    /// A name renamed in place: a double-click selects the whole text, and
+    /// the field takes presses anywhere in the height its holder gives it.
+    in_place: bool,
 }
 
 /// The field's text as the last frame laid it out.
@@ -342,6 +381,8 @@ impl EventEmitter<Submitted> for TextField {}
 impl EventEmitter<Cancelled> for TextField {}
 
 impl TextField {
+    /// `placeholder` and `named` take English, marked with `tx`: the field
+    /// translates them each time it draws, so they follow a language change.
     pub fn new(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
         TextField {
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -364,6 +405,18 @@ impl TextField {
             mono: false,
             placeholder_size: None,
             ending: Ending::Taking,
+            in_place: false,
+        }
+    }
+
+    /// For a name renamed in place, such as a note's title: a double-click
+    /// anywhere in the field selects the whole name, however many words it
+    /// has, and the field fills its holder's height, so a press under the
+    /// line it shows still lands in it.
+    pub fn in_place(self) -> Self {
+        TextField {
+            in_place: true,
+            ..self
         }
     }
 
@@ -381,6 +434,14 @@ impl TextField {
         TextField {
             in_bar: Some((size, line)),
             ..self
+        }
+    }
+
+    /// As [`TextField::in_bar`], on a field already made.
+    pub fn set_in_bar(&mut self, size: f32, line: f32, cx: &mut Context<Self>) {
+        if self.in_bar != Some((size, line)) {
+            self.in_bar = Some((size, line));
+            cx.notify();
         }
     }
 
@@ -647,12 +708,24 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.is_selecting = true;
         let (offset, affinity) = self.index_for_mouse_position(event.position);
-        if event.modifiers.shift {
-            self.select_to(offset, window, cx);
-        } else {
-            self.move_to(offset, window, cx)
+        match press_kind(event.click_count, event.modifiers.shift, self.in_place) {
+            Press::Whole => {
+                // No drag follows, so a twitch of the mouse before the
+                // release keeps the whole name selected.
+                self.is_selecting = false;
+                self.select_whole(cx);
+                window.notify_text_selection_changed(&self.focus_handle);
+                return;
+            }
+            Press::Extend => {
+                self.is_selecting = true;
+                self.select_to(offset, window, cx)
+            }
+            Press::Caret => {
+                self.is_selecting = true;
+                self.move_to(offset, window, cx)
+            }
         }
         self.affinity = affinity;
     }
@@ -1019,7 +1092,10 @@ impl Element for TextElement {
         let cursor = field.cursor_offset() as u32;
         let style = window.text_style();
         let (display_text, text_color) = if field.content.is_empty() {
-            (field.placeholder.clone(), theme.muted)
+            (
+                crate::i18n::tr_shared(field.placeholder.clone()),
+                theme.muted,
+            )
         } else {
             (field.content.clone(), style.color)
         };
@@ -1207,12 +1283,12 @@ impl Render for TextField {
             } else {
                 Role::TextInput
             })
-            .aria_label(
+            .aria_label(crate::i18n::tr_shared(
                 self.name
                     .clone()
                     .unwrap_or_else(|| self.placeholder.clone()),
-            )
-            .aria_placeholder(self.placeholder.clone())
+            ))
+            .aria_placeholder(crate::i18n::tr_shared(self.placeholder.clone()))
             .aria_value(self.content.clone())
             .flex()
             .key_context(if multiline {
@@ -1249,6 +1325,8 @@ impl Render for TextField {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
+            // The text keeps its own height at the top.
+            .when(self.in_place, |field| field.h_full().items_start())
             .when(self.mono, |field| {
                 field.font_family(crate::platform::MONO_FONT)
             })
@@ -1291,6 +1369,7 @@ mod tests {
             line,
             bytes: stops[0].0..stops[stops.len() - 1].0,
             stops: stops.iter().map(|(b, x)| (*b, px(*x))).collect(),
+            cells: vec![],
         }
     }
 
@@ -1303,6 +1382,22 @@ mod tests {
             row(1, &[(6, 0.), (7, 10.)]),
             row(2, &[(8, 0.)]),
         ]
+    }
+
+    #[test]
+    fn a_double_click_selects_the_whole_name_only_in_a_field_renamed_in_place() {
+        // A name renamed in place: one click places the caret, a double or
+        // triple click selects the whole name, with Shift held or not.
+        assert_eq!(press_kind(1, false, true), Press::Caret);
+        assert_eq!(press_kind(1, true, true), Press::Extend);
+        assert_eq!(press_kind(2, false, true), Press::Whole);
+        assert_eq!(press_kind(2, true, true), Press::Whole);
+        assert_eq!(press_kind(3, false, true), Press::Whole);
+        // Every other field keeps placing the caret on each press.
+        assert_eq!(press_kind(1, false, false), Press::Caret);
+        assert_eq!(press_kind(2, false, false), Press::Caret);
+        assert_eq!(press_kind(3, false, false), Press::Caret);
+        assert_eq!(press_kind(2, true, false), Press::Extend);
     }
 
     #[test]

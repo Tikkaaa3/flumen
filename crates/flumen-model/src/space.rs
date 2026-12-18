@@ -1,7 +1,50 @@
 use std::collections::BTreeSet;
 
 use crate::id::{FolderId, SpaceId, TagId};
+use crate::image::ImageHash;
 use crate::time::Timestamp;
+
+/// A note page's cover: an image from the data folder's images, shown as
+/// a banner above its title, and the part of it the banner keeps in view
+/// when the image is taller than the banner.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Cover {
+    pub image: ImageHash,
+    /// How far down the image the banner's middle sits, in thousandths:
+    /// 0 shows its top, 500 its middle, 1000 its bottom.
+    focus: u16,
+}
+
+impl Cover {
+    /// The most `focus` goes to, the image's bottom.
+    pub const FOCUS_MAX: u16 = 1000;
+
+    /// A cover of `image` kept at `focus` of the way down, from 0 to 1;
+    /// anything else is held to that range, and what isn't a number is
+    /// the middle.
+    pub fn new(image: ImageHash, focus: f32) -> Cover {
+        let focus = match focus.is_finite() {
+            true => (focus.clamp(0., 1.) * f32::from(Cover::FOCUS_MAX)).round() as u16,
+            false => Cover::FOCUS_MAX / 2,
+        };
+        Cover { image, focus }
+    }
+
+    /// How far down the image the banner's middle sits, from 0 to 1.
+    pub fn focus(self) -> f32 {
+        f32::from(self.focus) / f32::from(Cover::FOCUS_MAX)
+    }
+
+    /// The focal point in thousandths, as the store writes it.
+    pub fn focus_units(self) -> u16 {
+        self.focus
+    }
+
+    /// The cover a stored row names; `None` past `FOCUS_MAX`.
+    pub fn from_stored(image: ImageHash, focus: u16) -> Option<Cover> {
+        (focus <= Cover::FOCUS_MAX).then_some(Cover { image, focus })
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layout {
@@ -217,6 +260,8 @@ pub struct Space {
     names: Vec<Title>,
     /// Its own details, each a key and a value, in the order it shows them.
     details: Vec<Detail>,
+    /// The banner above a note page's title, if it has one.
+    cover: Option<Cover>,
 }
 
 impl Space {
@@ -257,7 +302,26 @@ impl Space {
             folder: None,
             names: vec![],
             details: vec![],
+            cover: None,
         })
+    }
+
+    /// The same Space with the cover its row names. Only a note page shows
+    /// one, so the Inbox and the other layouts take none.
+    pub fn with_cover(self, cover: Option<Cover>) -> Space {
+        let cover = cover.filter(|_| self.layout == Layout::Pages && !self.is_inbox());
+        Space { cover, ..self }
+    }
+
+    /// The banner above a note page's title.
+    pub fn cover(&self) -> Option<Cover> {
+        self.cover
+    }
+
+    /// True when it changed. Like a star, a cover doesn't move
+    /// `updated_at`.
+    pub(crate) fn set_cover(&mut self, cover: Option<Cover>) -> bool {
+        std::mem::replace(&mut self.cover, cover) != cover
     }
 
     /// The same Space with its title following its first line, or fixed.
@@ -393,6 +457,7 @@ impl Space {
             folder: None,
             names: vec![],
             details: vec![],
+            cover: None,
         }
     }
 

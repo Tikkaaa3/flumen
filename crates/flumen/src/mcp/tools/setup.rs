@@ -1821,6 +1821,7 @@ async fn put<H: Host>(host: &mut H, call: &Call, note: &Note) -> Result<Put, Str
             .map_err(|err| super::create::note_error(err, field))
         })?;
         keep_after(host, call, id);
+        host.record_managed(id);
         return Ok(Put::Made);
     };
     if note.add.is_empty() {

@@ -21,8 +21,9 @@ pub const CARD_FLIP: Duration = Duration::from_millis(150);
 pub const CARD_NEXT: Duration = Duration::from_millis(120);
 /// 165 ms ease-out camera tween for Canvas zoom buttons, `Ctrl+0`, Fit, and jump-to.
 pub const CAMERA: Duration = Duration::from_millis(165);
-/// Subtle 120 ms GPU-only entrance for `Ctrl+K` Search, popovers, and menus.
-pub const POPOVER: Duration = Duration::from_millis(120);
+/// The design's 150 ms GPU-only entrance for `Ctrl+K` Search, popovers,
+/// and menus.
+pub const POPOVER: Duration = crate::ui::BASE;
 /// Brief 150 ms checkmark fade/pop on checklist and task completion.
 pub const CHECK_POP: Duration = Duration::from_millis(150);
 /// Smooth 180 ms ease-out transition for Focus timer ring and state changes.
@@ -170,6 +171,122 @@ impl Tween {
     }
 }
 
+/// How far down a page scrolls before its bar slides away.
+pub const BAR_HIDE_AFTER: f32 = 24.;
+/// How far back up it scrolls before the bar comes back.
+pub const BAR_SHOW_AFTER: f32 = 8.;
+/// How long the bar takes to slide away or back: the menus' motion.
+pub const BAR_SLIDE: Duration = crate::ui::BASE;
+
+/// Draws the whole window again on the next frame when a page bar moved
+/// or is moving. The pane's controls, its heading and the session's timer
+/// slide with the bar but sit in other views, which would otherwise keep
+/// the frame they last drew while only the page redraws as it scrolls.
+pub fn redraw_bar(moved: bool, window: &gpui::Window) {
+    if moved {
+        window.on_next_frame(|window, _| window.refresh());
+    }
+}
+
+/// A page bar that slides away while the page scrolls down, and back as it
+/// scrolls up or reaches its top, unless something holds it shown.
+#[derive(Clone, Copy, Debug)]
+pub struct BarSlide {
+    /// The scroll top last seen, in screen pixels, at the zoom then.
+    last: Option<(f32, f32)>,
+    /// How far the page has scrolled one way since it last turned: down
+    /// counts up, up counts down.
+    run: f32,
+    /// Whether the scrolling alone has sent the bar away.
+    away: bool,
+    /// Whether the pointer is in the bar's strip at the pane's top.
+    pointer: bool,
+    /// How much of the bar is away: 0 shown, 1 out of sight.
+    tween: Tween,
+    /// That share, as this frame settled it.
+    now: f32,
+}
+
+impl Default for BarSlide {
+    fn default() -> Self {
+        Self {
+            last: None,
+            run: 0.,
+            away: false,
+            pointer: false,
+            tween: Tween::still(0.),
+            now: 0.,
+        }
+    }
+}
+
+impl BarSlide {
+    /// The page's scroll top, in screen pixels at `zoom`. A zoom change
+    /// starts the count again, as it moves the top without a scroll.
+    pub fn scrolled(&mut self, top: f32, zoom: f32) {
+        if top <= 0.5 {
+            self.away = false;
+            self.run = 0.;
+            self.last = Some((top, zoom));
+            return;
+        }
+        let Some((last, was)) = self.last.replace((top, zoom)) else {
+            return;
+        };
+        if (was - zoom).abs() > 1e-4 {
+            self.run = 0.;
+            return;
+        }
+        let delta = top - last;
+        if delta > 0.01 {
+            self.run = self.run.max(0.) + delta;
+            if self.run >= BAR_HIDE_AFTER {
+                self.away = true;
+            }
+        } else if delta < -0.01 {
+            self.run = self.run.min(0.) + delta;
+            if -self.run >= BAR_SHOW_AFTER {
+                self.away = false;
+            }
+        }
+    }
+
+    /// Whether the pointer is in the bar's strip. Whether that changed.
+    pub fn point(&mut self, inside: bool) -> bool {
+        let changed = self.pointer != inside;
+        self.pointer = inside;
+        changed
+    }
+
+    /// Settles this frame's place: the bar slides away while the scrolling
+    /// sent it and nothing (`held`, or the pointer) keeps it. Whether it
+    /// still moves, so the caller asks for another frame.
+    pub fn settle(&mut self, held: bool, now: Instant) -> bool {
+        let to = match self.away && !held && !self.pointer {
+            true => 1.,
+            false => 0.,
+        };
+        self.tween.retarget(to, BAR_SLIDE, now);
+        self.now = self.tween.value(now);
+        self.tween.moving(now)
+    }
+
+    /// Shows the bar at once, with the count started again, as for a pane
+    /// with no bar to hide.
+    pub fn show(&mut self) {
+        self.away = false;
+        self.run = 0.;
+        self.last = None;
+        self.tween.snap(0.);
+        self.now = 0.;
+    }
+
+    /// How much of the bar is away this frame: 0 shown, 1 out of sight.
+    pub fn away(&self) -> f32 {
+        self.now
+    }
+}
+
 /// Wraps a popover or menu container in a subtle 120 ms GPU-only entrance
 /// (opacity `0 -> 1` plus a small relative vertical settle from `from_y` px to
 /// `0`). Under reduced motion returns the element untouched with zero frames.
@@ -192,6 +309,51 @@ pub fn popover_enter<E: Styled + IntoElement + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_slides_away_past_the_threshold_and_back_on_a_short_scroll_up() {
+        let now = Instant::now();
+        let mut bar = BarSlide::default();
+        bar.scrolled(0., 1.);
+        bar.scrolled(20., 1.);
+        bar.settle(false, now);
+        assert!(bar.tween.target() < 0.5, "20 px down keeps it");
+        bar.scrolled(30., 1.);
+        bar.settle(false, now);
+        assert_eq!(bar.tween.target(), 1.);
+        // Held, it stays shown, and goes again once let go.
+        bar.settle(true, now);
+        assert_eq!(bar.tween.target(), 0.);
+        bar.settle(false, now);
+        assert_eq!(bar.tween.target(), 1.);
+        bar.scrolled(25., 1.);
+        bar.settle(false, now);
+        assert_eq!(bar.tween.target(), 1., "5 px up keeps it away");
+        bar.scrolled(21., 1.);
+        bar.settle(false, now);
+        assert_eq!(bar.tween.target(), 0., "9 px up brings it back");
+    }
+
+    #[test]
+    fn bar_shows_at_the_top_under_the_pointer_and_across_a_zoom() {
+        let now = Instant::now();
+        let mut bar = BarSlide::default();
+        bar.scrolled(100., 1.);
+        bar.scrolled(200., 1.);
+        bar.settle(false, now);
+        assert_eq!(bar.tween.target(), 1.);
+        assert!(bar.point(true));
+        bar.settle(false, now);
+        assert_eq!(bar.tween.target(), 0.);
+        assert!(bar.point(false));
+        // A zoom moves the top with no scroll: nothing changes.
+        bar.scrolled(100., 0.5);
+        bar.settle(false, now);
+        assert_eq!(bar.tween.target(), 1.);
+        bar.scrolled(0., 0.5);
+        bar.settle(false, now);
+        assert_eq!(bar.tween.target(), 0.);
+    }
 
     #[test]
     fn ease_out_cubic_hits_exact_endpoints_and_decelerates() {

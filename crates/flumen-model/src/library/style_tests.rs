@@ -466,8 +466,8 @@ fn json_canvas_writes_a_least_height_with_its_frame() {
     let boxed = json.find("\"text\":\"one\"").unwrap();
     let line_end = json[boxed..].find(['\n']).unwrap() + boxed;
     assert!(
-        json[boxed..line_end].contains("\"width\":300,\"height\":300"),
-        "276 and the card's 12 above and below: {json}"
+        json[boxed..line_end].contains("\"width\":300,\"height\":316"),
+        "276 and the card's 20 above and below: {json}"
     );
 }
 
