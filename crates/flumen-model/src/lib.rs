@@ -110,11 +110,12 @@ pub use layout::{
 };
 pub use library::TrashedFolder;
 pub use library::{
-    AI_FOLDER, AI_PATH_DEPTH_MAX, ALWAYS_MAX, Added, AddedCards, AiAuthor, AiContext, AiNoteError,
-    AiPreference, AiScope, AiTagging, AiTopic, Blocked, CanvasEdgeEndSpec, CanvasEdgeSpec,
-    CanvasEdgeUpdate, CanvasLayer, CanvasLookPatch, CanvasNodeSpec, CanvasNodeUpdate, CanvasOps,
-    CanvasShapeSpec, CanvasShapeUpdate, CanvasSpec, CaptureFrom, Captured, CardStatus, Change,
-    Chime, CopiedBlocks, CreatedCanvas, DEFAULT_AI_TAG, FIRST_LINE_MAX, GradeStep, INDEX_LINE_MAX,
+    AI_FOLDER, AI_PATH_DEPTH_MAX, ALWAYS_MAX, Added, AddedCards, AiAuthor, AiContext, AiHome,
+    AiNoteError, AiPreference, AiScope, AiTagging, AiTopic, Blocked, CanvasEdgeEndSpec,
+    CanvasEdgeSpec, CanvasEdgeUpdate, CanvasLayer, CanvasLookPatch, CanvasNodeSpec,
+    CanvasNodeUpdate, CanvasOps, CanvasShapeSpec, CanvasShapeUpdate, CanvasSpec, CaptureFrom,
+    Captured, CardStatus, Change, Chime, CopiedBlocks, CreatedCanvas, DEFAULT_AI_TAG,
+    FIRST_LINE_MAX, FolderEdit, FolderEditKind, FolderPlace, GradeStep, HomeMove, INDEX_LINE_MAX,
     INDEX_TITLE, InsertAt, KnownTitles, LINK_CARD_WIDTH, LabelAt, Library, LinkedFrom, MeasureBox,
     MoveError, NOTE_CARD_SIZE, NeedsDocument, NodeCard, NoteFilter, NoteLinkState, NoteSort,
     PREFERENCES_FOLDER, PROJECT_INDEX_MAX, PROJECTS_FOLDER, PageEdits, PageOp, PathError, Persist,
@@ -122,7 +123,7 @@ pub use library::{
     SKILLS_FOLDER, ShapeLabel, Snapshot, SpaceFilter, SpacesView, StoredNoteLink,
     TRASH_RETENTION_DAYS, TRASH_RETENTION_MS, TagMatch, ToTask, UpdatedCanvas, VaultBody,
     VaultBuild, VaultFile, VaultImported, VersionCard, code_text, file_title, first_line,
-    label_shape, link_title, parse_allowlist_tag, shape_label, shape_labels,
+    is_setup_line, label_shape, link_title, parse_allowlist_tag, shape_label, shape_labels,
 };
 pub use link::{Link, LinkFrom};
 pub use markdown_import::{

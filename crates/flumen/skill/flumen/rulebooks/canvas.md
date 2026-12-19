@@ -9,12 +9,12 @@ One call, boxes and lines inline, no positions or sizes. Flumen sizes each box a
 `{{call:create_canvas title="AI access" canvas={"nodes": [{"id": "app", "text": "App", "color": "blue"}, {"id": "pipe", "text": "Named pipe", "color": "teal"}, {"id": "store", "text": "Store", "color": "green"}], "shapes": [{"id": "ai", "kind": "ellipse", "label": "AI app"}], "edges": [{"fromShape": "ai", "toNode": "pipe", "label": "tools"}, {"fromNode": "pipe", "toNode": "app"}, {"fromNode": "app", "toNode": "store", "label": "writes"}]}}}`
 
 <!-- only command -->
-- The JSON goes inline in single quotes, `\n` for a box's second line included: `"text": "## Store\nSQLite on disk"`. Only JSON with an apostrophe, or over about 50 lines, goes in a file, as `SKILL.md` says: `canvas=@.flumen-k3v9q2.json`. Flumen deletes the file after the call.
+- The JSON goes inline in single quotes, `\n` for a box's second line included: `"text": "## Store\nSQLite on disk"`. Only JSON with an apostrophe, or over about 50 lines, goes in a file, as `SKILL.md` says: `canvas=@.flumen-k3v9q2.json`.
 <!-- end -->
 <!-- only mcp -->
 - A box's second line is `\n` in its text: `"## Store\nSQLite on disk"`.
 <!-- end -->
-- With no `folder`, it goes in the project's Diagrams folder and logs itself.
+- With no `folder`, it goes in the Diagrams folder of the project, or of `project`, and logs itself.
 - Each `id` is a key you pick. It names that box, shape, or line in this call and later ones.
 - `direction`: `down` (default), `right`, `up`, or `left`; `right` for steps in a row, `down` for layers.
 - The reply gives the `path`, `keys` only where a real id differs, and any problems: overlaps, crossings, tight text. None listed: it's fine and needs no picture. `render=true` adds one, for a problem the text leaves unclear or a user who wants one.
@@ -33,20 +33,20 @@ One call, boxes and lines inline, no positions or sizes. Flumen sizes each box a
 
 A write lists what to fix, by keys, and nothing when the diagram is clean: `overlaps`, `hidden` (a filled shape covers a box), `crossings` (a line through a box, or two lines crossing; fix all but the minor ones), `tight` (text that can't fit), and `warnings`. Fix them in this order:
 
-1. A line runs through a box: put the box in the way beside one it has a line to, with `rightOf` or `leftOf` when the diagram runs down: `{{call:edit_canvas note="Projects/Flumen/Diagrams/AI access" update_nodes=[{"id": "store", "rightOf": "app"}]}}`
-2. Lines cross, or much is wrong: lay those boxes out again, maybe another way: `{{call:edit_canvas note="Projects/Flumen/Diagrams/AI access" relayout=["app", "pipe", "store"] direction="right"}}`
+1. A line runs through a box: put the box in the way beside one it has a line to, with `rightOf` or `leftOf` when the diagram runs down: `{{call:edit_canvas note="AI/Projects/Flumen/Diagrams/AI access" update_nodes=[{"id": "store", "rightOf": "app"}]}}`
+2. Lines cross, or much is wrong: lay those boxes out again, maybe another way: `{{call:edit_canvas note="AI/Projects/Flumen/Diagrams/AI access" relayout=["app", "pipe", "store"] direction="right"}}`
 3. Take out a line not needed, with `remove` (below).
 
 Never give `x` or `y` to fix one, or make a second diagram: change this one.
 
 ## Changing one
 
-Name items by your keys, or by those a read gives: `{{call:read note="Projects/Flumen/Diagrams/AI access"}}` lists each box as `key: text` and each line as `a -> b: label`.
+Name items by your keys, or by those a read gives: `{{call:read note="AI/Projects/Flumen/Diagrams/AI access"}}` lists each box as `key: text` and each line as `a -> b: label`.
 
-- A box on the line between two joined boxes, the old line's label kept on the first part: `{{call:edit_canvas note="Projects/Flumen/Diagrams/AI access" insert=[{"id": "cache", "text": "Cache", "between": ["app", "store"]}]}}`
-- A box below another, with a line to it: `{{call:edit_canvas note="Projects/Flumen/Diagrams/AI access" add_nodes=[{"id": "disk", "text": "Disk", "below": "store"}] add_edges=[{"fromNode": "store", "toNode": "disk"}]}}`
-- `update_nodes` changes boxes, each a key and new fields; `update_edges` changes lines (a `label`, `lineStyle`, or end): `{{call:edit_canvas note="Projects/Flumen/Diagrams/AI access" update_nodes=[{"id": "app", "text": "The main window", "color": "purple"}]}}`
-- `remove` takes keys, and a line as `a -> b`; lines to a removed box go with it: `{{call:edit_canvas note="Projects/Flumen/Diagrams/AI access" remove=["disk", "pipe -> app"]}}`
+- A box on the line between two joined boxes, the old line's label kept on the first part: `{{call:edit_canvas note="AI/Projects/Flumen/Diagrams/AI access" insert=[{"id": "cache", "text": "Cache", "between": ["app", "store"]}]}}`
+- A box below another, with a line to it: `{{call:edit_canvas note="AI/Projects/Flumen/Diagrams/AI access" add_nodes=[{"id": "disk", "text": "Disk", "below": "store"}] add_edges=[{"fromNode": "store", "toNode": "disk"}]}}`
+- `update_nodes` changes boxes, each a key and new fields; `update_edges` changes lines (a `label`, `lineStyle`, or end): `{{call:edit_canvas note="AI/Projects/Flumen/Diagrams/AI access" update_nodes=[{"id": "app", "text": "The main window", "color": "purple"}]}}`
+- `remove` takes keys, and a line as `a -> b`; lines to a removed box go with it: `{{call:edit_canvas note="AI/Projects/Flumen/Diagrams/AI access" remove=["disk", "pipe -> app"]}}`
 - `relayout` lays out only the boxes it names, as in fix 2; `pinned` keeps those it names and lays out the rest.
 - A box the user locked stays where it is; `warnings` says so.
 

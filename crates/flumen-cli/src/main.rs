@@ -1,10 +1,11 @@
-//! `flumen`: every Local AI tool as a command, for AI apps with a terminal.
+//! `flumen`: every tool Flumen gives AI apps as a command, for AI apps with
+//! a terminal.
 //!
 //! It asks Flumen for `tools/list` over the same user-private named pipe the
 //! MCP bridge uses, builds each tool's arguments from its schema, and sends
 //! `tools/call`, so every tool is a command and `flumen help` is always
 //! current. Like the bridge, it starts Flumen in the tray when Flumen is
-//! closed, and refuses without starting it when Local AI is off. Every
+//! closed, and refuses without starting it when AI apps are off. Every
 //! request carries a `client` object naming the app that ran the command.
 
 mod args;
@@ -34,10 +35,6 @@ const EXIT_OK: i32 = 0;
 const EXIT_TOOL_ERROR: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 const EXIT_UNREACHABLE: i32 = 3;
-
-/// The variable an app's config sets to give this command its connection
-/// code, as Flumen's `CODE_ENV`.
-const CONNECTION_ENV: &str = "FLUMEN_CONNECTION";
 
 /// How long to wait for Flumen's pipe after starting it in the tray.
 const LAUNCH_WAIT: Duration = Duration::from_secs(15);
@@ -85,16 +82,7 @@ fn run(args: Vec<OsString>) -> i32 {
         }
         None => detect::detect(&env, &parents).to_owned(),
     };
-    // Every app the markers and parents name: an app run inside another
-    // gets the strictest of their connections. The code the app's own
-    // config gives its commands proves the app; `--app` only names it.
-    let code = std::env::var(CONNECTION_ENV).ok();
-    let client = detect::command_client(
-        &app,
-        &detect::found(&env, &parents),
-        std::env::current_dir().ok().as_deref(),
-        code.as_deref(),
-    );
+    let client = detect::command_client(&app, std::env::current_dir().ok().as_deref());
     let flumen_exe = std::env::current_exe()
         .ok()
         .as_deref()
@@ -167,7 +155,7 @@ fn find_flumen_app(own_exe: &Path) -> Option<PathBuf> {
 /// Why a request didn't reach Flumen.
 #[derive(Debug)]
 enum Reach {
-    /// Local AI is off for this data folder; Flumen was not started.
+    /// AI apps are off for this data folder; Flumen was not started.
     Off,
     /// No Flumen data folder is at this path; Flumen was not started.
     NoDataFolder(PathBuf),
@@ -526,7 +514,7 @@ fn reach_message(reach: Reach) -> (i32, String) {
     match reach {
         Reach::Off => (
             EXIT_UNREACHABLE,
-            "Local AI is off in Flumen, so this command can't reach your notes. Turn it on in Flumen: Settings, Local AI.".into(),
+            "AI apps are off in Flumen, so this command can't reach your notes. Turn them on in Flumen: Settings, AI apps.".into(),
         ),
         Reach::NoDataFolder(dir) => (
             EXIT_UNREACHABLE,
@@ -616,7 +604,7 @@ fn unknown_tool(tools: &[Value], typed: &str) -> String {
         msg.push_str(&format!(" (did you mean {}?)", near.join(" or ")));
     }
     msg.push_str(
-        ". A tool that is off in Flumen isn't there; turn it on in Flumen: Settings, Local AI",
+        ". A tool that is off in Flumen isn't there; turn it on in Flumen: Settings, AI apps",
     );
     msg
 }
@@ -805,7 +793,7 @@ mod tests {
 
     fn run_with(flumen: &mut FakeFlumen, words: &[&str], temp_dir: &Path) -> Ran {
         let inv = cli::parse(words.iter().map(OsString::from).collect()).unwrap();
-        let client = detect::command_client("codex", &[], Some(Path::new(r"C:\Work\Flumen")), None);
+        let client = detect::command_client("codex", Some(Path::new(r"C:\Work\Flumen")));
         let mut files = FakeFiles::default();
         files.0.insert("plan.md".into(), "# Plan".into());
         let mut pictures = Pictures {
@@ -884,7 +872,7 @@ mod tests {
         assert!(flumen.calls().is_empty(), "a usage error sends nothing");
         let ran = run_with(&mut flumen, &["no_such_tool"], &tmp);
         assert_eq!(ran.code, EXIT_USAGE);
-        assert!(ran.err.contains("Settings, Local AI"), "{}", ran.err);
+        assert!(ran.err.contains("Settings, AI apps"), "{}", ran.err);
         let ran = run_with(&mut flumen, &["read"], &tmp);
         assert!(ran.err.contains("did you mean"), "{}", ran.err);
 
@@ -892,7 +880,7 @@ mod tests {
         off.reach = Some(|| Reach::Off);
         let ran = run_with(&mut off, &["list_ai_tags"], &tmp);
         assert_eq!(ran.code, EXIT_UNREACHABLE);
-        assert!(ran.err.contains("Local AI is off"), "{}", ran.err);
+        assert!(ran.err.contains("AI apps are off"), "{}", ran.err);
         let ran = run_with(&mut off, &["help"], &tmp);
         assert_eq!(ran.code, EXIT_UNREACHABLE);
         assert!(ran.out.contains("Usage:"), "help still shows how to use it");
@@ -913,7 +901,7 @@ mod tests {
         impl Flumen for Refusing {
             fn send(&mut self, _: &Value) -> Result<Value, Reach> {
                 Ok(
-                    json!({ "ok": false, "error": "Local AI (MCP) is disabled in Flumen Settings." }),
+                    json!({ "ok": false, "error": "AI apps are off in Flumen. Turn them on in Flumen: Settings, AI apps." }),
                 )
             }
         }
@@ -1117,7 +1105,7 @@ mod tests {
         let own = tmp.join("plan.md");
         let run = |flumen: &mut FakeFlumen, words: &[String]| {
             let inv = cli::parse(words.iter().map(OsString::from).collect()).unwrap();
-            let client = detect::command_client("codex", &[], None, None);
+            let client = detect::command_client("codex", None);
             let mut pictures = Pictures {
                 out: None,
                 temp_dir: tmp.clone(),
@@ -1288,7 +1276,7 @@ mod tests {
                     dir.display()
                 )
             );
-            assert!(!msg.contains("Local AI"), "{msg}");
+            assert!(!msg.contains("AI apps are off"), "{msg}");
         }
         assert!(!marker.exists());
         let _ = std::fs::remove_dir_all(&tmp);

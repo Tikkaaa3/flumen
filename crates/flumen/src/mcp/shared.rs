@@ -7,8 +7,6 @@ use std::collections::BTreeMap;
 
 use flumen_model::SpaceId;
 
-/// What Settings calls an app no connection code proved.
-pub const UNPROVEN: &str = "an unidentified app";
 /// The longest line diff worked out line by line; a longer one shows the
 /// changed middle as removed, then added.
 const DIFF_CELLS_MAX: usize = 4_000_000;
@@ -17,6 +15,8 @@ const DIFF_CELLS_MAX: usize = 4_000_000;
 /// apps.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Place {
+    /// The home Index is consulted directly, never copied to an AI client.
+    Layout,
     /// `Preferences/Index`: its lines are the Always lines.
     Always,
     /// Another page directly in `Preferences/`.
@@ -35,6 +35,7 @@ impl Place {
     /// The folder it sits in, as `Preferences` or `Skills/deploy`.
     pub fn folder(&self) -> String {
         match self {
+            Place::Layout => String::new(),
             Place::Always | Place::Topic => flumen_model::PREFERENCES_FOLDER.to_owned(),
             Place::SkillIndex(folder) | Place::SkillNote(folder) => {
                 format!("{}/{folder}", flumen_model::SKILLS_FOLDER)
@@ -86,12 +87,23 @@ pub struct Entry {
     /// it is, so a change to such a link is a change too. `None` when
     /// Flumen doesn't know it.
     pub own: Option<String>,
+    /// The home its Preferences and Skills are in, spelled as its folder
+    /// is (`AI`, or the person's `ai`), or `""` for the top level
+    /// (`Library::ai_home_path`).
+    pub home: String,
 }
 
 impl Entry {
-    /// Its path as AI apps name it, as `Skills/deploy/Index`.
+    /// Its path as AI apps name it, as `AI/Skills/deploy/Index`.
     pub fn path(&self) -> String {
-        format!("{}/{}", self.place.folder(), self.title)
+        match (&self.place, self.home.as_str()) {
+            (Place::Layout, "") => self.title.clone(),
+            (Place::Layout, home) => format!("{home}/{}", self.title),
+            (Place::ProjectIndex(_), _) | (_, "") => {
+                format!("{}/{}", self.place.folder(), self.title)
+            }
+            (_, home) => format!("{home}/{}/{}", self.place.folder(), self.title),
+        }
     }
 }
 

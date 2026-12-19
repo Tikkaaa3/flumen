@@ -57,18 +57,20 @@ const TONE_CELL: f32 = 24.;
 /// A cover decodes to at most this many pixels along its longest side.
 const COVER_EDGE: u32 = 2560;
 
-/// A button that shows only under the pointer: no tab stop, and a press
-/// leaves the keys where they are.
 /// How tall the band over a page's title is with the Ribbon, which shows
 /// **Add cover** under the pointer.
 const RIBBON_COVER_BAND: f32 = 26.;
 
+/// A button that shows only under the pointer: no tab stop, and a press
+/// leaves the keys where they are. `hover` is its ground under the
+/// pointer; a caller with its own ground passes it here, since an element
+/// takes one hover style.
 fn pointer_button(
     probe_name: &'static str,
     text: &'static str,
     theme: &Theme,
+    hover: gpui::Hsla,
 ) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.hover;
     crate::keys::keep_keys_on_click(div().id(probe_name))
         .relative()
         .flex()
@@ -263,7 +265,7 @@ impl DocumentEditor {
                 .opacity(0.)
                 .group_hover("page-bar", |style| style.opacity(1.))
                 .child(
-                    pointer_button("cover-add", tr("Add cover"), theme).on_click(
+                    pointer_button("cover-add", tr("Add cover"), theme, theme.hover).on_click(
                         cx.listener(|editor, _, window, cx| editor.pick_cover(window, cx)),
                     ),
                 )
@@ -329,14 +331,13 @@ impl DocumentEditor {
         // bottom right, shown while the pointer is on it.
         let glass = |probe: &'static str, text: &'static str| {
             let (fill, ink) = (theme.glass, theme.on_glass);
-            pointer_button(probe, text, theme)
+            pointer_button(probe, text, theme, fill.opacity(0.85))
                 .h(px(crate::ui::H))
                 .px(px(10.))
                 .rounded(px(crate::ui::R3))
                 .bg(fill)
                 .text_color(ink)
                 .font_weight(crate::ui::MEDIUM)
-                .hover(move |s| s.bg(fill.opacity(0.85)))
         };
         let tray = div()
             .absolute()

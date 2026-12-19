@@ -343,7 +343,7 @@ fn open_canvas(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
     .detach();
 }
 
-/// The tags an opened file never gives a note: the Local AI bridge's
+/// The tags an opened file never gives a note: the AI apps bridge's
 /// allowlist tag, `ai` and the one it is set to, so a file can't share a
 /// note with AI apps without the person tagging it.
 fn withheld_tags(cx: &App) -> Vec<String> {
@@ -719,7 +719,7 @@ fn open_image(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
 }
 
 /// Reads a Markdown or text file into a new note page through the
-/// importer the Local AI tools use, and says what it couldn't keep. A
+/// importer the AI apps' tools use, and says what it couldn't keep. A
 /// `.txt` file keeps each of its lines a line of its own.
 fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
     let name = file_name(&path);

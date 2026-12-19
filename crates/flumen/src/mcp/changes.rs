@@ -13,7 +13,7 @@ use crate::i18n::tr;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use flumen_model::{SpaceId, Timestamp};
+use flumen_model::{FolderEdit, FolderEditKind, FolderId, FolderPlace, SpaceId, Timestamp};
 use serde_json::{Value, json};
 
 use super::shared::{Entry, Side, line_diff};
@@ -35,7 +35,7 @@ pub const CONFIRM_FOR_MS: i64 = 10 * 60 * 1000;
 pub struct Change {
     pub id: u64,
     pub at: Timestamp,
-    /// The app, as its connection code proves it ("Claude Code").
+    /// The app, by the name Connect knows it by ("Claude Code").
     pub app: String,
     pub note: SpaceId,
     /// The note's path, as AI apps name it.
@@ -62,6 +62,25 @@ pub struct Change {
     pub confirmed: bool,
     /// Undo restored the note as it was before.
     pub undone: bool,
+    /// A change to a whole folder (moved, renamed, or removed), which Undo
+    /// puts back: `note` is then no note (all zeros), `path` the folder's.
+    pub folder: Option<FolderEdit>,
+}
+
+/// A folder change a tool made in the open call, recorded once the call is
+/// kept ([`Changes::stage_folder`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StagedFolder {
+    pub edit: FolderEdit,
+    /// The folder's path now, or before it was removed.
+    pub path: String,
+    /// What happened, as "moved the folder from AI/Topics/Rust".
+    pub what: String,
+}
+
+/// The note id a folder change carries: none.
+pub fn no_note() -> SpaceId {
+    SpaceId::from_bytes(&[0; 16]).expect("sixteen bytes make an id")
 }
 
 impl Change {
@@ -73,6 +92,14 @@ impl Change {
     /// Flumen's notice of it, as `Claude Code saved to Preferences/Git:
     /// "Run tests before pushing."`.
     pub fn notice(&self) -> String {
+        if self.folder.is_some() {
+            return trf!(
+                "{app} changed the folder {folder}: {what}",
+                app = self.app,
+                folder = self.path,
+                what = self.what
+            );
+        }
         trf!(
             "{app} saved to {note}: {summary}",
             app = self.app,
@@ -103,6 +130,17 @@ impl Draft {
             .or(self.was.as_ref())
             .map(Entry::path)
             .unwrap_or_default()
+    }
+
+    /// Whether only its path changed: its name and text are the same, and
+    /// it is still a shared note, out of the Trash.
+    pub fn only_moved(&self) -> bool {
+        match (&self.was, &self.now) {
+            (Some(was), Some(now)) => {
+                !self.trashed && !self.was_trashed && was.title == now.title && was.body == now.body
+            }
+            _ => false,
+        }
     }
 
     /// What it did, its summary, and its lines.
@@ -141,6 +179,13 @@ impl NotUndone {
 /// reads otherwise than the app left it, judged again in the one step that
 /// puts it back. The user's step, not the app's.
 pub(super) async fn undo<H: Host>(host: &mut H, tag: &str, id: u64) -> Result<Change, NotUndone> {
+    let folder = host
+        .changes(|changes| changes.get(id).cloned())
+        .flatten()
+        .filter(|change| change.folder.is_some() && !change.undone);
+    if let Some(change) = folder {
+        return undo_folder(host, change);
+    }
     let ready = ready(host, tag, id).await?;
     if ready.back {
         host.changes(|changes| changes.undone(id));
@@ -149,6 +194,27 @@ pub(super) async fn undo<H: Host>(host: &mut H, tag: &str, id: u64) -> Result<Ch
     let now = host.now();
     let change = host.lib_mut(|lib| put_back(lib, ready, tag, now))?;
     host.changes(|changes| changes.undone(id));
+    Ok(change)
+}
+
+/// Undo of a folder change: the folder goes back where it was, with its
+/// name, or a removed one comes back. Refused while the folder reads
+/// otherwise than the app left it.
+fn undo_folder<H: Host>(host: &mut H, change: Change) -> Result<Change, NotUndone> {
+    let Some(edit) = change.folder.clone() else {
+        return Err(NotUndone::Failed(
+            tr("Flumen kept no version from before this change.").to_owned(),
+        ));
+    };
+    let now = host.now();
+    host.lib_mut(|lib| lib.undo_ai_folder_edit(&edit, now))
+        .map_err(|_| {
+            NotUndone::Failed(trf!(
+                "The folder {folder} changed after that, so Undo can’t put it back.",
+                folder = change.path
+            ))
+        })?;
+    host.changes(|changes| changes.undone(change.id));
     Ok(change)
 }
 
@@ -379,6 +445,9 @@ pub struct Changes {
     unreadable: Option<String>,
     /// The log said the kept-aside list is past [`KEEP_BAD_FOR`].
     told_bad: std::sync::atomic::AtomicBool,
+    /// The folder changes of the call running now, recorded when it is
+    /// kept and forgotten when it is taken back.
+    staged: Vec<StagedFolder>,
 }
 
 /// How long the pins stay after a list that couldn't be read was kept
@@ -436,7 +505,58 @@ impl Changes {
             prune: loaded,
             unreadable,
             told_bad: Default::default(),
+            staged: Vec::new(),
         }
+    }
+
+    /// Keeps a folder change of the call running now, to record when the
+    /// call is kept.
+    pub fn stage_folder(&mut self, staged: StagedFolder) {
+        self.staged.push(staged);
+    }
+
+    /// Whether the call running now changed a folder.
+    pub fn has_staged(&self) -> bool {
+        !self.staged.is_empty()
+    }
+
+    /// Forgets the folder changes of a call that was taken back.
+    pub fn drop_staged(&mut self) {
+        self.staged.clear();
+    }
+
+    /// Records the folder changes of the call just kept, by `app`. Gives
+    /// the new changes, oldest first.
+    pub fn record_folders(&mut self, app: &str, confirmed: bool, at: Timestamp) -> Vec<Change> {
+        let staged = std::mem::take(&mut self.staged);
+        let mut out = Vec::new();
+        for staged in staged {
+            out.push(Change {
+                id: self.next,
+                at,
+                app: app.to_owned(),
+                note: no_note(),
+                path: staged.path,
+                summary: staged.what.clone(),
+                what: staged.what,
+                lines: Vec::new(),
+                after: String::new(),
+                pin: None,
+                made: false,
+                was_trashed: false,
+                confirmed,
+                undone: false,
+                folder: Some(staged.edit),
+            });
+            self.next += 1;
+        }
+        if !out.is_empty() {
+            self.list.extend(out.iter().cloned());
+            let over = self.list.len().saturating_sub(KEPT_MAX);
+            self.list.drain(..over);
+            self.save();
+        }
+        out
     }
 
     /// The changes, newest first.
@@ -491,6 +611,7 @@ impl Changes {
                 pin,
                 confirmed,
                 undone: false,
+                folder: None,
             });
             self.next += 1;
         }
@@ -517,7 +638,7 @@ impl Changes {
     pub fn ask(&mut self, hash: String, connection: String, now: Timestamp) -> String {
         self.pending
             .retain(|_, p| p.until.as_millis() > now.as_millis());
-        let token = super::settings::new_code()[..32].to_owned();
+        let token = super::settings::random_token()[..32].to_owned();
         self.pending.insert(
             token.clone(),
             Pending {
@@ -692,7 +813,10 @@ fn describe(
         },
     };
     let quoted = |line: &str| {
-        let line = line.trim().trim_start_matches(['-', '*', '+']).trim_start();
+        let line = line
+            .trim()
+            .trim_start_matches(['-', '*', '+', '#', '>'])
+            .trim_start();
         let line = unsigned(
             line.strip_prefix("[ ]")
                 .or_else(|| line.strip_prefix("[x]"))
@@ -720,9 +844,13 @@ fn describe(
             .trim()
             .to_owned()
     };
+    // A line without words (a blank one, a divider) says nothing alone.
+    let worded = |line: &&&String| line.chars().any(char::is_alphanumeric);
+    let removed: Vec<&String> = removed.iter().filter(worded).copied().collect();
     let removed_bare: Vec<String> = removed.iter().map(|l| bare(l)).collect();
     let (changed, new): (Vec<&String>, Vec<&String>) = added
         .iter()
+        .filter(worded)
         .partition(|line| removed_bare.contains(&bare(line)));
     let gone = removed.len().saturating_sub(changed.len());
     let summary = match (new.first(), changed.first(), removed.first()) {
@@ -792,6 +920,51 @@ fn change_json(change: &Change) -> Value {
         "was_trashed": change.was_trashed,
         "confirmed": change.confirmed,
         "undone": change.undone,
+        "folder": change.folder.as_ref().map(folder_edit_json),
+    })
+}
+
+fn folder_edit_json(edit: &FolderEdit) -> Value {
+    let place = |place: &FolderPlace| {
+        json!({
+            "parent": place.parent.map(|p| p.to_string()),
+            "name": place.name,
+            "shared": place.shared,
+        })
+    };
+    json!({
+        "id": edit.folder.to_string(),
+        "kind": match edit.kind {
+            FolderEditKind::Moved => "moved",
+            FolderEditKind::Renamed => "renamed",
+            FolderEditKind::Removed => "removed",
+        },
+        "before": place(&edit.before),
+        "after": place(&edit.after),
+    })
+}
+
+fn folder_edit_from_json(value: &Value) -> Option<FolderEdit> {
+    let place = |value: &Value| -> Option<FolderPlace> {
+        Some(FolderPlace {
+            parent: match &value["parent"] {
+                Value::Null => None,
+                parent => Some(FolderId::parse_str(parent.as_str()?)?),
+            },
+            name: value["name"].as_str()?.to_owned(),
+            shared: value["shared"].as_bool().unwrap_or(false),
+        })
+    };
+    Some(FolderEdit {
+        folder: FolderId::parse_str(value["id"].as_str()?)?,
+        kind: match value["kind"].as_str()? {
+            "moved" => FolderEditKind::Moved,
+            "renamed" => FolderEditKind::Renamed,
+            "removed" => FolderEditKind::Removed,
+            _ => return None,
+        },
+        before: place(&value["before"])?,
+        after: place(&value["after"])?,
     })
 }
 
@@ -825,6 +998,10 @@ fn change_from_json(value: &Value) -> Option<Change> {
         was_trashed: value["was_trashed"].as_bool().unwrap_or(false),
         confirmed: value["confirmed"].as_bool().unwrap_or(false),
         undone: value["undone"].as_bool().unwrap_or(false),
+        folder: match &value["folder"] {
+            Value::Null => None,
+            folder => Some(folder_edit_from_json(folder)?),
+        },
     })
 }
 
@@ -947,6 +1124,7 @@ mod summary_tests {
             title: "Index".into(),
             body: Body::Markdown(markdown.into()),
             own: None,
+            home: String::new(),
         }
     }
 
@@ -973,5 +1151,17 @@ mod summary_tests {
         );
         // One removed.
         assert_eq!(summary("- A\n- B", "- A"), "removed \u{201c}B\u{201d}");
+    }
+
+    #[test]
+    fn a_receipt_quotes_the_first_line_with_words() {
+        // A blank line and a heading's marks are passed over, and lines
+        // without words aren't counted.
+        assert_eq!(
+            summary("- A", "- A\n\n## Plan\n\n- Ship\n\n---"),
+            "\u{201c}Plan\u{201d} and 1 more"
+        );
+        assert_eq!(summary("", "\n> Ship it"), "\u{201c}Ship it\u{201d}");
+        assert_eq!(summary("# Old\n- A", "- A"), "removed \u{201c}Old\u{201d}");
     }
 }

@@ -127,7 +127,17 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
         let mut seen = HashSet::new();
         let mut found: Vec<(SpaceId, Option<String>)> = vec![];
         let mut every_hit_seen = true;
-        for note in lib.notes_called(&words.join(" ")) {
+        let mut aliases: Vec<_> = lib
+            .ai_visible_notes(scope)
+            .into_iter()
+            .filter(|note| {
+                note.names()
+                    .iter()
+                    .any(|name| words.iter().all(|w| alias_matches(name.as_str(), w)))
+            })
+            .collect();
+        aliases.sort_by_key(|note| std::cmp::Reverse((note.last_used(), note.id())));
+        for note in aliases {
             let space = note.id();
             if visible.contains(&space) && narrow.keeps(lib, note) && seen.insert(space) {
                 found.push((space, None));
@@ -160,10 +170,10 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
         (every_hit_seen, found)
     });
     // A full list from the index says more may match, but only when every
-    // note in it is one this caller sees: under strict, or with notes held
-    // from it, notes it can't see fill the list too, and how many there are
-    // mustn't shape the answer.
-    let cut_short = full_list && every_hit_seen && !scope.strict;
+    // note in it is one this caller sees: with notes held from it, notes it
+    // can't see fill the list too, and how many there are mustn't shape the
+    // answer.
+    let cut_short = full_list && every_hit_seen;
 
     // The hits are counted after every filter, a hit only the words of a
     // link to a note this caller can't see found among them: a note that
@@ -197,7 +207,7 @@ pub(super) async fn search<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
                     let hidden = |id| lib.ai_hidden_title(id, scope);
                     let shown = doc.hiding_links(&hidden);
                     if let Some(shown) = &shown
-                        && words.iter().any(|w| only_in_hidden(w, note, doc, shown))
+                        && words.iter().any(|w| only_in_hidden(w, note, shown))
                     {
                         return None;
                     }
@@ -297,41 +307,62 @@ async fn search_trash<H: Host>(
     })))
 }
 
-/// Whether the index can have found `word` in `note` only through the words
-/// of a link to a note this agent can't see: `doc` holds it, but neither
-/// `shown` (the same text with such links hidden), the title, nor another
-/// name of the note does. Such a hit would tell the agent what the private
-/// note is called.
-fn only_in_hidden(
-    word: &str,
-    note: &flumen_model::Space,
-    doc: &Document,
-    shown: &Document,
-) -> bool {
+/// After hiding private links, require positive evidence of a match in
+/// visible text. The index may have matched a different spelling.
+fn only_in_hidden(word: &str, note: &flumen_model::Space, shown: &Document) -> bool {
     let in_text = |doc: &Document| doc.iter().any(|(block, _)| holds_word(block.text(), word));
-    in_text(doc)
-        && !in_text(shown)
+    !in_text(shown)
         && !holds_word(&flumen_model::link_title(note), word)
         && !note
             .names()
             .iter()
-            .any(|name| holds_word(name.as_str(), word))
+            .any(|name| alias_matches(name.as_str(), word))
 }
 
 /// The words of a query, lowercased, as the index splits them.
 fn query_words(raw: &str) -> Vec<String> {
+    use unicode_normalization::UnicodeNormalization;
     flumen_store::query_words(raw)
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
+        .nfc()
+        .collect::<String>()
+        .split(|c| !flumen_store::in_word(c))
+        .filter(|w| w.chars().any(char::is_alphanumeric))
         .map(str::to_lowercase)
         .collect()
 }
 
-/// Whether `word` starts a word of `text`, as the index matches.
-fn holds_word(text: &str, word: &str) -> bool {
+// Fold Latin diacritics as the search index does. Preserve marks in other
+// scripts, where removing one can change the word.
+fn folded(text: &str) -> String {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    let mut latin = false;
     text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|token| token.starts_with(word))
+        .nfd()
+        .filter(|&c| {
+            if is_combining_mark(c) {
+                return !latin;
+            }
+            latin = c.is_ascii_alphabetic();
+            true
+        })
+        .nfc()
+        .collect()
+}
+fn alias_matches(text: &str, word: &str) -> bool {
+    folded(text).contains(&folded(word))
+}
+fn holds_word(text: &str, word: &str) -> bool {
+    let needle = folded(word);
+    let infix = needle.chars().any(flumen_store::unspaced_script);
+    folded(text)
+        .split(|c| !flumen_store::in_word(c))
+        .any(|token| {
+            if infix {
+                token.contains(&needle)
+            } else {
+                token.starts_with(&needle)
+            }
+        })
 }
 
 /// Up to `LINES` of a note's blocks that hold a query word, in reading
@@ -506,6 +537,20 @@ mod tests {
         Document::pages(space, blocks, vec![]).unwrap()
     }
 
+    #[test]
+    fn multilingual_matches() {
+        for (text, word) in [
+            ("今日は東京へ行く", "東京"),
+            ("ภาษาไทยของฉัน", "ไทย"),
+            ("한국어입니다", "국어"),
+            ("İstanbul", "istanbul"),
+            ("cafe\u{301}", "café"),
+            ("नमस्ते", "नमस्ते"),
+        ] {
+            assert!(super::holds_word(text, word), "{text}");
+        }
+        assert!(!super::holds_word("educate", "cat"));
+    }
     #[test]
     fn a_list_hit_comes_with_the_lines_around_it() {
         let h2 = BlockKind::Heading(flumen_model::HeadingLevel::Two);

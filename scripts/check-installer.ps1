@@ -155,8 +155,9 @@ function Assert-Quit($run, [string]$by) {
 }
 
 $before = Get-Entries
-# The test install leaves out the addtopath task, so the real user PATH never
-# holds its folder; the checks below prove it stays as it was.
+# Setup never adds the command's folder to PATH (the app does, on Connect), and
+# the old Focus setup's task is left out, so the real user PATH never holds the
+# test's folder; the checks below prove it stays as it was.
 function Get-UserPath { (Get-Item 'HKCU:\Environment').GetValue('Path', $null, 'DoNotExpandEnvironmentNames') }
 $pathBefore = Get-UserPath
 $running = $null
@@ -166,7 +167,7 @@ try {
     Check ($p.ExitCode -eq 0 -and (Test-Path "$legacyApp\focus.exe") -and (Test-Path "$legacyApp\bin\focus.exe") -and (Test-Path $legacyShortcut) -and (Test-Path $legacyKey)) "Focus's own setup installs Focus, its shortcut, and its Open with entry ($($p.ExitCode))"
     $running = Start-HiddenFlumen $true "$legacyApp\focus.exe"
     Check (-not $running.Process.HasExited) 'the installed Focus runs hidden to the tray'
-    $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', '/MERGETASKS="!addtopath"', "/DIR=`"$app`"", "/LOG=`"$Data\install.log`""
+    $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=`"$app`"", "/LOG=`"$Data\install.log`""
     Check ($p.ExitCode -eq 0) "setup over the running Focus exits 0 ($($p.ExitCode))"
     Assert-Quit $running 'the upgrade from Focus'
     $running = $null
@@ -179,7 +180,7 @@ try {
     $files = @(Get-ChildItem $app -Name | Sort-Object)
     Check (($files -join ',') -eq 'bin,flumen.exe,notices,pdfium.dll,unins000.dat,unins000.exe') "the install folder holds the exe, the command's folder, PDFium, its notices, and the uninstaller ($($files -join ','))"
     Check ((@(Get-ChildItem "$app\bin" -Name) -join ',') -eq 'flumen.exe') 'bin holds only the flumen command'
-    Check ((Get-UserPath) -eq $pathBefore) 'a setup without the addtopath task leaves the user PATH as it was'
+    Check ((Get-UserPath) -eq $pathBefore) 'setup leaves the user PATH as it was'
     Check ((Get-FileHash "$app\pdfium.dll").Hash -eq (Get-FileHash 'target\pdfium\bin\pdfium.dll').Hash) 'the installed pdfium.dll is the pinned one'
     Check (Test-Path "$app\notices\pdfium\pdfium.txt") "PDFium's licence notice is installed"
     $listed = (Test-Path $openWith) -and ((Get-Item $openWith).GetValueNames() -contains $progId)
@@ -202,7 +203,7 @@ try {
     $running = Start-HiddenFlumen $false
     Check (-not $running.Process.HasExited) "the installed Flumen runs hidden to the tray with its icon off"
 
-    $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', '/MERGETASKS="!addtopath"', "/DIR=`"$app`"", "/LOG=`"$Data\upgrade.log`""
+    $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=`"$app`"", "/LOG=`"$Data\upgrade.log`""
     Check ($p.ExitCode -eq 0) "setup over the running Flumen exits 0 ($($p.ExitCode))"
     Assert-Quit $running 'setup'
     $homeLine = @($running.Lines | Where-Object { $_ -like 'space-tags snapshot=*' })[0]

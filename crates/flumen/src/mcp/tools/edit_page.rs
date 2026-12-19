@@ -739,7 +739,7 @@ fn find_heading(doc: &Document, under: &str) -> Result<BlockId, String> {
 
 /// The last block of the section `heading` starts: the block before the
 /// next heading of its level or higher, or the page's last block.
-fn section_end(doc: &Document, heading: BlockId) -> Result<BlockId, String> {
+pub(super) fn section_end(doc: &Document, heading: BlockId) -> Result<BlockId, String> {
     let rank = |kind: BlockKind| match kind {
         BlockKind::Heading(HeadingLevel::One) => Some(1),
         BlockKind::Heading(HeadingLevel::Two) => Some(2),

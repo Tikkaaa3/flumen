@@ -113,6 +113,34 @@ impl Prefs {
         })
     }
 
+    /// These prefs with other lengths, and every switch kept. `None` when
+    /// a length is outside its range.
+    pub fn with_lengths(
+        self,
+        focus_min: u16,
+        short_break_min: u16,
+        long_break_min: u16,
+        long_every: u8,
+        countdown_min: u16,
+    ) -> Option<Prefs> {
+        Prefs::new(
+            focus_min,
+            short_break_min,
+            long_break_min,
+            long_every,
+            countdown_min,
+            self.sound,
+            self.notify,
+        )
+        .map(|next| Prefs {
+            reminder_mode: self.reminder_mode,
+            hold_reminders_in_focus: self.hold_reminders_in_focus,
+            move_every_min: self.move_every_min,
+            move_sound: self.move_sound,
+            ..next
+        })
+    }
+
     pub fn with_reminder_mode(mut self, mode: ReminderMode) -> Prefs {
         self.reminder_mode = mode;
         self

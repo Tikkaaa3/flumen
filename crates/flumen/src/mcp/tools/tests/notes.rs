@@ -84,11 +84,11 @@ fn browse_lists_folders_with_their_index_lines_and_the_trash_with_days_left() {
     assert!(full["notes"][0]["id"].is_string());
 
     // With a project the starting call starts there.
-    bench.connect(Some("Projects/Flumen"), false);
+    bench.work_in("Flumen");
     let start = bench.ok("browse", json!({}));
     assert_eq!(start["folder"], "Projects/Flumen");
     assert_eq!(start["recent"].as_array().unwrap().len(), 5);
-    bench.settings.connections.clear();
+    bench.work_in("Nowhere");
 
     // The Trash: whole days left, counted up.
     bench.ok(
@@ -1102,7 +1102,7 @@ fn organize_moves_renames_and_tags_several_notes_and_the_trash_takes_them_back()
     for (args, starts) in [
         (
             json!({ "notes": ["Loose note"] }),
-            "nothing to do: give move_to, rename, add_tags, or remove_tags",
+            "nothing to do: give move_to, rename, add_tags, remove_tags, star, or cover",
         ),
         (
             json!({ "notes": ["Loose note", sync], "rename": "Same" }),
@@ -1300,7 +1300,7 @@ fn create_page_takes_a_file_a_quick_note_and_the_default_folder() {
         )["path"],
         "After setup"
     );
-    bench.connect(Some("Projects/Flumen"), false);
+    bench.work_in("Flumen");
     assert_eq!(
         bench.ok(
             "create_page",
@@ -1602,4 +1602,67 @@ fn front_matter_gives_a_new_page_its_names_tags_and_details_and_a_read_shows_the
     // A plain read leaves them out.
     let plain = bench.ok("read", json!({ "note": "Plans/Trip plan" }));
     assert!(plain.get("also_called").is_none() && plain.get("details").is_none());
+}
+
+#[test]
+fn a_read_leaves_out_the_home_s_index_and_gives_a_folder_s_index_once() {
+    let mut bench = Bench::new();
+    let layout = "How AI apps keep their notes.\n\n## Places\n\n- Projects: Projects";
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "AI", "markdown": layout }),
+    );
+    for (title, folder, text) in [
+        ("Note A", "AI", "In the home."),
+        ("Index", "AI/Projects/Orbit", "The Orbit project."),
+        ("Plan", "AI/Projects/Orbit", "A plan."),
+        ("Log", "AI/Projects/Orbit", "- Started."),
+    ] {
+        bench.ok(
+            "create_page",
+            json!({ "title": title, "folder": folder, "markdown": text }),
+        );
+    }
+    // A note in the home: the layout page isn't attached.
+    let one = bench.ok("read", json!({ "note": "AI/Note A" }));
+    assert_eq!(one["index"], Value::Null, "{one}");
+    let many = bench.ok(
+        "read",
+        json!({ "note": ["AI/Note A", "AI/Projects/Orbit/Plan", "AI/Projects/Orbit/Log"] }),
+    );
+    let notes = many["notes"].as_array().unwrap();
+    assert_eq!(notes[0]["index"], Value::Null);
+    assert!(
+        notes[1]["index"]
+            .as_str()
+            .unwrap()
+            .contains("The Orbit project."),
+        "{many}"
+    );
+    assert_eq!(
+        notes[2]["index"], "as given with AI/Projects/Orbit/Plan",
+        "{many}"
+    );
+    assert!(!many.to_string().contains("How AI apps keep"), "{many}");
+}
+
+#[test]
+fn multilingual_search_returns_the_same_visible_lines_after_trash() {
+    let mut bench = Bench::new();
+    let made=bench.ok("create_page",json!({"title":"Multilingual","markdown":"今日は東京へ行く\n\nภาษาไทยของฉัน\n\nİstanbul café\n\n한국어입니다"}));
+    let path = made["path"].as_str().unwrap();
+    for trash in [false, true] {
+        if trash {
+            bench.ok("trash", json!({"notes":[path]}));
+        }
+        bench.host.reopen();
+        for word in ["東京", "ไทย", "istanbul", "cafe\u{301}", "국어"] {
+            let hit = bench.ok("search", json!({"query":word,"in_trash":trash}));
+            assert_eq!(hit["total"], 1, "{word} {trash}: {hit}");
+            assert!(
+                !hit["hits"][0]["lines"].as_array().unwrap().is_empty(),
+                "{word} {trash}: {hit}"
+            );
+        }
+    }
 }

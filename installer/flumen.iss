@@ -52,15 +52,13 @@ SolidCompression=yes
 WizardStyle=modern
 ; Explorer reads the Open with list again once setup or uninstall ends.
 ChangesAssociations=yes
-; Running programs, Explorer among them, read the user PATH again once setup or
-; uninstall ends, so a new terminal finds the flumen command.
+; Running programs, Explorer among them, read the user PATH again once uninstall
+; has taken the flumen command's folder off it. Setup itself never adds it: the
+; app does, when the user connects an AI app that uses the command.
 ChangesEnvironment=yes
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-; On by default. A test install passes /MERGETASKS="!addtopath" so it never changes
-; the real PATH.
-Name: addtopath; Description: "Add the flumen command to PATH, for AI apps with a terminal"
 
 [Files]
 Source: "{#SourcePath}..\target\release\flumen.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -202,9 +200,11 @@ begin
     end;
 end;
 
-// The flumen command's folder on the per-user PATH (HKCU\Environment). Only
-// that one entry is ever added or removed: every other entry, its order, and
-// the value's type stay as they were. REG_EXPAND_SZ keeps %USERPROFILE% and
+// The flumen command's folder on the per-user PATH (HKCU\Environment). The app
+// adds it when the user connects an AI app that uses the command
+// (crates/flumen/src/platform/path_env.rs, with the same rules); setup never
+// adds it, and an upgrade leaves it as it is. Uninstall removes only that one
+// entry: every other entry, its order, and the value's type stay as they were. REG_EXPAND_SZ keeps %USERPROFILE% and
 // the like working; a REG_SZ Path stays REG_SZ, so nothing in it that looks
 // like a variable starts to expand.
 const
@@ -294,31 +294,6 @@ begin
   end;
 end;
 
-procedure AddToUserPath(Dir: String);
-var
-  Paths: String;
-  Found: Boolean;
-begin
-  if not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Paths) then
-  begin
-    // A Path that is there but isn't text can't be read back, so writing
-    // ours would replace it: leave it alone.
-    if RegValueExists(HKCU, EnvironmentKey, 'Path') then
-    begin
-      Log('The user PATH is not text, so ' + Dir + ' was not added');
-      Exit;
-    end;
-    Paths := '';
-  end;
-  WithoutEntry(Paths, Dir, Found);
-  if Found then
-    Exit;
-  if (Paths <> '') and (Paths[Length(Paths)] <> ';') then
-    Paths := Paths + ';';
-  if not WriteUserPath(Paths + Dir) then
-    Log('Could not add ' + Dir + ' to the user PATH');
-end;
-
 procedure RemoveFromUserPath(Dir: String);
 var
   Paths, Kept: String;
@@ -393,17 +368,6 @@ begin
   // In case the earlier uninstaller left its bin folder on the PATH.
   RemoveFromUserPath(AddBackslash(Dir) + 'bin');
   RemoveDir(Dir);
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssPostInstall then
-  begin
-    if WizardIsTaskSelected('addtopath') then
-      AddToUserPath(CommandDir())
-    else
-      RemoveFromUserPath(CommandDir());
-  end;
 end;
 
 // After the "remove Flumen?" prompt, so answering No leaves Flumen running.

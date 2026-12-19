@@ -1,4 +1,4 @@
-//! Opt-in Local AI (MCP) bridge hosted inside Flumen.
+//! The opt-in bridge for AI apps, hosted inside Flumen.
 //!
 //! When disabled (default), `McpBridge` spawns ZERO threads and opens ZERO
 //! pipes. When enabled in Settings, it hosts a user-private Windows Named Pipe
@@ -31,7 +31,7 @@ use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
 use serde_json::{Value, json};
 
 pub(crate) use canvas_json::{parse_canvas_spec, parse_tint};
-pub use settings::{AskLevel, CODE_ENV, McpCommand, McpSettings, NotesAccess, mcp_command};
+pub use settings::{AskLevel, McpCommand, McpSettings, NotesAccess, mcp_command};
 pub use settings_ui::LocalAiSettings;
 
 use crate::platform::PipeServer;
@@ -66,8 +66,6 @@ pub(crate) fn load_cleaned(
 ) -> std::collections::BTreeSet<flumen_model::SpaceId> {
     read_ids(data_dir, CLEANED_FILE)
 }
-
-const MANAGED: &str = "managed-notes.json";
 
 fn read_ids(
     data_dir: &std::path::Path,
@@ -142,7 +140,7 @@ struct Incoming {
     reply: mpsc::SyncSender<Vec<u8>>,
 }
 
-/// Manages the opt-in Local AI (MCP) settings and user-private Named Pipe
+/// Manages the opt-in settings for AI apps and the user-private Named Pipe
 /// listener lifecycle.
 pub struct McpBridge {
     library: Entity<AppLibrary>,
@@ -174,7 +172,6 @@ pub struct McpBridge {
     pub(crate) undo_said: Option<(String, Option<flumen_model::SpaceId>)>,
     /// The shared notes cleaned of what isn't plain text once, kept in
     /// the data folder.
-    managed: std::collections::BTreeSet<flumen_model::SpaceId>,
     cleaned: std::collections::BTreeSet<flumen_model::SpaceId>,
     _watch: Option<Subscription>,
 }
@@ -261,43 +258,15 @@ impl McpBridge {
         cx: &mut App,
     ) -> Entity<McpBridge> {
         let mut settings = McpSettings::load(&data_dir);
-        // Apps set up by MCP before M31 show as connected by MCP. Only
-        // mcp.json changes: their own files stay until the user acts. A
+        // Connect is taken to be this Flumen's when none is recorded. A
         // mcp.json that didn't load as written is never saved over.
         if start_server
             && McpSettings::safe_to_save_loaded(&data_dir)
-            && clients::adopt_old_connections(
-                &clients::EnvDirs::from_system(),
-                &mcp_command(),
-                &mut settings,
-            )
+            && settings.connected_exe.is_none()
+            && !settings.connected.is_empty()
         {
+            settings.connected_exe = this_exe();
             let _ = settings.save(&data_dir);
-        }
-        // Every connected app gets its connection code, which the first
-        // publish writes into its config; apps connected before M32 had
-        // none. Connect is taken to be this Flumen's when none is recorded.
-        if start_server && McpSettings::safe_to_save_loaded(&data_dir) {
-            let mut changed = settings.ensure_codes(&mut settings::new_code);
-            // A Strict left on an app that isn't set up (an older Flumen
-            // kept it on Disconnect) has no switch in Settings to turn off.
-            let left: Vec<String> = settings
-                .connections
-                .iter()
-                .filter(|(key, c)| c.strict && !settings.connected.contains_key(*key))
-                .map(|(key, _)| key.clone())
-                .collect();
-            for key in &left {
-                settings::clear_strict(&mut settings, key);
-                changed = true;
-            }
-            if settings.connected_exe.is_none() && !settings.connected.is_empty() {
-                settings.connected_exe = this_exe();
-                changed = true;
-            }
-            if changed {
-                let _ = settings.save(&data_dir);
-            }
         }
         tag_shared_notes_once(&library, &store, &mut settings, &data_dir, cx);
         let memory = Arc::new(tools::ModelMemory::in_folder(&data_dir));
@@ -318,7 +287,6 @@ impl McpBridge {
                 })
             });
             let mut bridge = McpBridge {
-                managed: read_ids(&data_dir, MANAGED),
                 library,
                 store,
                 data_dir,
@@ -350,30 +318,83 @@ impl McpBridge {
         entity
     }
 
-    pub(crate) fn managed_notes(&self) -> impl Iterator<Item = flumen_model::SpaceId> + '_ {
-        self.managed.iter().copied()
-    }
-
-    fn record_managed(&mut self, ids: impl IntoIterator<Item = flumen_model::SpaceId>) {
-        let before = self.managed.len();
-        self.managed.extend(ids);
-        if self.managed.len() != before {
-            let ids: Vec<_> = self.managed.iter().map(ToString::to_string).collect();
-            if let Err(error) = flumen_store::write_atomic(
-                &self.data_dir.join(MANAGED),
-                &serde_json::to_vec(&ids).unwrap(),
-            ) {
-                eprintln!("Saving AI note identities failed: {error}");
-            }
-        }
-    }
-
     pub fn settings(&self) -> &McpSettings {
         &self.settings
     }
 
     pub fn library(&self) -> &Entity<AppLibrary> {
         &self.library
+    }
+
+    /// Whether AI apps' notes still have the layout from before the AI
+    /// folder, at the top level, so Settings and the notes bar offer Move.
+    pub(crate) fn home_at_top(&self, cx: &App) -> bool {
+        self.home(cx).is_some_and(flumen_model::AiHome::is_top)
+    }
+
+    /// Whether the person's own folder named `AI`, which AI apps can't
+    /// see, takes the AI folder's name, so Settings says so and offers no
+    /// Move.
+    pub(crate) fn home_taken(&self, cx: &App) -> bool {
+        self.home(cx) == Some(flumen_model::AiHome::Taken)
+    }
+
+    /// AI apps' home while they are on.
+    fn home(&self, cx: &App) -> Option<flumen_model::AiHome> {
+        self.settings.enabled.then(|| {
+            self.library.read(cx).ai_home(&flumen_model::AiScope::new(
+                self.settings.allowlist_tag.clone(),
+            ))
+        })
+    }
+
+    /// Moves AI apps' notes from the older top-level layout into the AI
+    /// folder, once the top-level `Index` is loaded: one step, which
+    /// [`McpBridge::undo_home_move`] puts back. `None` when there was
+    /// nothing to move.
+    pub(crate) fn move_home(
+        this: &Entity<McpBridge>,
+        cx: &mut App,
+    ) -> Task<Option<flumen_model::HomeMove>> {
+        let bridge = this.read(cx);
+        let tag = bridge.settings.allowlist_tag.clone();
+        let (library, store) = (bridge.library.clone(), bridge.store.clone());
+        cx.spawn(async move |cx| {
+            let index = cx.update(|cx| library.read(cx).ai_home_move_index(&tag));
+            if let Some(index) = index
+                && cx.update(|cx| library.read(cx).needs_document(index))
+            {
+                let task = cx.update(|cx| crate::loads::load(&store, &library, index, cx));
+                let _ = task.await;
+            }
+            cx.update(|cx| {
+                let now = crate::clock::Clock::now(cx);
+                library.update(cx, |lib, cx| {
+                    let names = tools::home_move_names(lib, &tag);
+                    let moved = lib.move_ai_home(&tag, &names, now).ok()?;
+                    cx.notify();
+                    (!moved.is_empty()).then_some(moved)
+                })
+            })
+        })
+    }
+
+    /// Puts back what [`McpBridge::move_home`] did.
+    pub(crate) fn undo_home_move(
+        this: &Entity<McpBridge>,
+        moved: &flumen_model::HomeMove,
+        cx: &mut App,
+    ) {
+        let bridge = this.read(cx);
+        let (tag, library) = (
+            bridge.settings.allowlist_tag.clone(),
+            bridge.library.clone(),
+        );
+        let now = crate::clock::Clock::now(cx);
+        library.update(cx, |lib, cx| {
+            lib.undo_ai_home_move(moved, &tag, now);
+            cx.notify();
+        });
     }
 
     pub fn is_listening(&self) -> bool {
@@ -402,8 +423,7 @@ impl McpBridge {
             || self.settings.allow_trash != next.allow_trash
             || self.settings.allowlist_tag != next.allowlist_tag
             || self.settings.connections != next.connections
-            || self.settings.connected != next.connected
-            || self.settings.codes != next.codes;
+            || self.settings.connected != next.connected;
         if self.settings.allowlist_tag != next.allowlist_tag {
             // The AI tag moves: every note that carried the old one carries
             // the new one instead, and the old one is gone, so no note
@@ -525,27 +545,6 @@ impl McpBridge {
             }
             took
         });
-        // Older installations have no origin record. Only import a published
-        // instruction with Flumen's generated setup signature. A matching title
-        // or a grant of access alone must never reclassify a personal note.
-        if enabled {
-            let lib = self.library.read(cx);
-            let legacy = cleaned
-                .iter()
-                .copied()
-                .filter(|id| {
-                    !self.managed.contains(id)
-                        && lib.document(*id).is_some_and(|doc| {
-                            doc.iter().any(|(b, _)| {
-                                let line = b.text().trim();
-                                line.starts_with("Flumen setup 1, ")
-                                    || line.ends_with(", Flumen setup)")
-                            })
-                        })
-                })
-                .collect::<Vec<_>>();
-            self.record_managed(legacy);
-        }
         self.cleaned = cleaned;
         if took > 0 {
             let text = trn!(
@@ -560,21 +559,6 @@ impl McpBridge {
     /// What the last publish into the connected apps reported.
     pub fn report(&self) -> &publish::Report {
         &self.report
-    }
-
-    /// The settings a request gets. A strict app set to take its project
-    /// from the repo folder's name asks for the project its first call
-    /// works in, which Settings shows for the user to allow; it sees
-    /// nothing until then, and can't move to another one by changing
-    /// folders.
-    fn settings_for(&mut self, req: Option<&Value>, cx: &mut Context<Self>) -> McpSettings {
-        if let Some(req) = req {
-            let mut next = self.settings.clone();
-            if tools::ask_project(&mut next, self.library.read(cx), req.get("client")) {
-                self.update_settings(next, cx);
-            }
-        }
-        self.settings.clone()
     }
 
     /// Rewrites what every connected app holds, after `delay`, when what
@@ -687,6 +671,8 @@ impl McpBridge {
     }
 
     /// Connects `kind` with `way`: Flumen remembers it and writes its files.
+    /// An app on the command also gets the command's folder on the user's
+    /// PATH, in the installed Flumen.
     pub fn connect_app(
         &mut self,
         kind: clients::ClientKind,
@@ -700,13 +686,12 @@ impl McpBridge {
         if next.connected_home != home {
             // Apps listed for another home folder aren't set up here.
             next.connected.clear();
-            next.adopted.clear();
             next.connected_home = home;
         }
         next.connected.insert(kind.key().to_owned(), way);
-        // Set up by Flumen now, so its files are Flumen's to keep current.
-        next.adopted.remove(kind.key());
-        next.ensure_codes(&mut settings::new_code);
+        if way == settings::WayIn::Command && self.server_allowed {
+            crate::platform::path_env::add_command_folder();
+        }
         // Connecting here moves every app to this Flumen.
         next.connected_exe = this_exe();
         self.report = publish::Report::default();
@@ -721,19 +706,11 @@ impl McpBridge {
         let mut next = self.settings.clone();
         for kind in kinds {
             next.connected.remove(kind.key());
-            next.adopted.remove(kind.key());
-            // Settings shows no Strict switch for an app that isn't set up,
-            // so one left on would hold every unproven call to nothing
-            // with no way to turn it off.
-            settings::clear_strict(&mut next, kind.key());
         }
         if next.connected.is_empty() {
             next.connected_home = None;
             next.connected_exe = None;
         }
-        // A disconnected app's code goes, so a config left behind proves
-        // nothing.
-        next.ensure_codes(&mut settings::new_code);
         let mut report = publish::Report::default();
         {
             // A publish under way finishes first; one that hasn't written
@@ -812,9 +789,7 @@ impl McpBridge {
                 let task = cx.spawn(async move |bridge, cx| {
                     while let Ok(incoming) = rx.recv().await {
                         let req = serde_json::from_slice::<Value>(&incoming.payload);
-                        let settings = match bridge
-                            .update(cx, |b, cx| b.settings_for(req.as_ref().ok(), cx))
-                        {
+                        let settings = match bridge.update(cx, |b, _| b.settings.clone()) {
                             Ok(s) => s,
                             Err(_) => break,
                         };
@@ -868,7 +843,7 @@ impl Drop for McpBridge {
 
 /// The `flumen` skill as the MCP bridge serves it for the data folder
 /// `data_dir`: rendered for MCP and that folder's settings, and nothing
-/// when Local AI is off or notes can't be read.
+/// when AI apps are off or notes can't be read.
 pub fn mcp_skill_files(data_dir: &std::path::Path) -> Vec<(String, String)> {
     let settings = McpSettings::load(data_dir);
     if !settings.enabled || !settings.notes_access.can_read() {
@@ -882,23 +857,18 @@ pub fn mcp_skill_files(data_dir: &std::path::Path) -> Vec<(String, String)> {
 }
 
 /// The user's `Skills/` as the MCP bridge serves them for the data folder
-/// `data_dir` to the connection whose code is `code`: only to the Claude
-/// app's Chat tab, which has no skills folder of its own, when its code
-/// proves it, it isn't strict, and notes can be read. Naming the app with
-/// `--app` proves nothing.
+/// `data_dir` to the app `app` (its `--app`): only to the Claude app's Chat
+/// tab, which has no skills folder of its own, when notes can be read. Any
+/// other app gets them in its own skills folder, so they would show twice.
 pub fn mcp_user_skills(
     data_dir: &std::path::Path,
-    code: Option<&str>,
+    app: Option<&str>,
 ) -> Vec<(String, Vec<(String, String)>)> {
-    let settings = McpSettings::load(data_dir);
-    if code.and_then(|code| settings.app_for_code(code)) != Some("claude-desktop") {
+    if app != Some("claude-desktop") {
         return Vec::new();
     }
-    let strict = settings
-        .connections
-        .get("claude-desktop")
-        .is_some_and(|c| c.strict);
-    if !settings.enabled || !settings.notes_access.can_read() || strict {
+    let settings = McpSettings::load(data_dir);
+    if !settings.enabled || !settings.notes_access.can_read() {
         return Vec::new();
     }
     publish::read_user_skills(&data_dir.join(publish::MCP_SKILLS_DIR))

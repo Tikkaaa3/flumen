@@ -63,19 +63,30 @@ const DECISION: [&str; 4] = ["Context", "Options", "Decision", "Consequences"];
 /// The longest a section name from an `Index` line may be.
 const NAME_MAX: usize = 40;
 
-/// The text lines of the top-level `Index`, which the layout lines are
-/// read from. None under strict, which can't read it, or with notes off.
-pub(super) async fn root_lines<H: Host>(host: &mut H, call: &Call) -> Vec<String> {
-    if call.scope.strict || !call.settings.notes_access.can_read() {
+/// The text lines of the home's `Index`, which the layout lines are read
+/// from. None with notes off.
+pub(super) async fn root_lines<H: Host>(
+    host: &mut H,
+    call: &Call,
+    language: Option<&str>,
+) -> Vec<String> {
+    if !call.settings.notes_access.can_read() {
         return vec![];
     }
-    let Some(index) = host.lib(|lib| lib.ai_folder_index(None, &call.scope)) else {
+    let top = host.lib(|lib| lib.ai_folder_index(None, &call.scope));
+    if let Some(top) = top
+        && host.lib(|lib| lib.needs_document(top))
+    {
+        let _ = host.load(top).await;
+    }
+    let Some(index) = host.lib(|lib| lib.ai_home_index(lib.ai_home(&call.scope), &call.scope))
+    else {
         return vec![];
     };
     if host.lib(|lib| lib.needs_document(index)) {
         let _ = host.load(index).await;
     }
-    host.lib(|lib| {
+    let mut lines: Vec<String> = host.lib(|lib| {
         let Some(doc) = lib.document(index) else {
             return vec![];
         };
@@ -83,7 +94,25 @@ pub(super) async fn root_lines<H: Host>(host: &mut H, call: &Call) -> Vec<String
             .filter(|(block, _)| !matches!(block.kind(), BlockKind::Heading(_)))
             .flat_map(|(block, _)| block.text().lines().map(str::to_owned).collect::<Vec<_>>())
             .collect()
-    })
+    });
+    let l = language
+        .map(super::locale::labels)
+        .unwrap_or_else(|| super::locale::current(host, call));
+    if language.is_some() {
+        lines.clear()
+    }
+    if l.code != "en" {
+        for (kind, en, localized) in [
+            ("plan", &PLAN[..], &l.plan[..]),
+            ("research", &RESEARCH[..], &l.research[..]),
+            ("decision", &DECISION[..], &l.decision[..]),
+        ] {
+            if section_names(&lines, kind, en.len()).is_none_or(|names| names == en) {
+                lines.insert(0, format!("{kind}: {}", localized.join(", ")));
+            }
+        }
+    }
+    lines
 }
 
 /// The section names an `Index` line `- <label>: …` gives, when it names
@@ -306,7 +335,15 @@ fn sources(args: &Value) -> String {
 
 /// The Markdown of a note of `kind` from the call's parts, then the
 /// call's own `markdown`. `None` when no part was given.
-pub(super) fn kind_markdown(kind: Kind, args: &Value, lines: &[String]) -> Option<String> {
+pub(super) fn kind_markdown(
+    template: Option<&str>,
+    kind: Kind,
+    args: &Value,
+    lines: &[String],
+) -> Option<String> {
+    if let Some(template) = template {
+        return join(render(template, args), args);
+    }
     let body = match kind {
         Kind::Plan => {
             let names = names_or(lines, "plan", &PLAN);
@@ -332,7 +369,8 @@ pub(super) fn kind_markdown(kind: Kind, args: &Value, lines: &[String]) -> Optio
             }
             let sources = sources(args);
             if !sources.is_empty() {
-                out = format!("{}\n\n## Sources\n{sources}", out.trim_end());
+                let names = names_or(lines, "research", &RESEARCH);
+                out = format!("{}\n\n## {}\n{sources}", out.trim_end(), names[2]);
             }
             out.trim().to_owned()
         }
@@ -345,6 +383,7 @@ pub(super) fn kind_markdown(kind: Kind, args: &Value, lines: &[String]) -> Optio
 /// `markdown` is the caller's Status line and goes first in place of
 /// Flumen's; a field's text that starts with "Status" is only text.
 pub(super) fn decision_markdown(
+    template: Option<&str>,
     args: &Value,
     lines: &[String],
     status_line: &str,
@@ -356,6 +395,7 @@ pub(super) fn decision_markdown(
         (&names[2], text(args, "decision").unwrap_or_default()),
         (&names[3], list(&items(args, "consequences"), "- ")),
     ]);
+    let body = template.map_or(body, |t| render(t, args));
     let markdown = text(args, "markdown");
     let (status, rest) = match markdown.as_deref().map(own_status) {
         Some(Some((theirs, rest))) => (theirs.to_owned(), rest.trim().to_owned()),
@@ -377,9 +417,8 @@ fn own_status(markdown: &str) -> Option<(&str, &str)> {
     let bare = first
         .trim_start_matches(['*', '_', '#', ' '])
         .to_ascii_lowercase();
-    let word = bare.strip_prefix("status")?;
-    word.trim_start_matches(['*', '_', ' '])
-        .starts_with(':')
+    let (label, _) = bare.split_once([':', '：'])?;
+    super::locale::status_heading(label.trim_end_matches(['*', '_', ' ']))
         .then_some((first.trim_end(), rest))
 }
 
@@ -391,6 +430,27 @@ fn join(body: String, args: &Value) -> Option<String> {
         (false, None) => Some(body),
         (false, Some(markdown)) => Some(format!("{body}\n\n{markdown}")),
     }
+}
+
+fn render(template: &str, args: &Value) -> String {
+    let mut rest = template;
+    let mut result = String::new();
+    let mut filled = false;
+    while let Some((before, tail)) = rest.split_once('{') {
+        let (key, after) = tail.split_once('}').expect("validated workspace template");
+        let value = match key {
+            "steps" => checklist(args, key),
+            "sources" => sources(args),
+            "options" | "consequences" | "open_questions" => list(&items(args, key), "- "),
+            _ => text(args, key).unwrap_or_default(),
+        };
+        filled |= !value.is_empty();
+        result.push_str(before);
+        result.push_str(&value);
+        rest = after;
+    }
+    result.push_str(rest);
+    if filled { result } else { String::new() }
 }
 
 #[cfg(test)]
@@ -437,7 +497,7 @@ mod tests {
 
     #[test]
     fn each_kind_is_laid_out_from_its_parts() {
-        let plan = kind_markdown(
+        let plan = kind_markdown(None,
             Kind::Plan,
             &json!({ "goal": "Keep notes the same on two PCs.", "steps": ["Pick a sync format", "- [ ] Upload changes"], "open_questions": ["How are conflicts shown?"] }),
             &lines("- Plan: Aim, Tasks (a checklist), Risks."),
@@ -447,7 +507,7 @@ mod tests {
             plan,
             "## Aim\nKeep notes the same on two PCs.\n\n## Tasks\n- [ ] Pick a sync format\n- [ ] Upload changes\n\n## Risks\n- How are conflicts shown?"
         );
-        let research = kind_markdown(
+        let research = kind_markdown(None,
             Kind::Research,
             &json!({ "question": "Which sync?", "findings": "CRDTs merge.", "sources": ["Automerge https://automerge.org", "https://example.com/x", "[Done](https://a.b)"], "markdown": "More." }),
             &[],
@@ -457,23 +517,23 @@ mod tests {
             research,
             "## Question\nWhich sync?\n\n## Findings\nCRDTs merge.\n\n## Sources\n- [Automerge](https://automerge.org)\n- <https://example.com/x>\n- [Done](https://a.b)\n\nMore."
         );
-        let topic = kind_markdown(
+        let topic = kind_markdown(None,
             Kind::Topic,
             &json!({ "topic": "Rust", "summary": "How errors work.", "points": ["Use ?", "Use thiserror"] }),
             &[],
         )
         .unwrap();
         assert_eq!(topic, "How errors work.\n\n- Use ?\n- Use thiserror");
-        assert_eq!(kind_markdown(Kind::Plan, &json!({}), &[]), None);
+        assert_eq!(kind_markdown(None, Kind::Plan, &json!({}), &[]), None);
         assert_eq!(
-            kind_markdown(Kind::Plan, &json!({ "markdown": "Mine." }), &[]).as_deref(),
+            kind_markdown(None, Kind::Plan, &json!({ "markdown": "Mine." }), &[]).as_deref(),
             Some("Mine.")
         );
     }
 
     #[test]
     fn a_decision_starts_with_its_status_line() {
-        let made = decision_markdown(
+        let made = decision_markdown(None,
             &json!({ "context": "Restores must be atomic.", "options": ["Files", "SQLite"], "decision": "Use SQLite.", "consequences": ["One file to back up."] }),
             &[],
             "Status: accepted, 2026-11-27.",
@@ -484,6 +544,7 @@ mod tests {
             "Status: accepted, 2026-11-27.\n\n## Context\nRestores must be atomic.\n\n## Options\n- Files\n- SQLite\n\n## Decision\nUse SQLite.\n\n## Consequences\n- One file to back up."
         );
         let given = decision_markdown(
+            None,
             &json!({ "markdown": "Status: accepted, 26 Nov 2026.\n\nYes." }),
             &[],
             "Status: accepted, 2026-11-27.",
@@ -493,6 +554,7 @@ mod tests {
             Some("Status: accepted, 26 Nov 2026.\n\nYes.")
         );
         let bare = decision_markdown(
+            None,
             &json!({ "markdown": "Because." }),
             &[],
             "Status: accepted, 2026-11-27.",
@@ -501,12 +563,13 @@ mod tests {
             bare.as_deref(),
             Some("Status: accepted, 2026-11-27.\n\nBecause.")
         );
-        assert_eq!(decision_markdown(&json!({}), &[], "x"), None);
+        assert_eq!(decision_markdown(None, &json!({}), &[], "x"), None);
     }
 
     #[test]
     fn only_a_status_line_at_the_start_of_the_callers_markdown_is_theirs() {
         let made = decision_markdown(
+            None,
             &json!({ "context": "Status bar takes too much room.", "status": "proposed" }),
             &[],
             "Status: proposed, 2026-11-27.",
@@ -517,6 +580,7 @@ mod tests {
             "Status: proposed, 2026-11-27.\n\n## Context\nStatus bar takes too much room."
         );
         let theirs = decision_markdown(
+            None,
             &json!({ "context": "Why.", "markdown": "**Status:** superseded\n\nMore." }),
             &[],
             "Status: accepted, 2026-11-27.",
@@ -527,6 +591,7 @@ mod tests {
             "**Status:** superseded\n\n## Context\nWhy.\n\nMore."
         );
         let later = decision_markdown(
+            None,
             &json!({ "markdown": "Why.\n\nStatus: ok" }),
             &[],
             "Status: accepted, 2026-11-27.",
@@ -537,7 +602,7 @@ mod tests {
 
     #[test]
     fn a_step_keeps_its_done_state_and_adds_no_structure() {
-        let plan = kind_markdown(
+        let plan = kind_markdown(None,
             Kind::Plan,
             &json!({ "steps": ["- [x] Already done", "[X] Also done", "Pick it\n## Not a heading\n- extra", "## Odd start"] }),
             &[],
@@ -548,6 +613,7 @@ mod tests {
             "## Steps\n- [x] Already done\n- [x] Also done\n- [ ] Pick it ## Not a heading - extra\n- [ ] \\## Odd start"
         );
         let decision = decision_markdown(
+            None,
             &json!({ "options": ["One\n# Two"], "consequences": "First\nSecond" }),
             &[],
             "Status: accepted, 2026-11-27.",

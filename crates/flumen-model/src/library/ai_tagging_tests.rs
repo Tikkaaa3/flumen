@@ -303,37 +303,6 @@ fn the_pass_tags_every_note_already_in_a_shared_folder_and_then_none() {
 }
 
 #[test]
-fn strict_still_holds_an_agent_to_its_project() {
-    let mut lib = open();
-    let projects = lib.create_folder("Projects", None, t(1)).unwrap();
-    let flumen = lib.create_folder("Flumen", Some(projects), t(1)).unwrap();
-    let orbit = lib.create_folder("Orbit", Some(projects), t(1)).unwrap();
-    lib.set_folder_shared(flumen, true, t(2)).unwrap();
-    lib.set_folder_shared(orbit, true, t(2)).unwrap();
-    let mine = note(&mut lib, Some(flumen));
-    let theirs = note(&mut lib, Some(orbit));
-    let loose = note(&mut lib, None);
-    tag_by_hand(&mut lib, loose, TAG);
-    let strict = scope().with_project(Some(flumen), true);
-    assert!(lib.ai_visible(mine, &strict));
-    assert!(
-        !lib.ai_visible(theirs, &strict),
-        "tagged, but in another project"
-    );
-    assert!(!lib.ai_visible(loose, &strict));
-    lib.trash_space(theirs, t(3));
-    lib.trash_space(mine, t(3));
-    let trashed: Vec<SpaceId> = lib
-        .ai_trashed_notes(&strict)
-        .iter()
-        .map(|(n, _)| n.id())
-        .collect();
-    assert_eq!(trashed, [mine]);
-    // Not strict, every tagged note shows.
-    assert!(lib.ai_visible(loose, &scope().with_project(Some(flumen), false)));
-}
-
-#[test]
 fn a_new_ai_tag_moves_from_every_note_that_had_the_old_one() {
     let mut lib = open();
     let shared = lib.create_folder("Shared", None, t(1)).unwrap();

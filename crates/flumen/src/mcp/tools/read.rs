@@ -103,7 +103,7 @@ pub(super) async fn read<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
         }
     }
     match notes.as_slice() {
-        [one] => read_one(host, call, args, one).await,
+        [one] => read_one(host, call, args, one, &mut vec![]).await,
         many if many.len() > NOTES_AT_ONCE => Err(format!(
             "note: {} notes; read at most {NOTES_AT_ONCE} at once",
             many.len()
@@ -113,8 +113,10 @@ pub(super) async fn read<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
             // in its place.
             let mut answers = vec![];
             let mut pictures = vec![];
+            // Each folder's Index comes once, with the first of its notes.
+            let mut given = vec![];
             for raw in many {
-                match read_one(host, call, args, raw).await {
+                match read_one(host, call, args, raw, &mut given).await {
                     Ok(parts) => {
                         for part in parts {
                             match part["type"].as_str() {
@@ -138,7 +140,17 @@ pub(super) async fn read<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
     }
 }
 
-async fn read_one<H: Host>(host: &mut H, call: &Call, args: &Value, raw: &str) -> Reply {
+/// The folders whose `Index` a call gave already, each with the note it
+/// came with.
+type Given = Vec<(Option<flumen_model::FolderId>, String)>;
+
+async fn read_one<H: Host>(
+    host: &mut H,
+    call: &Call,
+    args: &Value,
+    raw: &str,
+    given: &mut Given,
+) -> Reply {
     let scope = &call.scope;
     // A note that isn't there yet is an answer: the next step makes it.
     if let Some(missing) = host.lib(|lib| super::missing_note(lib, call, raw)) {
@@ -301,7 +313,7 @@ async fn read_one<H: Host>(host: &mut H, call: &Call, args: &Value, raw: &str) -
             "linked_from".into(),
             Value::Array(links_in(lib, note, scope)),
         );
-        obj.insert("index".into(), json!(folder_index(lib, note, scope)));
+        obj.insert("index".into(), folder_index(lib, note, scope, given));
         if detail && doc.strokes().next().is_some() {
             obj.insert("ink".into(), ink_summary(doc));
         }
@@ -572,19 +584,32 @@ fn links_in(lib: &AppLibrary, note: SpaceId, scope: &AiScope) -> Vec<Value> {
         .collect()
 }
 
-/// The text of the `Index` of the note's folder, cut short, or `None`
-/// when there is none the scope sees or the note is that `Index`.
-fn folder_index(lib: &AppLibrary, note: SpaceId, scope: &AiScope) -> Option<String> {
+/// The text of the `Index` of the note's folder, cut short; null when
+/// there is none the scope sees, the note is that `Index`, or the folder
+/// is the home, whose `Index` is the layout (`context` gives its first
+/// line, and it reads by name). A folder whose `Index` this call gave
+/// already names the note it came with.
+fn folder_index(lib: &AppLibrary, note: SpaceId, scope: &AiScope, given: &mut Given) -> Value {
     let folder = lib.space_folder(note);
-    if lib.ai_folder_index(folder, scope) == Some(note) {
-        return None;
+    let home = match lib.ai_home(scope) {
+        flumen_model::AiHome::Folder(home) => home.is_some() && folder == home,
+        flumen_model::AiHome::Top | flumen_model::AiHome::Taken => folder.is_none(),
+    };
+    if home || lib.ai_folder_index(folder, scope) == Some(note) {
+        return Value::Null;
     }
-    let markdown = lib.ai_index_markdown(folder, scope)?;
+    if let Some((_, with)) = given.iter().find(|(at, _)| *at == folder) {
+        return json!(format!("as given with {with}"));
+    }
+    let Some(markdown) = lib.ai_index_markdown(folder, scope) else {
+        return Value::Null;
+    };
     let mut cut: String = markdown.chars().take(INDEX_CHARS).collect();
     if markdown.chars().count() > INDEX_CHARS {
         cut.push('…');
     }
-    Some(cut)
+    given.push((folder, lib.ai_note_path(note, scope).unwrap_or_default()));
+    json!(cut)
 }
 
 #[cfg(test)]

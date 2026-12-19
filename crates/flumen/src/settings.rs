@@ -550,7 +550,7 @@ impl Section {
             Section::General => tr("General"),
             Section::Timer => tr("Focus timer"),
             Section::Calendars => tr("Calendars"),
-            Section::LocalAi => tr("Local AI (MCP)"),
+            Section::LocalAi => tr("AI apps"),
             Section::Backup => tr("Your data"),
             Section::Storage => tr("Storage"),
         }
@@ -579,7 +579,7 @@ pub struct SettingsPage {
     section: Section,
     /// The Calendars section, M18's own block.
     calendars: Option<Entity<CalendarSettings>>,
-    /// The Local AI (MCP) section, M24's own block.
+    /// The AI apps section, M24's own block.
     local_ai: Option<Entity<LocalAiSettings>>,
     _keys: Subscription,
     /// Around the page, so `Ctrl+,` can give it the keys and `Tab` goes on
@@ -1670,7 +1670,7 @@ impl SettingsPage {
                         "Your current data is kept on this PC in a folder beside Flumen’s data \
                          folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. \
                          Flumen closes and reopens, with AI apps’ access to your notes off \
-                         until you turn it on again in Settings, Local AI.",
+                         until you turn it on again in Settings, AI apps.",
                         folder = folder
                     )),
             )

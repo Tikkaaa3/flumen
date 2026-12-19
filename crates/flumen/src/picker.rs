@@ -163,12 +163,6 @@ impl Picker {
         self
     }
 
-    /// The same picker `width` pixels wide.
-    pub fn wide(mut self, width: f32) -> Picker {
-        self.width = width;
-        self
-    }
-
     /// What is typed in the field.
     pub fn query<'a>(&self, cx: &'a App) -> &'a str {
         self.field.read(cx).text()

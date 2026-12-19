@@ -17,6 +17,7 @@ mod backdrop;
 mod clipboard;
 mod cursors;
 mod desk;
+pub mod path_env;
 mod pick;
 mod pipe;
 mod save;

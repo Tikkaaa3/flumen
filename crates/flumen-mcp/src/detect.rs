@@ -1,9 +1,6 @@
 //! Which AI app started the `flumen` command, for note history: the
 //! markers each app sets in its shell commands' environment first, then the
-//! names of the command's parent processes, else a plain terminal. And
-//! every app either names ([`found`]): a command one app runs inside another
-//! (Claude Code's shell running `codex exec`) carries both apps' markers,
-//! and Flumen holds it to the strictest of their connections.
+//! names of the command's parent processes, else a plain terminal.
 //!
 //! The markers, as each app's docs or source showed on 2026-11-26:
 //! - `AI_AGENT`: the shared convention (std-env, Vercel's detect-agent);
@@ -49,41 +46,15 @@ pub fn detect(env: &dyn Fn(&str) -> Option<String>, parents: &[String]) -> &'sta
         .unwrap_or("terminal")
 }
 
-/// Every app this run's environment markers name, then every app among its
-/// parent processes, each once, in that order. An app run from another
-/// app's shell inherits that app's markers and has it among its parents,
-/// so both are here.
-pub fn found(env: &dyn Fn(&str) -> Option<String>, parents: &[String]) -> Vec<&'static str> {
-    let mut out: Vec<&'static str> = Vec::new();
-    let from_parents = parents.iter().filter_map(|name| from_process(name));
-    for app in env_apps(env).into_iter().chain(from_parents) {
-        if !out.contains(&app) {
-            out.push(app);
-        }
-    }
-    out
-}
-
 /// The `client` the command sends with every request: the app it runs as
-/// (`app`), every app it found (`found`), the folder it works in, and the
-/// connection code its app's config gave it, which alone proves the app.
-pub fn command_client(
-    app: &str,
-    found: &[&str],
-    cwd: Option<&std::path::Path>,
-    code: Option<&str>,
-) -> serde_json::Value {
-    let mut client = serde_json::json!({
+/// and the folder it works in.
+pub fn command_client(app: &str, cwd: Option<&std::path::Path>) -> serde_json::Value {
+    serde_json::json!({
         "app": app,
         "app_name": app_name(app).unwrap_or("AI app"),
         "via": "command",
         "cwd": cwd.map(|p| p.to_string_lossy().into_owned()),
-        "apps": found,
-    });
-    if let Some(code) = code.map(str::trim).filter(|code| !code.is_empty()) {
-        client["connection"] = serde_json::json!(code);
-    }
-    client
+    })
 }
 
 /// The apps whose markers the environment holds, the shared convention
@@ -294,26 +265,10 @@ mod tests {
         ]);
         let parents = names(&["pwsh.exe", "codex.exe", "pwsh.exe", "claude.exe"]);
         assert_eq!(detect(&env, &parents), "claude");
-        assert_eq!(found(&env, &parents), ["claude", "codex"]);
-        // Only a parent names the other one.
-        let env = env_of(&[("CLAUDECODE", "1")]);
-        assert_eq!(found(&env, &parents), ["claude", "codex"]);
-        assert_eq!(found(&env_of(&[]), &[]), Vec::<&str>::new());
-        let client = command_client(
-            "claude",
-            &["claude", "codex"],
-            Some(std::path::Path::new(r"C:\Work\x")),
-            Some(" code "),
-        );
-        assert_eq!(client["apps"], serde_json::json!(["claude", "codex"]));
-        assert_eq!(client["connection"], "code");
+        let client = command_client("claude", Some(std::path::Path::new(r"C:\Work\x")));
         assert_eq!(client["app_name"], "Claude Code");
         assert_eq!(client["via"], "command");
-        assert!(
-            command_client("terminal", &[], None, Some("  "))
-                .get("connection")
-                .is_none()
-        );
+        assert_eq!(client["cwd"], r"C:\Work\x");
     }
 
     #[test]

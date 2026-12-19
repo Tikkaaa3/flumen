@@ -2,7 +2,9 @@
 //! several notes at once, and the Trash. Each checks every note before it
 //! changes any, so one bad note leaves everything as it was.
 
-use flumen_model::{SpaceId, TRASH_RETENTION_DAYS, TagName, Timestamp, parse_allowlist_tag};
+use flumen_model::{
+    Cover, Layout, SpaceId, TRASH_RETENTION_DAYS, TagName, Timestamp, parse_allowlist_tag,
+};
 use serde_json::{Value, json};
 
 use super::browse::trashed_entry;
@@ -53,7 +55,7 @@ fn notes_arg(
 }
 
 /// `why`, saying too that the call changed nothing.
-fn unchanged(why: String) -> String {
+pub(super) fn unchanged(why: String) -> String {
     match why.ends_with('.') {
         true => format!("{why} Nothing was changed."),
         false => format!("{why}; nothing was changed"),
@@ -62,14 +64,45 @@ fn unchanged(why: String) -> String {
 
 pub(super) async fn organize<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_write(&call.settings)?;
+    match (args.get("notes").is_some(), args.get("folders").is_some()) {
+        (true, true) => {
+            return Err(
+                "folders: give notes or folders, not both in one call; nothing was changed".into(),
+            );
+        }
+        (false, true) => return super::organize_folders::organize_folders(host, call, args).await,
+        (false, false) => {
+            return Err(
+                "notes: give the notes to change, or folders to move, rename, or remove whole"
+                    .into(),
+            );
+        }
+        (true, false) => {}
+    }
+    if args.get("remove").is_some() {
+        return Err(
+            "remove: it is for folders; a note goes to the Trash with trash; nothing was changed"
+                .into(),
+        );
+    }
     let scope = &call.scope;
     let now = host.now();
     let rename = title_arg(args, "rename")?;
     let add = tag_names(args, "add_tags")?;
     let remove = tag_names(args, "remove_tags")?;
     let move_to = str_arg(args, "move_to");
-    if rename.is_none() && move_to.is_none() && add.is_empty() && remove.is_empty() {
-        return Err("nothing to do: give move_to, rename, add_tags, or remove_tags".into());
+    let star = args.get("star").and_then(Value::as_bool);
+    let cover_arg = args.get("cover");
+    if rename.is_none()
+        && move_to.is_none()
+        && add.is_empty()
+        && remove.is_empty()
+        && star.is_none()
+        && cover_arg.is_none()
+    {
+        return Err(
+            "nothing to do: give move_to, rename, add_tags, remove_tags, star, or cover".into(),
+        );
     }
     if let Some(both) = add
         .iter()
@@ -115,9 +148,44 @@ pub(super) async fn organize<H: Host>(host: &mut H, call: &Call, args: &Value) -
                     ));
                 }
             }
+            // Only a page shows a cover picture.
+            if cover_arg.is_some() && (note.layout() != Layout::Pages || note.is_inbox()) {
+                return Err(format!(
+                    "cover: \"{path}\" isn't a page, and only a page takes a cover picture; nothing was changed"
+                ));
+            }
+            // A cover that is there is the person's. No version or Undo
+            // holds a cover, and a replaced picture leaves the image store
+            // at the next start, so nothing could bring it back.
+            if cover_arg.is_some() && note.cover().is_some() {
+                return Err(format!(
+                    "cover: \"{path}\" already has a cover picture, which an AI app can't replace or remove, since nothing would bring it back; the user changes it in Flumen (right-click the note, Change cover or Remove cover); nothing was changed"
+                ));
+            }
         }
         Ok(ids)
     })?;
+    // The picture is stored once, before any note changes.
+    let cover = match cover_arg {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(value) => {
+            let raw = value.as_str().unwrap_or_default();
+            let source = crate::mcp::images::source_of(raw)
+                .map_err(|why| unchanged(format!("cover: {why}")))?
+                .ok_or_else(|| {
+                    unchanged(format!(
+                        "cover: {raw:?} is a web address; Flumen doesn't download pictures, so give the full path of an image file on this PC"
+                    ))
+                })?;
+            let store = host
+                .images()
+                .map_err(|why| unchanged(format!("cover: {why}")))?;
+            let image = crate::mcp::images::import(&store, &source)
+                .map_err(|why| unchanged(format!("cover: {why}")))?;
+            Some(Some(Cover::new(image.hash, 0.5)))
+        }
+    };
 
     for id in &ids {
         keep_before(host, *id);
@@ -142,6 +210,16 @@ pub(super) async fn organize<H: Host>(host: &mut H, call: &Call, args: &Value) -
                 lib.rename_space(*id, title, now);
             }
             retag(lib, call, *id, &add, &remove, now)?;
+            if let Some(star) = star {
+                lib.set_favorite(*id, star).map_err(|_| {
+                    "star: a note can't take a star; nothing more was changed".to_owned()
+                })?;
+            }
+            if let Some(cover) = cover {
+                lib.set_cover(*id, cover).map_err(|_| {
+                    "cover: a note can't take a cover picture; nothing more was changed".to_owned()
+                })?;
+            }
         }
         let notes: Vec<Value> = ids
             .iter()
@@ -152,6 +230,14 @@ pub(super) async fn organize<H: Host>(host: &mut H, call: &Call, args: &Value) -
                     && let Some(note) = lib.space(*id)
                 {
                     entry["tags"] = json!(shown_tags(lib, note, call.tag()));
+                }
+                if let Some(note) = lib.space(*id) {
+                    if star.is_some() {
+                        entry["starred"] = json!(note.is_favorite());
+                    }
+                    if cover.is_some() {
+                        entry["cover"] = json!(note.cover().is_some());
+                    }
                 }
                 entry
             })

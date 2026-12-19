@@ -310,20 +310,13 @@ impl Setting {
             prefs.countdown_min(),
         ];
         values[self as usize] = value;
-        Prefs::new(
+        prefs.with_lengths(
             values[0],
             values[1],
             values[2],
             u8::try_from(values[3]).ok()?,
             values[4],
-            prefs.sound(),
-            prefs.notify(),
         )
-        .map(|next| {
-            next.with_reminder_mode(prefs.reminder_mode())
-                .with_hold_reminders_in_focus(prefs.hold_reminders_in_focus())
-                .with_move_every_min(prefs.move_every_min())
-        })
     }
 }
 
@@ -2191,6 +2184,7 @@ fn set_end_pref(library: &Entity<AppLibrary>, sound: bool, on: bool, cx: &mut Ap
             next.with_reminder_mode(prefs.reminder_mode())
                 .with_hold_reminders_in_focus(prefs.hold_reminders_in_focus())
                 .with_move_every_min(prefs.move_every_min())
+                .with_move_sound(prefs.move_sound())
         }) {
             library.set_prefs(changed);
             cx.notify();

@@ -207,6 +207,10 @@ pub fn value_for(
     {
         return Ok(list);
     }
+    if kinds.contains(&"object") && kinds.contains(&"string") && text.trim_start().starts_with('{')
+    {
+        return json_of(name, &text, "object", Value::is_object);
+    }
     let text = match kinds.iter().find(|k| **k != "null") {
         Some(&"string") if !from_file => inline_text(&text),
         None if !from_file && !looks_json => inline_text(&text),
@@ -423,6 +427,32 @@ pub mod tests {
     fn build_words(tool: &Value, words: &[&str]) -> Result<Value, String> {
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         build(tool, &words, &mut FakeFiles::default())
+    }
+
+    #[test]
+    fn reminders_take_offsets_as_json_and_clock_times_as_text() {
+        let list: Value = serde_json::from_str(include_str!("../tests/tools-full.json")).unwrap();
+        for name in ["create_task", "update_task"] {
+            let tool = list["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap();
+            let title = if name == "create_task" {
+                "title=Kahve"
+            } else {
+                "task=Kahve"
+            };
+            let args = build_words(
+                tool,
+                &[title, r#"reminder={"offset_days":-1,"time":"10:00"}"#],
+            )
+            .unwrap();
+            assert_eq!(args["reminder"]["offset_days"], -1);
+            let args = build_words(tool, &[title, "reminder=10:00"]).unwrap();
+            assert_eq!(args["reminder"], "10:00");
+        }
     }
 
     #[test]

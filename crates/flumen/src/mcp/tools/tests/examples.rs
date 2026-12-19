@@ -72,18 +72,27 @@ fn every_call_the_skill_the_instructions_and_help_show_fits_todays_tools() {
     }
 }
 
-/// A bench working in `Projects/Flumen`, whose Roadmap has the milestone
-/// the examples add to, and whose own plan isn't titled as the example's is.
+/// A bench working in `AI/Projects/Flumen`, the shared project folder
+/// moved into the AI folder as setup and Move lay it out, whose Roadmap has
+/// the milestone the examples add to, and whose own plan isn't titled as
+/// the example's is.
 fn working() -> Bench {
     let mut bench = Bench::new();
-    bench.connect(Some("Projects/Flumen"), false);
+    let now = bench.host.now;
+    let flumen = bench.world.flumen;
+    let lib = bench.host.library();
+    let ai = lib.create_folder("AI", None, now).unwrap();
+    lib.set_folder_shared(ai, true, now).unwrap();
+    let projects = lib.create_folder("Projects", Some(ai), now).unwrap();
+    lib.move_folder(flumen, Some(projects), now).unwrap();
+    bench.work_in("Flumen");
     bench.ok(
         "edit_page",
-        json!({ "note": "Projects/Flumen/Roadmap", "ops": [{ "op": "append", "markdown": "## M2. Sync\n\n- [ ] Upload changes" }] }),
+        json!({ "note": "AI/Projects/Flumen/Roadmap", "ops": [{ "op": "append", "markdown": "## M2. Sync\n\n- [ ] Upload changes" }] }),
     );
     bench.ok(
         "organize",
-        json!({ "notes": ["Projects/Flumen/Plans/Sync plan"], "rename": "Old sync plan" }),
+        json!({ "notes": ["AI/Projects/Flumen/Plans/Sync plan"], "rename": "Old sync plan" }),
     );
     bench
 }
@@ -138,11 +147,15 @@ fn the_one_call_jobs_work_as_shown() {
     );
     // A new milestone goes at the end with its steps; the tick then
     // finds the new one alone.
-    assert_eq!(pages[0]["path"], "Projects/Flumen/Roadmap", "{}", pages[0]);
+    assert_eq!(
+        pages[0]["path"], "AI/Projects/Flumen/Roadmap",
+        "{}",
+        pages[0]
+    );
     assert_eq!(pages[0]["added"], 2, "{}", pages[0]);
     assert_eq!(reply("tick")["logged"], true);
-    assert_eq!(pages[1]["path"], "Preferences/Rust");
-    let roadmap = bench.ok("read", json!({ "note": "Projects/Flumen/Roadmap" }));
+    assert_eq!(pages[1]["path"], "AI/Preferences/Rust");
+    let roadmap = bench.ok("read", json!({ "note": "AI/Projects/Flumen/Roadmap" }));
     assert!(
         roadmap["markdown"]
             .as_str()
@@ -159,7 +172,7 @@ fn the_one_call_jobs_work_as_shown() {
     let read = reply("read");
     assert_eq!(read["notes"].as_array().map(Vec::len), Some(2), "{read}");
     assert!(!read.to_string().contains("\"error\""), "{read}");
-    let log = bench.ok("read", json!({ "note": "Projects/Flumen/Log" }))["markdown"]
+    let log = bench.ok("read", json!({ "note": "AI/Projects/Flumen/Log" }))["markdown"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -191,7 +204,10 @@ fn the_skill_s_examples_work_as_shown() {
     ] {
         assert!(tools.contains(&job), "SKILL.md runs no {job}: {tools:?}");
     }
-    let plan = bench.ok("read", json!({ "note": "Projects/Flumen/Plans/Sync plan" }));
+    let plan = bench.ok(
+        "read",
+        json!({ "note": "AI/Projects/Flumen/Plans/Sync plan" }),
+    );
     assert!(
         plan["markdown"]
             .as_str()
@@ -219,12 +235,15 @@ fn the_diagram_rulebook_s_calls_work_as_shown_by_their_keys() {
         "{tools:?}"
     );
     let (_, made) = &replies[0];
-    assert_eq!(made["path"], "Projects/Flumen/Diagrams/AI access", "{made}");
+    assert_eq!(
+        made["path"], "AI/Projects/Flumen/Diagrams/AI access",
+        "{made}"
+    );
     // The insert put the cache between app and store, by keys; the line
     // and the box removed by key are gone.
     let read = bench.ok(
         "read",
-        json!({ "note": "Projects/Flumen/Diagrams/AI access" }),
+        json!({ "note": "AI/Projects/Flumen/Diagrams/AI access" }),
     );
     let text = read.to_string();
     assert!(
@@ -249,11 +268,27 @@ fn the_tasks_rulebook_s_calls_work_as_shown() {
         bench.host.library().add_column(column, now).unwrap();
     }
     bench.host.library().add_label("work", None, now).unwrap();
+    bench.ok("create_task", json!({ "title": "Water the plants" }));
     let replies = run(&mut bench, rulebook_calls("rulebooks/tasks.md"));
-    let (_, last) = replies.last().unwrap();
-    assert_eq!(last["remaining_seconds"], 25 * 60, "{last}");
+    let tools: Vec<&str> = replies.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(tools.contains(&"board"), "{tools:?}");
+    let deleted = replies
+        .iter()
+        .find(|(_, reply)| reply.get("deleted").is_some())
+        .map(|(_, reply)| reply.clone())
+        .unwrap();
+    assert_eq!(deleted["deleted"]["title"], "Water the plants");
+    // The timer started for the task, then its settings changed.
+    let (_, started) = replies
+        .iter()
+        .rev()
+        .find(|(name, reply)| name == "timer" && reply["state"] == "running")
+        .unwrap();
+    assert_eq!(started["remaining_seconds"], 25 * 60, "{started}");
     assert!(
-        last.to_string().contains("Write the release notes"),
-        "{last}"
+        started.to_string().contains("Write the release notes"),
+        "{started}"
     );
+    let (_, last) = replies.last().unwrap();
+    assert_eq!(last["settings"]["focus"], 50, "{last}");
 }

@@ -1,4 +1,4 @@
-//! Images for the Local AI tools: what each image in a note is, the
+//! Images for the AI apps' tools: what each image in a note is, the
 //! picture itself sized for a model to look at, and images a model adds
 //! from a file on this PC.
 

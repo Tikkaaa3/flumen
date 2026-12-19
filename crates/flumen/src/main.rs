@@ -361,13 +361,6 @@ fn restore_still_waiting(pending_before: bool, pending_after: bool) -> bool {
 }
 
 fn main() {
-    // An AI app's connection code reaches Flumen only in a request. One a
-    // Flumen started from that app's shell inherits (the command starts
-    // Flumen in the tray when it is closed) must not reach what Flumen
-    // starts in turn.
-    // SAFETY: nothing else runs yet, so no other thread reads the
-    // environment.
-    unsafe { std::env::remove_var(mcp::CODE_ENV) };
     // `flumen.exe --mcp` is the MCP bridge an AI app starts once the user
     // connects it in Settings. It speaks MCP on stdin and stdout and never
     // opens a window, takes the single-instance claim, or opens the store.
@@ -515,9 +508,14 @@ fn main() {
     // The installed app on the person's own folder takes over from an
     // installed Focus: its scheduled reminders and app id go. A check, which
     // always names its folder, never touches them.
-    if args.default_data_dir && args.replay.is_none() && flumen_mcp::data_dir::installer_build() {
+    let installed_run =
+        args.default_data_dir && args.replay.is_none() && flumen_mcp::data_dir::installer_build();
+    if installed_run {
         std::thread::spawn(platform::forget_legacy_app_id);
     }
+    // Only this run may put the flumen command on the user's PATH, when an
+    // app that uses it is connected.
+    platform::path_env::allow(installed_run);
     let images = std::sync::Arc::new(flumen_store::ImageStore::new(args.data_dir.join("images")));
 
     application().run(move |cx: &mut App| {

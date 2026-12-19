@@ -56,9 +56,6 @@ pub(super) async fn browse<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
                         Some((parent, _)) => lib
                             .ai_resolve_folder(&parent, scope)
                             .map_err(|err| format!("folder: {err}"))?,
-                        None if scope.strict => {
-                            return Err(format!("folder: {}", PathError::NoProject));
-                        }
                         None => None,
                     };
                     Ok((parent, true))
@@ -67,7 +64,6 @@ pub(super) async fn browse<H: Host>(host: &mut H, call: &Call, args: &Value) -> 
             },
             None => match lib.ai_project(scope) {
                 Some(project) => Ok((Some(project), false)),
-                None if scope.strict => Err(format!("folder: {}", PathError::NoProject)),
                 None => Ok((None, false)),
             },
         }

@@ -63,7 +63,7 @@ impl<P: Persist> Library<P> {
         &self.ai_tag
     }
 
-    /// Takes the AI tag from Local AI settings at start, changing no note.
+    /// Takes the AI tag from Settings, AI apps at start, changing no note.
     /// False for a name that isn't a tag name, which keeps the one held.
     pub fn set_ai_tag(&mut self, raw: &str) -> bool {
         match parse_allowlist_tag(raw) {

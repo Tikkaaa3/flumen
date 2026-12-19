@@ -23,11 +23,12 @@ fn markdown(bench: &mut Bench, note: &str) -> String {
 /// Setup's `## Places` section, as the setup rulebook writes it.
 const PLACES: &str = "- Projects: Projects\n- Topics: Topics\n- Archive: Archive\n- Quick notes: scratch\n- In a project: Index, Roadmap, Architecture, Log\n- Plans: Plans\n- Decisions: Decisions, named D-0001 Title\n- Research: Research\n- Diagrams: Diagrams";
 
-/// The top-level `Index`, with plain sentences above its Places section
-/// and another section after it.
+/// The top-level `Index` of the old layout, as an earlier setup wrote it,
+/// with plain sentences above its Places section and another section after
+/// it.
 fn setup_index(bench: &mut Bench, places: &str) -> SpaceId {
     let text = format!(
-        "How I keep notes.\n\n- Projects: one folder per project in Projects, e.g. Projects/Flumen.\n\n## Places\n\n{places}\n\n## After\n\n- Decisions: Elsewhere, named X-1 Title"
+        "How I keep notes.\n\n- Projects: one folder per project in Projects, e.g. Projects/Flumen.\n\n## Places\n\n{places}\n\n## After\n\n- Decisions: Elsewhere, named X-1 Title\n\nFlumen setup 1, 2026-11-20."
     );
     bench.page("Index", &text, None, true, &[])
 }
@@ -35,24 +36,24 @@ fn setup_index(bench: &mut Bench, places: &str) -> SpaceId {
 /// A bench whose connection works in `Projects/Flumen`.
 fn in_focus() -> Bench {
     let mut bench = Bench::new();
-    bench.connect(Some("Projects/Flumen"), false);
+    bench.work_in("Flumen");
     bench
 }
 
 #[test]
 fn context_gives_every_place_and_the_next_decision() {
     let mut bench = in_focus();
-    // Before setup: the defaults.
+    // Before setup: the defaults, in the AI folder.
     let context = bench.ok("context", json!({}));
     assert_eq!(context["next_decision"], "0001");
     assert_eq!(
         context["places"],
         json!({
-            "projects": "Projects", "topics": "Topics",
+            "projects": "AI/Projects", "topics": "AI/Topics",
             "plans": "Projects/Flumen/Plans", "decisions": "Projects/Flumen/Decisions",
             "research": "Projects/Flumen/Research", "diagrams": "Projects/Flumen/Diagrams",
             "roadmap": "Projects/Flumen/Roadmap", "log": "Projects/Flumen/Log",
-            "quick": "scratch notes at the top level"
+            "quick": "AI/Quick notes"
         })
     );
     // Setup's section, with a renamed folder; the section after it and the
@@ -76,7 +77,7 @@ fn context_gives_every_place_and_the_next_decision() {
     assert_eq!(context["places"]["log"], "Projects/Flumen/Changes");
     assert_eq!(context["places"]["topics"], "Notes");
     // With no project: the top-level places only.
-    bench.settings.connections.clear();
+    bench.work_in("Nowhere");
     let context = bench.ok("context", json!({}));
     assert!(context.get("next_decision").is_none());
     assert_eq!(
@@ -87,7 +88,7 @@ fn context_gives_every_place_and_the_next_decision() {
 }
 
 #[test]
-fn context_takes_a_project_and_a_strict_connection_only_its_own() {
+fn context_takes_a_project() {
     let mut bench = in_focus();
     bench.ok(
         "create_page",
@@ -127,7 +128,7 @@ fn context_takes_a_project_and_a_strict_connection_only_its_own() {
         "{missing}"
     );
     assert!(
-        missing.contains("this connection's project is \"Projects/Flumen\""),
+        missing.contains("the project of the folder this app works in is \"Projects/Flumen\""),
         "{missing}"
     );
     let private = bench.err("context", json!({ "project": "Projects/Secret stuff" }));
@@ -135,15 +136,6 @@ fn context_takes_a_project_and_a_strict_connection_only_its_own() {
         private.starts_with("project:") && !private.contains("Hidden"),
         "{private}"
     );
-    // Strict: only its own project.
-    bench.connect(Some("Projects/Flumen"), true);
-    let own = bench.ok("context", json!({ "project": "Projects/Flumen" }));
-    assert_eq!(own["project"]["path"], "Projects/Flumen");
-    for other in ["Projects/Orbit", "Projects/Flumen/Plans"] {
-        let refused = bench.err("context", json!({ "project": other }));
-        assert!(refused.contains("strict"), "{other}: {refused}");
-        assert!(!refused.contains("Orbit: a space game"), "{refused}");
-    }
 }
 
 #[test]
@@ -430,7 +422,11 @@ fn tick_finds_the_step_and_adds_beside_it_as_one_undo_step() {
     assert!(bad.starts_with("add_after:"), "{bad}");
     assert!(bench.versions(bench.world.roadmap).len() >= 2);
     // A project without a Roadmap says so and names note.
-    bench.connect(Some("Projects/Flumen/Plans"), false);
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "Projects/Atlas", "markdown": "Atlas." }),
+    );
+    bench.work_in("Atlas");
     let missing = bench.err("tick", json!({ "step": "M2 Sync" }));
     assert!(
         missing.contains("no Roadmap page") && missing.contains("give note"),
@@ -446,21 +442,21 @@ fn note_is_a_scratch_note_or_goes_where_places_say() {
         "note",
         json!({ "text": "Buy milk\n\nAnd eggs.", "tags": ["home"] }),
     );
+    // Before setup: in the AI folder's quick notes, untagged.
+    assert_eq!(made["path"], "AI/Quick notes/Buy milk");
+    assert_eq!(made["tags"], json!(["home"]));
+    let titled = bench.ok("note", json!({ "text": "A thought.", "title": "Idea" }));
+    assert_eq!(titled["path"], "AI/Quick notes/Idea");
+    // The old layout's scratch notes: at the top level, tagged.
+    let mut old = in_focus();
+    setup_index(&mut old, PLACES);
+    let made = old.ok("note", json!({ "text": "Buy milk", "tags": ["home"] }));
     assert_eq!(made["path"], "Buy milk");
     assert_eq!(made["tags"], json!(["home", "scratch"]));
-    let titled = bench.ok("note", json!({ "text": "A thought.", "title": "Idea" }));
-    assert_eq!(titled["path"], "Idea");
     setup_index(&mut bench, "- Quick notes: Inbox");
     let filed = bench.ok("note", json!({ "text": "Call the bank." }));
     assert_eq!(filed["path"], "Inbox/Call the bank.");
     assert!(filed.get("tags").is_none(), "{filed}");
-    // A strict connection keeps them in its project.
-    bench.connect(Some("Projects/Flumen"), true);
-    let strict = bench.ok("note", json!({ "text": "Strict thought." }));
-    assert_eq!(strict["path"], "Projects/Flumen/Strict thought.");
-    let context = bench.ok("context", json!({}));
-    assert!(context["places"].get("topics").is_none());
-    assert_eq!(context["places"]["quick"], "Projects/Flumen");
     let empty = bench.err("note", json!({ "text": "  " }));
     assert!(empty.starts_with("text: it is empty"), "{empty}");
     bench.assert_nothing_private();
@@ -476,7 +472,7 @@ fn the_task_tools_need_a_project_and_edit_access() {
     ] {
         let err = bench.err(tool, args);
         assert!(
-            err.starts_with("project: this connection has no project folder; give project"),
+            err.starts_with("project: no project folder is named after the folder this app works in; give project"),
             "{tool}: {err}"
         );
     }
@@ -536,7 +532,7 @@ fn a_private_folder_or_page_of_the_same_name_is_never_used() {
         false,
         &[],
     );
-    bench.connect(Some("Projects/Orbit"), false);
+    bench.work_in("Orbit");
     let err = bench.err(
         "decide",
         json!({ "title": "Use SQLite", "markdown": "Yes." }),
@@ -560,27 +556,9 @@ fn a_private_folder_or_page_of_the_same_name_is_never_used() {
 }
 
 #[test]
-fn strict_reads_only_its_projects_places_and_two_logs_or_an_empty_step_are_errors() {
+fn two_logs_or_an_empty_step_are_errors() {
     let mut bench = in_focus();
     setup_index(&mut bench, PLACES);
-    bench.connect(Some("Projects/Flumen"), true);
-    // The top-level Index is outside a strict project, so its naming isn't used.
-    assert_eq!(bench.ok("context", json!({}))["next_decision"], "0001");
-    bench.ok(
-        "create_page",
-        json!({ "title": "Index", "folder": "Projects/Flumen", "markdown": "Flumen.
-
-## Places
-
-- Decisions: Decisions, named F-01 Title" }),
-    );
-    let made = bench.ok(
-        "decide",
-        json!({ "title": "Pick SQLite", "markdown": "Yes." }),
-    );
-    assert_eq!(made["path"], "Projects/Flumen/Decisions/F-01 Pick SQLite");
-    // Two visible Logs: the error lists them, and no third is made.
-    bench.connect(Some("Projects/Flumen"), false);
     let flumen = bench.world.flumen;
     bench.page("Log", "- One.", Some(flumen), false, &[]);
     bench.page("log", "- Two.", Some(flumen), false, &[]);
@@ -597,29 +575,7 @@ fn strict_reads_only_its_projects_places_and_two_logs_or_an_empty_step_are_error
 
 #[test]
 fn decide_takes_the_naming_from_the_decision_pages_when_no_index_it_reads_gives_it() {
-    // Strict: setup's Index names D-0001, which a strict call can't read;
-    // the decision already there shows the naming, and its number goes on.
-    let mut bench = in_focus();
-    setup_index(&mut bench, PLACES);
-    let first = bench.ok(
-        "decide",
-        json!({ "title": "Store versions in SQLite", "markdown": "Yes." }),
-    );
-    assert_eq!(first["number"], "D-0001");
-    bench.connect(Some("Projects/Flumen"), true);
-    assert_eq!(bench.ok("context", json!({}))["next_decision"], "D-0002");
-    let strict = bench.ok(
-        "decide",
-        json!({ "title": "Sync over HTTPS", "markdown": "It passes firewalls." }),
-    );
-    assert_eq!(
-        strict["path"],
-        "Projects/Flumen/Decisions/D-0002 Sync over HTTPS"
-    );
-    assert_eq!(strict["number"], "D-0002");
-    bench.assert_nothing_private();
-
-    // Normal, with no Index: the form most pages there share, past pages
+    // With no Index: the form most pages there share, past pages
     // in other forms and pages that aren't numbered.
     let mut bench = in_focus();
     let now = bench.host.now;
@@ -778,7 +734,7 @@ fn a_log_whose_newest_date_reads_both_ways_takes_its_form_from_older_lines_or_al
     );
     bench.ok(
         "create_page",
-        json!({ "title": "Index", "folder": "Preferences", "markdown": "- Write dates like 11/05/2026, US style." }),
+        json!({ "title": "Index", "folder": "AI/Preferences", "markdown": "- Write dates like 11/05/2026, US style." }),
     );
     let added = bench.ok("log", json!({ "text": "Shipped the fix." }));
     assert_eq!(
@@ -796,7 +752,7 @@ fn a_log_whose_newest_date_reads_both_ways_takes_its_form_from_older_lines_or_al
     );
     bench.ok(
         "create_page",
-        json!({ "title": "Index", "folder": "Preferences", "markdown": "- Write dates like 11/05/2026." }),
+        json!({ "title": "Index", "folder": "AI/Preferences", "markdown": "- Write dates like 11/05/2026." }),
     );
     let added = bench.ok("log", json!({ "text": "Shipped the fix." }));
     assert_eq!(
@@ -870,12 +826,16 @@ fn a_roadmap_milestone_is_made_added_to_and_ticked_in_one_call() {
         "{log}"
     );
     // A project with no Roadmap gets one.
-    bench.connect(Some("Projects/Flumen/Plans"), false);
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "Projects/Atlas", "markdown": "Atlas." }),
+    );
+    bench.work_in("Atlas");
     let fresh = bench.ok(
         "create_page",
         json!({ "kind": "roadmap", "milestone": "M1", "steps": ["One"] }),
     );
-    assert_eq!(fresh["path"], "Projects/Flumen/Plans/Roadmap", "{fresh}");
+    assert_eq!(fresh["path"], "Projects/Atlas/Roadmap", "{fresh}");
     assert_eq!(fresh["made"], true, "{fresh}");
     // Slips name the field and show the call.
     let unnamed = bench.err("create_page", json!({ "kind": "roadmap", "steps": ["x"] }));

@@ -369,11 +369,13 @@ pub fn tool_definitions(settings: &McpSettings) -> Vec<Value> {
         .collect()
 }
 
-/// The most characters the MCP tool list may take (M31b), and the share of
-/// it the two diagram tools may take; the other tools share the rest, so
-/// neither part grows into the other's room.
+/// The most characters the MCP tool list may take, and the share of it the
+/// two diagram tools may take; the other tools share the rest, so neither
+/// part grows into the other's room. 12,000 in M31b; 13,100 since AI apps
+/// reach reminders, deleting tasks, card colours, the `board` tool, stars,
+/// page covers, and the timer's settings.
 #[cfg(test)]
-pub(super) const LIST_MAX: usize = 12_000;
+pub(super) const LIST_MAX: usize = 13_100;
 #[cfg(test)]
 pub(super) const DIAGRAM_SHARE: usize = 3_320;
 
@@ -393,7 +395,7 @@ pub(super) fn list_shares(tools: &[Value]) -> (usize, usize) {
 /// Fields the MCP list leaves out to stay short, which every call still
 /// takes and `flumen help` shows: what a reply or an error names when it is
 /// needed (a cut-off read's `next_from`), and what few jobs use.
-const UNLISTED: [(&str, &str); 29] = [
+const UNLISTED: [(&str, &str); 30] = [
     ("edit_page", "detail"),
     ("create_page", "rules"),
     ("browse", "detail"),
@@ -412,6 +414,7 @@ const UNLISTED: [(&str, &str); 29] = [
     ("create_page", "project"),
     ("create_page", "log"),
     ("create_canvas", "log"),
+    ("create_canvas", "project"),
     ("create_canvas", "detail"),
     ("edit_canvas", "detail"),
     ("decide", "status"),
@@ -504,7 +507,7 @@ pub(super) fn not_a_tool(settings: &McpSettings, name: &str) -> String {
                 Ok(()) => format!("{name} is off"),
             };
         }
-        "tasks" | "create_task" | "update_task" => super::require_tasks(settings),
+        "tasks" | "create_task" | "update_task" | "board" => super::require_tasks(settings),
         "timer" => super::require_timer(settings),
         "setup" if !settings.notes_access.can_write() => {
             return super::setup::NEEDS_EDIT.to_owned();
@@ -554,7 +557,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }
         tools.push(json!({
             "name": "browse",
-            "description": "List a folder (default: the project, else the top): its Index line, folders, notes, newest first.",
+            "description": "List folder, project or root: Index, folders, newest notes.",
             "annotations": reads(),
             "inputSchema": { "type": "object", "properties": browse }
         }));
@@ -583,7 +586,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }
         tools.push(json!({
             "name": "read",
-            "description": "Read notes: a page as Markdown, a note space as boxes and lines, and links.",
+            "description": "Read Markdown, boxes, lines and links.",
             "annotations": reads(),
             "inputSchema": { "type": "object", "properties": read, "required": ["note"] }
         }));
@@ -626,7 +629,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }
         tools.push(json!({
             "name": "create_page",
-            "description": "Make a page from Markdown, or by kind from its parts, placed and logged.",
+            "description": "Create and log a page from Markdown or fields.",
             "annotations": writes(),
             "inputSchema": { "type": "object", "properties": page }
         }));
@@ -676,6 +679,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
             "canvas": canvas,
             "title": { "type": "string" },
             "folder": { "type": "string" },
+            "project": { "type": "string" },
             "tags": strings(),
             "log": log.clone(),
             "detail": detail()
@@ -689,7 +693,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }));
         tools.push(json!({
             "name": "edit_page",
-            "description": "Change a page: append adds Markdown at the end or under a heading (?? lines are cards); ops change it, all or none, finding blocks by text.",
+            "description": "Append Markdown or edit by text atomically. ?? lines are cards.",
             "annotations": removes(),
             "inputSchema": {
                 "type": "object",
@@ -779,18 +783,21 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }));
         tools.push(json!({
             "name": "organize",
-            "description": "Move, rename, and tag notes.",
+            "description": "Move, rename, tag, star notes; set a page's cover. Move, rename, remove shared folders.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "notes": notes_list(),
-                    "move_to": { "type": "string", "description": "Made if missing; \"\" is the top level" },
-                    "rename": { "type": "string", "description": "For one note" },
+                    "folders": { "type": "array", "items": { "type": "string" } },
+                    "move_to": { "type": "string", "description": "Made if missing; \"\": top level" },
+                    "rename": { "type": "string", "description": "For one" },
+                    "remove": { "type": "boolean" },
                     "add_tags": strings(),
-                    "remove_tags": strings()
-                },
-                "required": ["notes"]
+                    "remove_tags": strings(),
+                    "star": { "type": "boolean" },
+                    "cover": { "type": ["string", "null"], "description": "An image file's full path" }
+                }
             }
         }));
         // The common jobs, one call each, placed and named as the
@@ -863,12 +870,14 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }));
         tools.push(json!({
             "name": "setup",
-            "description": "Set up the user's notes: no answers gives the rounds to show; answers make every folder and Index.",
+            "description": "Preview AI setup, then submit answers.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "answers": { "type": "object", "description": "{}: the defaults; else lines by round.item, like {\"3.2\": \"Dates: 27.11.2026.\"}, and picks: [{text, to, from}]" }
+                    "review":{"type":"string","description":"open or key"},
+                    "preview":{"type":"object","description":"answers, workspace or reorganize"},
+                    "answers":{"type":"object","description":"language, date, labels, project, about, picks, workspace or reorganize"}
                 }
             }
         }));
@@ -891,6 +900,11 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
     if settings.allow_tasks {
         let estimate = "Like 30m or 1h 15m";
         let repeat = "daily, weekly, monthly, yearly, or \"every 2 weeks\"";
+        let reminder = r#"09:00, 2026-12-20 09:00 or {offset_days:-1,time:"09:00"}"#;
+        let colors = json!([
+            "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"
+        ]);
+        let names = json!({ "type": ["string", "array"], "items": { "type": "string" } });
         tools.push(json!({
             "name": "tasks",
             "description": "List tasks, or the board's cards.",
@@ -920,14 +934,16 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                     "checklist": strings(),
                     "estimate": { "type": ["string", "integer"], "description": estimate },
                     "repeat": { "type": "string", "description": repeat },
-                    "labels": strings()
+                    "reminder": { "type": ["string","object"], "description": reminder },
+                    "labels": strings(),
+                    "cover": { "type": "string", "enum": colors }
                 },
                 "required": ["title"]
             }
         }));
         tools.push(json!({
             "name": "update_task",
-            "description": "Change a task or card; null clears due, estimate, or repeat.",
+            "description": "Change a task or card; null clears due, estimate, repeat, reminder, or cover.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
@@ -944,17 +960,47 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                     "remove_step": { "type": "string" },
                     "estimate": { "type": ["string", "integer", "null"] },
                     "repeat": { "type": ["string", "null"] },
-                    "labels": { "type": "array", "items": { "type": "string" }, "description": "Replaces its labels" }
+                    "reminder": { "type": ["string","object","null"] },
+                    "labels": { "type": "array", "items": { "type": "string" }, "description": "Replaces its labels" },
+                    "cover": { "type": ["string", "null"] },
+                    "delete": { "type": "boolean", "description": "false undoes it" }
                 },
                 "required": ["task"]
+            }
+        }));
+        tools.push(json!({
+            "name": "board",
+            "description": "Make the board's columns and labels, rename one, or colour labels.",
+            "annotations": writes(),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "column": names.clone(),
+                    "label": names,
+                    "rename": { "type": "string", "description": "The new name of the one named" },
+                    "color": { "type": "string", "description": "A label's, as a card's cover" }
+                }
             }
         }));
     }
 
     if settings.allow_timer {
+        let mut lengths = json!({ "type": "object", "description": "Minutes: focus, short_break, long_break, countdown; and long_break_every" });
+        if full {
+            let minutes = json!({ "type": "integer", "description": "Minutes" });
+            lengths["properties"] = json!({
+                "focus": minutes.clone(),
+                "short_break": minutes.clone(),
+                "long_break": minutes.clone(),
+                "countdown": minutes,
+                "long_break_every": { "type": "integer", "description": "Focus intervals before a long break" },
+                "sound": { "type": "boolean", "description": "Read only: the user's" },
+                "notification": { "type": "boolean", "description": "Read only: the user's" }
+            });
+        }
         tools.push(json!({
             "name": "timer",
-            "description": "Read or control the Focus timer.",
+            "description": "Read or control the Focus timer, and change its settings.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
@@ -962,7 +1008,8 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                     "action": { "type": "string", "enum": ["start", "pause", "resume", "stop", "reset", "start_next"] },
                     "mode": { "type": "string", "enum": ["pomodoro", "countdown", "stopwatch"] },
                     "minutes": { "type": "integer", "minimum": 1, "maximum": 600, "description": "A countdown's length" },
-                    "task": { "type": "string", "description": "Its title or id" }
+                    "task": { "type": "string", "description": "Its title or id" },
+                    "settings": lengths
                 }
             }
         }));
@@ -992,9 +1039,9 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
 fn example(tool: &str) -> Option<Value> {
     Some(match tool {
         "context" => json!({ "model": "Claude Opus 5.5" }),
-        "browse" => json!({ "folder": "Projects/Flumen" }),
+        "browse" => json!({ "folder": "AI/Projects/Flumen" }),
         "search" => json!({ "query": "sync conflicts" }),
-        "read" => json!({ "note": "Projects/Flumen/Plans/Sync plan" }),
+        "read" => json!({ "note": "AI/Projects/Flumen/Plans/Sync plan" }),
         "create_page" => {
             json!({ "kind": "plan", "title": "Sync plan", "goal": "Keep notes the same on two PCs.", "steps": ["Pick a format", "Upload changes"] })
         }
@@ -1002,10 +1049,10 @@ fn example(tool: &str) -> Option<Value> {
             json!({ "title": "Sync flow", "canvas": { "nodes": [{ "id": "a", "text": "Edit" }, { "id": "b", "text": "Upload" }], "edges": [{ "fromNode": "a", "toNode": "b" }] } })
         }
         "edit_page" => {
-            json!({ "note": "Projects/Flumen/Roadmap", "under": "M2. Sync", "append": "- [ ] Show the last sync time" })
+            json!({ "note": "AI/Projects/Flumen/Roadmap", "under": "M2. Sync", "append": "- [ ] Show the last sync time" })
         }
         "edit_canvas" => {
-            json!({ "note": "Projects/Flumen/Diagrams/Sync flow", "add_nodes": [{ "id": "c", "text": "Merge", "below": "b" }] })
+            json!({ "note": "AI/Projects/Flumen/Diagrams/Sync flow", "add_nodes": [{ "id": "c", "text": "Merge", "below": "b" }] })
         }
         "organize" => json!({ "notes": ["Buy milk"], "move_to": "Inbox" }),
         "note" => json!({ "text": "Call the bank about the card." }),
@@ -1014,12 +1061,13 @@ fn example(tool: &str) -> Option<Value> {
             json!({ "title": "Keep versions in SQLite", "context": "Restores must be atomic.", "decision": "Keep versions as rows in SQLite." })
         }
         "tick" => json!({ "step": "Upload changes", "add_after": "Retry failed uploads" }),
-        "setup" => json!({ "answers": { "3.2": "Dates: 27.11.2026." } }),
+        "setup" => json!({ "answers": { "date": "27.11.2026" } }),
         "trash" => json!({ "notes": ["Old draft"] }),
         "restore" => json!({ "notes": ["Old draft"] }),
         "tasks" => json!({ "view": "today" }),
         "create_task" => json!({ "title": "Renew my passport", "due": "2026-12-01" }),
-        "update_task" => json!({ "task": "Renew my passport", "done": true }),
+        "update_task" => json!({ "task": "Renew my passport", "reminder": "1 day before 09:00" }),
+        "board" => json!({ "label": "Waiting", "color": "orange" }),
         "timer" => json!({ "action": "start", "minutes": 25, "task": "Renew my passport" }),
         _ => return None,
     })
@@ -1149,7 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn the_nineteen_tools_are_listed_by_what_is_switched_on() {
+    fn the_tools_are_listed_by_what_is_switched_on() {
         assert_eq!(
             names(&all_on()),
             [
@@ -1172,6 +1220,7 @@ mod tests {
                 "tasks",
                 "create_task",
                 "update_task",
+                "board",
                 "timer"
             ]
         );
@@ -1233,7 +1282,6 @@ mod tests {
             ("create_canvas", "canvas"),
             ("edit_page", "note"),
             ("edit_canvas", "note"),
-            ("organize", "notes"),
             ("trash", "notes"),
             ("restore", "notes"),
             ("create_task", "title"),

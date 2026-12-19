@@ -3,8 +3,7 @@
 //! context an agent reads at the start of a task.
 //!
 //! A note is visible to an AI app when it is not deleted and carries the
-//! allowlist tag, in the Trash too; with `strict`, it must also sit in the
-//! connection's project folder. A shared folder gives its notes the tag
+//! allowlist tag, in the Trash too. A shared folder gives its notes the tag
 //! (`ai_tagging.rs`), so the tag alone decides. A folder shows when it is
 //! shared, or a folder or note below it shows, so a private folder never
 //! shows, not even its name. Every function here answers only from what
@@ -15,6 +14,8 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fmt;
 
+use super::ai_home::AiHome;
+use super::folders::AI_FOLDER;
 use super::note_links::{NoteNames, link_title, path_key};
 use super::{AddedCards, CanvasOps, CanvasSpec, PageEdits, PageOp, UpdatedCanvas, touch};
 use super::{AiNoteError, Change, CreatedCanvas, Library, MeasureBox, Persist, Refused};
@@ -27,10 +28,10 @@ use crate::space::{Layout, Lifecycle, Space};
 use crate::tag::TagName;
 use crate::time::Timestamp;
 
-/// The folder Flumen reads the Always preferences from, by this name at the
-/// top level.
+/// The folder Flumen reads the Always preferences from, by this name in
+/// the home (`Library::ai_home`).
 pub const PREFERENCES_FOLDER: &str = "Preferences";
-/// The folder of the user's own skills, by this name at the top level.
+/// The folder of the user's own skills, by this name in the home.
 pub const SKILLS_FOLDER: &str = "Skills";
 /// The folder setup keeps project folders in, by this name at any depth.
 pub const PROJECTS_FOLDER: &str = "Projects";
@@ -64,12 +65,9 @@ pub struct AiPreference {
 pub struct AiScope {
     /// The tag that shares a note on its own, from `McpSettings`.
     pub allowlist_tag: String,
-    /// The connection's project folder. New notes go there, and browse and
-    /// search start there.
+    /// The project folder named after the folder the app works in. New
+    /// notes go there, and browse and search start there. It limits nothing.
     pub project: Option<FolderId>,
-    /// Nothing outside `project` shows. Strict with no project that shows
-    /// sees nothing.
-    pub strict: bool,
 }
 
 impl AiScope {
@@ -78,24 +76,11 @@ impl AiScope {
         AiScope {
             allowlist_tag: allowlist_tag.into(),
             project: None,
-            strict: false,
         }
     }
 
-    pub fn with_project(self, project: Option<FolderId>, strict: bool) -> AiScope {
-        AiScope {
-            project,
-            strict,
-            ..self
-        }
-    }
-
-    /// The same scope with nothing held outside the project.
-    fn open(&self) -> AiScope {
-        AiScope {
-            strict: false,
-            ..self.clone()
-        }
+    pub fn with_project(self, project: Option<FolderId>) -> AiScope {
+        AiScope { project, ..self }
     }
 }
 
@@ -127,10 +112,6 @@ pub enum PathError {
     Several { path: String, ids: Vec<SpaceId> },
     /// A folder the agent can't see has this name at this place.
     PrivateFolder { path: String },
-    /// The connection is strict and the path is outside its project.
-    OutsideProject { path: String, project: String },
-    /// The connection is strict and has no project folder that shows.
-    NoProject,
     /// The path goes deeper than [`AI_PATH_DEPTH_MAX`] folders.
     TooDeep { path: String },
 }
@@ -167,17 +148,6 @@ impl fmt::Display for PathError {
                 "You have a private folder named \"{path}\" here. Ask the user to share it in \
                  Flumen (right-click it, Share with AI), or pick another name."
             ),
-            PathError::OutsideProject { path, project } => write!(
-                f,
-                "\"{path}\" is outside the project folder \"{project}\", and this connection \
-                 is strict; use a path inside it"
-            ),
-            PathError::NoProject => write!(
-                f,
-                "this connection is strict and has no project folder yet, so it sees no \
-                 notes; ask the user to allow the project it asks for, or pick one, in Flumen \
-                 Settings, Local AI, under this app"
-            ),
             PathError::TooDeep { .. } => write!(
                 f,
                 "the path goes more than {AI_PATH_DEPTH_MAX} folders deep; use a shorter one"
@@ -191,11 +161,12 @@ impl std::error::Error for PathError {}
 /// What an agent reads at the start of a task, cheap to build.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct AiContext {
-    /// A visible top-level page titled `Index` exists.
+    /// The home's path: `AI`, or `""` for the top level (`Library::ai_home`).
+    pub home: String,
+    /// The home holds a visible page titled `Index`.
     pub setup_done: bool,
     /// That page as Markdown, cut at [`PROJECT_INDEX_MAX`] characters: the
-    /// answers setup wrote. `None` until setup has run, and under `strict`,
-    /// since it sits outside the project.
+    /// answers setup wrote. `None` until setup has run.
     pub root_index: Option<String>,
     /// The list items or lines of `Preferences/Index`, at most
     /// [`ALWAYS_MAX`].
@@ -203,7 +174,6 @@ pub struct AiContext {
     /// `Preferences/Index` held more than [`ALWAYS_MAX`].
     pub always_truncated: bool,
     /// The titles of the other visible pages directly in `Preferences/`.
-    /// Empty under `strict`, which can't read them.
     pub topics: Vec<String>,
     /// Those pages' lines, in the order of `topics`, as the Always lines
     /// are gathered. A page whose document isn't in memory has none.
@@ -213,7 +183,6 @@ pub struct AiContext {
     /// The project's `Index` as Markdown, cut at [`PROJECT_INDEX_MAX`]
     /// characters.
     pub project_index: Option<String>,
-    pub strict: bool,
 }
 
 /// One Preferences topic's lines: the rules for one kind of work.
@@ -249,9 +218,6 @@ impl From<String> for AiTopic {
 /// What `Library::sees` needs of a scope, worked out once per call.
 struct Sight {
     tag: Option<crate::id::TagId>,
-    strict: bool,
-    /// The project when `strict`; `None` there sees nothing.
-    project: Option<FolderId>,
 }
 
 /// How the AI verbs of `ai.rs` decide which notes they may touch: by the
@@ -364,28 +330,12 @@ impl<P: Persist> Library<P> {
     fn sight(&self, scope: &AiScope) -> Sight {
         Sight {
             tag: self.ai_tag_id(&scope.allowlist_tag),
-            strict: scope.strict,
-            project: if scope.strict {
-                self.ai_project(scope)
-            } else {
-                None
-            },
         }
     }
 
     /// Whether `note` is visible by its tag, in the Trash or not.
     fn sees(&self, note: &Space, sight: &Sight) -> bool {
-        if note.is_inbox() || !sight.tag.is_some_and(|tag| note.tags().contains(&tag)) {
-            return false;
-        }
-        if !sight.strict {
-            return true;
-        }
-        // Through the folders it sits in as stored, so a note in a folder
-        // in the Trash is still in its project.
-        sight
-            .project
-            .is_some_and(|project| self.stored_within(note, project))
+        !note.is_inbox() && sight.tag.is_some_and(|tag| note.tags().contains(&tag))
     }
 
     /// `sees` for one note under `scope`.
@@ -394,8 +344,7 @@ impl<P: Persist> Library<P> {
     }
 
     /// Whether an AI app with `scope` may see `space`: an active note, not
-    /// the Inbox, that carries the allowlist tag, inside the project when
-    /// `strict`.
+    /// the Inbox, that carries the allowlist tag.
     pub fn ai_visible(&self, space: SpaceId, scope: &AiScope) -> bool {
         self.spaces
             .get(&space)
@@ -440,13 +389,11 @@ impl<P: Persist> Library<P> {
         out
     }
 
-    /// The connection's project folder, when it shows to the scope without
-    /// `strict`. A project that is private counts as none.
+    /// The app's project folder, when it shows to the scope. A
+    /// project that is private counts as none.
     pub fn ai_project(&self, scope: &AiScope) -> Option<FolderId> {
         let project = scope.project?;
-        self.shown_folders(&scope.open(), false)
-            .contains(&project)
-            .then_some(project)
+        self.ai_folder_shows(project, scope).then_some(project)
     }
 
     /// The folders that show to `scope`. `trash` counts trashed notes
@@ -474,30 +421,24 @@ impl<P: Persist> Library<P> {
                 at = self.folder(id).and_then(Folder::parent);
             }
         }
-        if scope.strict {
-            match sight.project {
-                Some(project) => shown.retain(|id| self.folder_within(*id, project)),
-                None => shown.clear(),
-            }
-        }
         shown
     }
 
     /// Whether folder `id` shows to `scope`: it is shared, or a folder or
-    /// note below it shows, and with `strict` it is the project or in it.
+    /// note below it shows.
     pub fn ai_folder_shows(&self, id: FolderId, scope: &AiScope) -> bool {
         self.shown_folders(scope, false).contains(&id)
     }
 
     /// The trimmed tree: every folder that shows to `scope`, parents before
-    /// children, by path. With `strict` it starts at the project.
+    /// children, by path.
     pub fn ai_visible_folders(&self, scope: &AiScope) -> Vec<FolderId> {
         self.sorted_folders(self.shown_folders(scope, false))
     }
 
-    /// The folders that can be a connection's project: every folder that
-    /// shows to `scope`. Settings offers these, and Connect copies each
-    /// one's `Index`, so a change to any project's rules is told.
+    /// The folders that can be an app's project: every folder that
+    /// shows to `scope`. Connect copies each one's `Index`, so a change to
+    /// any project's rules is told.
     pub fn ai_project_folders(&self, scope: &AiScope) -> Vec<FolderId> {
         self.ai_visible_folders(scope)
     }
@@ -629,6 +570,16 @@ impl<P: Persist> Library<P> {
                 .filter(|note| sees(note) && path_key(&self.note_path(note)) == key)
                 .collect()
         };
+        if found.is_empty()
+            && let Some(inside) = self.in_home(wanted, scope)
+        {
+            let key = path_key(&inside);
+            found = self
+                .spaces
+                .values()
+                .filter(|note| sees(note) && path_key(&self.note_path(note)) == key)
+                .collect();
+        }
         match found.len() {
             1 => Ok(found[0].id()),
             0 => Err(PathError::NoNote {
@@ -647,7 +598,10 @@ impl<P: Persist> Library<P> {
 
     /// The note `id_or_path` names among those `scope` sees: its id, or its
     /// path, matched ignoring case and extra spaces. A note it can't see
-    /// never matches, and the error is the one a missing note gives.
+    /// never matches, and the error is the one a missing note gives. A path
+    /// that names nothing is looked for in the home too, when the home is
+    /// `AI` and the path's first folder isn't a top-level one
+    /// (`Projects/Flumen/Log` finds `AI/Projects/Flumen/Log`).
     pub fn ai_resolve_note(&self, id_or_path: &str, scope: &AiScope) -> Result<SpaceId, PathError> {
         self.resolve_in(id_or_path, scope, false)
     }
@@ -661,42 +615,31 @@ impl<P: Persist> Library<P> {
         self.resolve_in(id_or_path, scope, true)
     }
 
-    /// Refuses `key` under a strict scope when it isn't the project or in
-    /// it. `Ok` when the scope isn't strict.
-    fn check_in_project(&self, path: &str, key: &str, scope: &AiScope) -> Result<(), PathError> {
-        if !scope.strict {
-            return Ok(());
-        }
-        let project = self.ai_project(scope).ok_or(PathError::NoProject)?;
-        let project_path = self.folder_path(project);
-        let project_key = path_key(&project_path);
-        if key == project_key || key.starts_with(&format!("{project_key}/")) {
-            Ok(())
-        } else {
-            Err(PathError::OutsideProject {
-                path: cut(path.trim(), PATH_SHOWN_MAX),
-                project: project_path,
-            })
-        }
-    }
-
     /// The folder `path` names among those that show to `scope`; `""` or
-    /// `"/"` is the top level, which a strict scope refuses.
+    /// `"/"` is the top level. A path that names none is looked for in the
+    /// home too, as `ai_resolve_note` does.
     pub fn ai_resolve_folder(
         &self,
         path: &str,
         scope: &AiScope,
     ) -> Result<Option<FolderId>, PathError> {
         let key = path_key(path);
-        self.check_in_project(path, &key, scope)?;
         if key.is_empty() {
             return Ok(None);
         }
         let shown = self.shown_folders(scope, false);
-        shown
-            .iter()
-            .find(|id| path_key(&self.folder_path(**id)) == key)
-            .map(|id| Some(*id))
+        let find = |key: &str| {
+            shown
+                .iter()
+                .find(|id| path_key(&self.folder_path(**id)) == key)
+                .copied()
+        };
+        find(&key)
+            .or_else(|| {
+                self.in_home(path, scope)
+                    .and_then(|inside| find(&path_key(&inside)))
+            })
+            .map(Some)
             .ok_or_else(|| PathError::NoFolder {
                 path: cut(path.trim(), PATH_SHOWN_MAX),
                 folder: self.deepest_shown(&key, &shown, scope, false),
@@ -706,14 +649,18 @@ impl<P: Persist> Library<P> {
     /// The folder at `path` for an agent, made where it is missing. A folder
     /// that shows is used; a missing one is made shared with AI apps, since
     /// it is empty; a folder of that name that doesn't show stops it, and
-    /// is never shared. A strict scope refuses a path outside its project.
-    /// Nothing is made when it is refused.
+    /// is never shared. Nothing is made when it is refused. The first folder
+    /// is a top-level one that shows, else the home's own folder of that
+    /// name when the home is `AI` and has one, else it is made, or refused,
+    /// at the top level as named. In the older layout, with no `AI` folder
+    /// that shows, `AI/Skills` is `Skills` at the top level.
     pub fn ai_ensure_folder(
         &mut self,
         path: &str,
         scope: &AiScope,
         now: Timestamp,
     ) -> Result<Option<FolderId>, PathError> {
+        let path = self.old_home_path(path, scope).unwrap_or(path);
         let parts: Vec<String> = path
             .split('/')
             .filter_map(folder_name)
@@ -724,13 +671,12 @@ impl<P: Persist> Library<P> {
                 path: cut(path.trim(), PATH_SHOWN_MAX),
             });
         }
-        let key = path_key(&parts.join("/"));
-        self.check_in_project(path, &key, scope)?;
-        // Inside a strict project the tree is the same with or without
-        // `strict`, and above it only the project's parents are walked.
-        let shown = self.shown_folders(&scope.open(), false);
-        let mut at: Option<FolderId> = None;
-        let mut walked: Vec<&str> = vec![];
+        let shown = self.shown_folders(scope, false);
+        let mut at: Option<FolderId> = parts
+            .first()
+            .and_then(|first| self.home_first(first, scope));
+        let home = at.map(|ai| self.folder_path(ai));
+        let mut walked: Vec<&str> = home.iter().map(String::as_str).collect();
         let mut made = vec![];
         for part in &parts {
             walked.push(part);
@@ -760,13 +706,10 @@ impl<P: Persist> Library<P> {
         Ok(at)
     }
 
-    /// Whether `scope` may put a note in `folder`: the top level unless
-    /// strict, else a folder that shows, inside the project when strict.
+    /// Whether `scope` may put a note in `folder`: the top level, or a
+    /// folder that shows.
     fn ai_may_place(&self, folder: Option<FolderId>, scope: &AiScope) -> bool {
-        match folder {
-            None => !scope.strict,
-            Some(folder) => self.ai_folder_shows(folder, scope),
-        }
+        folder.is_none_or(|folder| self.ai_folder_shows(folder, scope))
     }
 
     /// Puts a note an agent made or moves in `folder` and gives it the
@@ -789,7 +732,7 @@ impl<P: Persist> Library<P> {
     }
 
     /// `create_ai_page` for a scope: the page goes in `folder`, which must
-    /// show to it (the top level unless strict), and gets the allowlist tag.
+    /// show to it (or be the top level), and gets the allowlist tag.
     /// `[[Title]]` links only notes the scope sees.
     pub fn create_ai_page_in(
         &mut self,
@@ -840,8 +783,8 @@ impl<P: Persist> Library<P> {
         Ok(created)
     }
 
-    /// Moves a note `scope` sees into `folder`, which must show to it (the
-    /// top level unless strict). It keeps the allowlist tag wherever it
+    /// Moves a note `scope` sees into `folder`, which must show to it (or
+    /// be the top level). It keeps the allowlist tag wherever it
     /// goes, so an agent's move never hides a note from it; only the user's
     /// moves out of a shared folder take the tag off.
     pub fn ai_move_note(
@@ -925,29 +868,23 @@ impl<P: Persist> Library<P> {
         (!self.ai_visible(note, scope)).then(|| link_title(space))
     }
 
-    /// The top-level folder named `name`, ignoring case, when it shows to
-    /// `scope`.
-    fn top_folder_shown(&self, name: &str, scope: &AiScope) -> Option<FolderId> {
-        let id = self.sibling_named(None, name, None)?;
-        self.ai_folder_shows(id, scope).then_some(id)
-    }
-
     /// The notes whose documents `ai_context` reads, to load before calling
-    /// it: the top-level `Index`, `Preferences/Index`, the Preferences
-    /// topics unless `strict`, and the project's `Index`.
+    /// it: the home's `Index`, `Preferences/Index`, the Preferences topics,
+    /// and the project's `Index`. Both homes' notes are named, since which
+    /// one the home is may hang on the top-level `Index`'s text.
     pub fn ai_context_notes(&self, scope: &AiScope) -> Vec<SpaceId> {
-        let open = scope.open();
         let mut notes = vec![];
-        notes.extend(self.ai_folder_index(None, &open));
-        if let Some(prefs) = self.top_folder_shown(PREFERENCES_FOLDER, &open) {
-            let index = self.ai_folder_index(Some(prefs), &open);
-            notes.extend(index);
-            if !scope.strict {
+        let ai = AiHome::Folder(self.sibling_named(None, AI_FOLDER, None));
+        for home in [AiHome::Top, ai] {
+            notes.extend(self.ai_home_index(home, scope));
+            if let Some(prefs) = self.ai_home_child(home, PREFERENCES_FOLDER, scope) {
+                let index = self.ai_folder_index(Some(prefs), scope);
+                notes.extend(index);
                 notes.extend(self.topic_notes(prefs, index, scope).iter().map(|n| n.id()));
             }
         }
         if let Some(project) = self.ai_project(scope)
-            && let Some(index) = self.ai_folder_index(Some(project), &open)
+            && let Some(index) = self.ai_folder_index(Some(project), scope)
         {
             notes.push(index);
         }
@@ -955,9 +892,7 @@ impl<P: Persist> Library<P> {
     }
 
     /// What an agent reads at the start of a task. A note whose document
-    /// isn't in memory adds nothing; load `ai_context_notes` first. Under
-    /// `strict` the Always lines and the project's `Index` still come, as
-    /// they are the user's instructions, while the topics don't.
+    /// isn't in memory adds nothing; load `ai_context_notes` first.
     pub fn ai_context(&self, scope: &AiScope) -> AiContext {
         self.ai_context_with(scope, &self.ai_preferences(&scope.allowlist_tag))
     }
@@ -967,7 +902,8 @@ impl<P: Persist> Library<P> {
     /// link to a private note in them as `hide_links` shows it.
     pub fn ai_preferences(&self, tag: &str) -> Vec<AiPreference> {
         let open = AiScope::new(tag.to_owned());
-        let Some(prefs) = self.top_folder_shown(PREFERENCES_FOLDER, &open) else {
+        let home = self.ai_home(&open);
+        let Some(prefs) = self.ai_home_child(home, PREFERENCES_FOLDER, &open) else {
             return Vec::new();
         };
         let hidden = |id| self.ai_hidden_title(id, &open);
@@ -1024,35 +960,29 @@ impl<P: Persist> Library<P> {
     /// let through of them. The first entry marked `index` gives the Always
     /// lines; the topics come sorted by title.
     pub fn ai_context_with(&self, scope: &AiScope, prefs: &[AiPreference]) -> AiContext {
-        let open = scope.open();
-        let root = self.ai_folder_index(None, &open);
+        let home = self.ai_home(scope);
+        let root = self.ai_home_index(home, scope);
         let mut context = AiContext {
+            home: self.ai_home_path(home),
             setup_done: root.is_some(),
-            // A strict connection sees nothing outside its project but the
-            // Always lines and the project's own `Index`.
-            root_index: root
-                .filter(|_| !scope.strict)
-                .and_then(|id| self.index_markdown(id, scope)),
-            strict: scope.strict,
+            root_index: root.and_then(|id| self.index_markdown(id, scope)),
             ..AiContext::default()
         };
         if let Some(index) = prefs.iter().find(|p| p.index) {
             context.always = index.topic.lines.clone();
             context.always_truncated = index.topic.truncated;
         }
-        if !scope.strict {
-            let mut topics: Vec<AiTopic> = prefs
-                .iter()
-                .filter(|p| !p.index)
-                .map(|p| p.topic.clone())
-                .collect();
-            topics.sort_by_key(|topic| topic.title.to_lowercase());
-            context.topics = topics.iter().map(|topic| topic.title.clone()).collect();
-            context.topic_lines = topics;
-        }
+        let mut topics: Vec<AiTopic> = prefs
+            .iter()
+            .filter(|p| !p.index)
+            .map(|p| p.topic.clone())
+            .collect();
+        topics.sort_by_key(|topic| topic.title.to_lowercase());
+        context.topics = topics.iter().map(|topic| topic.title.clone()).collect();
+        context.topic_lines = topics;
         if let Some(project) = self.ai_project(scope) {
             context.project = Some(self.folder_path(project));
-            let index = self.ai_folder_index(Some(project), &open);
+            let index = self.ai_folder_index(Some(project), scope);
             context.project_index = index.and_then(|id| self.index_markdown(id, scope));
         }
         context
@@ -1101,11 +1031,10 @@ impl<P: Persist> Library<P> {
     /// shows to `scope` and sits directly in a top-level folder, as
     /// `Projects/Flumen`, or in a folder named `Projects` at any depth, as
     /// `AI/Projects/Flumen` when setup keeps agents' notes under `AI/`.
-    /// `None` when there is none or several, so Settings picks.
+    /// `None` when there is none or several.
     pub fn project_for_cwd(&self, repo_folder_name: &str, scope: &AiScope) -> Option<FolderId> {
         let name = folder_name(repo_folder_name)?.to_lowercase();
-        let open = scope.open();
-        let shown = self.shown_folders(&open, false);
+        let shown = self.shown_folders(scope, false);
         let mut found = self.folders().filter(|folder| {
             shown.contains(&folder.id())
                 && folder.name().to_lowercase() == name

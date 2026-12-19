@@ -142,6 +142,32 @@ impl Lang {
         }
     }
 
+    /// The language's name in English, as AI apps are told it: notes are
+    /// written in it unless the user says otherwise.
+    pub fn english_name(self) -> &'static str {
+        match self {
+            Lang::En | Lang::Pseudo => "English",
+            Lang::Es => "Spanish",
+            Lang::Tr => "Turkish",
+            Lang::Ko => "Korean",
+            Lang::ZhHans => "Simplified Chinese",
+            Lang::ZhHant => "Traditional Chinese",
+            Lang::Ja => "Japanese",
+            Lang::PtBr => "Brazilian Portuguese",
+            Lang::De => "German",
+            Lang::Fr => "French",
+            Lang::Pl => "Polish",
+            Lang::Ru => "Russian",
+            Lang::Uk => "Ukrainian",
+            Lang::Ar => "Arabic",
+            Lang::It => "Italian",
+            Lang::Nl => "Dutch",
+            Lang::Hi => "Hindi",
+            Lang::Id => "Indonesian",
+            Lang::Vi => "Vietnamese",
+        }
+    }
+
     /// The language's name in itself, as the picker shows it.
     pub fn native_name(self) -> &'static str {
         match self {

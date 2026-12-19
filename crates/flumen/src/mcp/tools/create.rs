@@ -52,8 +52,8 @@ pub(super) fn title_arg<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str
 }
 
 /// The folder a new note goes in: the one the call names, made where it is
-/// missing; else the project folder; else `AI`, until setup has run; else
-/// the top level.
+/// missing; else the project folder; else the home: `AI`, or the top level
+/// in the older layout.
 pub(super) fn folder_for_new(
     lib: &mut AppLibrary,
     call: &Call,
@@ -68,14 +68,11 @@ pub(super) fn folder_for_new(
     if let Some(project) = lib.ai_project(scope) {
         return Ok(Some(project));
     }
-    if scope.strict {
-        return Err(named(PathError::NoProject));
-    }
-    if lib.ai_folder_index(None, scope).is_some() {
+    if lib.ai_home(scope).at_top() {
         return Ok(None);
     }
-    // Before setup, agents' notes go to `AI`. A private folder of that
-    // name is the user's own, so the note goes to the top level instead.
+    // A private folder named `AI` is the user's own, so the note goes to
+    // the top level instead.
     Ok(lib.ai_ensure_folder(AI_FOLDER, scope, now).unwrap_or(None))
 }
 
@@ -108,19 +105,9 @@ async fn kind_place<H: Host>(
         if explicit {
             return Ok((None, None));
         }
-        // A strict connection keeps even its topic notes in its project.
         let project = host.lib(|lib| lib.ai_project(&call.scope));
         let root = places(host, call, project).await;
-        return Ok(match (call.scope.strict, project) {
-            (true, Some(project)) => {
-                let base = host.lib(|lib| lib.folder_path(project));
-                (
-                    Some(format!("{base}/{}/{topic}", root.topics)),
-                    Some(project),
-                )
-            }
-            _ => (Some(format!("{}/{topic}", root.topics)), None),
-        });
+        return Ok((Some(format!("{}/{topic}", root.topics)), None));
     }
     let found = project_places(host, call, project_raw).await;
     let (project, base, places) = match found {
@@ -148,7 +135,7 @@ async fn kind_place<H: Host>(
         Kind::Plan => &places.plans,
         _ => &places.research,
     };
-    Ok((Some(format!("{base}/{folder}")), Some(project)))
+    Ok((Some(call.destination(&base, folder)), Some(project)))
 }
 
 /// The folder a new note would go in, when it is there already: `Some(None)`
@@ -167,7 +154,7 @@ fn existing_target(
     if let Some(project) = lib.ai_project(scope) {
         return Some(Some(project));
     }
-    if lib.ai_folder_index(None, scope).is_some() {
+    if lib.ai_home(scope).at_top() {
         return Some(None);
     }
     lib.ai_resolve_folder(AI_FOLDER, scope).ok()
@@ -263,6 +250,12 @@ pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value
         }
         (None, None) => (None, None),
     };
+    let key = kind.map_or("page", Kind::key);
+    let formatted = call
+        .workspace
+        .as_ref()
+        .and_then(|w| title.map(|t| w.title(key, t, &super::day_text(host.today()))));
+    let title = formatted.as_deref().or(title);
     // A note made by kind from a file: the file's text is its markdown,
     // after the parts.
     let from_file = match (str_arg(args, "markdown"), str_arg(args, "file")) {
@@ -289,8 +282,21 @@ pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value
         Some(file_text) if kind.is_none() => file_text,
         _ => match kind {
             Some(kind) => {
-                let lines = root_lines(host, call).await;
-                kind_markdown(kind, parts, &lines).ok_or_else(|| {
+                let path = placed
+                    .as_deref()
+                    .or_else(|| str_arg(args, "folder"))
+                    .unwrap_or("");
+                let lines = root_lines(host, call, call.language(key, path)).await;
+                kind_markdown(
+                    call.workspace
+                        .as_ref()
+                        .and_then(|w| w.templates.get(key))
+                        .map(String::as_str),
+                    kind,
+                    parts,
+                    &lines,
+                )
+                .ok_or_else(|| {
                     format!(
                         "{}: give the {} note's parts ({}), or its markdown",
                         kind.fields()[0],
@@ -438,8 +444,17 @@ pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value
                     .is_some_and(|folder| lib.folder_within(folder, *project))
             })
         });
+        let l = super::locale::current(host, call);
         let what = host.lib(|lib| {
             let link = jobs::link_to(lib, &call.scope, id);
+            if l.code != "en" {
+                let label = match kind {
+                    Kind::Plan => l.kinds[0],
+                    Kind::Research => l.kinds[1],
+                    Kind::Topic => l.kinds[2],
+                };
+                return format!("{label}: {link}");
+            }
             match kind {
                 Kind::Plan => format!("Saved the plan {link}."),
                 Kind::Research => format!("Saved research {link}."),
@@ -779,18 +794,37 @@ pub(super) async fn create_canvas<H: Host>(host: &mut H, call: &Call, args: &Val
     require_write(&call.settings)?;
     let title = title_arg(args, "title")?;
     let tags = tag_names(args, "tags")?;
+    let formatted = call
+        .workspace
+        .as_ref()
+        .and_then(|w| title.map(|t| w.title("diagram", t, &super::day_text(host.today()))));
+    let title = formatted.as_deref().or(title);
     let canvas = args.get("canvas").cloned().unwrap_or_else(|| json!({}));
     let canvas = resolve_node_images(host, canvas, "nodes", "canvas.nodes").await?;
     let spec = parse_canvas_spec(&canvas).map_err(|why| format!("canvas: {why}"))?;
     let wanted = auto_layout::Wanted::for_create(args, &canvas)?;
     let detail = full(args);
-    // With no folder, a diagram in a project goes to its Diagrams place.
-    let diagrams = match str_arg(args, "folder") {
-        Some(_) => None,
-        None if host.lib(|lib| lib.ai_project(&call.scope)).is_none() => None,
-        None => {
+    // With no folder, a diagram goes to the Diagrams place of the project
+    // it names, or of the app's own.
+    let named = str_arg(args, "project").filter(|raw| !raw.trim().is_empty());
+    let (diagrams, named) = match (str_arg(args, "folder"), named) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "project: a diagram goes in folder or in project, not both; give one".into(),
+            );
+        }
+        (None, Some(raw)) => {
+            let (project, base, places) = project_places(host, call, Some(raw)).await?;
+            (
+                Some(call.destination(&base, &places.diagrams)),
+                Some(project),
+            )
+        }
+        (Some(_), None) => (None, None),
+        (None, None) if host.lib(|lib| lib.ai_project(&call.scope)).is_none() => (None, None),
+        (None, None) => {
             let (_, base, places) = project_places(host, call, None).await?;
-            Some(format!("{base}/{}", places.diagrams))
+            (Some(call.destination(&base, &places.diagrams)), None)
         }
     };
     let now = host.now();
@@ -907,14 +941,23 @@ pub(super) async fn create_canvas<H: Host>(host: &mut H, call: &Call, args: &Val
     auto_layout::remember(host, id, &laid, &made_ids.node_ids, &made_ids.shape_ids);
     keys::keep(host, id, &mut keys);
     keep_after(host, call, id);
-    // A new diagram in the connection's project adds its line to the Log.
+    // A new diagram in the project it names, or the app's, adds its line
+    // to that project's Log.
     let within = host.lib(|lib| {
-        lib.ai_project(&call.scope).filter(|project| {
-            lib.space_folder(id)
-                .is_some_and(|folder| lib.folder_within(folder, *project))
-        })
+        named
+            .or_else(|| lib.ai_project(&call.scope))
+            .filter(|project| {
+                lib.space_folder(id)
+                    .is_some_and(|folder| lib.folder_within(folder, *project))
+            })
     });
-    let what = host.lib(|lib| format!("Made the diagram {}.", jobs::link_to(lib, &call.scope, id)));
+    let l = super::locale::current(host, call);
+    let link = host.lib(|lib| jobs::link_to(lib, &call.scope, id));
+    let what = if l.code == "en" {
+        format!("Made the diagram {link}.")
+    } else {
+        format!("{}: {link}", l.kinds[3])
+    };
     let mut out = match out {
         Value::Object(map) => map,
         _ => Map::new(),

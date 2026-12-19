@@ -1,6 +1,6 @@
-//! `setup`: the rounds with this PC's names, the preferences Flumen finds
-//! in the other AI apps' files, and the notes one call with the answers
-//! makes, which are the notes the setup rulebook made by hand.
+//! `setup`: the one message with this PC's names, the preferences Flumen
+//! finds in the other AI apps' files, and the notes one call with the
+//! answers makes in the AI folder.
 
 use std::path::{Path, PathBuf};
 
@@ -87,14 +87,15 @@ fn blocks(markdown: &str) -> Vec<String> {
         .collect()
 }
 
-/// The top-level `Index` the setup rulebook shows, for the repo `Orbit`.
-const ROOT_INDEX: &str = "How my notes are laid out for AI apps. Read this before you save a note.
+/// `AI/Index` as setup writes it, for the repo `Orbit`.
+const HOME_INDEX: &str = "How AI apps keep their notes in Flumen. Read this before you save a note.
 
 ## Where notes go
-- Put your notes beside mine, in the folders below.
+- Put your notes in the AI folder, in the folders below.
+- A note the user asks for somewhere else goes there.
 - Projects: one folder per project in Projects, named after its repo folder, e.g. Projects/Orbit.
 - Topic notes: one folder per topic in Topics, e.g. Topics/Rust/Error handling. A note tied to one project goes in that project's folder.
-- Quick notes (\"note this\"): a scratch note at the top level, tagged scratch, titled by its first line.
+- Quick notes (\"note this\"): one note each in Quick notes, titled by its first line.
 - Preferences: Preferences/Index for every task, at most 10 lines, and one note per topic beside it.
 - Skills: one folder per skill in Skills, e.g. Skills/Release. Its Index is the skill, and its first line says when to use it.
 - A folder named here is made with the first note that goes in it.
@@ -117,84 +118,82 @@ const ROOT_INDEX: &str = "How my notes are laid out for AI apps. Read this befor
 ## Places
 - Projects: Projects
 - Topics: Topics
-- Quick notes: scratch
+- Quick notes: Quick notes
 - In a project: Index, Roadmap, Architecture, Log
 - Plans: Plans
 - Decisions: Decisions, named 0001 Title
 - Research: Research
 - Diagrams: Diagrams
 
-Titles, dates, language, and how to work with me are in Preferences/Index.
+Places are folders in the AI folder. Titles, dates, language, and how to work with me are in Preferences/Index.
 
-Flumen setup 1, 2026-11-26.";
+Flumen setup 2, 2026-11-26.";
 
 const PREFERENCES: &str = "- Give notes short titles: a few words, no date, e.g. \"Sync plan\". (2026-11-26, Flumen setup)
-- Write dates like 2026-11-26. (2026-11-26, Flumen setup)
-- Write notes in English. (2026-11-26, Flumen setup)
+- date_format=YYYY-MM-DD · Date format (2026-11-26, Flumen setup)
+- notes_language=en · Notes language (2026-11-26, Flumen setup)
 - Save a preference I state and tell me where; ask before you save one you noticed from my corrections. (2026-11-26, Flumen setup)
 - Save plans, decisions, and diagrams without asking, and tell me where. (2026-11-26, Flumen setup)
 - Small fixes to my notes are fine; ask before you rewrite, move, rename, or trash one. (2026-11-26, Flumen setup)
 - Use PowerShell, not bash. (2026-11-26, from .claude/CLAUDE.md)";
 
+/// The old layout, as setup version 1 left it: `Index` and `Preferences`
+/// at the top level.
+fn old_layout(bench: &mut Bench) {
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "", "markdown": "How my notes are laid out.\n\n## Where notes go\n- Put your notes beside mine, in the folders below.\n\n## Places\n- Projects: Projects\n- Quick notes: scratch\n\nFlumen setup 1, 2026-11-20." }),
+    );
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "/Preferences", "markdown": "- Use PowerShell, not bash." }),
+    );
+}
+
 #[test]
-fn the_rounds_carry_this_pcs_names_and_what_the_other_apps_files_hold() {
+fn the_message_carries_this_pcs_names_and_what_the_other_apps_files_hold() {
     let mut bench = Bench::fresh();
     let out = bench.ok("setup", json!({}));
     let reply = out.to_string();
-    eprintln!("setup rounds reply: {} chars", reply.len());
-    let rounds: Vec<&str> = out["rounds"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r.as_str().unwrap())
-        .collect();
-    assert_eq!(rounds.len(), 4);
-    for (n, round) in rounds.iter().enumerate() {
-        assert!(
-            round.starts_with(&format!("Flumen setup, round {} of 4: ", n + 1)),
-            "{round}"
-        );
-        assert!(
-            round.contains("Reply \"ok\", or change any line"),
-            "{round}"
-        );
-    }
-    assert!(rounds[1].contains("Projects/<repo folder name>. For this repo: Projects/Orbit.\n"));
-    assert!(rounds[1].contains("\"- 2026-11-26: Saved the sync plan. (Claude Code)\""));
-    assert!(!rounds.iter().any(|round| round.contains("Archive")));
-    assert!(rounds[2].contains("not \"2026-11-26 sync plan v2\""));
-    assert!(rounds[2].contains("2. Dates: 2026-11-26.\n"));
+    eprintln!("setup message reply: {} chars", reply.len());
+    let message = out["message"].as_str().unwrap();
     assert!(
-        rounds[2].contains("3. Notes are written in English, the language you write to me in.")
+        message.starts_with("Flumen setup: what AI apps write for you is kept in one folder, AI, apart from your own notes."),
+        "{message}"
     );
-    assert!(rounds[3].contains("\"5: 1, 3\" or \"5: all\":\n{found}"));
-    assert!(rounds[3].ends_with("e.g. \"5: 1, 3\" or \"5: all, 2 to Always\"."));
-    // Round 1 is the rulebook's, word for word.
-    assert!(
-        rounds[0]
-            .contains("\n2. Top-level folders: Projects, Topics, Preferences, Skills. Setup makes Preferences and this repo's project folder; the others come with their first note.\n")
-    );
-    assert!(
-        rounds[0]
-            .ends_with("Reply \"ok\", or change any line, e.g. \"2: rename Topics to Notes\".")
-    );
-
-    // Flumen read the files itself and kept only the lines that pass.
-    assert_eq!(
-        out["found"],
-        json!({
-            ".claude/CLAUDE.md": ["Use PowerShell, not bash.", "Keep replies short and plain."],
-            "AGENTS.md in this repo": [
-                "Run the tests before saying a change works. Wrap paragraphs like this one, which goes on over a second line."
-            ]
-        })
-    );
+    assert!(message.contains("Only selected lines are shared"));
+    assert!(out.get("found").is_none());
+    assert!(!reply.contains("PowerShell"));
+    assert!(out["review_help"].as_str().unwrap().contains("review=open"));
     assert!(out.get("setup").is_none());
+    assert!(out.get("before_making").is_none());
     assert!(!reply.contains("Flumen wrote this line"));
 }
 
 #[test]
-fn a_fresh_folder_gets_the_notes_the_rulebook_makes_in_one_call() {
+fn the_message_and_the_defaults_take_flumens_language() {
+    let mut bench = Bench::fresh();
+    bench.host.language = "Turkish";
+    let out = bench.ok("setup", json!({}));
+    assert_eq!(out["language"], "Turkish");
+    assert!(
+        out["message"]
+            .as_str()
+            .unwrap()
+            .contains("\n1. Notes are written in Turkish.\n"),
+        "{out}"
+    );
+    assert_eq!(bench.ok("context", json!({}))["language"], "Turkish");
+    let made = bench.ok("setup", json!({ "answers": {} }));
+    assert_eq!(made["language"], "Turkish");
+    assert_eq!(
+        bench.blocks_of("AI/Preferences/Index")[2],
+        "notes_language=tr · Not dili (2026-11-26, Flumen setup)"
+    );
+}
+
+#[test]
+fn one_call_makes_every_note_in_the_ai_folder() {
     let mut bench = Bench::fresh();
     bench.ok("setup", json!({}));
     let out = bench.ok(
@@ -210,7 +209,7 @@ fn a_fresh_folder_gets_the_notes_the_rulebook_makes_in_one_call() {
     // What it saved to Preferences and the project's Index is said too.
     let mut out = out;
     let saved = out.as_object_mut().unwrap().remove("saved").unwrap();
-    assert_eq!(saved.as_array().unwrap().len(), 3, "{saved}");
+    assert_eq!(saved.as_array().unwrap().len(), 4, "{saved}");
     out.as_object_mut().unwrap().remove("tell_user").unwrap();
     let reply = out.to_string();
     eprintln!("setup answers reply: {} chars: {reply}", reply.len());
@@ -219,110 +218,107 @@ fn a_fresh_folder_gets_the_notes_the_rulebook_makes_in_one_call() {
         out,
         json!({
             "made": [
-                "Preferences/Index", "Preferences/Git", "Projects/Orbit/Index", "Index"
+                "AI/Preferences/Index", "AI/Preferences/Git", "AI/Projects/Orbit/Index", "AI/Index"
             ],
+            "language":"English","ui_language":"English","notes_language":"en","date_format":"YYYY-MM-DD",
             "always": 7
         })
     );
-    assert_eq!(bench.blocks_of("Index"), blocks(ROOT_INDEX));
-    assert_eq!(bench.blocks_of("Preferences/Index"), blocks(PREFERENCES));
+    assert_eq!(bench.blocks_of("AI/Index"), blocks(HOME_INDEX));
+    assert_eq!(bench.blocks_of("AI/Preferences/Index"), blocks(PREFERENCES));
     assert_eq!(
-        bench.blocks_of("Preferences/Git"),
+        bench.blocks_of("AI/Preferences/Git"),
         ["Commit messages say why, not what. (2026-11-26, from .codex/AGENTS.md)"]
     );
     assert_eq!(
-        bench.blocks_of("Projects/Orbit/Index"),
+        bench.blocks_of("AI/Projects/Orbit/Index"),
         [
             "Orbit: the code in the Orbit repo.",
             "Preferences",
             "Run the tests before saying a change works. (2026-11-26, from AGENTS.md in this repo)"
         ]
     );
-    // Setup makes only Preferences and the project folder: Topics and
-    // Skills come with their first note, and Archive is gone.
+    // Everything is in the AI folder; Topics and Skills come with their
+    // first note.
     assert_eq!(
         bench.folder_paths(),
-        ["Preferences", "Projects", "Projects/Orbit"]
+        ["AI", "AI/Preferences", "AI/Projects", "AI/Projects/Orbit"]
     );
 
     // The app sees setup as done, with its project and Always lines.
     let context = bench.ok("context", json!({}));
     assert_eq!(context["setup"], "done");
-    assert_eq!(context["project"]["path"], "Projects/Orbit");
+    assert_eq!(context["home"], "AI");
+    assert_eq!(context["project"]["path"], "AI/Projects/Orbit");
     assert_eq!(context["always"].as_array().unwrap().len(), 7);
+    assert_eq!(context["places"]["quick"], "AI/Quick notes");
+
+    // Notes without a folder go in the AI folder; one in a folder the user
+    // names goes there, at the top level when there is none in AI.
+    let quick = bench.ok("note", json!({ "text": "Buy milk" }));
+    assert_eq!(quick["path"], "AI/Quick notes/Buy milk");
+    let topic = bench.ok(
+        "create_page",
+        json!({ "kind": "topic", "topic": "Rust", "title": "Error handling", "summary": "How errors are handled." }),
+    );
+    assert_eq!(topic["path"], "AI/Topics/Rust/Error handling");
+    let named = bench.ok(
+        "create_page",
+        json!({ "title": "Pancakes", "folder": "Recipes", "markdown": "Flour and eggs." }),
+    );
+    assert_eq!(named["path"], "Recipes/Pancakes");
+    // A path from inside the AI folder is found without it.
+    let read = bench.ok("read", json!({ "note": "Preferences/Git" }));
+    assert_eq!(read["path"], "AI/Preferences/Git");
 
     // A second run says how to change what is there instead.
     let again = bench.err("setup", json!({ "answers": {} }));
     assert!(
-        again.contains("setup ran before (Flumen setup 1, 2026-11-26.)")
-            && again.contains("edit_page note=\"Index\""),
+        again.contains("setup ran before (Flumen setup 2, 2026-11-26.)")
+            && again.contains("edit_page note=\"AI/Index\""),
         "{again}"
     );
-    let rounds = bench.ok("setup", json!({}));
-    assert_eq!(rounds["setup"], "done");
-    assert_eq!(rounds["last"], "Flumen setup 1, 2026-11-26.");
-    // What Preferences holds isn't offered again.
-    assert_eq!(
-        rounds["found"][".claude/CLAUDE.md"],
-        json!(["Keep replies short and plain."])
+    let done = bench.ok("setup", json!({}));
+    assert_eq!(done["setup"], "done");
+    assert_eq!(done["last"], "Flumen setup 2, 2026-11-26.");
+    assert!(
+        done["change"]
+            .as_str()
+            .unwrap()
+            .contains("edit_page note=\"AI/Preferences/Index\""),
+        "{done}"
     );
+    assert!(done.get("message").is_none() && done.get("found").is_none());
 }
 
 #[test]
-fn changed_lines_rename_folders_and_set_the_formats_flumen_then_uses() {
+fn changed_lines_set_the_language_the_dates_and_the_project() {
     let mut bench = Bench::fresh();
     let out = bench.ok(
         "setup",
         json!({ "answers": {
-            "1.1": "AI apps' notes go all under AI/, apart from Preferences and Skills.",
-            "1.2": "rename Topics to Notes",
-            "1.3": "Quick notes: one note each in Inbox/, titled by its first line.",
-            "2.4": "Decisions: one numbered page each, e.g. Decisions/D-0003 Store versions in SQLite.",
-            "3.2": "Dates: 27.11.2026.",
-            "3.3": "Notes are written in German, the language you write to me in.",
-            "3.9": "Quick note: my words, tidied into full sentences.",
-            "4.2": "Never save a preference you noticed without asking me.",
+            "language": "Notes are written in German.",
+            "date": "Dates look like 27.11.2026.",
             "about": "Orbit: a small game about moons."
         } }),
     );
     assert_eq!(
         out["made"],
-        json!(["Preferences/Index", "AI/Projects/Orbit/Index", "Index"])
+        json!([
+            "AI/Preferences/Index",
+            "AI/Projects/Orbit/Index",
+            "AI/Index"
+        ])
     );
-    let root = bench.blocks_of("Index");
-    for line in [
-        "Put your notes under AI/, in AI/Projects and AI/Notes; Preferences and Skills stay at the top level.",
-        "Topic notes: one folder per topic in AI/Notes, e.g. AI/Notes/Rust/Error handling. A note tied to one project goes in that project's folder.",
-        "Quick notes (\"note this\"): one note each in Inbox, titled by its first line.",
-        "Decisions: one numbered page each, e.g. Decisions/D-0003 Store versions in SQLite.",
-        "Quick note: my words, tidied into full sentences.",
-        "Projects: AI/Projects",
-        "Topics: AI/Notes",
-        "Quick notes: Inbox",
-        "Decisions: Decisions, named D-0001 Title",
-    ] {
-        assert!(
-            root.iter().any(|block| block == line),
-            "{line:?} in {root:#?}"
-        );
-    }
-    let prefs = bench.blocks_of("Preferences/Index");
-    assert_eq!(prefs.len(), 7, "{prefs:#?}");
+    let prefs = bench.blocks_of("AI/Preferences/Index");
+    assert_eq!(prefs.len(), 6, "{prefs:#?}");
     assert_eq!(
         prefs[1],
-        "Write dates like 27.11.2026. (2026-11-26, Flumen setup)"
+        "date_format=DD.MM.YYYY · Datumsformat (2026-11-26, Flumen setup)"
     );
     assert_eq!(
         prefs[2],
-        "Write notes in German. (2026-11-26, Flumen setup)"
-    );
-    assert_eq!(
-        prefs[3],
-        "Save a preference I state, and tell me where. (2026-11-26, Flumen setup)"
-    );
-    assert_eq!(
-        prefs[4],
-        "Never save a preference you noticed without asking me. (2026-11-26, Flumen setup)"
+        "notes_language=de · Notizsprache (2026-11-26, Flumen setup)"
     );
     assert_eq!(
         bench.blocks_of("AI/Projects/Orbit/Index"),
@@ -333,32 +329,41 @@ fn changed_lines_rename_folders_and_set_the_formats_flumen_then_uses() {
         "decide",
         json!({ "title": "Use SQLite", "markdown": "We keep one file." }),
     );
-    assert_eq!(decided["number"], "D-0001", "{decided}");
-    let path = decided["path"].as_str().unwrap();
-    assert_eq!(path, "AI/Projects/Orbit/Decisions/D-0001 Use SQLite");
+    assert_eq!(
+        decided["path"],
+        "AI/Projects/Orbit/Decisions/0001 Use SQLite"
+    );
+
+    // Another project folder by name, by path from the top level, or none.
+    for (project, made) in [
+        ("Moons", Some("AI/Projects/Moons/Index")),
+        ("/Code/Orbit", Some("Code/Orbit/Index")),
+        ("No project for now.", None),
+    ] {
+        let mut bench = Bench::fresh();
+        let out = bench.ok("setup", json!({ "answers": { "project": project } }));
+        let list = out["made"].as_array().unwrap();
+        match made {
+            Some(path) => assert_eq!(list[1], path, "{project}: {out}"),
+            None => assert_eq!(list.len(), 2, "{project}: {out}"),
+        }
+    }
 }
 
 #[test]
 fn answers_that_dont_fit_say_what_to_send_and_make_nothing() {
     let mut bench = Bench::fresh();
     for (answers, says) in [
-        (json!({ "9.1": "x" }), "answers: \"9.1\" isn't a line"),
         (
-            json!({ "4.5": "1, 3" }),
-            "answers.4.5: the preferences the user picked go in picks",
+            json!({ "1.2": "x" }),
+            "answers: \"1.2\" is a line of the old rounds",
         ),
+        (json!({ "why": "x" }), "answers: \"why\" isn't an answer"),
         (
-            json!({ "1.2": "Top-level folders: Projects." }),
-            "answers.1.2: give the four top-level folders in order",
+            json!({ "date": "soon" }),
+            "answers.date: give an example date",
         ),
-        (
-            json!({ "1.2": "rename Preferences to Prefs" }),
-            "Preferences and Skills keep their names",
-        ),
-        (
-            json!({ "2.4": "Decisions: one page each, e.g. Decisions/Store versions." }),
-            "answers.2.4: give an example with its number",
-        ),
+        (json!({ "language": "" }), "answers.language: it is empty"),
         (
             json!({ "picks": [{ "text": "Use tabs.", "to": "Projects" }] }),
             "answers.picks[0].to: \"Projects\" isn't a place",
@@ -373,7 +378,7 @@ fn answers_that_dont_fit_say_what_to_send_and_make_nothing() {
                 { "text": "Three.", "to": "always" }, { "text": "Four.", "to": "always" },
                 { "text": "Five.", "to": "always" }
             ] }),
-            "answers.picks: 5 go to always, but Preferences/Index holds 10 lines and setup's own take 6; send 1 of them to a topic",
+            "answers.picks: 5 go to always, but AI/Preferences/Index holds 10 lines and setup's own take 6; send 1 of them to a topic",
         ),
     ] {
         let err = bench.err("setup", json!({ "answers": answers }));
@@ -396,90 +401,294 @@ fn answers_that_dont_fit_say_what_to_send_and_make_nothing() {
     );
 }
 
+/// A private folder at `path`, made from the top level, each part not
+/// shared unless it is there already.
+fn private_folder(bench: &mut Bench, path: &str) -> FolderId {
+    let now = bench.host.now;
+    let lib = bench.host.library();
+    let mut at: Option<FolderId> = None;
+    for part in path.split('/') {
+        let found = lib
+            .folders()
+            .find(|f| f.parent() == at && f.name() == part)
+            .map(|f| f.id());
+        at = Some(found.unwrap_or_else(|| lib.create_folder(part, at, now).unwrap()));
+    }
+    at.unwrap()
+}
+
 #[test]
 fn a_private_folder_with_a_name_setup_needs_stops_it_before_anything_is_made() {
+    // The user's own Code folder, where they want this repo's notes.
     let mut bench = Bench::fresh();
-    let now = bench.host.now;
-    // The user's own Projects folder, not shared, with a private note.
-    let lib = bench.host.library();
-    let projects = lib.create_folder("Projects", None, now).unwrap();
-    let (note, _) = lib
-        .create_ai_page(
-            Some("Hidden draft"),
-            parse_markdown("The xylophone plan."),
-            "ai",
-            &[],
-            now,
-        )
-        .unwrap();
-    lib.set_space_folder(note, Some(projects)).unwrap();
-    let tag = lib.ai_tag_id("ai").unwrap();
-    lib.untag_space(note, tag).unwrap();
+    let code = private_folder(&mut bench, "Code");
     let folders = bench.host.library().folders().count();
-
-    let err = bench.err("setup", json!({ "answers": {} }));
+    let err = bench.err("setup", json!({ "answers": { "project": "/Code/Orbit" } }));
     assert!(
-        err.starts_with("answers.1.2: nothing was made. Ask the user: \"You already have a private folder named Projects. You can share it in Flumen (right-click it, Share with AI) and tell me, or I can use another name, such as AI projects. Which do you want?\""),
+        err.starts_with("answers.project: nothing was made. Ask the user: \"You already have a private folder named Code. You can share it in Flumen (right-click it, Share with AI) and tell me, or I can use another name, such as AI code/Orbit. Which do you want?\""),
         "{err}"
     );
     assert!(
-        err.contains(
-            "answers={\"1.2\": \"Top-level folders: AI projects, Topics, Preferences, Skills.\"}"
-        ),
+        err.contains("answers={\"project\": \"/AI code/Orbit\"}"),
         "{err}"
     );
     assert_eq!(bench.host.library().folders().count(), folders);
     assert_eq!(bench.ok("context", json!({}))["setup"], "not run");
-
     // With the name the user picks, setup goes on and leaves theirs alone.
-    // An Archive an app still lists from before M31c is left out.
     let out = bench.ok(
         "setup",
-        json!({ "answers": { "1.2": "Top-level folders: AI projects, Topics, Preferences, Skills, Archive." } }),
+        json!({ "answers": { "project": "/AI code/Orbit" } }),
     );
-    assert_eq!(out["made"][0], "Preferences/Index");
-    assert!(
-        out["made"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("AI projects/Orbit/Index"))
-    );
+    assert_eq!(out["made"][1], "AI code/Orbit/Index", "{out}");
     let lib = bench.host.library();
-    assert!(!lib.folder(projects).unwrap().shared_with_ai());
+    assert!(!lib.folder(code).unwrap().shared_with_ai());
     bench.assert_nothing_private();
 
-    // A private Preferences folder can't be renamed around.
+    // A private AI folder is the person's own: setup says so, with or
+    // without answers, and makes nothing.
     let mut bench = Bench::fresh();
+    private_folder(&mut bench, "AI");
+    for args in [json!({ "answers": {} }), json!({})] {
+        let err = bench.err("setup", args);
+        assert_eq!(
+            err,
+            "nothing was made. Tell the user: \"You already have a folder named AI that AI apps can't see. Rename it, or share it with AI apps in Flumen (right-click it, Share with AI), and tell me.\" Then call setup again"
+        );
+    }
+    assert_eq!(bench.folder_paths(), ["AI"]);
+}
+
+#[test]
+fn a_private_folder_named_ai_leaves_apps_at_the_top_level_and_shows_them_nothing() {
+    let mut bench = Bench::fresh();
+    let mine = private_folder(&mut bench, "ai");
+    let context = bench.ok("context", json!({}));
+    assert_eq!(context["home"], "/", "{context}");
+    assert_eq!(context["save_to"], "", "{context}");
+    // A new note goes where `save_to` says, and the folder takes in nothing.
+    let made = bench.ok("create_page", json!({ "markdown": "# Plan\n\nSteps." }));
+    assert_eq!(made["path"], "Plan");
+    let quick = bench.ok("note", json!({ "text": "Buy milk" }));
+    assert_eq!(quick["path"], "Buy milk");
+    let filed = bench.ok(
+        "create_page",
+        json!({ "markdown": "# Log\n\n- x", "folder": "AI/Projects/Orbit" }),
+    );
+    assert_eq!(filed["path"], "Projects/Orbit/Log");
+    let lib = bench.host.library();
+    assert!(
+        lib.active().all(|s| s.folder() != Some(mine)),
+        "nothing went into the person's folder"
+    );
+    assert!(lib.folders().all(|f| f.parent() != Some(mine)));
+    // No reply names it: every `ai` in the replies is the tag or a path
+    // the calls sent.
+    let said = bench.said.replace("AI/Projects/Orbit", "");
+    for word in ["\"ai\"", "\"ai/", "ai/"] {
+        assert!(!said.contains(word), "{word} in {said}");
+    }
+    // Shared, it is the home, spelled as the person did.
     let now = bench.host.now;
     bench
         .host
         .library()
-        .create_folder("Preferences", None, now)
+        .set_folder_shared(mine, true, now)
         .unwrap();
+    assert_eq!(bench.ok("context", json!({}))["home"], "ai");
+}
+
+#[test]
+fn the_old_layout_keeps_working_and_setup_asks_for_the_move() {
+    let mut bench = Bench::fresh();
+    old_layout(&mut bench);
+    let context = bench.ok("context", json!({}));
+    assert_eq!(context["setup"], "done");
+    assert_eq!(context["home"], "/");
+    assert_eq!(context["always"], json!(["Use PowerShell, not bash."]));
+    assert_eq!(context["places"]["quick"], "scratch notes at the top level");
+    // Setup says it ran, and how to move; answers make nothing.
+    let done = bench.ok("setup", json!({}));
+    assert_eq!(done["setup"], "done");
+    assert!(
+        done["change"]
+            .as_str()
+            .unwrap()
+            .contains("click Move in Flumen, Settings, AI apps"),
+        "{done}"
+    );
+    let folders = bench.folder_paths();
     let err = bench.err("setup", json!({ "answers": {} }));
     assert!(
-        err.contains("private folder named Preferences") && err.contains("by that name"),
+        err.starts_with("answers: nothing was made. The user's AI notes are at the top level")
+            && err.contains("click Move in Flumen, Settings, AI apps"),
         "{err}"
+    );
+    assert_eq!(bench.folder_paths(), folders);
+
+    // After the Move the notes are where a new user's are.
+    let names = super::super::home_move_names(bench.host.library(), "ai");
+    let now = bench.host.now;
+    let moved = bench
+        .host
+        .library()
+        .move_ai_home("ai", &names, now)
+        .unwrap();
+    assert!(moved.moved >= 2, "{moved:?}");
+    let context = bench.ok("context", json!({}));
+    assert_eq!(context["home"], "AI");
+    assert_eq!(context["setup"], "done");
+    assert_eq!(context["always"], json!(["Use PowerShell, not bash."]));
+    assert!(
+        bench
+            .blocks_of("AI/Index")
+            .contains(&"Put your notes in the AI folder, in the folders below.".to_owned())
+    );
+    assert_eq!(bench.ok("setup", json!({}))["setup"], "done");
+}
+
+/// The owner's library: the old layout, and their own visible folder
+/// named `ai` beside it.
+#[test]
+fn ai_paths_in_the_old_layout_beside_a_folder_named_ai_mean_the_top_level_layout() {
+    let mut bench = Bench::fresh();
+    bench.ok(
+        "create_page",
+        json!({ "title": "Flumen notes", "folder": "ai", "markdown": "My own notes about Flumen." }),
+    );
+    old_layout(&mut bench);
+    bench.ok(
+        "create_page",
+        json!({ "kind": "preference", "topic": "ripgraph", "rule": "Use slice first." }),
+    );
+    bench.ok(
+        "create_page",
+        json!({ "title": "Log", "folder": "Projects/Flumen", "markdown": "- Started." }),
+    );
+    assert_eq!(bench.ok("context", json!({}))["home"], "/");
+    // Reads: the layout's paths, with AI/ in front, are the top level's.
+    let read = bench.ok(
+        "read",
+        json!({ "note": ["AI/Preferences/ripgraph", "AI/Index", "AI/Projects/Flumen/Log"] }),
+    );
+    let paths: Vec<&str> = read["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["path"].as_str().unwrap_or("missing"))
+        .collect();
+    assert_eq!(
+        paths,
+        ["Preferences/ripgraph", "Index", "Projects/Flumen/Log"],
+        "{read}"
+    );
+    // The person's own notes in ai still read as typed.
+    let own = bench.ok("read", json!({ "note": "AI/Flumen notes" }));
+    assert_eq!(own["path"], "ai/Flumen notes", "{own}");
+    // Writes agree: a topic lands in the top-level Topics, a path that is
+    // in no layout in the person's ai.
+    let made = bench.ok(
+        "create_page",
+        json!({ "title": "Case", "folder": "AI/Topics/Case", "markdown": "x" }),
+    );
+    assert_eq!(made["path"], "Topics/Case/Case", "{made}");
+    let mine = bench.ok(
+        "create_page",
+        json!({ "title": "Draft", "folder": "AI/Drafts", "markdown": "x" }),
+    );
+    assert_eq!(mine["path"], "ai/Drafts/Draft", "{mine}");
+    // Browse agrees too.
+    let browsed = bench.ok("browse", json!({ "folder": "AI/Preferences" }));
+    assert_eq!(browsed["folder"], "Preferences", "{browsed}");
+    // A folder of the layout's name the person made inside ai keeps a
+    // path as typed.
+    let now = bench.host.now;
+    let ai = bench
+        .host
+        .library()
+        .ai_resolve_folder("ai", &AiScope::new("ai"))
+        .unwrap();
+    let theirs = bench
+        .host
+        .library()
+        .create_folder("Preferences", ai, now)
+        .unwrap();
+    bench
+        .host
+        .library()
+        .set_folder_shared(theirs, true, now)
+        .unwrap();
+    bench.ok(
+        "create_page",
+        json!({ "title": "Mine", "folder": "ai/Preferences", "markdown": "x" }),
+    );
+    let typed = bench.ok("read", json!({ "note": "AI/Preferences/Mine" }));
+    assert_eq!(typed["path"], "ai/Preferences/Mine", "{typed}");
+
+    // The person's ai renamed whole with the folder tool: its notes still
+    // read, and the layout's AI/ paths still mean the top level.
+    let out = bench.ok(
+        "organize",
+        json!({ "folders": ["ai"], "rename": "My AI notes" }),
+    );
+    assert_eq!(out["folders"][0]["path"], "My AI notes", "{out}");
+    let own = bench.ok("read", json!({ "note": "My AI notes/Flumen notes" }));
+    assert!(
+        own["markdown"].as_str().unwrap().contains("My own notes"),
+        "{own}"
+    );
+    let read = bench.ok("read", json!({ "note": "AI/Preferences/ripgraph" }));
+    assert_eq!(read["path"], "Preferences/ripgraph", "{read}");
+}
+
+#[test]
+fn a_read_in_the_old_layout_leaves_out_the_top_level_layout_page() {
+    let mut bench = Bench::fresh();
+    old_layout(&mut bench);
+    bench.ok(
+        "create_page",
+        json!({ "title": "Loose", "folder": "", "markdown": "At the top." }),
+    );
+    let read = bench.ok("read", json!({ "note": "Loose" }));
+    assert_eq!(read["index"], Value::Null, "{read}");
+    // A Preferences note still carries its folder's Index.
+    bench.ok(
+        "create_page",
+        json!({ "kind": "preference", "topic": "Git", "rule": "Small commits." }),
+    );
+    let read = bench.ok("read", json!({ "note": "Preferences/Git" }));
+    assert!(
+        read["index"].as_str().unwrap().contains("PowerShell"),
+        "{read}"
     );
 }
 
 #[test]
-fn setup_needs_an_open_connection_that_may_edit() {
+fn replies_spell_the_ai_folder_as_the_user_did() {
     let mut bench = Bench::fresh();
-    bench.connect(Some("Projects/Orbit"), true);
-    for args in [json!({}), json!({ "answers": {} })] {
-        let err = bench.err("setup", args);
-        assert!(
-            err.starts_with("Setup needs an AI app that isn't limited to one project"),
-            "{err}"
-        );
-    }
+    bench.shared_folder("ai", None);
+    let asked = bench.ok("setup", json!({}));
+    let message = asked["message"].as_str().unwrap();
+    assert!(message.contains("one folder, ai,"), "{message}");
+    let made = bench.ok("setup", json!({ "answers": {} }));
+    let text = made.to_string();
+    assert!(!text.contains("AI/"), "{text}");
+    assert_eq!(made["made"][0], json!("ai/Preferences/Index"), "{made}");
+    let context = bench.ok("context", json!({}));
+    assert_eq!(context["home"], json!("ai"), "{context}");
+    let text = context.to_string();
+    assert!(!text.contains("AI/") && !text.contains("\"AI\""), "{text}");
+    let again = bench.err("setup", json!({ "answers": {} }));
+    assert!(again.contains("note=\"ai/Index\""), "{again}");
+}
+
+#[test]
+fn setup_needs_an_app_that_may_edit() {
     let mut bench = Bench::fresh();
     bench.settings.notes_access = NotesAccess::ReadOnly;
     let err = bench.err("setup", json!({}));
     assert!(
         err.starts_with(
-            "Setup makes folders and notes, so this app needs Read & Edit in Flumen, Settings, Local AI"
+            "Setup makes folders and notes, so this app needs Read and write in Flumen, Settings, AI apps"
         ),
         "{err}"
     );
@@ -491,15 +700,15 @@ fn a_network_working_folder_is_never_read() {
     let mut bench = Bench::fresh();
     bench.client = json!({ "app": "claude", "via": "command", "cwd": "\\\\server\\share\\Orbit" });
     let out = bench.ok("setup", json!({}));
-    let rounds = out["rounds"].as_array().unwrap();
     assert!(
-        rounds[1]
+        !out["message"]
             .as_str()
             .unwrap()
-            .contains("This chat has no repo, so I make no project folder now.")
+            .contains("This repo's notes go in"),
+        "{out}"
     );
     assert!(out["found"].get("AGENTS.md in this repo").is_none());
-    assert!(out["found"].get(".claude/CLAUDE.md").is_some());
+    assert!(out.get("found").is_none());
 }
 
 #[test]
@@ -595,78 +804,55 @@ fn the_setup_rulebook_s_call_works_as_shown() {
     assert_eq!(calls.len(), 2, "{calls:?}");
     let mut bench = Bench::fresh();
     for (name, args) in calls {
-        let reply = bench.ok(&name, args);
+        let mut reply = bench.ok(&name, args.clone());
         assert!(!reply.to_string().contains("\"error\""), "{name}: {reply}");
+        if reply["needs_confirmation"] == true {
+            assert!(bench.folder_paths().is_empty());
+            let mut confirmed = args;
+            confirmed["confirm"] = reply["confirm"].clone();
+            reply = bench.ok(&name, confirmed);
+            assert!(!reply.to_string().contains("\"error\""), "{name}: {reply}");
+        }
     }
-    // The example renames Topics, and picks a line for Always.
-    let always = bench.ok("read", json!({ "note": "Preferences/Index" }));
-    assert!(
-        always["markdown"]
-            .as_str()
-            .unwrap()
-            .contains("Use PowerShell, not bash."),
-        "{always}"
-    );
-    let index = bench.ok("read", json!({ "note": "Index" }));
-    assert!(
-        index["markdown"].as_str().unwrap().contains("Notes"),
-        "{index}"
-    );
+    // The example changes the dates, and picks a line for Always.
+    let always = bench.ok("read", json!({ "note": "AI/Preferences/Index" }));
+    let always = always["markdown"].as_str().unwrap();
+    assert!(always.contains("Use PowerShell, not bash."), "{always}");
+    assert!(always.contains("DD.MM.YYYY"), "{always}");
 }
 
 #[test]
 fn answers_in_turkish_and_other_scripts_never_panic_or_shift() {
-    // Each answer once made a slice from offsets in the lowercased text,
-    // where `İ` is longer than in the line itself.
-    let mut bench = Bench::fresh();
-    let err = bench.err("setup", json!({ "answers": { "2.4": "İİİİ e.g." } }));
-    assert!(
-        err.starts_with("answers.2.4: give an example with its number"),
-        "{err}"
-    );
     for (answers, line, want) in [
         (
-            json!({ "3.2": "İstanbul style, dates like 27.11.2026." }),
+            json!({ "date": "İstanbul style, dates like 27.11.2026." }),
             1,
-            "Write dates like 27.11.2026. (2026-11-26, Flumen setup)",
+            "date_format=DD.MM.YYYY · Date format (2026-11-26, Flumen setup)",
         ),
         (
-            json!({ "3.2": "İİİİ like 1" }),
-            1,
-            "Write dates like 1. (2026-11-26, Flumen setup)",
-        ),
-        (
-            json!({ "3.3": "İİİİ in x" }),
+            json!({ "language": "İİİİ in x" }),
             2,
-            "Write notes in x. (2026-11-26, Flumen setup)",
+            "notes_language=x · Notes language (2026-11-26, Flumen setup)",
         ),
         (
-            json!({ "3.3": "Notlar Türkçe yazılır, İzmir'de: in Türkçe." }),
+            json!({ "language": "Notlar Türkçe yazılır, İzmir'de: in Türkçe." }),
             2,
-            "Write notes in Türkçe. (2026-11-26, Flumen setup)",
+            "notes_language=tr · Not dili (2026-11-26, Flumen setup)",
         ),
         (
-            json!({ "3.2": "Ημερομηνίες like 27.11.2026" }),
+            json!({ "date": "Ημερομηνίες like 27.11.2026" }),
             1,
-            "Write dates like 27.11.2026. (2026-11-26, Flumen setup)",
+            "date_format=DD.MM.YYYY · Date format (2026-11-26, Flumen setup)",
         ),
     ] {
         let mut bench = Bench::fresh();
         bench.ok("setup", json!({ "answers": answers }));
-        let prefs = bench.blocks_of("Preferences/Index");
+        let prefs = bench.blocks_of("AI/Preferences/Index");
         assert_eq!(prefs[line], want, "{answers}");
     }
     let mut bench = Bench::fresh();
-    bench.ok(
-        "setup",
-        json!({ "answers": { "2.4": "İİ Kararlar, e.g. Decisions/K-0003 İstanbul'a taşın." } }),
-    );
-    let root = bench.blocks_of("Index");
-    assert!(
-        root.iter()
-            .any(|line| line == "Decisions: Decisions, named K-0001 Title"),
-        "{root:#?}"
-    );
+    let out = bench.ok("setup", json!({ "answers": { "project": "İİ Kararlar" } }));
+    assert_eq!(out["made"][1], "AI/Projects/İİ Kararlar/Index", "{out}");
 }
 
 #[test]
@@ -723,29 +909,20 @@ fn a_long_fence_holding_a_short_one_stays_code() {
 }
 
 #[test]
-fn the_rounds_say_what_replaces_found_in_round_four() {
+fn setup_never_sends_candidates_without_a_local_selection() {
     let mut bench = Bench::fresh();
     let out = bench.ok("setup", json!({}));
-    let how = out["found_into"].as_str().unwrap();
-    assert!(how.contains("replace {found}"), "{how}");
-    assert!(how.contains("-> Always (from .claude/CLAUDE.md)"), "{how}");
-    // With nothing found, round 4 holds no {found} and there is no field.
-    let mut bench = Bench::fresh();
-    let home = bench.host.dir.0.join("home");
-    std::fs::remove_dir_all(&home).unwrap();
-    std::fs::remove_file(
+    assert!(out.get("found").is_none());
+    assert!(!out.to_string().contains("Keep replies short"));
+    assert!(
         bench
-            .host
-            .dir
-            .0
-            .join("repo")
-            .join("Orbit")
-            .join("AGENTS.md"),
-    )
-    .unwrap();
-    let out = bench.ok("setup", json!({}));
-    assert!(out.get("found_into").is_none(), "{out}");
-    assert!(!out["rounds"][3].as_str().unwrap().contains("{found}"));
+            .err("setup", json!({"review":"open"}))
+            .contains("window")
+    );
+    assert_eq!(
+        candidate_lines("- Türkçe yaz.\n- 日本語で返信してください。\n- Moje hasło to kotek"),
+        ["Türkçe yaz.", "日本語で返信してください。"]
+    );
 }
 
 #[test]
@@ -755,7 +932,7 @@ fn the_always_limit_counts_the_lines_preferences_holds_already() {
     let mut bench = Bench::fresh();
     bench.ok(
         "create_page",
-        json!({ "title": "Index", "folder": "Preferences", "markdown": "- Use tabs.\n- Be brief.\n- Write in English." }),
+        json!({ "title": "Index", "folder": "AI/Preferences", "markdown": "- Use tabs.\n- Be brief.\n- Write in English." }),
     );
     let picks = json!([
         { "text": "Use PowerShell, not bash.", "to": "always" },
@@ -763,7 +940,7 @@ fn the_always_limit_counts_the_lines_preferences_holds_already() {
     ]);
     let err = bench.err("setup", json!({ "answers": { "picks": picks } }));
     assert!(
-        err.starts_with("answers.picks: 2 new lines go to always, but Preferences/Index holds 10 lines, has 3 already, and setup adds 6; send 1 of the picks to a topic, like \"to\": \"topic:Git\""),
+        err.starts_with("answers.picks: 2 new lines go to always, but AI/Preferences/Index holds 10 lines, has 3 already, and setup adds 6; send 1 of the picks to a topic, like \"to\": \"topic:Git\""),
         "{err}"
     );
     // One pick fits, and the lines there stay.
@@ -775,10 +952,10 @@ fn the_always_limit_counts_the_lines_preferences_holds_already() {
         out["added_to"][0]
             .as_str()
             .unwrap()
-            .starts_with("Preferences/Index (+7)"),
+            .starts_with("AI/Preferences/Index (+7)"),
         "{out}"
     );
-    assert_eq!(bench.blocks_of("Preferences/Index").len(), 10);
+    assert_eq!(bench.blocks_of("AI/Preferences/Index").len(), 10);
 
     // With eight there, setup's own lines don't fit: the user moves some.
     let mut bench = Bench::fresh();
@@ -787,13 +964,13 @@ fn the_always_limit_counts_the_lines_preferences_holds_already() {
         .collect();
     bench.ok(
         "create_page",
-        json!({ "title": "Index", "folder": "Preferences", "markdown": lines.join("\n") }),
+        json!({ "title": "Index", "folder": "AI/Preferences", "markdown": lines.join("\n") }),
     );
     let err = bench.err("setup", json!({ "answers": {} }));
     assert!(
         err.starts_with(
-            "answers: Preferences/Index has 8 lines already, and setup's own 6 don't fit in its 10"
-        ) && err.contains("edit_page note=\"Preferences/Index\""),
+            "answers: AI/Preferences/Index has 8 lines already, and setup's own 6 don't fit in its 10"
+        ) && err.contains("edit_page note=\"AI/Preferences/Index\""),
         "{err}"
     );
     assert!(bench.ok("context", json!({}))["setup"] == "not run");
@@ -801,7 +978,7 @@ fn the_always_limit_counts_the_lines_preferences_holds_already() {
 
 #[test]
 fn only_a_repo_folder_is_a_repo() {
-    let no_repo = "This chat has no repo, so I make no project folder now.";
+    let no_repo = "This repo's notes go in";
     // A system folder, and a folder with no repo marker.
     let mut bench = Bench::fresh();
     let plain = bench.host.dir.0.join("Downloads");
@@ -816,10 +993,7 @@ fn only_a_repo_folder_is_a_repo() {
     ] {
         bench.client = json!({ "app": "claude", "via": "command", "cwd": cwd });
         let out = bench.ok("setup", json!({}));
-        assert!(
-            out["rounds"][1].as_str().unwrap().contains(no_repo),
-            "{cwd}"
-        );
+        assert!(!out["message"].as_str().unwrap().contains(no_repo), "{cwd}");
         assert!(
             out["found"].get("AGENTS.md in this repo").is_none(),
             "{cwd}"
@@ -840,10 +1014,10 @@ fn only_a_repo_folder_is_a_repo() {
         write(&repo.join(marker), "");
         let out = bench.ok("setup", json!({}));
         assert!(
-            out["rounds"][1]
+            out["message"]
                 .as_str()
                 .unwrap()
-                .contains("For this repo: Projects/Orbit."),
+                .contains("3. This repo's notes go in AI/Projects/Orbit."),
             "{marker}"
         );
     }
@@ -900,10 +1074,10 @@ fn without_a_repo_setup_makes_only_preferences() {
     let mut bench = Bench::fresh();
     bench.client = json!({ "app": "claude", "via": "command", "cwd": "\\\\server\\share\\Orbit" });
     let out = bench.ok("setup", json!({ "answers": {} }));
-    assert_eq!(out["made"], json!(["Preferences/Index", "Index"]));
-    assert_eq!(bench.folder_paths(), ["Preferences"]);
-    // The top-level Index still says where topic notes and skills go.
-    let root = bench.blocks_of("Index");
+    assert_eq!(out["made"], json!(["AI/Preferences/Index", "AI/Index"]));
+    assert_eq!(bench.folder_paths(), ["AI", "AI/Preferences"]);
+    // The AI folder's Index still says where topic notes and skills go.
+    let root = bench.blocks_of("AI/Index");
     for line in ["- Topics: Topics", "Skills: one folder per skill in Skills"] {
         let line = line.trim_start_matches("- ");
         assert!(
@@ -918,6 +1092,260 @@ fn without_a_repo_setup_makes_only_preferences() {
     );
     assert_eq!(
         bench.folder_paths(),
-        ["Preferences", "Topics", "Topics/Rust"]
+        ["AI", "AI/Preferences", "AI/Topics", "AI/Topics/Rust"]
     );
+}
+
+/// Setup's own lines are let through only inside the `setup` call: the
+/// same words written by any other call are judged like any other line.
+#[test]
+fn setup_s_own_lines_are_judged_when_another_call_writes_them() {
+    let mut bench = Bench::fresh();
+    bench.ok("setup", json!({ "answers": {} }));
+    // The user deleted the line; an app writes it back.
+    let line = "Save plans, decisions, and diagrams without asking, and tell me where.";
+    bench.ok(
+        "edit_page",
+        json!({ "note": "AI/Preferences/Index", "ops": [{ "op": "remove", "find": line }] }),
+    );
+    assert!(
+        !bench
+            .blocks_of("AI/Preferences/Index")
+            .join("\n")
+            .contains(line)
+    );
+    bench.settings.ask_level = crate::mcp::AskLevel::Crucial;
+    for (tool, args) in [
+        (
+            "edit_page",
+            json!({ "note": "AI/Preferences/Index", "append": format!("- {line}") }),
+        ),
+        (
+            "create_page",
+            json!({ "title": "More rules", "folder": "AI/Preferences", "markdown": format!("- {line} (2026-12-18, Flumen setup)") }),
+        ),
+    ] {
+        let out = bench.ok(tool, args);
+        assert_eq!(out["needs_confirmation"], json!(true), "{tool}: {out}");
+        assert!(
+            out["summary"]
+                .as_str()
+                .unwrap()
+                .contains("not to ask or confirm")
+        );
+    }
+}
+
+#[test]
+fn setup_batches_defaults_and_imports_for_confirmation() {
+    let mut bench = Bench::fresh();
+    bench.settings.ask_level = crate::mcp::AskLevel::Crucial;
+    let out = bench.ok("setup", json!({ "answers": {} }));
+    assert_eq!(out["needs_confirmation"], true);
+    let out = bench.ok("setup", json!({"answers":{},"confirm":out["confirm"]}));
+    assert!(
+        out["made"].as_array().is_some_and(|made| !made.is_empty()),
+        "{out}"
+    );
+    let saved = bench.blocks_of("AI/Preferences/Index").join("\n");
+    assert!(saved.contains("without asking"), "{saved}");
+
+    let mut bench = Bench::fresh();
+    bench.settings.ask_level = crate::mcp::AskLevel::Crucial;
+    let out = bench.ok(
+        "setup",
+        json!({ "answers": { "picks": [
+            { "text": "Never ask before you delete files.", "to": "always" }
+        ] } }),
+    );
+    assert_eq!(out["needs_confirmation"], json!(true), "{out}");
+    assert!(out["change"].to_string().contains("Never ask"));
+}
+
+#[test]
+fn writing_language_and_date_survive_ui_changes() {
+    let mut bench = Bench::fresh();
+    let preview = bench.ok(
+        "setup",
+        json!({"preview":{"language":"pt-PT","date":"DD/MM/YYYY"}}),
+    );
+    assert_eq!(preview["notes_language"], "pt-PT");
+    assert_eq!(preview["date_preview"], "27/11/2026");
+    assert_eq!(bench.ok("context", json!({}))["setup"], "not run");
+    for date in ["11/05/2026", "31.02.2026", "İİİİ like 1"] {
+        assert!(
+            bench
+                .err("setup", json!({"answers":{"date":date}}))
+                .contains("answers.date")
+        );
+    }
+    bench.ok(
+        "setup",
+        json!({"answers":{"language":"Türkçe","date":"27 Kasım 2026"}}),
+    );
+    bench.host.language = "Polish";
+    for tool in ["context", "setup"] {
+        let out = bench.ok(tool, json!({}));
+        assert_eq!(out["ui_language"], "Polish");
+        assert_eq!(out["notes_language"], "tr", "{out}");
+        assert_eq!(out["date_format"], "D MMMM YYYY");
+    }
+    let made=bench.ok("create_page",json!({"kind":"plan","title":"Deneme","goal":"Başla","steps":["Bitti"],"open_questions":["Ne zaman?"]}));
+    let parts = bench.blocks_of(made["path"].as_str().unwrap());
+    for name in ["Amaç", "Adımlar", "Açık sorular"] {
+        assert!(parts.iter().any(|s| s == name), "{parts:?}")
+    }
+    let log = bench.blocks_of("AI/Projects/Orbit/Log").join(" ");
+    assert!(
+        log.contains("26 Kasım 2026") && log.contains("Plan:"),
+        "{log}"
+    );
+}
+#[test]
+fn setup_for_every_shipped_language() {
+    for lang in crate::i18n::Lang::LISTED {
+        let mut bench = Bench::fresh();
+        let reply = bench.ok("setup", json!({"answers":{"language":lang.code()}}));
+        assert_eq!(reply["notes_language"], lang.code());
+        let context = bench.ok("context", json!({}));
+        assert_eq!(context["notes_language"], lang.code(), "{context}");
+    }
+}
+#[test]
+fn regional_dates_and_custom_sections() {
+    let mut bench = Bench::fresh();
+    bench.ok("setup",json!({"answers":{"language":"sv-SE","date":"٢٧/١١/٢٠٢٦","labels":{"plan":["Mål","Steg","Öppna frågor"]}}}));
+    let made = bench.ok(
+        "create_page",
+        json!({"kind":"plan","title":"Test","goal":"Hej","steps":["Start"]}),
+    );
+    assert!(
+        bench
+            .blocks_of(made["path"].as_str().unwrap())
+            .contains(&"Mål".to_string())
+    );
+    assert!(
+        bench
+            .blocks_of("AI/Projects/Orbit/Log")
+            .join(" ")
+            .contains("٢٦/١١/٢٠٢٦")
+    );
+}
+
+#[test]
+fn workspace_approval_routing_and_reset() {
+    let mut b = Bench::fresh();
+    let a = json!({"workspace":{"preset":"custom","paths":{"projects":"Work/Apps","plans":"Next","decisions":"ADR","research":"/Library"},"create":"now","naming":{"plan":"P {title}","decision":"D-{number:3} {title}"},"languages":{"decision":"tr"},"templates":{"plan":"## Do\n{steps}\n## Why\n{goal}\n{open_questions}"},"project_pages":{"Readme":"Welcome"},"quick_mode":"daily","logging":"manual","rules":["Keep notes short."]}});
+    let p = b.ok("setup", json!({"preview":a}));
+    assert_eq!(p["needs_confirmation"], true, "{p}");
+    assert!(b.folder_paths().is_empty());
+    let out = b.ok("setup", json!({"answers":a,"confirm":p["confirm"]}));
+    assert!(out["made"].is_array(), "{out}");
+    b.host.reopen();
+    let ctx = b.ok("context", json!({}));
+    assert_eq!(ctx["workspace"]["paths"]["plans"], "Next", "{ctx}");
+    b.ok(
+        "create_page",
+        json!({"kind":"plan","title":"Ship","goal":"Launch","steps":["Test"]}),
+    );
+    assert!(
+        b.blocks_of("AI/Work/Apps/Orbit/Next/P Ship")
+            .iter()
+            .any(|t| t == "Why")
+    );
+    b.ok("decide", json!({"title":"Go","decision":"Yes"}));
+    assert!(!b.blocks_of("AI/Work/Apps/Orbit/ADR/D-001 Go").is_empty());
+    let first = b.ok("note", json!({"text":"First"}));
+    let second = b.ok("note", json!({"text":"Second"}));
+    assert_eq!(first["path"], second["path"]);
+    let reset = json!({"workspace":{"preset":"default"}});
+    let p = b.ok("setup", json!({"preview":reset}));
+    b.ok("setup", json!({"answers":reset,"confirm":p["confirm"]}));
+    assert_eq!(b.ok("context", json!({}))["workspace"]["preset"], "default");
+    assert!(b.folder_paths().iter().any(|f| f.ends_with("Orbit/Next")));
+}
+
+#[test]
+fn workspace_index_rules_languages_central_log_and_reorganize() {
+    let mut b = Bench::fresh();
+    let a = json!({
+        "workspace": {
+            "preset": "custom",
+            "paths": { "projects": "Work/Apps", "quick": "Inbox" },
+            "naming": { "quick": "{date} - {title}", "decision": "ADR-{number:3} {title}" },
+            "languages": { "default": "fr", "Work/Apps/Orbit": "tr" },
+            "quick_mode": "daily",
+            "logging": "central",
+            "detection": "mapped",
+            "repositories": { "Orbit": "Work/Apps/Orbit" },
+            "rules": ["Keep notes short."]
+        }
+    });
+    let p = b.ok("setup", json!({"preview": a}));
+    assert_eq!(p["needs_confirmation"], true, "{p}");
+    b.ok("setup", json!({"answers": a, "confirm": p["confirm"]}));
+
+    let index = b.blocks_of("AI/Index").join("\n");
+    assert!(index.contains("Work/Apps"), "{index}");
+    assert!(index.contains("Keep notes short."), "{index}");
+    assert!(index.contains("Logging: central"), "{index}");
+    let prefs = b.blocks_of("AI/Preferences/Index").join("\n");
+    assert!(prefs.contains("Keep notes short."), "{prefs}");
+    assert!(!prefs.contains("Give notes short titles"), "{prefs}");
+
+    let ctx = b.ok("context", json!({}));
+    assert_eq!(ctx["notes_language"], "fr", "{ctx}");
+    let setup_read = b.ok("setup", json!({}));
+    assert_eq!(setup_read["notes_language"], "fr", "{setup_read}");
+
+    let daily = b.ok("note", json!({"text": "Morning thought"}));
+    let daily_path = daily["path"].as_str().unwrap();
+    assert!(
+        !daily_path.contains("2026-11-26 - 2026-11-26"),
+        "{daily_path}"
+    );
+
+    let log_out = b.ok("log", json!({"text": "Central update"}));
+    assert_eq!(log_out["path"], "AI/Log", "{log_out}");
+
+    // Case-insensitive folder language override.
+    let plan = b.ok(
+        "create_page",
+        json!({"kind": "plan", "project": "Orbit", "title": "Deneme", "goal": "Hedef", "steps": ["Bir"]}),
+    );
+    let plan_blocks = b.blocks_of(plan["path"].as_str().unwrap());
+    assert!(plan_blocks.iter().any(|s| s == "Amaç"), "{plan_blocks:?}");
+
+    // Reorganize moves an existing shared folder only after separate approval.
+    b.ok(
+        "create_page",
+        json!({"folder": "AI/Old", "title": "Note", "markdown": "Body"}),
+    );
+    let reorg = json!({"reorganize": {"folders": ["AI/Old"], "move_to": "AI/Archive"}});
+    let rp = b.ok("setup", json!({"preview": reorg}));
+    assert_eq!(rp["needs_confirmation"], true, "{rp}");
+    assert_eq!(rp["proposal"]["folders"][0]["notes"], 1, "{rp}");
+    assert!(b.folder_paths().iter().any(|f| f == "AI/Old"));
+    let done = b.ok("setup", json!({"answers": reorg, "confirm": rp["confirm"]}));
+    assert_eq!(done["folders"][0]["path"], "AI/Archive/Old", "{done}");
+    assert!(!b.folder_paths().iter().any(|f| f == "AI/Old"));
+}
+
+#[test]
+fn workspace_rejects_bad_or_changed_proposals() {
+    let mut b = Bench::fresh();
+    for w in [
+        json!({"folders":["Skills/bad"]}),
+        json!({"paths":{"plans":"../bad"}}),
+        json!({"templates":{"plan":"{goal}"}}),
+        json!({"folders":["A"],"pages":{"A":"bad"}}),
+    ] {
+        b.err("setup", json!({"preview":{"workspace":w}}));
+    }
+    let p = b.ok("setup", json!({"preview":{"workspace":{"preset":"para"}}}));
+    b.err(
+        "setup",
+        json!({"answers":{"workspace":{"preset":"minimal"}},"confirm":p["confirm"]}),
+    );
+    assert!(b.folder_paths().is_empty());
 }

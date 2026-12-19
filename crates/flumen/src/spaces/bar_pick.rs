@@ -397,7 +397,7 @@ pub(super) fn undo_on<P: Persist>(library: &mut Library<P>, undo: &TreeUndo, now
                 undo_on(library, step, now);
             }
         }
-        TreeUndo::MoveAll { .. } | TreeUndo::AiChanges(_) => {}
+        TreeUndo::MoveAll { .. } | TreeUndo::AiChanges(_) | TreeUndo::HomeMove(_) => {}
     }
 }
 

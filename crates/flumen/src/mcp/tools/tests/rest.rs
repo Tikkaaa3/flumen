@@ -445,51 +445,6 @@ fn tasks_know_the_board_with_its_columns_descriptions_checklists_and_labels() {
         "update_task",
         json!({ "task": id, "tick": "List the changes", "add_checklist": ["Post the notes"] }),
     );
-    let strict_tasks = {
-        let mut strict = bench.settings.clone();
-        strict.connections.insert(
-            "claude".into(),
-            crate::mcp::settings::ConnectionSettings {
-                project: Some("Projects/Flumen".into()),
-                strict: true,
-                ..Default::default()
-            },
-        );
-        strict
-    };
-    let open = std::mem::replace(&mut bench.settings, strict_tasks);
-    // Strict: tasks sit in no folder, so none of the others shows. One it
-    // makes is tied to a note of its project, so it shows to it.
-    assert_eq!(
-        titles(&bench.ok("tasks", json!({ "view": "board" }))),
-        Vec::<String>::new()
-    );
-    let made = bench.ok("create_task", json!({ "title": "Ship the sync" }));
-    let made_id = flumen_model::TaskId::parse_str(made["id"].as_str().unwrap()).unwrap();
-    let listed = bench.ok("tasks", json!({}));
-    assert!(
-        titles(&listed).contains(&"Ship the sync".to_owned()),
-        "{listed}"
-    );
-    let flumen = bench.world.flumen;
-    let lib = bench.host.library();
-    let tied = lib.task_spaces(made_id);
-    assert_eq!(tied.len(), 1);
-    assert!(
-        lib.space_folder(tied[0])
-            .is_some_and(|folder| lib.folder_within(folder, flumen)),
-        "tied to a note of Projects/Flumen"
-    );
-    // A strict connection with no project has nothing to tie it to.
-    bench
-        .settings
-        .connections
-        .get_mut("claude")
-        .unwrap()
-        .project = Some("Projects/Nowhere".into());
-    let refused = bench.err("create_task", json!({ "title": "Elsewhere" }));
-    assert!(refused.contains("strict"), "{refused}");
-    bench.settings = open;
     let moved = bench.ok("update_task", json!({ "task": "write the release notes", "column": "Doing", "labels": ["Urgent"], "due": null, "estimate": null, "description": "For 2.0." }));
     assert_eq!(moved["column"], "Doing");
     assert_eq!(moved["labels"], json!(["Urgent"]));
@@ -745,9 +700,10 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
         before,
         json!({
             "setup": "not run", "app": "Claude Code", "project": null,
+            "language":"English","ui_language":"English","notes_language":"en","date_format":"YYYY-MM-DD", "home": "AI",
             "always": [], "save_to": "AI",
             "access": { "notes": "edit", "tasks": true, "timer": true, "trash": true },
-            "places": { "projects": "Projects", "topics": "Topics", "quick": "scratch notes at the top level" }
+            "places": { "projects": "AI/Projects", "topics": "AI/Topics", "quick": "AI/Quick notes" }
         })
     );
     // A private top-level note titled Index is no setup.
@@ -787,6 +743,8 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
     // The project is the folder named after the one the app works in.
     let context = bench.ok("context", json!({ "model": "  Claude Opus 5.5 " }));
     assert_eq!(context["setup"], "done");
+    // The old layout: the notes are at the top level.
+    assert_eq!(context["home"], "/");
     // The top-level Index's first line, not its whole text.
     assert_eq!(context["index"], "Agents' notes sit beside mine.");
     assert!(context.get("root_index").is_none());
@@ -796,7 +754,7 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
     assert_eq!(context["topics"], json!(["3D", "Git"]));
     assert_eq!(
         context["project"],
-        json!({ "path": "Projects/Elsewhere", "strict": false, "index": "Elsewhere is a test repo.\n\n- Plans go in Plans/" })
+        json!({ "path": "Projects/Elsewhere", "index": "Elsewhere is a test repo.\n\n- Plans go in Plans/" })
     );
     assert_eq!(context["save_to"], "Projects/Elsewhere");
     assert_eq!(context["model"], "Claude Opus 5.5");
@@ -817,10 +775,7 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
     for carried in ["always", "topics", "always_more"] {
         assert!(codex.get(carried).is_none(), "{carried}: {codex}");
     }
-    assert_eq!(
-        codex["project"],
-        json!({ "path": "Projects/Elsewhere", "strict": false })
-    );
+    assert_eq!(codex["project"], json!({ "path": "Projects/Elsewhere" }));
     // A command app whose instructions file Connect wrote the block into
     // gets the project's Index, which the block doesn't hold, and not the
     // preferences, which it does.
@@ -836,13 +791,6 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
         "Elsewhere is a test repo.\n\n- Plans go in Plans/"
     );
     bench.settings.connected.clear();
-    // A project set in Settings wins over the working folder's name.
-    bench.client = json!({ "app": "claude", "via": "command", "cwd": cwd });
-    bench.connect(Some("projects/flumen"), false);
-    assert_eq!(
-        bench.ok("context", json!({}))["project"]["path"],
-        "Projects/Flumen"
-    );
     // A request without a client is an unknown app over the MCP, whose
     // instructions may hold nothing: it gets the preferences.
     bench.client = Value::Null;
@@ -1624,4 +1572,46 @@ fn a_changed_list_line_takes_the_depth_its_markdown_gives() {
     let read = bench.ok("read", json!({ "note": "AI/Mixed", "blocks": true }));
     let line = find(&read["blocks"], "preview", "Still under two");
     assert_eq!(line["depth"], 2, "{line}");
+}
+
+#[test]
+fn today_and_upcoming_list_the_app_s_lists_and_the_cards_due_then_beside_them() {
+    let mut bench = Bench::new();
+    bench.ok(
+        "create_task",
+        json!({ "title": "Call Sam", "due": "2026-11-26" }),
+    );
+    bench.ok(
+        "create_task",
+        json!({ "title": "Ship 2.0", "column": "Doing", "due": "2026-11-26" }),
+    );
+    bench.ok(
+        "create_task",
+        json!({ "title": "Plan 3.0", "column": "To do", "due": "2026-12-20" }),
+    );
+    bench.ok(
+        "create_task",
+        json!({ "title": "Someday card", "column": "To do" }),
+    );
+    let titles = |list: &Value, key: &str| -> Vec<String> {
+        list[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| t["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // The list is the app's Today: no cards. The card due today is beside
+    // it, with its column.
+    let today = bench.ok("tasks", json!({ "view": "today" }));
+    assert_eq!(titles(&today, "tasks"), ["Call Sam"], "{today}");
+    assert_eq!(titles(&today, "board"), ["Ship 2.0"], "{today}");
+    assert_eq!(today["board"][0]["column"], "Doing", "{today}");
+    assert!(today.get("board_cards").is_none(), "{today}");
+    let upcoming = bench.ok("tasks", json!({ "view": "upcoming" }));
+    assert!(titles(&upcoming, "tasks").is_empty(), "{upcoming}");
+    assert_eq!(titles(&upcoming, "board"), ["Plan 3.0"], "{upcoming}");
+    // The whole list counts the open cards, as before.
+    let all = bench.ok("tasks", json!({}));
+    assert_eq!(all["board_cards"], 3, "{all}");
 }

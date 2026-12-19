@@ -513,7 +513,7 @@ fn shapes_grow_to_fit_their_labels_and_a_label_too_long_is_tight() {
 #[test]
 fn a_diagram_in_a_project_goes_to_its_diagrams_place() {
     let mut bench = Bench::new();
-    bench.connect(Some("Projects/Flumen"), false);
+    bench.work_in("Flumen");
     let made = bench.ok(
         "create_canvas",
         json!({ "title": "Sync flow", "canvas": { "nodes": [{ "id": "a", "text": "App" }] } }),

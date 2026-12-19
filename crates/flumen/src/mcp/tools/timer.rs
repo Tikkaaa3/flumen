@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use flumen_model::{Mode, Phase, State, Timestamp};
+use flumen_model::{Mode, Phase, Prefs, State, Timestamp};
 use serde_json::{Value, json};
 
 use super::tasks::task_named;
@@ -22,8 +22,21 @@ pub(super) fn timer<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     };
     let minutes = args.get("minutes").and_then(Value::as_i64);
     let now = host.now();
+    // Checked now, changed only once every other check has passed: a call
+    // that fails changes nothing.
+    let changed = match args.get("settings") {
+        Some(asked) => Some(changed_settings(&host.lib(|lib| *lib.prefs()), asked)?),
+        None => None,
+    };
     if action.is_none() && asked_mode.is_none() && minutes.is_none() && args.get("task").is_none() {
-        return Ok(text(host.lib(|lib| snapshot(lib, call, now))));
+        if let Some(changed) = changed {
+            host.lib_mut(|lib| lib.set_prefs(changed));
+        }
+        return Ok(text(host.lib(|lib| {
+            let mut out = snapshot(lib, call, now);
+            out["settings"] = settings(lib.prefs());
+            out
+        })));
     }
     // A length is a countdown's: a Pomodoro's focus length is the user's
     // setting, and a stopwatch has none.
@@ -75,6 +88,9 @@ pub(super) fn timer<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
         ));
     }
     let out = host.lib_mut(|lib| {
+        if let Some(changed) = changed {
+            lib.set_prefs(changed);
+        }
         if let Some(mode) = mode {
             let _ = lib.set_timer_mode(mode, now);
         }
@@ -111,9 +127,94 @@ pub(super) fn timer<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
             }
             _ => {}
         }
-        snapshot(lib, call, now)
+        let mut out = snapshot(lib, call, now);
+        if args.get("settings").is_some() {
+            out["settings"] = settings(lib.prefs());
+        }
+        out
     });
     Ok(text(out))
+}
+
+/// The timer's settings as Settings, Focus timer shows them: the lengths
+/// in minutes, how many focus intervals come before a long break, and
+/// whether an interval's end plays a sound or shows a notification.
+fn settings(prefs: &Prefs) -> Value {
+    json!({
+        "focus": prefs.focus_min(),
+        "short_break": prefs.short_break_min(),
+        "long_break": prefs.long_break_min(),
+        "long_break_every": prefs.long_every(),
+        "countdown": prefs.countdown_min(),
+        "sound": prefs.sound(),
+        "notification": prefs.notify(),
+    })
+}
+
+/// `prefs` with the lengths `asked` gives. The sound and the notification
+/// at an interval's end are the user's own: an app reads them, and only
+/// the user changes them.
+fn changed_settings(prefs: &Prefs, asked: &Value) -> Result<Prefs, String> {
+    let value = |key: &str, now: u16| -> Result<u16, String> {
+        match asked.get(key) {
+            None | Some(Value::Null) => Ok(now),
+            Some(given) => given
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or_else(|| format!("settings.{key}: give a whole number")),
+        }
+    };
+    for own in ["sound", "notification"] {
+        if asked.get(own).is_some() {
+            return Err(format!(
+                "settings.{own}: the sound and the notification are the user's to change, in Flumen, Settings, Focus timer; nothing was changed"
+            ));
+        }
+    }
+    let minutes = Prefs::INTERVAL_MINUTES;
+    let in_range =
+        |key: &str, n: u16, range: (u16, u16), unit: &str| match (range.0..=range.1).contains(&n) {
+            true => Ok(n),
+            false => Err(format!(
+                "settings.{key}: {n} is outside {} to {} {unit}; nothing was changed",
+                range.0, range.1
+            )),
+        };
+    let span = (*minutes.start(), *minutes.end());
+    let focus = in_range("focus", value("focus", prefs.focus_min())?, span, "minutes")?;
+    let short = in_range(
+        "short_break",
+        value("short_break", prefs.short_break_min())?,
+        span,
+        "minutes",
+    )?;
+    let long = in_range(
+        "long_break",
+        value("long_break", prefs.long_break_min())?,
+        span,
+        "minutes",
+    )?;
+    let every = in_range(
+        "long_break_every",
+        value("long_break_every", u16::from(prefs.long_every()))?,
+        (
+            u16::from(*Prefs::LONG_EVERY.start()),
+            u16::from(*Prefs::LONG_EVERY.end()),
+        ),
+        "intervals",
+    )?;
+    let countdown = in_range(
+        "countdown",
+        value("countdown", prefs.countdown_min())?,
+        (
+            *Prefs::COUNTDOWN_MINUTES.start(),
+            *Prefs::COUNTDOWN_MINUTES.end(),
+        ),
+        "minutes",
+    )?;
+    prefs
+        .with_lengths(focus, short, long, every as u8, countdown)
+        .ok_or_else(|| "settings: they don't fit; nothing was changed".to_owned())
 }
 
 /// The timer as it stands: its state, mode, and phase, the time gone and

@@ -65,8 +65,8 @@ pub use images::{
 pub use legacy::{DB_FILE, LEGACY_DB_FILE, Renamed, database_path};
 pub use pdfs::{PdfStore, folder_size, hash_bytes};
 pub use search::{
-    Hit, HitAt, More, Run, SearchError, Snippet, TextHit, TypingTag, query_words, tag_term,
-    typing_tag,
+    Hit, HitAt, More, Run, SearchError, Snippet, TextHit, TypingTag, in_word, query_words,
+    tag_term, typing_tag, unspaced_script,
 };
 use search::{Parsed, Query};
 pub use versions::{AI_COALESCE_MS, AI_NAME_MAX, HISTORY_CAP, VersionId, VersionInfo};

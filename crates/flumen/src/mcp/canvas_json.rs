@@ -1,4 +1,4 @@
-//! Extended `.canvas` JSON codec and compact ink summary for Local AI (MCP).
+//! Extended `.canvas` JSON codec and compact ink summary for AI apps (MCP).
 //!
 //! - Extends JSON Canvas 1.0 with `shapes` and shape-attached / free-end arrows.
 //! - Keeps raw pen-stroke point arrays completely out of text responses,

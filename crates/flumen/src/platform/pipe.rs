@@ -1,4 +1,4 @@
-//! User-private local Windows Named Pipe server for the Local AI (MCP) bridge.
+//! User-private local Windows Named Pipe server for the bridge for AI apps (MCP).
 //!
 //! Security properties:
 //! - No network sockets, no TCP/UDP ports.

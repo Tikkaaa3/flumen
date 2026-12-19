@@ -4,7 +4,7 @@ version = "1.0.0"
 edition.workspace = true
 publish.workspace = true
 
-# The `flumen` command: every Local AI tool as a console command, for AI apps
+# The `flumen` command: every tool for AI apps as a console command, for AI apps
 # with a terminal. The installer puts it at `<install dir>\bin\flumen.exe`;
 # the app itself stays the window program `<install dir>\flumen.exe`.
 [[bin]]

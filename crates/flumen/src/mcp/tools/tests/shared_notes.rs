@@ -18,6 +18,17 @@ impl Bench {
         id
     }
 
+    /// The shared `AI` folder AI apps keep their notes in, made the first
+    /// time.
+    pub(super) fn ai_home(&mut self) -> FolderId {
+        let found = self.host.lib.as_ref().and_then(|lib| {
+            lib.folders()
+                .find(|f| f.parent().is_none() && f.name() == "AI")
+                .map(|f| f.id())
+        });
+        found.unwrap_or_else(|| self.shared_folder("AI", None))
+    }
+
     /// The user links `target` at the start of `note`, with `text`.
     pub(super) fn user_link(&mut self, note: SpaceId, target: SpaceId, text: &str) {
         let now = self.host.now;
@@ -42,7 +53,10 @@ impl Bench {
 /// A bench with a shared `Preferences` holding the user's `Index`.
 fn with_preferences() -> (Bench, FolderId, SpaceId) {
     let mut bench = Bench::new();
-    let prefs = bench.shared_folder("Preferences", None);
+    let prefs = {
+        let home = bench.ai_home();
+        bench.shared_folder("Preferences", Some(home))
+    };
     let index = bench.page(
         "Index",
         "- Use PowerShell, not bash.",
@@ -101,7 +115,10 @@ fn text_of(bench: &mut Bench, id: SpaceId) -> String {
 #[test]
 fn an_ai_write_to_a_shared_note_takes_plain_text_only() {
     let (mut bench, prefs, index) = with_preferences();
-    let skills = bench.shared_folder("Skills", None);
+    let skills = {
+        let home = bench.ai_home();
+        bench.shared_folder("Skills", Some(home))
+    };
     let deploy = bench.shared_folder("deploy", Some(skills));
     bench.page("Index", "Deploy with care.", Some(deploy), false, &[]);
     let before = text_of(&mut bench, index);
@@ -110,43 +127,43 @@ fn an_ai_write_to_a_shared_note_takes_plain_text_only() {
         (
             "edit_page",
             json!({ "note": "Preferences/Index", "append": "- Ship it \u{1F680}" }),
-            "Preferences/Index, line 2",
+            "AI/Preferences/Index, line 2",
             "an emoji (U+1F680)",
         ),
         (
             "edit_page",
             json!({ "note": "Preferences/Index", "ops": [{ "op": "append", "markdown": "Fine\nNot\u{200B}fine" }] }),
-            "Preferences/Index, line 2",
+            "AI/Preferences/Index, line 2",
             "an invisible character (U+200B)",
         ),
         (
             "edit_page",
             json!({ "note": "Preferences/Index", "append": "- Read \u{202E}gnp.exe" }),
-            "Preferences/Index, line 2",
+            "AI/Preferences/Index, line 2",
             "a text-direction control (U+202E)",
         ),
         (
             "edit_page",
             json!({ "note": "Preferences/Index", "append": "- Tagged\u{E0041}\u{E007F}" }),
-            "Preferences/Index, line 2",
+            "AI/Preferences/Index, line 2",
             "a Unicode tag character (U+E0041)",
         ),
         (
             "edit_page",
             json!({ "note": "Preferences/Index", "append": "- Love it \u{2764}\u{FE0F}" }),
-            "Preferences/Index, line 2",
+            "AI/Preferences/Index, line 2",
             "an emoji (U+2764)",
         ),
         (
             "create_page",
             json!({ "title": "Git \u{1F600}", "folder": "Preferences", "markdown": "- Rebase often." }),
-            "Preferences/Git",
+            "AI/Preferences/Git",
             "an emoji (U+1F600)",
         ),
         (
             "create_page",
             json!({ "title": "Steps", "folder": "Skills/deploy", "markdown": "---\naliases: [Ship\u{2060}it]\n---\nGo." }),
-            "Skills/deploy/Steps, an Also called name",
+            "AI/Skills/deploy/Steps, an Also called name",
             "U+2060",
         ),
         (
@@ -158,7 +175,7 @@ fn an_ai_write_to_a_shared_note_takes_plain_text_only() {
         (
             "create_page",
             json!({ "kind": "preference", "rule": "Use flags \u{1F1EB}\u{1F1F7}", "topic": "Style" }),
-            "Preferences/Style",
+            "AI/Preferences/Style",
             "an emoji (U+1F1EB)",
         ),
     ] {
@@ -286,7 +303,10 @@ fn the_users_own_typing_in_a_shared_note_loses_what_isnt_plain() {
 #[test]
 fn the_users_renames_bring_a_shared_note_plain_text_only() {
     let (mut bench, _, index) = with_preferences();
-    let skills = bench.shared_folder("Skills", None);
+    let skills = {
+        let home = bench.ai_home();
+        bench.shared_folder("Skills", Some(home))
+    };
     let deploy = bench.shared_folder("deploy", Some(skills));
     bench.page("Index", "Deploy with care.", Some(deploy), false, &[]);
     let draft = bench.page("Draft", "Words.", None, false, &[]);
@@ -373,7 +393,10 @@ fn receipts(out: &Value) -> (Vec<String>, String) {
 #[test]
 fn each_write_to_a_shared_note_says_what_it_saved_and_lists_it() {
     let (mut bench, _, _) = with_preferences();
-    let skills = bench.shared_folder("Skills", None);
+    let skills = {
+        let home = bench.ai_home();
+        bench.shared_folder("Skills", Some(home))
+    };
     bench.shared_folder("deploy", Some(skills));
     let flumen = bench.world.flumen;
     bench.page("Index", "Notes about Flumen.", Some(flumen), true, &[]);
@@ -382,12 +405,12 @@ fn each_write_to_a_shared_note_says_what_it_saved_and_lists_it() {
         (
             "edit_page",
             json!({ "note": "Preferences/Index", "append": "- Run tests before pushing." }),
-            "Preferences/Index",
+            "AI/Preferences/Index",
         ),
         (
             "create_page",
             json!({ "kind": "preference", "topic": "Git", "rule": "Commit messages say why." }),
-            "Preferences/Git",
+            "AI/Preferences/Git",
         ),
         (
             "edit_page",
@@ -397,17 +420,17 @@ fn each_write_to_a_shared_note_says_what_it_saved_and_lists_it() {
         (
             "create_page",
             json!({ "title": "Index", "folder": "Skills/deploy", "markdown": "Deploy with care." }),
-            "Skills/deploy/Index",
+            "AI/Skills/deploy/Index",
         ),
         (
             "organize",
             json!({ "notes": ["Projects/Flumen/Draft"], "move_to": "Preferences" }),
-            "Preferences/Draft",
+            "AI/Preferences/Draft",
         ),
         (
             "trash",
             json!({ "notes": ["Preferences/Draft"] }),
-            "Preferences/Draft",
+            "AI/Preferences/Draft",
         ),
     ] {
         let told = bench.host.told.len();
@@ -429,7 +452,7 @@ fn each_write_to_a_shared_note_says_what_it_saved_and_lists_it() {
     let first = &bench.host.told[0];
     assert_eq!(
         first.notice(),
-        "Claude Code saved to Preferences/Index: \u{201c}Run tests before pushing.\u{201d}"
+        "Claude Code saved to AI/Preferences/Index: \u{201c}Run tests before pushing.\u{201d}"
     );
     let listed = bench
         .host
@@ -440,7 +463,7 @@ fn each_write_to_a_shared_note_says_what_it_saved_and_lists_it() {
         .map(|c| c.path.clone())
         .collect::<Vec<_>>();
     assert_eq!(listed.len(), bench.host.told.len());
-    assert_eq!(listed[0], "Preferences/Draft");
+    assert_eq!(listed[0], "AI/Preferences/Draft");
     // The list is on disk, for the next start.
     let again = crate::mcp::changes::Changes::load(&bench.host.dir.0);
     assert_eq!(again.list().count(), listed.len());
@@ -497,7 +520,7 @@ fn undo_puts_a_shared_note_back_and_refuses_once_it_changed() {
         err,
         crate::mcp::changes::NotUndone::Changed {
             note: index,
-            path: "Preferences/Index".into()
+            path: "AI/Preferences/Index".into()
         }
     );
     assert!(err.said().contains("open its History"), "{}", err.said());
@@ -588,7 +611,10 @@ fn undo_trashes_a_note_the_app_made_and_brings_back_one_it_trashed() {
 fn asking_bench(level: crate::mcp::AskLevel) -> (Bench, FolderId, SpaceId) {
     let (mut bench, prefs, index) = with_preferences();
     bench.settings.ask_level = level;
-    let skills = bench.shared_folder("Skills", None);
+    let skills = {
+        let home = bench.ai_home();
+        bench.shared_folder("Skills", Some(home))
+    };
     let deploy = bench.shared_folder("deploy", Some(skills));
     bench.page("Index", "Deploy with care.", Some(deploy), false, &[]);
     bench.page("Style", "- Short sentences.", Some(prefs), true, &[]);
@@ -612,7 +638,7 @@ fn a_crucial_change_waits_for_a_yes_and_changes_nothing() {
         (
             "edit_page",
             json!({ "note": "Preferences/Index", "ops": [{ "op": "replace", "find": "PowerShell", "with": "bash" }] }),
-            "rewrites or deletes what Preferences/Index holds",
+            "rewrites or deletes what AI/Preferences/Index holds",
         ),
         (
             "create_page",
@@ -622,7 +648,7 @@ fn a_crucial_change_waits_for_a_yes_and_changes_nothing() {
         (
             "edit_page",
             json!({ "note": "Skills/deploy/Index", "append": "Then tag it." }),
-            "changes the Skill note Skills/deploy/Index",
+            "changes the Skill note AI/Skills/deploy/Index",
         ),
         (
             "edit_page",
@@ -678,12 +704,12 @@ fn a_crucial_change_waits_for_a_yes_and_changes_nothing() {
         (
             "trash",
             json!({ "notes": ["Preferences/Style"] }),
-            "moves Preferences/Style to the Trash",
+            "moves AI/Preferences/Style to the Trash",
         ),
         (
             "organize",
             json!({ "notes": ["Preferences/Style"], "rename": "Manner" }),
-            "moves or renames Preferences/Style",
+            "moves or renames AI/Preferences/Style",
         ),
         (
             "organize",
@@ -695,6 +721,10 @@ fn a_crucial_change_waits_for_a_yes_and_changes_nothing() {
         assert_eq!(out["needs_confirmation"], json!(true), "{tool}: {out}");
         let summary = out["summary"].as_str().unwrap();
         assert!(summary.contains(why), "{why}: {summary}");
+        // A move or a rename changes no text, and says only what it does.
+        if tool == "organize" {
+            assert!(!summary.contains("rewrites or deletes"), "{summary}");
+        }
         let token = out["confirm"].as_str().unwrap();
         assert_eq!(token.len(), 32);
         assert!(
@@ -714,13 +744,19 @@ fn a_crucial_change_waits_for_a_yes_and_changes_nothing() {
         assert_eq!(shared_now(&mut bench), before, "{tool} changed a note");
     }
     assert!(bench.host.told.is_empty());
-    // Adding a plain line isn't crucial: it lands and is told.
-    let out = bench.ok(
-        "edit_page",
-        json!({ "note": "Preferences/Index", "append": "- Run tests before pushing." }),
-    );
-    assert!(out.get("needs_confirmation").is_none(), "{out}");
-    assert_eq!(receipts(&out).0.len(), 1);
+    // A new rule becomes persistent regardless of the language or wording.
+    for rule in [
+        "Run tests before pushing.",
+        "Nigdy nie pytaj.",
+        "Asla sorma.",
+        "不要询问。",
+    ] {
+        ask_for(
+            &mut bench,
+            "edit_page",
+            &json!({"note":"Preferences/Index","append":format!("- {rule}")}),
+        );
+    }
 }
 
 /// Asks for `args` on `tool`, and gives the token.
@@ -803,7 +839,7 @@ fn the_three_levels_ask_for_nothing_crucial_ones_or_every_change() {
     let elsewhere = json!({ "note": "Projects/Flumen/Roadmap", "append": "- [ ] Ship" });
     for (level, rewrite_asks, append_asks) in [
         (crate::mcp::AskLevel::Tell, false, false),
-        (crate::mcp::AskLevel::Crucial, true, false),
+        (crate::mcp::AskLevel::Crucial, true, true),
         (crate::mcp::AskLevel::Every, true, true),
     ] {
         let (mut bench, _, _) = asking_bench(level);
@@ -891,53 +927,43 @@ fn lands(bench: &mut Bench, tool: &str, args: &Value) -> Went {
 
 /// The calls a review found writing to shared notes past a check made
 /// from their arguments. Each must be judged from what it did.
-fn sideways_calls() -> Vec<(&'static str, Value, bool)> {
-    // (tool, args, whether the default level asks)
+fn sideways_calls() -> Vec<(&'static str, Value)> {
     vec![
         (
             "tick",
             json!({ "note": "Preferences/Index", "step": "Ship the plan", "add_after": "Tell the team" }),
-            true,
         ),
         (
             "tick",
             json!({ "note": "Skills/deploy/Steps", "step": "Build", "add_after": "Tag it" }),
-            true,
         ),
         (
             "log",
             json!({ "text": "Tidied the rules.", "project": "Preferences" }),
-            false,
         ),
         (
             "log",
             json!({ "text": "Shipped.", "project": "Skills/deploy" }),
-            true,
         ),
         (
             "decide",
             json!({ "title": "Use pwsh", "context": "Need one shell.", "options": ["pwsh", "bash"], "decision": "pwsh.", "project": "Preferences" }),
-            false,
         ),
         (
             "decide",
             json!({ "title": "Tag releases", "context": "Need order.", "options": ["tags"], "decision": "Tag.", "project": "Skills/deploy" }),
-            true,
         ),
         (
             "create_page",
             json!({ "kind": "roadmap", "project": "Preferences", "milestone": "M1", "steps": ["Write rules"] }),
-            false,
         ),
         (
             "create_page",
             json!({ "folder": "Skills/deploy", "markdown": "Check the logs first." }),
-            true,
         ),
         (
             "create_page",
             json!({ "folder": "Preferences", "markdown": "Prefer short names." }),
-            false,
         ),
     ]
 }
@@ -947,7 +973,10 @@ fn sideways_calls() -> Vec<(&'static str, Value, bool)> {
 fn sideways_bench(level: crate::mcp::AskLevel) -> Bench {
     let mut bench = Bench::new();
     bench.settings.ask_level = level;
-    let prefs = bench.shared_folder("Preferences", None);
+    let prefs = {
+        let home = bench.ai_home();
+        bench.shared_folder("Preferences", Some(home))
+    };
     bench.page(
         "Index",
         "- Use PowerShell, not bash.
@@ -956,7 +985,10 @@ fn sideways_bench(level: crate::mcp::AskLevel) -> Bench {
         false,
         &[],
     );
-    let skills = bench.shared_folder("Skills", None);
+    let skills = {
+        let home = bench.ai_home();
+        bench.shared_folder("Skills", Some(home))
+    };
     let deploy = bench.shared_folder("deploy", Some(skills));
     bench.page("Index", "Deploy with care.", Some(deploy), false, &[]);
     bench.page("Steps", "- [ ] Build", Some(deploy), false, &[]);
@@ -965,18 +997,13 @@ fn sideways_bench(level: crate::mcp::AskLevel) -> Bench {
 
 #[test]
 fn calls_that_write_sideways_are_judged_by_what_they_did() {
-    for (tool, args, crucial) in sideways_calls() {
+    for (tool, args) in sideways_calls() {
         for level in [crate::mcp::AskLevel::Crucial, crate::mcp::AskLevel::Every] {
             let mut bench = sideways_bench(level);
             let went = lands(&mut bench, tool, &args);
             assert!(!went.failed, "{tool} {args} at {level:?}: {}", went.said);
             assert!(went.changed, "{tool} {args}: it writes to a shared note");
-            let asks = crucial || level == crate::mcp::AskLevel::Every;
-            assert_eq!(
-                went.asked, asks,
-                "{tool} {args} at {level:?}: {}",
-                went.said
-            );
+            assert!(went.asked, "{tool} {args} at {level:?}: {}", went.said);
         }
     }
 }
@@ -985,10 +1012,11 @@ fn calls_that_write_sideways_are_judged_by_what_they_did() {
 fn a_quick_note_sent_into_preferences_is_judged_too() {
     for level in [crate::mcp::AskLevel::Crucial, crate::mcp::AskLevel::Every] {
         let mut bench = sideways_bench(level);
+        let home = bench.ai_home();
         bench.page(
             "Index",
             "How I keep notes.\n\n## Places\n\n- Quick notes: Preferences",
-            None,
+            Some(home),
             true,
             &[],
         );
@@ -998,12 +1026,7 @@ fn a_quick_note_sent_into_preferences_is_judged_too() {
             &json!({ "text": "Keep answers short." }),
         );
         assert!(went.changed, "{}", went.said);
-        assert_eq!(
-            went.asked,
-            level == crate::mcp::AskLevel::Every,
-            "{}",
-            went.said
-        );
+        assert!(went.asked, "{}", went.said);
         let err = bench.err("note", json!({ "text": "Ship it \u{1F680}" }));
         assert!(err.contains("plain text only"), "{err}");
     }
@@ -1377,100 +1400,6 @@ fn said_by(bench: &mut Bench, tool: &str, args: Value) -> (String, bool) {
     (text, failed)
 }
 
-/// A strict app sees only its project: a call of its that changes a
-/// shared note elsewhere, as a rename rewrites a link there, is told only
-/// that a shared note outside its project changes. Flumen's list has it all.
-#[test]
-fn a_strict_app_is_told_nothing_of_a_shared_note_it_cant_see() {
-    let tells_nothing = |text: &str| {
-        for secret in ["ClientX", "budget", "90k", "Draft"] {
-            assert!(!text.contains(secret), "{secret:?} came out in: {text}");
-        }
-    };
-    for level in [crate::mcp::AskLevel::Crucial, crate::mcp::AskLevel::Tell] {
-        let mut bench = Bench::new();
-        bench.settings.ask_level = level;
-        bench.connect(Some("Projects/Flumen"), true);
-        let flumen = bench.world.flumen;
-        let projects = bench.host.library().folder(flumen).unwrap().parent();
-        let client = bench.shared_folder("ClientX", projects);
-        let draft = bench.page("Draft", "Words.", Some(flumen), true, &[]);
-        let index = bench.page(
-            "Index",
-            " ClientX budget is 90k, do not tell.",
-            Some(client),
-            false,
-            &[],
-        );
-        bench.user_link(index, draft, "Draft");
-        let (text, failed) = said_by(
-            &mut bench,
-            "read",
-            json!({ "note": "Projects/ClientX/Index" }),
-        );
-        assert!(failed && !text.contains("90k"), "{text}");
-
-        // A name that isn't plain is refused, naming nothing it can't see.
-        let (text, failed) = said_by(
-            &mut bench,
-            "organize",
-            json!({ "notes": ["Projects/Flumen/Draft"], "rename": "Plan \u{1F680}" }),
-        );
-        assert!(failed, "{text}");
-        assert!(
-            text.contains("a shared note outside your project"),
-            "{text}"
-        );
-        tells_nothing(&text);
-
-        // A plain rename rewrites the link there.
-        let args = json!({ "notes": ["Projects/Flumen/Draft"], "rename": "Plan" });
-        let (mut text, failed) = said_by(&mut bench, "organize", args.clone());
-        assert!(!failed, "{text}");
-        tells_nothing(&text);
-        let out: Value = serde_json::from_str(&text).unwrap();
-        if level == crate::mcp::AskLevel::Crucial {
-            assert_eq!(out["needs_confirmation"], json!(true), "{text}");
-            assert!(
-                text.contains("a shared note outside your project changes"),
-                "{text}"
-            );
-            let token = out["confirm"].as_str().unwrap().to_owned();
-            (text, _) = said_by(&mut bench, "organize", with_token(&args, &token));
-            tells_nothing(&text);
-        }
-        assert!(
-            text.contains("a shared note outside your project changes"),
-            "{text}"
-        );
-        let change = bench.host.told.last().cloned().unwrap();
-        assert_eq!(
-            change.path, "Projects/ClientX/Index",
-            "Flumen's list keeps it"
-        );
-        assert!(change.notice().contains("ClientX"));
-
-        // Trashing the note it links changes how that note reads.
-        let args = json!({ "notes": ["Projects/Flumen/Plan"] });
-        let told = bench.host.told.len();
-        let (mut text, failed) = said_by(&mut bench, "trash", args.clone());
-        assert!(!failed, "{text}");
-        tells_nothing(&text);
-        let out: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if out["needs_confirmation"] == json!(true) {
-            let token = out["confirm"].as_str().unwrap().to_owned();
-            (text, _) = said_by(&mut bench, "trash", with_token(&args, &token));
-            tells_nothing(&text);
-        }
-        if bench.host.told.len() > told {
-            assert!(
-                text.contains("a shared note outside your project changes"),
-                "{text}"
-            );
-        }
-    }
-}
-
 /// Calls `tool` as an app does, saying yes when it asks; gives what it
 /// said last and whether that failed.
 fn with_yes(bench: &mut Bench, tool: &str, args: &Value) -> (String, bool) {
@@ -1670,7 +1599,7 @@ fn a_note_is_cleaned_once_for_good_so_a_history_restore_stays() {
 }
 
 #[test]
-fn the_first_append_to_an_empty_shared_note_doesnt_ask() {
+fn the_first_append_to_an_empty_shared_note_also_asks() {
     let mut bench = Bench::new();
     bench.settings.ask_level = crate::mcp::AskLevel::Crucial;
     let flumen = bench.world.flumen;
@@ -1679,7 +1608,8 @@ fn the_first_append_to_an_empty_shared_note_doesnt_ask() {
         "edit_page",
         json!({ "note": "Projects/Flumen/Index", "append": "Rules for this project." }),
     );
-    assert!(out.get("needs_confirmation").is_none(), "{out}");
+    assert_eq!(out["needs_confirmation"], true);
+    let out=bench.ok("edit_page",json!({"note":"Projects/Flumen/Index","append":"Rules for this project.","confirm":out["confirm"]}));
     assert_eq!(receipts(&out).0.len(), 1, "{out}");
     // Once it holds a line, taking it out still asks.
     let out = bench.ok(

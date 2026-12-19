@@ -222,7 +222,7 @@ impl Tray {
             .collect();
         let menu = Menu::with_items(&rows).map_err(|error| error.to_string())?;
         let icon = TrayIconBuilder::new()
-            .with_tooltip(tr("Flumen (Local AI)"))
+            .with_tooltip(tr("Flumen (AI apps)"))
             .with_icon(tray_image()?)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
@@ -275,7 +275,7 @@ impl Tray {
             row.set_text(tr(label));
         }
         if tray.minimal {
-            let _ = tray.icon.set_tooltip(Some(tr("Flumen (Local AI)")));
+            let _ = tray.icon.set_tooltip(Some(tr("Flumen (AI apps)")));
         }
     }
 

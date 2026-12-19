@@ -3,9 +3,9 @@
 //! AI apps can see, and the question a move asks before it makes a private
 //! note visible to them.
 //!
-//! The marks and the question use the visibility rule with the allowlist
-//! tag from Local AI settings, no project, and not strict: what any
-//! connected AI app could see at most.
+//! The marks and the question use the visibility rule with the sharing
+//! tag from the AI apps settings and no project: what any connected AI
+//! app can see.
 
 use crate::i18n::tr;
 use flumen_model::{AiScope, DEFAULT_AI_TAG, FolderId, Library, Persist, SpaceId};
@@ -17,8 +17,8 @@ use super::tags::{Control, popover_button};
 use crate::replay::probe;
 use crate::theme::Theme;
 
-/// What every AI app could see at most: the allowlist tag from Local AI
-/// settings, no project, not strict.
+/// What every AI app can see: the sharing tag from the AI apps settings,
+/// no project.
 pub(super) fn bar_scope(cx: &App) -> AiScope {
     let tag = crate::mcp::get(cx).map_or_else(
         || DEFAULT_AI_TAG.to_owned(),

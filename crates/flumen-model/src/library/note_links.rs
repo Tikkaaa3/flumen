@@ -287,7 +287,7 @@ impl<P: Persist> Library<P> {
     }
 
     /// `follow_titles` for every note whose title changed since its links
-    /// were last given one, whatever changed it. The Local AI bridge runs
+    /// were last given one, whatever changed it. The AI apps bridge runs
     /// it as each AI app's call ends, so every link a call's renames
     /// rewrite is rewritten inside that call, and none later, when the
     /// note is opened or starred. Returns whether any title moved on.

@@ -129,7 +129,7 @@ pub fn entries(
             true,
             None,
         ),
-        (tx("Local AI (MCP)"), OpenLocalAi.boxed_clone(), true, None),
+        (tx("AI apps"), OpenLocalAi.boxed_clone(), true, None),
         (tx("Manage tags"), ManageTags.boxed_clone(), true, None),
         (
             tx("Study all cards"),

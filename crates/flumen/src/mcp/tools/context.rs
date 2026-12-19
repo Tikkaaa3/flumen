@@ -2,7 +2,7 @@
 //! or the layout. The one-call jobs (`note`, `log`, `decide`, `tick`, and
 //! the rest) don't need it first.
 
-use flumen_model::{AI_FOLDER, AiScope, FolderId};
+use flumen_model::{AiHome, AiScope, FolderId};
 use serde_json::{Value, json};
 
 use super::places::{context_places, places, project_folder};
@@ -18,10 +18,10 @@ pub(super) async fn context<H: Host>(host: &mut H, call: &Call, args: &Value) ->
     // found the way `log` and `decide` find theirs.
     let own = host.lib(|lib| lib.ai_project(&call.scope));
     let named = match str_arg(args, "project").filter(|raw| !raw.trim().is_empty()) {
-        Some(raw) => Some(named_project(host, call, raw, own).await?),
+        Some(raw) => Some(named_project(host, call, raw).await?),
         None => None,
     };
-    let named_scope = named.map(|id| call.scope.clone().with_project(Some(id), call.scope.strict));
+    let named_scope = named.map(|id| call.scope.clone().with_project(Some(id)));
     let scope = named_scope.as_ref().unwrap_or(&call.scope);
     let reads = call.settings.notes_access.can_read();
     // What the app's own instructions already hold isn't sent again.
@@ -45,16 +45,15 @@ pub(super) async fn context<H: Host>(host: &mut H, call: &Call, args: &Value) ->
     // Where things go, from the `## Places` sections and the defaults.
     let project_folder = host.lib(|lib| lib.ai_project(scope));
     let places = places(host, call, project_folder).await;
+    let language = host.language();
     let out = host.lib(|lib| {
+        let home = lib.ai_home(scope);
         let context = match reads {
             true => lib.ai_context(scope),
-            false => flumen_model::AiContext {
-                strict: scope.strict,
-                ..Default::default()
-            },
+            false => flumen_model::AiContext::default(),
         };
         let project = context.project.as_ref().map(|path| {
-            let mut project = json!({ "path": path, "strict": context.strict });
+            let mut project = json!({ "path": path });
             if !carries_index && let Some(index) = &context.project_index {
                 project["index"] = json!(cut_index(index, path));
             }
@@ -66,8 +65,13 @@ pub(super) async fn context<H: Host>(host: &mut H, call: &Call, args: &Value) ->
                 false => "not run",
             },
             "app": call.client.app_name,
+            "language": language,
+            "ui_language": language,
+            "notes_language": call.workspace.as_ref().and_then(|w| w.languages.get("default")).map(|s| super::locale::tag(s)).unwrap_or_else(|| if context.setup_done || super::locale::field(&context.always,"notes_language").is_some(){super::locale::tag(super::locale::language(&context.always))}else{super::locale::tag(language)}),
+            "date_format":super::locale::field(&context.always,"date_format").unwrap_or("YYYY-MM-DD"),
+            "home": home_text(lib, home),
             "project": project,
-            "save_to": save_to(lib, scope, context.setup_done),
+            "save_to": save_to(lib, scope),
             "access": {
                 "notes": match (reads, call.settings.notes_access.can_write()) {
                     (_, true) => "edit",
@@ -82,29 +86,29 @@ pub(super) async fn context<H: Host>(host: &mut H, call: &Call, args: &Value) ->
         // The top-level Index's first line says what it is; the layout it
         // holds is what `places` gives, and the tools keep the rest.
         if reads
-            && !scope.strict
-            && let Some(index) = lib.ai_folder_index(None, scope)
+            && let Some(index) = lib.ai_home_index(home, scope)
             && let Some(line) = lib.index_line(index, scope)
         {
             out["index"] = json!(line);
         }
         if !carries_preferences {
-            out["always"] = json!(context.always);
+            let rules:Vec<_>=context.always.iter().map(|line|{
+                line.strip_suffix(", Flumen setup)").and_then(|s|s.rsplit_once(" (")).filter(|(_,stamp)|stamp.len()==10 && stamp.chars().all(|c|c.is_ascii_digit()||c=='-')).map_or(line.as_str(),|(rule,_)|rule)
+            }).collect();
+            out["always"]=json!(rules);
             if !context.topics.is_empty() {
                 out["topics"] = json!(context.topics);
             }
             if context.always_truncated {
-                out["always_more"] =
-                    json!("Preferences/Index holds more than 10 lines; only these reach every session");
+                out["always_more"] = json!(format!(
+                    "{} holds more than 10 lines; only these reach every session",
+                    lib.ai_home_join(home, "Preferences/Index")
+                ));
             }
         }
         if let Value::Object(fields) = &mut out {
+            if let Some(w)=&call.workspace{let mut details=w.details();for key in ["pages","project_pages","templates"]{details.as_object_mut().unwrap().remove(key);}fields.insert("workspace".into(),details);}
             fields.extend(context_places(lib, call, project_folder, &places));
-        }
-        if context.strict && context.project.is_none() {
-            out["note"] = json!(
-                "this connection is strict and has no project folder yet, so it sees no notes; ask the user to allow the project it asks for, or pick one, in Flumen Settings, Local AI, under this app"
-            );
         }
         if let Some(model) = &call.model {
             out["model"] = json!(model);
@@ -114,23 +118,10 @@ pub(super) async fn context<H: Host>(host: &mut H, call: &Call, args: &Value) ->
     Ok(text(out))
 }
 
-/// The folder `raw` names as `context`'s `project`. A strict connection
-/// may name only its own.
-async fn named_project<H: Host>(
-    host: &mut H,
-    call: &Call,
-    raw: &str,
-    own: Option<FolderId>,
-) -> Result<FolderId, String> {
+/// The folder `raw` names as `context`'s `project`.
+async fn named_project<H: Host>(host: &mut H, call: &Call, raw: &str) -> Result<FolderId, String> {
     let root = places(host, call, None).await;
-    let id = host.lib(|lib| project_folder(lib, call, &root.projects, Some(raw)))?;
-    if call.scope.strict && Some(id) != own {
-        let own = host.lib(|lib| own.map(|p| lib.folder_path(p)).unwrap_or_default());
-        return Err(format!(
-            "project: this connection is strict and works only in \"{own}\"; leave project out"
-        ));
-    }
-    Ok(id)
+    host.lib(|lib| project_folder(lib, call, &root.projects, Some(raw)))
 }
 
 /// The project's `Index`, cut to [`PROJECT_INDEX_CHARS`] with where to
@@ -143,12 +134,20 @@ fn cut_index(index: &str, project: &str) -> String {
     format!("{}… (read {project}/Index for the rest)", cut.trim_end())
 }
 
-/// Where a new note goes when a call names no folder: the project folder;
-/// else `AI`, until setup has run; else the top level.
-pub(super) fn save_to(lib: &AppLibrary, scope: &AiScope, setup_done: bool) -> String {
+/// Where a new note goes when a call names no folder: the project folder,
+/// else the home (`AI`, or the top level in the older layout).
+pub(super) fn save_to(lib: &AppLibrary, scope: &AiScope) -> String {
     match lib.ai_project(scope) {
         Some(project) => lib.folder_path(project),
-        None if setup_done => String::new(),
-        None => AI_FOLDER.to_owned(),
+        None => lib.ai_home_path(lib.ai_home(scope)),
+    }
+}
+
+/// The home as `context` names it: `AI`, or `/`, the top level, in the
+/// older layout or while the person's own private `AI` takes the name.
+pub(super) fn home_text(lib: &AppLibrary, home: AiHome) -> String {
+    match home {
+        AiHome::Folder(_) => lib.ai_home_path(home),
+        AiHome::Top | AiHome::Taken => "/".to_owned(),
     }
 }

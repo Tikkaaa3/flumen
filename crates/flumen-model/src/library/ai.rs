@@ -1,4 +1,4 @@
-//! Local AI / MCP note operations with hard `#ai`-tag allowlist isolation,
+//! AI apps' (MCP) note operations with hard `#ai`-tag allowlist isolation,
 //! silent creation (no tab/focus hijack), ink-safe edits, reverse `.canvas`
 //! import, and full `Ctrl+Z` undo through `Tx`.
 
@@ -30,7 +30,7 @@ use crate::time::Timestamp;
 /// would otherwise hold the app for minutes.
 pub const REPLACE_ALL_MAX: usize = 2_000;
 
-/// Default allowlist tag for Local AI (MCP) access.
+/// Default allowlist tag for AI apps (MCP) access.
 pub const DEFAULT_AI_TAG: &str = "ai";
 
 /// Why an AI note operation was refused.
@@ -565,7 +565,7 @@ impl<P: Persist> Library<P> {
 
     /// Makes a note page of `blocks` tagged with `tags`, as **Open** does
     /// with a Markdown or text file, commits it, and opens it in the tabs.
-    /// A tag in `withheld`, the Local AI allowlist tag, is left off, since a
+    /// A tag in `withheld`, the AI apps' allowlist tag, is left off, since a
     /// file can't share a note with AI apps; the name of the first one left
     /// off comes back with the new note.
     pub fn import_page(
@@ -754,7 +754,7 @@ impl<P: Persist> Library<P> {
         }
     }
 
-    /// Marks an allowlist-tagged note changed at `now`, as a Local AI tag
+    /// Marks an allowlist-tagged note changed at `now`, as an AI apps tag
     /// change does.
     pub fn touch_ai_note(&mut self, space: SpaceId, allowlist_tag: &str, now: Timestamp) {
         self.touch_gated(AiGate::Tag(allowlist_tag), space, now);
@@ -2350,7 +2350,7 @@ fn snippet(text: &str, at: usize, len: usize) -> String {
     out
 }
 
-/// A block kind as the Local AI tools name it.
+/// A block kind as the AI apps' tools name it.
 fn kind_name(kind: BlockKind) -> &'static str {
     match kind {
         BlockKind::Paragraph => "paragraph",
@@ -2992,7 +2992,7 @@ fn grow_to_label(tx: &mut Tx<'_>, shape: ShapeId, id: BoxId, at: LabelAt, measur
 /// Writes `copies` into `shape`'s label, a new text node grouped with the
 /// shape when it has none, or keeps the label's text when `copies` is
 /// `None`, then sizes it to its text and centres it across the shape, in
-/// the middle or along the top. With `grow`, as the Local AI tools place a
+/// the middle or along the top. With `grow`, as the AI apps' tools place a
 /// label, the shape first grows to fit it (`grow_to_label`). Gives back the
 /// label's id.
 fn place_label(
@@ -3056,8 +3056,8 @@ fn place_label(
 
 impl<P: Persist> Library<P> {
     /// Sizes the label `label` to its text again and centres it on its
-    /// shape, where it sits now, in the middle or along the top, as the Local
-    /// AI tools place a label. The change joins the latest undo step, the
+    /// shape, where it sits now, in the middle or along the top, as the AI
+    /// apps' tools place a label. The change joins the latest undo step, the
     /// typing that grew the label. False when `label` labels no shape or
     /// nothing moved.
     pub fn centre_label(

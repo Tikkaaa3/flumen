@@ -4320,6 +4320,14 @@ msgstr ""
 msgid "Another Flumen window is still open, so your backup has not been restored yet. Close every Flumen window, then start Flumen again: the restore will finish then."
 msgstr "Một cửa sổ Flumen khác vẫn đang mở, nên bản sao lưu của bạn chưa được khôi phục. Hãy đóng mọi cửa sổ Flumen, rồi khởi động lại Flumen: khi đó việc khôi phục sẽ hoàn tất."
 
+#. A notice in Flumen about a folder an AI app moved, renamed, or removed.
+#. {app} is the AI app's name, such as Claude Code. {folder} is the folder's
+#. path, such as AI/Topics/Rust. {what} says what the app did, in English,
+#. such as "moved the folder from AI/Archive".
+#: mcp/changes.rs
+msgid "{app} changed the folder {folder}: {what}"
+msgstr "{app} đã thay đổi thư mục {folder}: {what}"
+
 #. A notice in Settings, AI apps, about a change an AI app made. {app} is the
 #. AI app's name, such as Claude Code. {note} is a note's title or path, such
 #. as Projects/Garden/Index. {summary} is the app's own short summary of the
@@ -4334,6 +4342,19 @@ msgstr "{app} đã lưu vào {note}: {summary}"
 #: mcp/changes.rs
 msgid "{note} changed after that, so Undo would lose the newer change; open its History to pick a version."
 msgstr "{note} đã thay đổi sau đó, nên hoàn tác sẽ làm mất thay đổi mới hơn; hãy mở Lịch sử của ghi chú để chọn một phiên bản."
+
+#. An error in Settings, AI apps, after Undo: there is no earlier version to go
+#. back to.
+#: mcp/changes.rs
+msgid "Flumen kept no version from before this change."
+msgstr "Flumen không lưu phiên bản nào từ trước thay đổi này."
+
+#. Shown in Settings, AI apps, Recent AI changes, when Undo of a folder an AI
+#. app moved, renamed, or removed can't run, because the folder was changed
+#. again since. {folder} is the folder's path, such as AI/Topics/Rust.
+#: mcp/changes.rs
+msgid "The folder {folder} changed after that, so Undo can’t put it back."
+msgstr "Thư mục {folder} đã thay đổi sau đó, nên Hoàn tác không thể đưa thư mục về chỗ cũ."
 
 #. An error in Settings, AI apps, after Undo on a change that dropped off the
 #. list. "Recent AI changes" is the name of that list.
@@ -4376,12 +4397,6 @@ msgstr "Flumen không tải được ghi chú ({why})."
 msgid "Flumen couldn’t put that version back."
 msgstr "Flumen không khôi phục được phiên bản đó."
 
-#. An error in Settings, AI apps, after Undo: there is no earlier version to go
-#. back to.
-#: mcp/changes.rs
-msgid "Flumen kept no version from before this change."
-msgstr "Flumen không lưu phiên bản nào từ trước thay đổi này."
-
 #. An error in Settings, AI apps. {file} is a settings file's path, such as
 #. C:\Users\Ana\.claude.json. {why} is the reason from Windows, often in
 #. English. Flumen leaves the file as it is so it loses nothing.
@@ -4396,37 +4411,45 @@ msgstr "Flumen không đọc được {file} ({why}), nên không ghi đè lên 
 msgid "Flumen couldn’t save {file}: {error}"
 msgstr "Flumen không lưu được {file}: {error}"
 
-#. One way an AI app runs, listed on its row in Settings, AI apps, such as "CLI
-#. and Claude app's Code tab". "Claude" is a product name; the Code tab is a tab
-#. in the Claude desktop app.
+#. One of the places an AI app is found, in the line under its row in Settings,
+#. AI apps: the app that runs in a terminal window, such as Claude Code's
+#. command line. Written as it reads inside a sentence, as the other places
+#. are.
+#: mcp/clients.rs
+msgid "terminal app"
+msgstr "ứng dụng terminal"
+
+#. One way an AI app runs, listed on its row in Settings, AI apps, such as
+#. "terminal app and Claude app's Code tab". "Claude" is a product name; the
+#. Code tab is a tab in the Claude desktop app.
 #: mcp/clients.rs
 msgid "Claude app’s Code tab"
 msgstr "tab Code của ứng dụng Claude"
 
 #. One way an AI app runs, listed on its row in Settings, AI apps: the chat tab
-#. of the Claude desktop app. Written as it reads inside a list such as "CLI
-#. and Chat tab".
+#. of the Claude desktop app. Written as it reads inside a list such as
+#. "terminal app and Chat tab".
 #: mcp/clients.rs
 msgid "Chat tab"
 msgstr "tab Chat"
 
 #. One way an AI app runs, listed on its row in Settings, AI apps: a desktop
-#. code editor (IDE). Lower case, as it reads inside a list such as "CLI and
-#. desktop IDE".
+#. code editor (IDE). Lower case, as it reads inside a list such as "terminal
+#. app and desktop IDE".
 #: mcp/clients.rs
 msgid "desktop IDE"
 msgstr "IDE trên máy tính"
 
 #. One way an AI app runs, listed on its row in Settings, AI apps: the app is
-#. itself a code editor. Lower case, as it reads inside a list such as "CLI and
-#. editor".
+#. itself a code editor. Lower case, as it reads inside a list such as "terminal
+#. app and editor".
 #: mcp/clients.rs
 msgid "editor"
 msgstr "trình soạn thảo"
 
 #. One way an AI app runs, listed on its row in Settings, AI apps: a desktop
-#. program. Lower case, as it reads inside a list such as "CLI and desktop
-#. app".
+#. program. Lower case, as it reads inside a list such as "terminal app and
+#. desktop app".
 #: mcp/clients.rs
 msgid "desktop app"
 msgstr "ứng dụng máy tính"
@@ -4449,16 +4472,16 @@ msgstr "tiện ích mở rộng IDE"
 msgid "Not found on this PC any more"
 msgstr "Không còn tìm thấy trên máy tính này"
 
-#. Joins two names into a list, such as "CLI and desktop app", on an AI app's
-#. row in Settings, AI apps. {first} and {second} are names from the entries
-#. for the ways an app runs.
+#. Joins two names into a list, such as "terminal app and desktop app", on an AI
+#. app's row in Settings, AI apps. {first} and {second} are names from the
+#. entries for the ways an app runs.
 #: mcp/clients.rs
 msgid "{first} and {second}"
 msgstr "{first} và {second}"
 
-#. Joins three or more names into a list, such as "CLI, editor, and desktop
-#. app". {list} is all the names but the last, joined by the entry ", " with
-#. context "list separator". {last} is the last name. Drop the comma before
+#. Joins three or more names into a list, such as "terminal app, editor, and
+#. desktop app". {list} is all the names but the last, joined by the entry ", "
+#. with context "list separator". {last} is the last name. Drop the comma before
 #. "and" if your language doesn't use it.
 #: mcp/clients.rs
 msgid "{list}, and {last}"
@@ -4548,19 +4571,6 @@ msgstr "Mục của Flumen trong config.toml trải trên nhiều dòng, nên Fl
 msgid "Invalid JSON in settings ({error})"
 msgstr "JSON trong tệp cài đặt không hợp lệ ({error})"
 
-#. An error in Settings, AI apps: an AI app's settings.json file has the wrong
-#. shape, so Flumen didn't change it. "Settings" here means that file, not
-#. Flumen's Settings.
-#: mcp/clients.rs
-msgid "Settings root must be a JSON object"
-msgstr "Gốc tệp cài đặt phải là một đối tượng JSON"
-
-#. An error in Settings, AI apps: a part of an AI app's settings file has the
-#. wrong shape. Keep "env" in quotes as it is: it is a name in the file.
-#: mcp/clients.rs
-msgid "\"env\" must be a JSON object"
-msgstr "\"env\" phải là một đối tượng JSON"
-
 #. An error in Settings, AI apps: Flumen couldn't write an AI app's
 #. settings.json file out. {error} is the reason, in English.
 #: mcp/clients.rs
@@ -4631,64 +4641,113 @@ msgstr[0] "Đã xóa {count} emoji hoặc ký tự ẩn khỏi các ghi chú đ�
 msgid "The connected apps run the Flumen at {path}, so this one left them alone. Click Update on an app to move it to this Flumen."
 msgstr "Các ứng dụng đã kết nối đang chạy Flumen tại {path}, nên bản này không động vào chúng. Nhấp Cập nhật trên một ứng dụng để chuyển nó sang Flumen này."
 
-#. A choice in the "AI changes to shared notes" menu in Settings, AI apps: the
-#. AI app makes changes without asking and Flumen tells the person after. Keep
-#. it short.
+#. A choice in the "When AI apps change their own instructions" menu in
+#. Settings, AI apps: the AI app makes changes without asking and Flumen tells
+#. the person after. Keep it short.
 #: mcp/settings.rs
 msgid "Tell me"
 msgstr "Báo cho tôi"
 
-#. A choice in the "AI changes to shared notes" menu in Settings, AI apps: the
-#. AI app asks first only for crucial changes (a rewrite, a delete, a move).
-#. "ones" means changes. Keep it short.
+#. A choice in the "When AI apps change their own instructions" menu in
+#. Settings, AI apps: the AI app asks the person in its chat before a big
+#. change, such as rewriting lines or moving a note. Keep it short.
 #: mcp/settings.rs
-msgid "Ask for crucial ones"
-msgstr "Hỏi khi thay đổi quan trọng"
+msgid "Ask for big changes"
+msgstr "Hỏi khi thay đổi lớn"
 
-#. A choice in the "AI changes to shared notes" menu in Settings, AI apps: the
-#. AI app asks before every change. Keep it short.
+#. A choice in the "When AI apps change their own instructions" menu in
+#. Settings, AI apps: the AI app asks the person in its chat before every
+#. change. Keep it short.
 #: mcp/settings.rs
-msgid "Ask for every change"
-msgstr "Hỏi mọi thay đổi"
+msgid "Always ask"
+msgstr "Luôn hỏi"
 
 #. A choice that turns a setting off: in the move-reminder choices in Settings
-#. (beside "{n} min") and in the "AI note access" menu. An adjective naming the
-#. state; keep it short.
+#. (beside "{n} min") and in the "Shared notes" menu in Settings, AI apps. An
+#. adjective naming the state; keep it short.
 #: mcp/settings.rs settings.rs
 msgid "Off"
 msgstr "Tắt"
 
-#. A choice in the "AI note access" menu in Settings, AI apps: AI apps can read
-#. notes but not change them. Keep it short.
+#. A choice in the "Shared notes" menu in Settings, AI apps: AI apps can read
+#. the shared notes but not change them. Keep it short.
 #: mcp/settings.rs
-msgid "Read only"
-msgstr "Chỉ đọc"
+msgid "Read"
+msgstr "Đọc"
 
-#. A choice in the "AI note access" menu in Settings, AI apps: AI apps can
-#. read, change and make notes. Keep it short.
+#. A choice in the "Shared notes" menu in Settings, AI apps: AI apps can read,
+#. change and make shared notes. Keep it short.
 #: mcp/settings.rs
-msgid "Read & Edit/Create"
-msgstr "Đọc & Sửa/Tạo"
+msgid "Read and write"
+msgstr "Đọc và ghi"
 
-#. A choice in the Project menu of an AI app in Settings, AI apps: the app's
-#. project is the shared folder named like the code folder ("repo") it works
-#. in. Keep it short.
+#. The title of a row in Settings, AI apps: the folder where AI apps keep the
+#. notes they make. The folder itself is named AI and keeps that name in every
+#. language.
 #: mcp/settings_ui.rs
-msgid "From the repo folder name"
-msgstr "Theo tên thư mục repo"
+msgid "AI folder"
+msgstr "Thư mục AI"
 
-#. How an AI app reaches Flumen, a noun: it runs Flumen's command-line program.
-#. A choice in the "Way in" menu in Settings, AI apps, beside "MCP" (a
-#. technical name, not translated). Keep it short.
+#. Settings, AI apps, the AI folder row, shown instead of a Move button when
+#. the person made a folder named AI themselves and never shared it, so AI apps
+#. can’t use it. AI is the folder’s name: keep it in English.
 #: mcp/settings_ui.rs
-msgid "Command"
-msgstr "Lệnh"
+msgid "You have a folder named AI that AI apps can’t see. Rename it, or share it with AI apps to keep their notes there."
+msgstr "Bạn có một thư mục tên AI mà ứng dụng AI không thấy được. Hãy đổi tên thư mục, hoặc chia sẻ nó với ứng dụng AI để chúng lưu ghi chú ở đó."
 
-#. The screen-reader name of a dropdown menu in Settings, AI apps, such as the
-#. menu of note access levels. A noun; keep it short.
+#. A notice with an Undo button after the person clicked Move, in the notes bar
+#. and in Settings, AI apps. "The AI folder" is the folder named AI.
+#: mcp/settings_ui.rs spaces/bar_tree.rs
+msgid "Moved your AI notes into the AI folder."
+msgstr "Đã chuyển ghi chú AI của bạn vào thư mục AI."
+
+#. Shown in Settings, AI apps beside the Move button, and as the tooltip of the
+#. notes bar row that offers it: notes AI apps made with an earlier Flumen sit
+#. at the top level, not in the folder named AI.
+#: mcp/settings_ui.rs spaces/bar_tree.rs
+msgid "Your AI notes are at the top level of your notes. Move them into the AI folder."
+msgstr "Ghi chú AI của bạn đang ở cấp cao nhất trong ghi chú. Hãy chuyển chúng vào thư mục AI."
+
+#. A button that moves the notes AI apps made from the top level of the
+#. person's notes into the folder named AI, in Settings, AI apps and in the
+#. notes bar. A verb.
+#: mcp/settings_ui.rs spaces/bar_tree.rs
+msgid "Move"
+msgstr "Chuyển"
+
+#. A choice in the small menu on an AI app's row in Settings, AI apps: the app
+#. reaches Flumen by running the flumen command in its terminal. Keep "flumen"
+#. as it is: it is the command's name.
 #: mcp/settings_ui.rs
-msgid "Options"
-msgstr "Tùy chọn"
+msgid "Use the flumen command"
+msgstr "Dùng lệnh flumen"
+
+#. A choice in the small menu on an AI app's row in Settings, AI apps: the app
+#. reaches Flumen through MCP, the standard way AI apps talk to other
+#. programs. Keep "MCP" as it is.
+#: mcp/settings_ui.rs
+msgid "Use MCP"
+msgstr "Dùng MCP"
+
+#. A setting name in Settings, AI apps, and the name of its menu: which of the
+#. notes shared with AI apps they may read or change (Off, Read, Read and
+#. write). A noun; keep it short.
+#: mcp/settings_ui.rs
+msgid "Shared notes"
+msgstr "Ghi chú chia sẻ"
+
+#. A setting name in Settings, AI apps, and the name of its menu: what happens
+#. when an AI app changes the notes that become its instructions (Preferences,
+#. Skills, a project's Index).
+#: mcp/settings_ui.rs
+msgid "When AI apps change their own instructions"
+msgstr "Khi ứng dụng AI đổi chỉ dẫn của chính mình"
+
+#. The name of the small menu on an AI app's row in Settings, AI apps, and
+#. that button's tooltip: whether the app uses the flumen command or MCP.
+#: mcp/settings_ui.rs
+msgid "How the app reaches Flumen"
+msgstr "Cách ứng dụng kết nối với Flumen"
 
 #. Shown in Settings, AI apps, after Flumen was disconnected from several AI
 #. apps. {apps} is their names joined by the list separator, such as "Claude
@@ -4702,24 +4761,6 @@ msgstr "Đã gỡ Flumen khỏi {apps}."
 #: mcp/settings_ui.rs
 msgid "Enter a tag name of 1 to 40 characters."
 msgstr "Hãy nhập tên nhãn dài từ 1 đến 40 ký tự."
-
-#. Placeholder of the search field in the Project menu of an AI app, in
-#. Settings, AI apps. Keep it short.
-#: mcp/settings_ui.rs
-msgid "Find a folder"
-msgstr "Tìm thư mục"
-
-#. Shown in the Project menu of an AI app, in Settings, AI apps, when no shared
-#. folder matches the search.
-#: mcp/settings_ui.rs
-msgid "No shared folder matches."
-msgstr "Không có thư mục chia sẻ nào khớp."
-
-#. A hint under the "From the repo folder name" choice in the Project menu, in
-#. Settings, AI apps: what folder that choice picks.
-#: mcp/settings_ui.rs
-msgid "A folder in a top-level folder, named like the app’s folder"
-msgstr "Thư mục nằm trong một thư mục cấp cao nhất, cùng tên với thư mục của ứng dụng"
 
 #. Shown in Settings, AI apps, after Connect. {app} is an AI app's name, such
 #. as Claude Code. {restart} is what to do next, from the entry "Restart {app}
@@ -4770,6 +4811,14 @@ msgstr "{when}, đã xác nhận trong trò chuyện"
 #: mcp/settings_ui.rs
 msgid "{app}, {when}: {summary}"
 msgstr "{app}, {when}: {summary}"
+
+#. The tooltip of a row in Settings, AI apps, Recent AI changes, for a folder
+#. an AI app moved, renamed, or removed. {app} is the AI app's name, such as
+#. Claude Code. {what} says what it did, in English, such as "moved the folder
+#. from AI/Archive". {when} is a time, such as "today at 14:05".
+#: mcp/settings_ui.rs
+msgid "{app} {what} ({when}). Undo puts the folder back where it was, with its name."
+msgstr "{app} {what} ({when}). Nhấn Hoàn tác để đưa thư mục về chỗ cũ, với tên cũ."
 
 #. A tooltip on a row in Recent AI changes. {app} is an AI app's name. {what} is
 #. what it did to the note, in English, such as "added 3 lines" or "moved it to
@@ -4827,41 +4876,36 @@ msgstr "Mở Lịch sử"
 msgid "Flumen couldn’t save this list ({why}); it lasts until Flumen closes."
 msgstr "Flumen không lưu được danh sách này ({why}); danh sách chỉ tồn tại đến khi Flumen đóng."
 
-#. The name of the main switch in Settings, AI apps, and its screen-reader
-#. name: lets AI apps on this PC reach Flumen. Keep "MCP" as it is.
+#. The main switch in Settings, AI apps. Turning it on lets AI apps on this PC
+#. reach Flumen.
 #: mcp/settings_ui.rs
-msgid "Enable Local AI (MCP)"
-msgstr "Bật AI cục bộ (MCP)"
+msgid "Let AI apps use Flumen"
+msgstr "Cho phép ứng dụng AI dùng Flumen"
 
-#. A status line under "Enable Local AI (MCP)" in Settings, AI apps, when it is
-#. on and working. A "pipe" is a private channel between programs on this PC.
+#. The line under the main switch in Settings, AI apps while it is on. "Their
+#. own service" is the AI company each app sends its words to.
 #: mcp/settings_ui.rs
-msgid "Listening on a user-private local pipe. No network ports open."
-msgstr "Đang lắng nghe trên một pipe cục bộ riêng của người dùng. Không mở cổng mạng nào."
+msgid "AI apps on this PC can reach Flumen. What they read goes to their own service."
+msgstr "Ứng dụng AI trên máy tính này có thể truy cập Flumen. Những gì chúng đọc được gửi tới dịch vụ riêng của chúng."
 
-#. A status line under "Enable Local AI (MCP)" in Settings, AI apps, when it is
-#. on but not ready yet.
+#. The line under the main switch in Settings, AI apps while it is off. Keep
+#. Claude Code and Cursor as they are: they are app names.
 #: mcp/settings_ui.rs
-msgid "Enabled. Waiting for local pipe server."
-msgstr "Đã bật. Đang chờ máy chủ pipe cục bộ."
+msgid "Apps such as Claude Code or Cursor can read and write the notes you share. Off until you turn it on."
+msgstr "Các ứng dụng như Claude Code hoặc Cursor có thể đọc và ghi những ghi chú bạn chia sẻ. Tắt cho đến khi bạn bật."
 
-#. A status line under "Enable Local AI (MCP)" in Settings, AI apps, when it is
-#. off.
+#. What a screen reader says for the "Shared notes" menu button in Settings,
+#. AI apps. {access} is the choice in use: Off, Read, or Read and write.
 #: mcp/settings_ui.rs
-msgid "Off by default with zero background threads. Lets local AI apps talk to Flumen."
-msgstr "Mặc định tắt, không có luồng chạy nền. Cho phép ứng dụng AI cục bộ trao đổi với Flumen."
+msgid "Shared notes, {access}"
+msgstr "Ghi chú chia sẻ, {access}"
 
-#. Screen-reader name of the note access dropdown in Settings, AI apps.
-#. {access} is the chosen access: "Off", "Read only" or "Read & Edit/Create".
+#. What a screen reader says for the "When AI apps change their own
+#. instructions" menu button in Settings, AI apps. {level} is the choice in
+#. use: Tell me, Ask for big changes, or Always ask.
 #: mcp/settings_ui.rs
-msgid "AI note access, {access}"
-msgstr "Quyền truy cập ghi chú của AI, {access}"
-
-#. Screen-reader name of a dropdown in Settings, AI apps. {level} is the choice
-#. in use: "Tell me", "Ask for crucial ones" or "Ask for every change".
-#: mcp/settings_ui.rs
-msgid "AI changes to shared notes, {level}"
-msgstr "Thay đổi của AI trên ghi chú chia sẻ, {level}"
+msgid "When AI apps change their own instructions, {level}"
+msgstr "Khi ứng dụng AI đổi chỉ dẫn của chính mình, {level}"
 
 #. Screen-reader name of the switch beside "Move to Trash" in Settings, AI
 #. apps.
@@ -4887,43 +4931,59 @@ msgstr "Cho phép truy cập bộ hẹn giờ Tập trung"
 msgid "Connect all"
 msgstr "Kết nối tất cả"
 
-#. Tooltip of a button in Settings, AI apps: looks again for AI apps on this
-#. PC.
+#. The tooltip of a button in Settings, AI apps that looks again for the AI
+#. apps installed on this PC.
 #: mcp/settings_ui.rs
-msgid "Refresh detected AI apps"
-msgstr "Làm mới danh sách ứng dụng AI phát hiện được"
+msgid "Look for AI apps again"
+msgstr "Tìm lại ứng dụng AI"
 
-#. A group heading in Settings, AI apps, over the list of AI apps found on this
-#. PC.
+#. A group heading in Settings, AI apps, over the list of AI apps found on
+#. this PC. Keep it short.
 #: mcp/settings_ui.rs
-msgid "Connected AI apps"
-msgstr "Ứng dụng AI đã kết nối"
+msgid "Apps"
+msgstr "Ứng dụng"
 
-#. A short line under "Connected AI apps" in Settings, AI apps. "servers" are
-#. other add-ons set up in each AI app, which Connect leaves as they are.
+#. The line under the Apps heading in Settings, AI apps. "Connect" is the
+#. button on each app's row.
 #: mcp/settings_ui.rs
-msgid "Detected on this PC. One click adds Flumen, other servers untouched."
-msgstr "Phát hiện trên máy tính này. Một cú nhấp để thêm Flumen, không động vào máy chủ khác."
+msgid "Found on this PC. Connect adds Flumen to an app and leaves its other settings alone."
+msgstr "Tìm thấy trên máy tính này. “Kết nối” thêm Flumen vào ứng dụng và giữ nguyên các cài đặt khác của nó."
 
-#. The tooltip of the line under "Connected AI apps" in Settings, AI apps.
-#. "servers" are other add-ons set up in each AI app.
+#. The line under an AI app's row in Settings, AI apps when Flumen's settings
+#. in that app are from an older Flumen. {detail} is where the app is found,
+#. such as "Terminal app and Claude app's Code tab". "Update" is the button
+#. on the row.
 #: mcp/settings_ui.rs
-msgid "Detected on this PC. One click registers Flumen safely without touching other servers."
-msgstr "Phát hiện trên máy tính này. Một cú nhấp để đăng ký Flumen an toàn mà không động vào các máy chủ khác."
+msgid "Needs an update. {detail}"
+msgstr "Cần cập nhật: {detail}"
 
-#. An AI app's details line in Settings, AI apps, such as "MCP · CLI and
-#. desktop app". {way} is "Command" or "MCP". {detail} is the list of ways the
-#. app runs, built by "{first} and {second}".
+#. The line under an AI app's row in Settings, AI apps when it reaches Flumen
+#. by the flumen command. {detail} is where the app is found, such as "Terminal
+#. app and Claude app's Code tab". Keep "flumen" as it is.
 #: mcp/settings_ui.rs
-msgid "{way} · {detail}"
-msgstr "{way} · {detail}"
+msgid "{detail}. Uses the flumen command."
+msgstr "{detail}. Dùng lệnh flumen."
 
-#. An AI app's details line in Settings, AI apps, when its connection is from
-#. an older Flumen. {way} is "Command" or "MCP". {detail} is the list of ways
-#. the app runs, such as "CLI and desktop app".
+#. The line under an AI app's row in Settings, AI apps when it reaches Flumen
+#. by MCP, the Model Context Protocol. {detail} is where the app is found, such
+#. as "Terminal app and Claude app's Code tab". Keep "MCP" as it is.
 #: mcp/settings_ui.rs
-msgid "Needs an update · {way} · {detail}"
-msgstr "Cần cập nhật · {way} · {detail}"
+msgid "{detail}. Uses MCP."
+msgstr "{detail}. Dùng MCP."
+
+#. The tooltip of an AI app's row in Settings, AI apps when its settings file
+#. can't be read. {error} is a full sentence saying what is wrong, such as
+#. "Couldn't read config: ...".
+#: mcp/settings_ui.rs
+msgid "{error} Fix the file, then look for apps again."
+msgstr "{error} Hãy sửa tệp rồi tìm lại ứng dụng."
+
+#. The tooltip of an AI app's row in Settings, AI apps. {detail} is the row's
+#. line, such as "Terminal app and Claude app's Code tab". {files} lists the
+#. files Connect changes, such as "~\.claude\CLAUDE.md, ~\.claude\skills".
+#: mcp/settings_ui.rs
+msgid "{detail} Connect writes to {files}."
+msgstr "{detail} “Kết nối” ghi vào {files}."
 
 #. A button on an AI app's row in Settings, AI apps: takes Flumen out of that
 #. app. A verb; keep it short.
@@ -4944,17 +5004,10 @@ msgid "Update"
 msgstr "Cập nhật"
 
 #. A warning on an AI app's row in Settings, AI apps, in place of Connect: the
-#. app's settings file ("config") is broken and needs fixing by hand. Keep it
-#. short.
+#. app's settings file is broken and needs fixing by hand. Keep it short.
 #: mcp/settings_ui.rs
-msgid "Fix config"
-msgstr "Sửa cấu hình"
-
-#. Screen-reader name of the dropdown that picks how an AI app reaches Flumen.
-#. {label} is "Command" or "MCP".
-#: mcp/settings_ui.rs
-msgid "Way in, {label}"
-msgstr "Cách kết nối, {label}"
+msgid "Can’t connect"
+msgstr "Không thể kết nối"
 
 #. A status on an AI app's row in Settings, AI apps, beside a green dot: the
 #. app is connected to Flumen. An adjective; keep it short.
@@ -4962,185 +5015,50 @@ msgstr "Cách kết nối, {label}"
 msgid "Connected"
 msgstr "Đã kết nối"
 
-#. Screen-reader name of the dropdown that picks an AI app's project folder, in
-#. Settings, AI apps.
+#. The line under Shared notes in Settings, AI apps: what AI apps can see. "The
+#. AI folder" is the folder named AI. {tag} is the sharing tag's name, such as
+#. "ai"; keep the # before it.
 #: mcp/settings_ui.rs
-msgid "Project folder"
-msgstr "Thư mục dự án"
+msgid "The AI folder, folders you share, and notes with #{tag}."
+msgstr "Thư mục AI, các thư mục bạn chia sẻ và ghi chú có #{tag}."
 
-#. A setting name under an AI app in Settings, AI apps: the folder of notes the
-#. app works in. A noun; keep it short.
+#. The line under "When AI apps change their own instructions" in Settings, AI
+#. apps: the notes it is about. Preferences and Skills are folder names; Index
+#. is a note name.
 #: mcp/settings_ui.rs
-msgid "Project"
-msgstr "Dự án"
+msgid "Preferences, Skills and each project’s Index."
+msgstr "Preferences, Skills và Index của từng dự án."
 
-#. A short hint under an AI app's Project setting, in Settings, AI apps.
+#. The tooltip of the line under "When AI apps change their own instructions"
+#. in Settings, AI apps. "Below" is the Recent AI changes list; Undo is its
+#. button.
 #: mcp/settings_ui.rs
-msgid "New notes go here; browse and search start here."
-msgstr "Ghi chú mới được lưu tại đây; duyệt và tìm kiếm bắt đầu từ đây."
+msgid "These notes become the AI apps’ instructions. Each change shows below, with Undo. To ask, the app shows you the change in its chat and goes on only when you say yes."
+msgstr "Các ghi chú này trở thành chỉ dẫn cho ứng dụng AI. Mỗi thay đổi hiện ở bên dưới, kèm Hoàn tác. Khi hỏi, ứng dụng cho bạn xem thay đổi trong khung chat của nó và chỉ tiếp tục khi bạn đồng ý."
 
-#. The tooltip of an AI app's Project setting. "From the repo folder name" is a
-#. choice in its menu; a "repo" is a folder of program code. Keep
-#. Projects/Flumen as it is.
+#. A setting name in Settings, AI apps, beside a switch: AI apps may move
+#. shared notes to the Trash and back.
 #: mcp/settings_ui.rs
-msgid "The folder this app works in. New notes go there, and browse and search start there. From the repo folder name: the shared folder named like the folder the app works in, such as Projects/Flumen for a repo named Flumen."
-msgstr "Thư mục ứng dụng này làm việc. Ghi chú mới được lưu ở đó, và duyệt, tìm kiếm bắt đầu từ đó. Theo tên thư mục repo: thư mục chia sẻ cùng tên với thư mục ứng dụng đang làm việc, như Projects/Flumen cho repo tên Flumen."
+msgid "Move notes to the Trash"
+msgstr "Chuyển ghi chú vào Thùng rác"
 
-#. Screen-reader name of an AI app's Strict switch, in Settings, AI apps: when
-#. on, the app sees only the notes in its project folder.
+#. The line under "Move notes to the Trash" in Settings, AI apps. "Read and
+#. write" is a choice of the "Shared notes" menu above it.
 #: mcp/settings_ui.rs
-msgid "Strict: nothing outside the project"
-msgstr "Nghiêm ngặt: không thấy gì ngoài dự án"
+msgid "AI apps can move shared notes to the Trash and back, never delete them for good. Needs Read and write."
+msgstr "Ứng dụng AI có thể chuyển ghi chú chia sẻ vào Thùng rác và lấy ra, nhưng không bao giờ xóa vĩnh viễn. Cần “Đọc và ghi”."
 
-#. A short hint under an AI app's Strict setting, for an app that connects by
-#. Command. "Strict" is a setting name; "MCP" is the other way to connect.
+#. A setting name in Settings, AI apps, beside a text field: the tag that
+#. shares a note with AI apps. A noun; keep it short.
 #: mcp/settings_ui.rs
-msgid "Sees nothing while any app is Strict. Use MCP for it."
-msgstr "Không thấy gì khi có ứng dụng ở chế độ Nghiêm ngặt. Hãy dùng MCP cho ứng dụng này."
+msgid "Sharing tag"
+msgstr "Nhãn chia sẻ"
 
-#. The tooltip of an AI app's Strict setting, for an app that connects by
-#. Command. "Connect" is a button; "Strict" is a setting name; "config" is the
-#. app's settings file.
+#. The line under "Sharing tag" in Settings, AI apps. {tag} is the tag's name,
+#. such as ai; "#{tag}" reads #ai. "Wherever it is" means in any folder.
 #: mcp/settings_ui.rs
-msgid "Flumen tells apps apart by a code Connect writes into each app’s own config. This app’s commands have no place for one, so Flumen can’t tell them from another program that names this app. While any app is Strict, a call that can’t prove its app sees nothing. Switch this app to MCP to give it its project."
-msgstr "Flumen phân biệt các ứng dụng bằng một mã mà Kết nối ghi vào cấu hình riêng của từng ứng dụng. Lệnh của ứng dụng này không có chỗ cho mã đó, nên Flumen không phân biệt được nó với chương trình khác mang tên ứng dụng này. Khi có ứng dụng ở chế độ Nghiêm ngặt, lời gọi nào không chứng minh được ứng dụng của mình sẽ không thấy gì. Hãy chuyển ứng dụng này sang MCP để gán dự án cho nó."
-
-#. A hint under an AI app's Strict setting, in Settings, AI apps, when it has
-#. no project yet. "pick one" means choose a project.
-#: mcp/settings_ui.rs
-msgid "Sees nothing until you allow the project its first call asks for, or pick one."
-msgstr "Không thấy gì cho đến khi bạn cho phép dự án mà lời gọi đầu tiên yêu cầu, hoặc chọn một dự án."
-
-#. A hint under an AI app's Strict setting, in Settings, AI apps. "Update" is a
-#. button on the app's row; "Strict" is a setting name.
-#: mcp/settings_ui.rs
-msgid "Click Update so its calls carry a code; until then it sees nothing while any app is Strict."
-msgstr "Nhấp Cập nhật để các lời gọi mang theo mã; trước đó, ứng dụng không thấy gì khi có ứng dụng ở chế độ Nghiêm ngặt."
-
-#. A hint under an AI app's Strict setting, in Settings, AI apps, for an app
-#. that connects by Command.
-#: mcp/settings_ui.rs
-msgid "The app sees nothing outside its project. Restart it after connecting, so its commands carry the code."
-msgstr "Ứng dụng không thấy gì ngoài dự án của nó. Hãy khởi động lại ứng dụng sau khi kết nối để các lệnh mang theo mã."
-
-#. A hint under an AI app's Strict setting, in Settings, AI apps, when it is
-#. on.
-#: mcp/settings_ui.rs
-msgid "The app sees nothing outside its project."
-msgstr "Ứng dụng không thấy gì ngoài dự án của nó."
-
-#. A setting name under an AI app in Settings, AI apps, with a switch: when on,
-#. the app sees only notes in its project folder. An adjective; keep it short.
-#: mcp/settings_ui.rs
-msgid "Strict"
-msgstr "Nghiêm ngặt"
-
-#. A button in Settings, AI apps, beside "{app} asks for {asks}": gives the app
-#. the project folder it asked for. A verb; keep it short.
-#: mcp/settings_ui.rs
-msgid "Allow"
-msgstr "Cho phép"
-
-#. A button in Settings, AI apps, beside "{app} asks for {asks}": opens the
-#. project menu to choose a different folder. "Pick" means choose. Keep it
-#. short.
-#: mcp/settings_ui.rs
-msgid "Pick another"
-msgstr "Chọn thư mục khác"
-
-#. A row in Settings, AI apps. {app} is an AI app's name, such as Claude Code.
-#. {asks} is the project folder it asked for, such as Projects/Garden.
-#: mcp/settings_ui.rs
-msgid "{app} asks for {asks}"
-msgstr "{app} yêu cầu {asks}"
-
-#. A hint under "{app} asks for {asks}" in Settings, AI apps. "It" is the AI
-#. app; "you choose" means Allow or Pick another.
-#: mcp/settings_ui.rs
-msgid "Its first call worked in a folder named like this project. It sees nothing until you choose."
-msgstr "Lời gọi đầu tiên chạy trong thư mục có tên giống dự án này. Ứng dụng không thấy gì cho đến khi bạn chọn."
-
-#. A group heading in Settings, AI apps, over the main "Enable Local AI (MCP)"
-#. switch.
-#: mcp/settings_ui.rs
-msgid "Connection"
-msgstr "Kết nối"
-
-#. A short hint under "Enable Local AI (MCP)" in Settings, AI apps.
-#: mcp/settings_ui.rs
-msgid "Lets local AI apps talk to Flumen. Off by default."
-msgstr "Cho phép ứng dụng AI cục bộ trao đổi với Flumen. Mặc định tắt."
-
-#. A setting name in Settings, AI apps, Notes group: which notes AI apps can
-#. see. A noun phrase; keep it short.
-#: mcp/settings_ui.rs
-msgid "Tagged notes"
-msgstr "Ghi chú có nhãn"
-
-#. A hint beside "Tagged notes" in Settings, AI apps. {tag} is the shared tag's
-#. name, such as "ai"; keep the # before it. AI apps see only notes with this
-#. tag.
-#: mcp/settings_ui.rs
-msgid "Only #{tag} notes are visible."
-msgstr "Chỉ hiển thị ghi chú có #{tag}."
-
-#. A setting name in Settings, AI apps, with a menu: when an AI app must ask
-#. before it changes those notes. "Preferences" and "Skills" are names of note
-#. folders.
-#: mcp/settings_ui.rs
-msgid "Changes to Preferences and Skills"
-msgstr "Thay đổi trong Preferences và Skills"
-
-#. A short hint under "Changes to Preferences and Skills" in Settings, AI apps.
-#. "Index" is the name of a note in each project folder.
-#: mcp/settings_ui.rs
-msgid "Also applies to project Index notes. Decisions happen in the AI app’s chat."
-msgstr "Cũng áp dụng cho ghi chú Index của dự án. Quyết định được đưa ra trong cuộc trò chuyện của ứng dụng AI."
-
-#. The tooltip of "Changes to Preferences and Skills". "Ask for crucial ones"
-#. quotes a menu choice. "a push to main" is a code-sharing command; translate
-#. the idea.
-#: mcp/settings_ui.rs
-msgid "Preferences, Skills, and each project’s Index become the AI apps’ instructions. Every change an AI app makes to them is told in its reply and here, with Undo. Ask for crucial ones (a rewrite or delete of lines, a Skill, risky text such as a push to main or a secret, a move or Trash) or every change: the app shows you the change in its chat and goes on only on your yes. The app passes that yes on itself, so the notice and Undo stay the check."
-msgstr "Preferences, Skills và Index của mỗi dự án trở thành hướng dẫn cho ứng dụng AI. Mọi thay đổi mà ứng dụng AI thực hiện trên các ghi chú này đều được báo trong câu trả lời và tại đây, kèm Hoàn tác. Hỏi khi thay đổi quan trọng (viết lại hoặc xóa dòng, một Skill, văn bản rủi ro như push lên main hay một bí mật, di chuyển hoặc đưa vào Thùng rác) hoặc hỏi mọi thay đổi: ứng dụng cho bạn xem thay đổi trong cuộc trò chuyện và chỉ tiếp tục khi bạn đồng ý. Chính ứng dụng chuyển lời đồng ý đó đi, nên thông báo và Hoàn tác vẫn là bước kiểm soát."
-
-#. A command, a verb phrase: moves a note to the Trash. In a note's menu, the
-#. command palette and the notes bar's picked-notes bar. Also the name of a
-#. setting in Settings, AI apps, whose switch lets AI apps do this.
-#: mcp/settings_ui.rs palette.rs spaces/bar_pick.rs spaces/row_menu.rs
-msgid "Move to Trash"
-msgstr "Chuyển vào Thùng rác"
-
-#. A short hint under "Move to Trash" in Settings, AI apps: AI apps need "Read
-#. & Edit/Create" access, and they can never delete notes for good.
-#: mcp/settings_ui.rs
-msgid "Requires edit access. Permanent deletion is unavailable."
-msgstr "Cần quyền chỉnh sửa. Không thể xóa vĩnh viễn."
-
-#. The tooltip of "Move to Trash" in Settings, AI apps. {tag} is the shared
-#. tag's name, such as "ai"; keep the # before it. "Read & Edit/Create" is an
-#. access choice.
-#: mcp/settings_ui.rs
-msgid "Let AI apps move #{tag} notes to the Trash, see them there, and restore them; you can restore them too. Needs Read & Edit/Create."
-msgstr "Cho phép ứng dụng AI chuyển ghi chú #{tag} vào Thùng rác, xem chúng ở đó và khôi phục; bạn cũng có thể khôi phục chúng. Cần quyền Đọc & Sửa/Tạo."
-
-#. A setting name in Settings, AI apps, beside a text field: the tag that marks
-#. the notes AI apps may see. A noun; keep it short.
-#: mcp/settings_ui.rs
-msgid "Allowlist tag"
-msgstr "Nhãn danh sách cho phép"
-
-#. A short hint under "Allowlist tag" in Settings, AI apps: taking the tag off
-#. a note hides it from AI apps.
-#: mcp/settings_ui.rs
-msgid "Removing this tag revokes access."
-msgstr "Gỡ nhãn này sẽ thu hồi quyền truy cập."
-
-#. The tooltip of "Allowlist tag" in Settings, AI apps. {tag} is the tag's
-#. name, such as "ai"; keep the # before it. "ID" is a note's internal number.
-#: mcp/settings_ui.rs
-msgid "Notes without #{tag} are completely hidden, even by ID. Removing #{tag} revokes access immediately."
-msgstr "Ghi chú không có #{tag} bị ẩn hoàn toàn, kể cả theo ID. Gỡ #{tag} sẽ thu hồi quyền truy cập ngay lập tức."
+msgid "A note with #{tag} is shared wherever it is."
+msgstr "Ghi chú có #{tag} được chia sẻ dù nằm ở đâu."
 
 #. Shown under the tag field in Settings, AI apps, after Enter once. {line} is
 #. the sentence from the entry "{count} note already has #{tag} and will be
@@ -5173,17 +5091,17 @@ msgstr "Bộ hẹn giờ tập trung"
 msgid "Read, start, pause or stop a session."
 msgstr "Đọc, bắt đầu, tạm dừng hoặc dừng một phiên."
 
-#. Shown in Settings, AI apps, when no AI app is found on this PC. The names in
-#. brackets are products; keep them as they are.
+#. Shown in Settings, AI apps when no AI app is installed. Keep the app names
+#. as they are.
 #: mcp/settings_ui.rs
-msgid "No supported AI apps detected yet (Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code Copilot)."
-msgstr "Chưa phát hiện ứng dụng AI nào được hỗ trợ (Claude Code, ứng dụng Claude, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code Copilot)."
+msgid "No AI apps found on this PC yet. Flumen works with Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code Copilot."
+msgstr "Chưa tìm thấy ứng dụng AI nào trên máy tính này. Flumen hoạt động với Claude Code, ứng dụng Claude, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf và VS Code Copilot."
 
-#. Shown in Settings, AI apps, while the main switch is off. "Enable Local AI
-#. (MCP)" quotes that switch's name.
+#. Shown in Settings, AI apps while the main switch is off. "Let AI apps use
+#. Flumen" quotes that switch's name.
 #: mcp/settings_ui.rs
-msgid "Turn on Enable Local AI (MCP) above so connected apps can reach Flumen."
-msgstr "Hãy bật “Bật AI cục bộ (MCP)” ở trên để các ứng dụng đã kết nối có thể truy cập Flumen."
+msgid "Turn on Let AI apps use Flumen above so connected apps can reach Flumen."
+msgstr "Hãy bật “Cho phép ứng dụng AI dùng Flumen” ở trên để các ứng dụng đã kết nối có thể truy cập Flumen."
 
 #. The text of the move reminder, a Windows notification that comes at a set
 #. interval. {count} is the number of minutes since the last one, such as 45.
@@ -5597,10 +5515,10 @@ msgid_plural "{count} more files (Flumen stopped reading after 1 GB)"
 msgstr[0] "{count} tệp nữa (Flumen ngừng đọc sau 1 GB)"
 
 #. The name of the Settings section for AI apps, and a command in the command
-#. palette that opens it. Keep "MCP" as it is. Keep it short.
+#. palette that opens it. Keep it short.
 #: palette.rs settings.rs
-msgid "Local AI (MCP)"
-msgstr "AI cục bộ (MCP)"
+msgid "AI apps"
+msgstr "Ứng dụng AI"
 
 #. A command and button that opens the tags dialog, where tags are renamed,
 #. coloured and deleted: in the command palette, the tags filter and the note
@@ -5671,6 +5589,13 @@ msgstr "Liên kết với công việc…"
 #: palette.rs spaces/row_menu.rs tabs.rs
 msgid "Open beside"
 msgstr "Mở bên cạnh"
+
+#. A command, a verb phrase: moves a note to the Trash. In a note's menu, the
+#. command palette and the notes bar's picked-notes bar. Also the name of a
+#. setting in Settings, AI apps, whose switch lets AI apps do this.
+#: palette.rs spaces/bar_pick.rs spaces/row_menu.rs
+msgid "Move to Trash"
+msgstr "Chuyển vào Thùng rác"
 
 #. A command in the command palette: switches the editor's toolbar to the
 #. Ribbon style: its tools in lines under the tabs. "Ribbon" and "Dock" are the
@@ -6028,8 +5953,8 @@ msgstr "Hiện thanh đồng hành"
 #. The tooltip of Flumen's icon in the Windows notification area while Flumen
 #. runs only for AI apps. Keep "Flumen" as it is.
 #: platform/tray.rs
-msgid "Flumen (Local AI)"
-msgstr "Flumen (AI cục bộ)"
+msgid "Flumen (AI apps)"
+msgstr "Flumen (ứng dụng AI)"
 
 #. The title of a Windows notification for a task's reminder, and of the test
 #. notification from Settings. Also the whole text when the task has no title.
@@ -6706,8 +6631,8 @@ msgstr "{when} · Ghi chú: {spaces} · Hình ảnh: {images}"
 #. name, such as Flumen. "<time>" stands for the date and time added to the
 #. name; you may translate the word inside the angle brackets.
 #: settings.rs
-msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, Local AI."
-msgstr "Dữ liệu hiện tại của bạn được giữ trên máy tính này trong một thư mục cạnh thư mục dữ liệu của Flumen, tên là “{folder}-before-restore-<thời gian>”. Không có gì bị xóa. Flumen sẽ đóng và mở lại; quyền truy cập ghi chú của ứng dụng AI sẽ tắt cho đến khi bạn bật lại trong Cài đặt, AI cục bộ."
+msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
+msgstr "Dữ liệu hiện tại của bạn được giữ trên máy tính này trong một thư mục cạnh thư mục dữ liệu của Flumen, tên là “{folder}-before-restore-<thời gian>”. Không có gì bị xóa. Flumen sẽ đóng và mở lại; quyền truy cập ghi chú của ứng dụng AI sẽ tắt cho đến khi bạn bật lại trong Cài đặt, Ứng dụng AI."
 
 #. A file size in megabytes, such as "2.4 MB", in Settings. {size} is a number
 #. with one decimal, written with your language's decimal mark (the "decimal
@@ -7220,6 +7145,12 @@ msgstr "Đã khôi phục “{title}” vào {place}."
 msgid "Restored “{title}” to the top level."
 msgstr "Đã khôi phục “{title}” lên cấp cao nhất."
 
+#. A quiet row in the notes bar's AI view, before its Move button. Keep it
+#. short.
+#: spaces/bar_tree.rs
+msgid "Your AI notes are at the top level."
+msgstr "Ghi chú AI của bạn đang ở cấp cao nhất."
+
 #. A message after a new note was made in a shared folder. {name} is that
 #. folder's name.
 #: spaces/bar_tree.rs
@@ -7305,6 +7236,13 @@ msgstr "Nháp, {notes}"
 #: spaces/bar_tree.rs
 msgid "Quick notes not filed in a folder yet"
 msgstr "Ghi chú nhanh chưa xếp vào thư mục"
+
+#. The tooltip of the AI row in the notes bar, which shows the folder named AI.
+#. It tells the person that AI apps see every note in that folder. AI is the
+#. folder’s name: keep it in English.
+#: spaces/bar_tree.rs
+msgid "The AI folder. AI apps can see everything in it."
+msgstr "Thư mục AI. Ứng dụng AI thấy mọi thứ trong đó."
 
 #. The screen-reader name of the "⋯" button on a folder row: opens the folder's
 #. menu. {name} is the folder's name.
@@ -8344,6 +8282,12 @@ msgstr "Chưa có ghi chú nào. Tạo bằng nút +."
 #: spaces.rs
 msgid "No note’s name holds that."
 msgstr "Không có tên ghi chú nào chứa nội dung đó."
+
+#. Shown in the notes bar’s AI view when it lists nothing: no AI folder yet,
+#. or an empty one. AI apps are the person’s AI programs, such as Claude Code.
+#: spaces.rs
+msgid "No notes from AI apps yet."
+msgstr "Chưa có ghi chú nào từ ứng dụng AI."
 
 #. Shown in the notes list when the filters leave no notes.
 #: spaces.rs

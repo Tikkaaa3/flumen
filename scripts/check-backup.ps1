@@ -186,7 +186,7 @@ $steps = @(
     @{ key = 'escape' }
     @{ wait = 'settings-closed' }
     @{ click = 'rail-gear' }
-    # Backup is the fifth section, after General, Focus timer, Calendars, and Local AI.
+    # Backup is the fifth section, after General, Focus timer, Calendars, and AI apps.
     @{ wait = 'settings-section'; nth = 4 }
     @{ click = 'settings-section'; nth = 4 }
     @{ wait = 'settings-busy' }

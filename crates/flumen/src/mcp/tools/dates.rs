@@ -35,8 +35,150 @@ pub(super) enum DateForm {
     Slashed,
     /// `11/27/2026`.
     SlashedMonthFirst,
+    Regional {
+        pattern: &'static str,
+        language: &'static str,
+        zero: char,
+    },
 }
 
+const PATTERNS: [&str; 10] = [
+    "YYYY-MM-DD",
+    "DD.MM.YYYY",
+    "DD/MM/YYYY",
+    "MM/DD/YYYY",
+    "YYYY/MM/DD",
+    "DD-MM-YYYY",
+    "D MMMM YYYY",
+    "D MMM YYYY",
+    "MMMM D, YYYY",
+    "MMM D, YYYY",
+];
+const ZEROS: [char; 10] = ['0', '٠', '۰', '०', '০', '๐', '０', '௦', '೦', '੦'];
+
+pub(super) fn configured(lines: &[String]) -> Option<DateForm> {
+    let value = super::locale::field(lines, "date_format")?;
+    let (pattern, digits) = value.split_once('|').unwrap_or((value, "0"));
+    let zero = digits.chars().next().filter(|z| ZEROS.contains(z))?;
+    let language = super::locale::labels(super::locale::language(lines)).code;
+    Some(DateForm::Regional {
+        pattern: PATTERNS.into_iter().find(|p| *p == pattern)?,
+        language,
+        zero,
+    })
+}
+
+/// An explicit pattern, or a valid example with an unambiguous order.
+pub(super) fn setting(raw: &str, lang: &str) -> Result<String, String> {
+    let bad = || {
+        "answers.date: give an example date or format such as DD/MM/YYYY or MM/DD/YYYY".to_owned()
+    };
+    if PATTERNS.contains(&raw) {
+        return Ok(raw.to_owned());
+    }
+    let mut zero = '0';
+    let normalized: String = raw
+        .chars()
+        .map(|c| {
+            for z in ZEROS {
+                if let Some(n) = (c as u32).checked_sub(z as u32).filter(|n| *n < 10) {
+                    if z != '0' {
+                        zero = z;
+                    }
+                    return char::from_digit(n, 10).unwrap();
+                }
+            }
+            c
+        })
+        .collect();
+    let valid = |p: &str, y: &str, m: &str, d: &str| -> Result<String, String> {
+        if y.len() != 4
+            || Day::from_civil(
+                y.parse().map_err(|_| bad())?,
+                m.parse().map_err(|_| bad())?,
+                d.parse().map_err(|_| bad())?,
+            )
+            .is_none()
+        {
+            return Err(bad());
+        }
+        Ok(if zero == '0' {
+            p.to_string()
+        } else {
+            format!("{p}|{zero}")
+        })
+    };
+    for sep in ['.', '/', '-'] {
+        let parts: Vec<_> = normalized.split(sep).collect();
+        if let [a, b, c] = parts.as_slice() {
+            if a.len() == 4 && sep != '.' {
+                return valid(
+                    if sep == '/' {
+                        "YYYY/MM/DD"
+                    } else {
+                        "YYYY-MM-DD"
+                    },
+                    a,
+                    b,
+                    c,
+                );
+            }
+            let first: u32 = a.parse().map_err(|_| bad())?;
+            let second: u32 = b.parse().map_err(|_| bad())?;
+            if sep == '/' && first <= 12 {
+                if second <= 12 {
+                    return Err(
+                        "answers.date: ambiguous order. Ask whether DD/MM/YYYY or MM/DD/YYYY."
+                            .into(),
+                    );
+                }
+                return valid("MM/DD/YYYY", c, a, b);
+            }
+            return valid(
+                match sep {
+                    '.' => "DD.MM.YYYY",
+                    '-' => "DD-MM-YYYY",
+                    _ => "DD/MM/YYYY",
+                },
+                c,
+                b,
+                a,
+            );
+        }
+    }
+    let (part, y) = normalized.rsplit_once(' ').ok_or_else(bad)?;
+    for (i, name) in super::locale::labels(lang).months.iter().enumerate() {
+        let month = (i % 12 + 1).to_string();
+        let same = |w: &str| {
+            w.trim_end_matches('.').to_lowercase() == name.trim_end_matches('.').to_lowercase()
+        };
+        if let Some((d, w)) = part.split_once(' ')
+            && same(w)
+        {
+            return valid(
+                if i < 12 { "D MMMM YYYY" } else { "D MMM YYYY" },
+                y,
+                &month,
+                d.trim_end_matches('.'),
+            );
+        }
+        if let Some((w, d)) = part.rsplit_once(' ')
+            && same(w)
+        {
+            return valid(
+                if i < 12 {
+                    "MMMM D, YYYY"
+                } else {
+                    "MMM D, YYYY"
+                },
+                y,
+                &month,
+                d.trim_end_matches(','),
+            );
+        }
+    }
+    Err(bad())
+}
 impl DateForm {
     /// `day` written this way.
     pub fn write(self, day: Day) -> String {
@@ -44,6 +186,31 @@ impl DateForm {
         let month = MONTHS[(m as usize).clamp(1, 12) - 1];
         let short = &month[..3];
         match self {
+            DateForm::Regional {
+                pattern,
+                language,
+                zero,
+            } => {
+                let names = &super::locale::labels(language).months;
+                let month = names[(m as usize) - 1 + if pattern.contains("MMMM") { 0 } else { 12 }];
+                let date = match pattern {
+                    "D MMMM YYYY" | "D MMM YYYY" => format!("{d} {month} {y}"),
+                    "MMMM D, YYYY" | "MMM D, YYYY" => format!("{month} {d}, {y}"),
+                    "DD.MM.YYYY" => format!("{d:02}.{m:02}.{y}"),
+                    "DD/MM/YYYY" => format!("{d:02}/{m:02}/{y}"),
+                    "MM/DD/YYYY" => format!("{m:02}/{d:02}/{y}"),
+                    "YYYY/MM/DD" => format!("{y}/{m:02}/{d:02}"),
+                    "DD-MM-YYYY" => format!("{d:02}-{m:02}-{y}"),
+                    _ => format!("{y:04}-{m:02}-{d:02}"),
+                };
+                date.chars()
+                    .map(|c| {
+                        c.to_digit(10)
+                            .and_then(|n| char::from_u32(zero as u32 + n))
+                            .unwrap_or(c)
+                    })
+                    .collect()
+            }
             DateForm::Iso => format!("{y:04}-{m:02}-{d:02}"),
             DateForm::DayMonth { long } => format!("{d} {} {y}", if long { month } else { short }),
             DateForm::MonthDay { long } => format!("{} {d}, {y}", if long { month } else { short }),

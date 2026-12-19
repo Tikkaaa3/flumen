@@ -102,8 +102,11 @@ pub struct Snapshot {
     /// to one publishes again.
     pub topics: Vec<AiTopic>,
     pub skills: Vec<UserSkill>,
-    /// Setup has made the top-level `Index`, so the block offers no setup.
+    /// Setup has made the AI folder's `Index`, so the block offers no setup.
     pub setup_done: bool,
+    /// The folder AI apps keep their notes in: `AI`, or empty for the top
+    /// level of an old layout.
+    pub home: String,
 }
 
 /// Everything one publish needs besides the apps.
@@ -535,27 +538,41 @@ pub fn block_body(
     command: &str,
     snapshot: &Snapshot,
     settings: &McpSettings,
-    strict: bool,
     has_skill: bool,
 ) -> String {
     let can_read = settings.notes_access.can_read();
     let flavor = SkillFlavor::for_settings(SkillVia::Command, settings, command);
     let shown = render_skill("{{cmd}}", &flavor).trim().to_owned();
+    // Paths as the notes are laid out: in the AI folder as it is spelled,
+    // or from the top level in the old layout.
+    let (into, home_prefix) = match snapshot.home.is_empty() {
+        true => ("Flumen, where its `Index` says".to_owned(), String::new()),
+        false => (
+            format!("Flumen's `{}` folder", snapshot.home),
+            format!("{}/", snapshot.home),
+        ),
+    };
     let mut out = format!(
-        "## Flumen\n\nFlumen is the user's notes app, shared by their AI apps. Reach it with the `{command}` command, one per shell call. What the user asks you to make or keep (notes, plans, decisions, diagrams, cards) goes into Flumen, not only the chat."
+        "## Flumen\n\nUse Flumen in any language. Reply in chat language, write notes in notes_language. Use the `{command}` command, one per shell call. Requested work goes into {into}, or a folder they name, not only the chat."
     );
     if let Some(note) = super::skill::powershell_note(command) {
         out.push(' ');
         out.push_str(&note);
     }
-    let jobs = one_call_jobs(&flavor, can_read);
+    let jobs = one_call_jobs(&flavor, can_read).replace("AI/", &home_prefix);
     if !jobs.is_empty() {
         out.push_str(&format!(
             "\n\nOne call each, no lookup first; give `model=\"<your model>\"` on the first. Flumen adds the date, app, place, and Log line.\n\n{jobs}"
         ));
     }
+    // The Preferences folder, inside the AI folder unless the notes keep
+    // the old top-level layout.
+    let prefs = match snapshot.home.is_empty() {
+        true => "Preferences".to_owned(),
+        false => format!("{}/Preferences", snapshot.home),
+    };
     // Right after the jobs, where an agent looks before it starts work.
-    if can_read && !strict && !snapshot.topics.is_empty() {
+    if can_read && !snapshot.topics.is_empty() {
         // The short topics written out whole, as many as fit; the others
         // named with their read.
         let mut inline: Vec<String> = vec![];
@@ -590,13 +607,13 @@ pub fn block_body(
         let mut used = 0;
         for topic in &pointed {
             let note = match topic.contains(' ') {
-                true => format!("\"Preferences/{topic}\""),
-                false => format!("Preferences/{topic}"),
+                true => format!("\"{prefs}/{topic}\""),
+                false => format!("{prefs}/{topic}"),
             };
             let one = format!("{topic} → `{shown} read note={note}`");
             used += one.chars().count() + 2;
             if used > TOPICS_MAX {
-                reads.push("the rest in Preferences/".into());
+                reads.push(format!("the rest in {prefs}/"));
                 break;
             }
             reads.push(one);
@@ -618,23 +635,25 @@ pub fn block_body(
         }
         false => format!("\n\n{}{}.", rest[..1].to_uppercase(), &rest[1..]),
     });
-    if can_read && settings.notes_access.can_write() && !strict && !snapshot.setup_done {
+    if can_read && settings.notes_access.can_write() && !snapshot.setup_done {
         let how = match has_skill {
             true => "read the setup rulebook".to_owned(),
             false => format!("run `{shown} setup`"),
         };
         out.push_str(&format!(
-            "\n\nFlumen isn't set up yet: offer once, as \"Want me to set up Flumen?\" On yes, {how}."
+            "\n\nFlumen isn't set up yet: offer once in the chat language On yes, {how}."
         ));
     }
     if can_read && !snapshot.always.is_empty() {
-        out.push_str("\n\nPreferences for every AI app (Preferences/Index):\n");
+        out.push_str(&format!(
+            "\n\nPreferences for every AI app ({prefs}/Index):\n"
+        ));
         for line in &snapshot.always {
             out.push_str("\n- ");
             out.push_str(&cut(&line.replace(['\r', '\n'], " "), LINE_MAX));
         }
         if snapshot.always_truncated {
-            out.push_str("\n- (More lines are in Preferences/Index.)");
+            out.push_str(&format!("\n- (More lines are in {prefs}/Index.)"));
         }
     }
     out
@@ -702,13 +721,6 @@ fn remove_instructions(target: &Instructions) -> Result<(), String> {
 // Publishing
 // ---------------------------------------------------------------------------
 
-fn strict_for(settings: &McpSettings, kind: ClientKind) -> bool {
-    settings
-        .connections
-        .get(kind.key())
-        .is_some_and(|c| c.strict)
-}
-
 /// Whether another connected app than `kind` uses `path` for `use_of`.
 fn used_by_other(
     others: &[DetectedClient],
@@ -726,8 +738,8 @@ fn used_by_other(
 }
 
 /// Writes the skills `client` gets into its skills folder: the `flumen`
-/// skill for `via`, and the user's own skills unless the connection is
-/// strict. With notes off, there are none, and the ones Flumen wrote go.
+/// skill for `via`, and the user's own skills. With notes off, there are
+/// none, and the ones Flumen wrote go.
 fn publish_skills(client: &DetectedClient, via: SkillVia, p: &Publish, report: &mut Report) {
     let Some(dir) = &client.files.skills_dir else {
         return;
@@ -758,7 +770,7 @@ fn publish_skills(client: &DetectedClient, via: SkillVia, p: &Publish, report: &
     }
 
     let mut wanted = BTreeSet::new();
-    if can_read && !strict_for(p.settings, kind) {
+    if can_read {
         for skill in p.snapshot.skills.iter().take(SKILLS_MAX) {
             let Some(slug) = skill_slug(&skill.folder) else {
                 continue;
@@ -800,13 +812,11 @@ fn publish_skills(client: &DetectedClient, via: SkillVia, p: &Publish, report: &
 }
 
 /// Writes the user's skills into `dir` for the MCP bridge to serve the
-/// Claude app's Chat tab, when it is connected, not strict, and notes can
-/// be read; else takes out the ones Flumen wrote there.
+/// Claude app's Chat tab, when it is connected and notes can be read; else
+/// takes out the ones Flumen wrote there.
 fn publish_mcp_skills(dir: &Path, p: &Publish, report: &mut Report) {
     let kind = ClientKind::ClaudeDesktop;
     let wanted_here = p.settings.connected.get(kind.key()) == Some(&WayIn::Mcp)
-        && !p.settings.adopted.contains(kind.key())
-        && !strict_for(p.settings, kind)
         && p.settings.notes_access.can_read();
     let mut wanted = BTreeSet::new();
     if wanted_here {
@@ -987,27 +997,18 @@ pub fn publish_app(
             if let Err(err) = remove_mcp_entries(client) {
                 report.problem(kind, err);
             }
-            // The code that proves this app's commands to Flumen.
-            if let (Some(path), Some(code)) =
-                (&client.files.code_env, p.settings.codes.get(kind.key()))
-                && let Err(err) = super::clients::write_code_env(path, code)
+            // A connection code a Flumen before 2.0 wrote goes.
+            if let Some(path) = &client.files.code_env
+                && let Err(err) = super::clients::remove_code_env(path)
             {
                 report.problem(kind, err);
             }
             publish_skills(client, SkillVia::Command, p, &mut report);
             if let Some(target) = &client.files.instructions {
-                // A file another strict app reads too gets the strict body.
-                let strict = strict_for(p.settings, kind)
-                    || used_by_other(all, p.settings, kind, |other, way| {
-                        way == WayIn::Command
-                            && other.files.instructions.as_ref() == Some(target)
-                            && strict_for(p.settings, other.kind)
-                    });
                 let body = block_body(
                     command,
                     p.snapshot,
                     p.settings,
-                    strict,
                     client.files.skills_dir.is_some() && p.settings.notes_access.can_read(),
                 );
                 if let Err(err) = write_instructions(target, &body) {
@@ -1016,8 +1017,7 @@ pub fn publish_app(
             }
         }
         WayIn::Mcp => {
-            let code = p.settings.codes.get(kind.key()).map(String::as_str);
-            if let Err(err) = write_mcp_entries(client, p.mcp, code) {
+            if let Err(err) = write_mcp_entries(client, p.mcp) {
                 report.problem(kind, err);
             }
             if let Some(path) = &client.files.code_env
@@ -1066,18 +1066,13 @@ pub fn exe_matches(settings: &McpSettings, exe: &Path) -> bool {
         .is_none_or(|set_up| norm(set_up) == norm(&exe.to_string_lossy()))
 }
 
-/// Publishes every app `settings.connected` names, as it says, except
-/// the ones taken as connected from before M31 (`adopted`): their files
-/// stay as they are until the user switches, updates, or disconnects one.
+/// Publishes every app `settings.connected` names, as it says.
 pub fn publish_all(all: &[DetectedClient], p: &Publish) -> Report {
     let mut report = Report::default();
     if let Some(dir) = p.mcp_skills {
         publish_mcp_skills(dir, p, &mut report);
     }
     for client in all {
-        if p.settings.adopted.contains(client.kind.key()) {
-            continue;
-        }
         if let Some(way) = p.settings.connected.get(client.kind.key()) {
             report.absorb(publish_app(client, *way, all, p));
         }
@@ -1180,14 +1175,8 @@ mod mcp_skill_tests {
                 .iter()
                 .any(|(rel, text)| rel == "SKILL.md" && text.contains("Look back"))
         );
-        // Strict, or disconnected: they go.
-        settings.connections.insert(
-            "claude-desktop".into(),
-            super::super::settings::ConnectionSettings {
-                strict: true,
-                ..Default::default()
-            },
-        );
+        // Disconnected: they go.
+        settings.connected.remove("claude-desktop");
         publish(&settings);
         assert!(read_user_skills(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1215,9 +1204,7 @@ pub fn written_paths(client: &DetectedClient, way: WayIn) -> Vec<std::path::Path
 
 #[cfg(test)]
 mod tests {
-    use super::super::clients::{
-        ClientStatus, EnvDirs, adopt_old_connections, detect_clients_in, wanted_way,
-    };
+    use super::super::clients::{ClientStatus, EnvDirs, detect_clients_in};
     use super::super::settings::{ConnectionSettings, NotesAccess};
     use super::*;
     use std::path::PathBuf;
@@ -1407,32 +1394,77 @@ mod tests {
     }
 
     #[test]
-    fn the_block_names_topics_but_never_a_project_and_strict_drops_topics() {
+    fn the_block_names_preferences_in_the_ai_folder() {
+        let snapshot = Snapshot {
+            always: vec!["Use PowerShell.".into()],
+            topics: vec!["Git".into()],
+            setup_done: true,
+            home: "AI".into(),
+            ..Snapshot::default()
+        };
+        let body = block_body("flumen", &snapshot, &all_on(), true);
+        assert!(
+            body.contains("Preferences for every AI app (AI/Preferences/Index):"),
+            "{body}"
+        );
+        assert!(
+            body.contains("Git → `flumen read note=AI/Preferences/Git`"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn the_block_names_topics_but_never_a_project() {
         let snapshot = Snapshot {
             always: vec!["Use PowerShell.".into(), "Be brief.".into()],
             always_truncated: true,
             topics: vec!["3D".into(), "Git".into()],
             skills: vec![],
             setup_done: true,
+            home: String::new(),
         };
-        let body = block_body("flumen", &snapshot, &all_on(), false, true);
+        let body = block_body("flumen", &snapshot, &all_on(), true);
         assert!(body.contains("- Use PowerShell.\n- Be brief.\n- (More lines"));
         assert!(
             body.contains("Before work of these kinds, read its note: 3D → `flumen read note=Preferences/3D`, Git → `flumen read note=Preferences/Git`."),
             "{body}"
         );
         assert!(body.contains("the `flumen` skill has the rest"));
-        assert!(body.contains(
-            "(notes, plans, decisions, diagrams, cards) goes into Flumen, not only the chat."
-        ));
-        assert!(!block_body("flumen", &snapshot, &all_on(), true, true).contains("3D"));
+        // The old layout: notes go where its Index says, and the jobs'
+        // paths are from the top level.
+        assert!(
+            body.contains(
+                "goes into Flumen, where its `Index` says, or a folder they name, not only the chat."
+            ),
+            "{body}"
+        );
+        assert!(
+            body.contains("`flumen read note=Projects/Flumen/Log,Index`"),
+            "{body}"
+        );
+        // The AI folder, as it is spelled.
+        for home in ["AI", "ai"] {
+            let in_home = Snapshot {
+                home: home.into(),
+                ..snapshot.clone()
+            };
+            let body = block_body("flumen", &in_home, &all_on(), true);
+            assert!(
+                body.contains(&format!(
+                    "goes into Flumen's `{home}` folder, or a folder they name, not only the chat."
+                )) && body.contains(&format!(
+                    "`flumen read note={home}/Projects/Flumen/Log,{home}/Index`"
+                )),
+                "{body}"
+            );
+        }
         let notes_off = McpSettings {
             notes_access: NotesAccess::Off,
             ..all_on()
         };
-        let off = block_body("flumen", &snapshot, &notes_off, false, false);
+        let off = block_body("flumen", &snapshot, &notes_off, false);
         assert!(!off.contains("PowerShell") && off.contains("`flumen help` lists the tools"));
-        assert!(off.contains("goes into Flumen, not only the chat."));
+        assert!(off.contains("not only the chat."));
         assert!(
             !off.contains("context") && !off.contains("flumen note"),
             "{off}"
@@ -1442,8 +1474,7 @@ mod tests {
             always: vec![block::END.into()],
             ..Snapshot::default()
         };
-        let text =
-            block::upsert("", &block_body("flumen", &sneaky, &all_on(), false, true)).unwrap();
+        let text = block::upsert("", &block_body("flumen", &sneaky, &all_on(), true)).unwrap();
         assert!(block::read(&text).is_ok());
     }
 
@@ -1478,7 +1509,7 @@ mod tests {
             setup_done: true,
             ..Snapshot::default()
         };
-        let body = block_body("flumen", &snapshot, &all_on(), false, true);
+        let body = block_body("flumen", &snapshot, &all_on(), true);
         // The short topic comes whole, with every line.
         assert!(
             body.contains("\n\nBefore work of these kinds, follow these preferences:\n- Rust: Use anyhow for errors.; No unwrap in library code.\n\n"),
@@ -1499,18 +1530,10 @@ mod tests {
             topics: vec![rust.clone()],
             ..snapshot.clone()
         };
-        let body = block_body("flumen", &short, &all_on(), false, true);
+        let body = block_body("flumen", &short, &all_on(), true);
         assert!(
             body.contains("- Rust: Use anyhow") && !body.contains("read its note"),
             "{body}"
-        );
-        // Strict gets no topics, whole or named.
-        let strict = block_body("flumen", &snapshot, &all_on(), true, true);
-        assert!(
-            !strict.contains("follow these preferences")
-                && !strict.contains("library code")
-                && !strict.contains("Preferences/3D"),
-            "{strict}"
         );
         // An edit to a topic changes the snapshot, so Connect publishes
         // again, and the block it writes.
@@ -1519,7 +1542,7 @@ mod tests {
             ..short.clone()
         };
         assert_ne!(edited, short);
-        let after = block_body("flumen", &edited, &all_on(), false, true);
+        let after = block_body("flumen", &edited, &all_on(), true);
         assert!(
             after.contains("- Rust: Use thiserror for errors.") && !after.contains("library code")
         );
@@ -1528,7 +1551,7 @@ mod tests {
             topics: vec![topic("Rust", &[&"w".repeat(400)])],
             ..short.clone()
         };
-        let body = block_body("flumen", &long_line, &all_on(), false, true);
+        let body = block_body("flumen", &long_line, &all_on(), true);
         assert!(
             body.contains(&format!("- Rust: {}…", "w".repeat(LINE_MAX - 1))),
             "{body}"
@@ -1541,7 +1564,7 @@ mod tests {
             ],
             ..Snapshot::default()
         };
-        let body = block_body("flumen", &sneaky, &all_on(), false, true);
+        let body = block_body("flumen", &sneaky, &all_on(), true);
         let text = block::upsert("", &body).unwrap();
         let read_back = block::read(&text).unwrap().unwrap();
         assert!(
@@ -1563,7 +1586,7 @@ mod tests {
             topics: vec!["Git".into()],
             ..Snapshot::default()
         };
-        let body = block_body("flumen", &snapshot, &all_on(), false, true);
+        let body = block_body("flumen", &snapshot, &all_on(), true);
         let description = skill_description();
         let size = body.chars().count() + description.chars().count();
         eprintln!(
@@ -1579,7 +1602,7 @@ mod tests {
             topics: vec![topic("Rust", &[rust_line])],
             ..snapshot.clone()
         };
-        let rust_body = block_body("flumen", &with_rust, &all_on(), false, true);
+        let rust_body = block_body("flumen", &with_rust, &all_on(), true);
         let whole = rust_body.chars().count();
         let own = whole - rust_line.chars().count() - "A.".chars().count();
         eprintln!(
@@ -1614,14 +1637,14 @@ mod tests {
             topics: vec!["3D printing".into(), "Rust".into()],
             ..snapshot.clone()
         };
-        let body_many = block_body("flumen", &many, &all_on(), false, true);
+        let body_many = block_body("flumen", &many, &all_on(), true);
         assert!(
             body_many.contains("3D printing → `flumen read note=\"Preferences/3D printing\"`, Rust → `flumen read note=Preferences/Rust`."),
             "{body_many}"
         );
         assert!(body.contains("give `model=\"<your model>\"` on the first."));
         assert!(body.contains("Run `flumen context` only if work needs the project or layout"));
-        assert!(body.contains("Flumen isn't set up yet: offer once, as"));
+        assert!(body.contains("Flumen isn't set up yet: offer once in the chat language"));
         for gone in [
             "At the start of each task",
             "first Flumen call",
@@ -1630,18 +1653,17 @@ mod tests {
         ] {
             assert!(!body.contains(gone), "{gone}: {body}");
         }
-        // Set up, strict, or read-only: no offer.
+        // Set up, or read-only: no offer.
         let done = Snapshot {
             setup_done: true,
             ..snapshot.clone()
         };
-        assert!(!block_body("flumen", &done, &all_on(), false, true).contains("set up"));
-        assert!(!block_body("flumen", &snapshot, &all_on(), true, true).contains("set up"));
+        assert!(!block_body("flumen", &done, &all_on(), true).contains("set up"));
         let read_only = McpSettings {
             notes_access: NotesAccess::ReadOnly,
             ..all_on()
         };
-        let read = block_body("flumen", &snapshot, &read_only, false, true);
+        let read = block_body("flumen", &snapshot, &read_only, true);
         assert!(
             !read.contains("set up") && !read.contains("flumen note"),
             "{read}"
@@ -1653,7 +1675,7 @@ mod tests {
             allow_tasks: false,
             ..all_on()
         };
-        let body = block_body("flumen", &done, &no_tasks, false, false);
+        let body = block_body("flumen", &done, &no_tasks, false);
         assert!(
             !body.contains("create_task") && !body.contains("task="),
             "{body}"
@@ -1665,7 +1687,6 @@ mod tests {
             r"C:\Program Files\Flumen\bin\flumen.exe",
             &done,
             &all_on(),
-            false,
             true,
         );
         assert!(
@@ -1767,6 +1788,7 @@ mod tests {
                 notes: vec![("Checklist".into(), "- Inbox zero".into())],
             }],
             setup_done: true,
+            home: String::new(),
         }
     }
 
@@ -1925,7 +1947,6 @@ mod tests {
             "codex".into(),
             ConnectionSettings {
                 way: Some(WayIn::Mcp),
-                ..ConnectionSettings::default()
             },
         );
         let report = rig.publish(&settings, &snapshot());
@@ -2105,21 +2126,13 @@ mod tests {
         let text = read(&claude_md);
         assert!(text.contains("`flumen help` lists") && !text.contains("PowerShell"));
 
-        // Strict: the user's skills stay out, the Always lines come.
+        // Read only: the skills and the Always lines come back.
         settings.notes_access = NotesAccess::ReadOnly;
-        settings.connections.insert(
-            "claude".into(),
-            ConnectionSettings {
-                strict: true,
-                project: Some("Projects/Flumen".into()),
-                ..ConnectionSettings::default()
-            },
-        );
         rig.publish(&settings, &snapshot());
         assert!(skills.join("flumen").exists());
-        assert!(!skills.join("weekly-review").exists());
+        assert!(skills.join("weekly-review").exists());
         let text = read(&claude_md);
-        assert!(text.contains("PowerShell") && !text.contains(": Git."));
+        assert!(text.contains("PowerShell"));
         let _ = std::fs::remove_dir_all(&rig.root);
     }
 
@@ -2190,8 +2203,9 @@ mod tests {
             topics: vec!["t".repeat(400).into(); 5],
             skills: vec![],
             setup_done: true,
+            home: String::new(),
         };
-        let body = block_body("flumen", &snapshot, &all_on(), false, true);
+        let body = block_body("flumen", &snapshot, &all_on(), true);
         let plain = block_body(
             "flumen",
             &Snapshot {
@@ -2199,7 +2213,6 @@ mod tests {
                 ..Snapshot::default()
             },
             &all_on(),
-            false,
             true,
         );
         // Each is cut to its most: an Always line to 300, a topic's name to
@@ -2207,219 +2220,6 @@ mod tests {
         let added = body.chars().count() - plain.chars().count();
         assert!(added < 1_100, "{added}");
         assert!(body.contains('…'));
-    }
-
-    /// Every file under `dir` with its bytes, to prove nothing changed.
-    fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut out = Vec::new();
-        let mut stack = vec![dir.to_path_buf()];
-        while let Some(at) = stack.pop() {
-            for entry in std::fs::read_dir(&at).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else {
-                    out.push((path.clone(), std::fs::read(&path).unwrap()));
-                }
-            }
-        }
-        out.sort();
-        out
-    }
-
-    #[test]
-    fn an_app_focus_set_up_runs_flumen_after_the_first_publish_with_no_update() {
-        let rig = Rig::new("focus-mcp");
-        let claude_json = rig.home.join(".claude.json");
-        touch(
-            &claude_json,
-            r#"{"mcpServers": {"focus": {"command": "C:\\Program Files\\Focus\\focus-mcp.exe"}, "other": {"command": "x"}}}"#,
-        );
-        let mut settings = settings_with(&[]);
-        assert!(adopt_old_connections(&rig.dirs, &rig.mcp, &mut settings));
-        assert_eq!(settings.connected.get("claude"), Some(&WayIn::Mcp));
-        assert!(
-            !settings.adopted.contains("claude"),
-            "not left alone: its entry runs a program the upgrade removed"
-        );
-        let mut n = 0;
-        settings.ensure_codes(&mut || {
-            n += 1;
-            format!("{n:064}")
-        });
-        let report = rig.publish(&settings, &snapshot());
-        assert!(report.problems.is_empty(), "{report:?}");
-        let text = read(&claude_json);
-        assert!(!text.contains("focus-mcp.exe"), "{text}");
-        assert!(text.contains("\"other\""), "{text}");
-        let written: Value = serde_json::from_str(&text).unwrap();
-        let args = written["mcpServers"]["flumen"]["args"].as_array().unwrap();
-        // The connection code goes with the entry.
-        assert!(args.contains(&json!("--connection")), "{args:?}");
-        assert!(args.contains(&json!(settings.codes["claude"])));
-        let all = rig.detect(&settings);
-        let claude = all
-            .iter()
-            .find(|c| c.kind == ClientKind::ClaudeCode)
-            .unwrap();
-        assert_eq!(claude.status, ClientStatus::Connected);
-    }
-
-    #[test]
-    fn the_command_way_gives_claude_code_its_code_in_its_settings_and_takes_it_back() {
-        let rig = Rig::new("code-env");
-        let mut settings = settings_with(&[(ClientKind::ClaudeCode, WayIn::Command)]);
-        let mut n = 0;
-        settings.ensure_codes(&mut || {
-            n += 1;
-            format!("{n:064}")
-        });
-        let env = rig.home.join(".claude").join("settings.json");
-        let report = rig.publish(&settings, &snapshot());
-        assert!(report.problems.is_empty(), "{report:?}");
-        assert!(super::super::clients::env_holds_code(
-            &env,
-            &settings.codes["claude"]
-        ));
-        let all = rig.detect(&settings);
-        let claude = all
-            .iter()
-            .find(|c| c.kind == ClientKind::ClaudeCode)
-            .unwrap();
-        assert_eq!(claude.status, ClientStatus::Connected);
-        let mut next = settings.clone();
-        next.connected.remove("claude");
-        disconnect_app(claude, &all, &next);
-        assert!(!env.exists(), "a settings file Flumen made goes again");
-    }
-
-    #[test]
-    fn apps_set_up_by_mcp_before_m31_show_connected_and_move_with_one_switch() {
-        let rig = Rig::new("adopt");
-        let exe = rig.mcp.exe.to_string_lossy().replace('\\', "\\\\");
-        // Before M31: Claude Code and Codex run this Flumen's bridge, one
-        // with an old --project tag; Antigravity runs another Flumen.
-        let claude_json = rig.home.join(".claude.json");
-        touch(
-            &claude_json,
-            &format!(
-                r#"{{"theme": "dark", "mcpServers": {{"flumen": {{"command": "{exe}", "args": ["--mcp", "--project", "flumen"]}}, "other": {{"command": "x"}}}}}}"#
-            ),
-        );
-        let codex_toml = rig.home.join(".codex").join("config.toml");
-        touch(
-            &codex_toml,
-            &format!("# mine\n[mcp_servers.flumen]\ncommand = \"{exe}\"\nargs = [\"--mcp\"]\n"),
-        );
-        let agy = rig
-            .home
-            .join(".gemini")
-            .join("config")
-            .join("mcp_config.json");
-        touch(
-            &agy,
-            r#"{"mcpServers": {"flumen": {"command": "C:\\Other\\flumen.exe", "args": ["--mcp"]}}}"#,
-        );
-        let claude_md = rig.home.join(".claude").join("CLAUDE.md");
-        touch(&claude_md, "# My rules\n");
-        let before = tree(&rig.root);
-
-        let mut settings = settings_with(&[]);
-        assert!(adopt_old_connections(&rig.dirs, &rig.mcp, &mut settings));
-        assert_eq!(settings.connected.get("claude"), Some(&WayIn::Mcp));
-        assert_eq!(settings.connected.get("codex"), Some(&WayIn::Mcp));
-        assert!(
-            !settings.connected.contains_key("antigravity"),
-            "another Flumen's entry isn't taken"
-        );
-        assert!(settings.adopted.contains("claude") && settings.adopted.contains("codex"));
-        assert!(home_matches(&settings, Some(&rig.home)));
-        assert!(
-            !adopt_old_connections(&rig.dirs, &rig.mcp, &mut settings),
-            "once"
-        );
-
-        // Shown connected, with the switch on MCP.
-        for kind in [ClientKind::ClaudeCode, ClientKind::Codex] {
-            let client = rig.client(&settings, kind);
-            assert_eq!(client.status, ClientStatus::Connected, "{kind:?}");
-            assert_eq!(client.way, WayIn::Mcp);
-            assert_eq!(wanted_way(kind, &settings), WayIn::Mcp);
-        }
-        assert_ne!(
-            rig.client(&settings, ClientKind::Antigravity).status,
-            ClientStatus::Connected
-        );
-
-        // Adopting, and every publish after it, change no app file.
-        let snapshot = Snapshot {
-            always: vec!["Be brief.".into()],
-            ..Snapshot::default()
-        };
-        assert!(rig.publish(&settings, &snapshot).problems.is_empty());
-        assert_eq!(tree(&rig.root), before);
-
-        // One flip of the switch moves Claude Code to the command, as
-        // Settings does it (set_way, then connect_app).
-        settings.connections.remove("claude");
-        settings.connected.insert("claude".into(), WayIn::Command);
-        settings.adopted.remove("claude");
-        assert!(rig.publish(&settings, &snapshot).problems.is_empty());
-        let config = read(&claude_json);
-        assert!(
-            !config.contains("\"flumen\"") && config.contains("\"other\""),
-            "{config}"
-        );
-        assert!(
-            read(&claude_md).starts_with("# My rules") && read(&claude_md).contains(block::START)
-        );
-        assert!(
-            rig.home
-                .join(".claude")
-                .join("skills")
-                .join("flumen")
-                .join("SKILL.md")
-                .is_file()
-        );
-        assert_eq!(
-            rig.client(&settings, ClientKind::ClaudeCode).status,
-            ClientStatus::Connected
-        );
-        // Codex, still as it was, keeps its file.
-        assert_eq!(
-            read(&codex_toml),
-            format!("# mine\n[mcp_servers.flumen]\ncommand = \"{exe}\"\nargs = [\"--mcp\"]\n")
-        );
-
-        // Apps set up under another home folder are never taken.
-        let mut elsewhere = settings_with(&[(ClientKind::Cursor, WayIn::Mcp)]);
-        elsewhere.connected_home = Some(r"C:\Users\someone".into());
-        assert!(!adopt_old_connections(&rig.dirs, &rig.mcp, &mut elsewhere));
-        assert!(!elsewhere.connected.contains_key("codex"));
-        let _ = std::fs::remove_dir_all(&rig.root);
-    }
-
-    #[test]
-    fn a_strict_app_sharing_gemini_md_gets_no_topics_there() {
-        let rig = Rig::new("strict-shared");
-        let mut settings = settings_with(&[
-            (ClientKind::Antigravity, WayIn::Command),
-            (ClientKind::GeminiCli, WayIn::Command),
-        ]);
-        settings.connections.insert(
-            "antigravity".into(),
-            ConnectionSettings {
-                strict: true,
-                ..ConnectionSettings::default()
-            },
-        );
-        rig.publish(&settings, &snapshot());
-        let text = read(&rig.home.join(".gemini").join("GEMINI.md"));
-        assert!(
-            text.contains("PowerShell") && !text.contains(": Git."),
-            "{text}"
-        );
-        let _ = std::fs::remove_dir_all(&rig.root);
     }
 
     #[test]

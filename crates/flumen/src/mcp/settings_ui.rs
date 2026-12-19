@@ -1,26 +1,25 @@
-//! The **Local AI (MCP)** section of Settings.
+//! The **AI apps** section of Settings.
 //!
-//! Off by default. Lets the user opt in, pick read-only vs read+edit/create
-//! access for allowlist-tagged notes (never permanent delete), let AI apps
-//! move those notes to the Trash (off by default), customize the
-//! allowlist tag (default `#ai`), toggle Tasks and Focus timer tools, and
-//! connect detected AI apps (Claude Code, the Claude app, Codex,
-//! Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code
-//! Copilot) with one click, each by the `flumen` command or by MCP, with
-//! its project folder and Strict.
+//! Off by default. Lets the user opt in, share the notes with the sharing
+//! tag (default `#ai`) to read, or to read and write (never permanent
+//! delete), let AI apps move those notes to the Trash (off by default),
+//! say when a change to the apps' own instructions asks first, toggle the
+//! Tasks and Focus timer tools, and connect the AI apps found on this PC
+//! (Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode,
+//! Pi, Cursor, Windsurf, VS Code Copilot) with one click. An app that can
+//! use both the `flumen` command and MCP picks one in its row's menu.
 
-use crate::i18n::{tr, trc, tx};
-use flumen_model::{AiScope, parse_allowlist_tag};
+use crate::i18n::{tr, trc};
+use flumen_model::parse_allowlist_tag;
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, Entity, Focusable, Pixels, Point, Role,
-    SharedString, Subscription, Toggled, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent, Pixels,
+    Point, Role, SharedString, Subscription, Toggled, Window, div, prelude::*, px,
 };
 
 use super::clients::{ClientKind, ClientStatus, DetectedClient, detect_clients, wanted_way};
 use super::settings::{ConnectionSettings, WayIn};
 use super::{AskLevel, McpBridge, NotesAccess, mcp_command};
 use crate::keys;
-use crate::picker::{Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
 use crate::replay::probe;
 use crate::settings::{
     button_frame, detail_text, detail_tip, dropdown, group_box, group_heading, group_rule, nested,
@@ -28,10 +27,6 @@ use crate::settings::{
 };
 use crate::text_field::{Submitted, TextField};
 use crate::theme::Theme;
-
-/// The project row's choice that takes the project from the folder an app
-/// works in.
-const FROM_REPO: &str = tx("From the repo folder name");
 
 /// A choice the page shows as a dropdown, whose menu is open.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,14 +61,14 @@ pub struct LocalAiSettings {
     client_error: Option<String>,
     /// Whether the `flumen` command is installed beside this Flumen.
     command_ready: bool,
-    /// The project picker open for an app.
-    project_picker: Option<(ClientKind, Entity<Picker>)>,
     /// The change in Recent AI changes whose lines show.
     opened_change: Option<u64>,
     /// Whether Recent AI changes lists all it keeps, not the newest few.
     all_changes: bool,
     /// The dropdown whose menu is open, and where it opened.
     choice_menu: Option<(Choice, Point<Pixels>)>,
+    /// What the AI folder row's **Move** did, for its Undo.
+    home_moved: Option<flumen_model::HomeMove>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -111,12 +106,79 @@ impl LocalAiSettings {
             client_notice: None,
             client_error: None,
             command_ready: super::connect::flumen_command().is_some(),
-            project_picker: None,
             opened_change: None,
             all_changes: false,
             choice_menu: None,
+            home_moved: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// **Move**: AI apps' notes go from the top level into the AI folder.
+    fn move_home(&mut self, cx: &mut Context<Self>) {
+        let task = McpBridge::move_home(&self.mcp, cx);
+        cx.spawn(async move |this, cx| {
+            let moved = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.home_moved = moved;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The AI folder row's **Undo**: puts the notes back where they were.
+    fn undo_home_move(&mut self, cx: &mut Context<Self>) {
+        if let Some(moved) = self.home_moved.take() {
+            McpBridge::undo_home_move(&self.mcp, &moved, cx);
+        }
+        cx.notify();
+    }
+
+    /// The row that moves AI apps' notes from the top level into the AI
+    /// folder, while they are there or just moved.
+    fn home_row(&self, enabled: bool, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at_top = enabled && self.mcp.read(cx).home_at_top(cx);
+        if self.home_moved.is_none() && enabled && self.mcp.read(cx).home_taken(cx) {
+            // The person's own private folder named AI: no Move into it.
+            return Some(row(
+                tr("AI folder"),
+                detail_text(
+                    tr(
+                        "You have a folder named AI that AI apps can’t see. Rename it, or share it with AI apps to keep their notes there.",
+                    ),
+                    theme,
+                )
+                .into_any_element(),
+                div(),
+                false,
+            ));
+        }
+        let (detail, button) = match (&self.home_moved, at_top) {
+            (Some(_), _) => (
+                tr("Moved your AI notes into the AI folder."),
+                row_button("settings-mcp-home-undo", tr("Undo"), false, theme)
+                    .child(probe("settings-mcp-home-undo", 0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.undo_home_move(cx))),
+            ),
+            (None, true) => (
+                tr(
+                    "Your AI notes are at the top level of your notes. Move them into the AI folder.",
+                ),
+                row_button("settings-mcp-home-move", tr("Move"), false, theme)
+                    .child(probe("settings-mcp-home-move", 0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.move_home(cx))),
+            ),
+            (None, false) => return None,
+        };
+        Some(row(
+            tr("AI folder"),
+            detail_text(detail, theme).into_any_element(),
+            button,
+            false,
+        ))
     }
 
     /// Opens `choice`'s menu at the click, or closes it when it is open.
@@ -125,6 +187,12 @@ impl LocalAiSettings {
             Some((open, _)) if open == choice => None,
             _ => Some((choice, event.position())),
         };
+        cx.notify();
+    }
+
+    /// Opens `choice`'s menu where the right click was.
+    fn open_choice_at(&mut self, choice: Choice, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.choice_menu = Some((choice, at));
         cx.notify();
     }
 
@@ -166,8 +234,8 @@ impl LocalAiSettings {
                     .copied()
                     .map(|each| {
                         let (id, label) = match each {
-                            WayIn::Command => (WAY_ROWS[0], tx("Command")),
-                            WayIn::Mcp => (WAY_ROWS[1], "MCP"),
+                            WayIn::Command => (WAY_ROWS[0], tr("Use the flumen command")),
+                            WayIn::Mcp => (WAY_ROWS[1], tr("Use MCP")),
                         };
                         MenuRow::new(id, label, move |this: &mut Self, _, cx| {
                             if this.way_for(kind, cx) != each {
@@ -180,9 +248,14 @@ impl LocalAiSettings {
                     .collect()
             }
         };
+        let title = match choice {
+            Choice::Notes => tr("Shared notes"),
+            Choice::Ask => tr("When AI apps change their own instructions"),
+            Choice::Way(_) => tr("How the app reaches Flumen"),
+        };
         menu(
             "settings-mcp-choice",
-            tr("Options"),
+            title,
             at,
             rows,
             &theme,
@@ -198,13 +271,13 @@ impl LocalAiSettings {
         self.clients = detect_clients(&mcp_command(), self.mcp.read(cx).settings());
     }
 
-    /// True while the allowlist tag text field has focus so `Escape` stays in
+    /// True while the sharing tag text field has focus so `Escape` stays in
     /// the field instead of closing Settings.
     pub fn typing(&self, window: &Window, cx: &App) -> bool {
         self.mcp.read(cx).settings().enabled && self.tag_field.focus_handle(cx).is_focused(window)
     }
 
-    /// Turning Local AI on lets connected apps reach Flumen and offers to
+    /// Turning AI apps on lets connected apps reach Flumen and offers to
     /// connect the ones found. Turning it off also takes Flumen out of every
     /// app's config, so nothing is left registered while it is off.
     fn toggle_enabled(&mut self, cx: &mut Context<Self>) {
@@ -376,101 +449,6 @@ impl LocalAiSettings {
         cx.notify();
     }
 
-    fn toggle_strict(&mut self, kind: ClientKind, cx: &mut Context<Self>) {
-        self.edit_connection(kind, |c| c.strict = !c.strict, cx);
-    }
-
-    /// Gives a strict app the project its first call asked for.
-    fn allow_asked_project(&mut self, kind: ClientKind, cx: &mut Context<Self>) {
-        self.edit_connection(
-            kind,
-            |c| {
-                if c.project.is_none() {
-                    c.project = c.asks.take();
-                }
-            },
-            cx,
-        );
-    }
-
-    fn open_project_picker(
-        &mut self,
-        kind: ClientKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mcp = self.mcp.clone();
-        let picker = cx.new(|cx| {
-            Picker::new(
-                tr("Find a folder"),
-                tr("No shared folder matches."),
-                ("settings-mcp-project-field", "settings-mcp-project-item"),
-                move |query, cx| {
-                    let bridge = mcp.read(cx);
-                    let current = bridge
-                        .settings()
-                        .connections
-                        .get(kind.key())
-                        .and_then(|c| c.project.clone());
-                    let query = query.trim().to_lowercase();
-                    let mut rows = vec![PickRow {
-                        key: PickKey::Command(0),
-                        title: tr(FROM_REPO).into(),
-                        detail: Some(
-                            tr("A folder in a top-level folder, named like the app’s folder")
-                                .into(),
-                        ),
-                        checked: current.is_none(),
-                    }];
-                    for (ix, path) in project_paths(bridge, cx).into_iter().enumerate() {
-                        if !query.is_empty() && !path.to_lowercase().contains(&query) {
-                            continue;
-                        }
-                        let checked = current
-                            .as_deref()
-                            .is_some_and(|c| c.eq_ignore_ascii_case(&path));
-                        rows.push(PickRow {
-                            key: PickKey::Command(ix + 1),
-                            title: path.into(),
-                            detail: None,
-                            checked,
-                        });
-                    }
-                    rows
-                },
-                window,
-                cx,
-            )
-            .wide(340.)
-        });
-        cx.subscribe(&picker, move |this, _, picked: &Picked, cx| {
-            if let PickKey::Command(ix) = picked.key {
-                let path = match ix {
-                    0 => None,
-                    ix => project_paths(this.mcp.read(cx), cx).get(ix - 1).cloned(),
-                };
-                this.edit_connection(
-                    kind,
-                    |c| {
-                        c.project = path;
-                        c.asks = None;
-                    },
-                    cx,
-                );
-            }
-            this.project_picker = None;
-            cx.notify();
-        })
-        .detach();
-        cx.subscribe(&picker, |this, _, _: &Dismissed, cx| {
-            this.project_picker = None;
-            cx.notify();
-        })
-        .detach();
-        self.project_picker = Some((kind, picker));
-        cx.notify();
-    }
-
     fn connect_one(&mut self, kind: ClientKind, cx: &mut Context<Self>) {
         let Some(client) = self.clients.iter().find(|c| c.kind == kind).cloned() else {
             return;
@@ -531,17 +509,6 @@ impl LocalAiSettings {
         });
         cx.notify();
     }
-}
-
-/// The folders an app's project can be, by the one rule the rest of
-/// Flumen uses (`Library::ai_project_folders`), by path.
-fn project_paths(bridge: &McpBridge, cx: &App) -> Vec<String> {
-    let lib = bridge.library().read(cx);
-    let scope = AiScope::new(bridge.settings().allowlist_tag.clone());
-    lib.ai_project_folders(&scope)
-        .into_iter()
-        .filter_map(|id| lib.ai_folder_path(id, &scope))
-        .collect()
 }
 
 /// A row with its line under the name. While `dim`, only its control
@@ -658,13 +625,21 @@ impl LocalAiSettings {
                 when = when,
                 summary = change.summary
             );
-            let long = trf!(
-                "{app} {what} ({when}): {summary}. These notes become the AI apps’ instructions and skills. Undo puts the note back as it was just before, as History’s restore does.",
-                app = change.app,
-                what = change.what,
-                when = when,
-                summary = change.summary
-            );
+            let long = match change.folder {
+                Some(_) => trf!(
+                    "{app} {what} ({when}). Undo puts the folder back where it was, with its name.",
+                    app = change.app,
+                    what = change.what,
+                    when = when
+                ),
+                None => trf!(
+                    "{app} {what} ({when}): {summary}. These notes become the AI apps’ instructions and skills. Undo puts the note back as it was just before, as History’s restore does.",
+                    app = change.app,
+                    what = change.what,
+                    when = when,
+                    summary = change.summary
+                ),
+            };
             let show = row_button(
                 ("settings-mcp-change-show", idx),
                 if open { tr("Close") } else { tr("Show") },
@@ -771,7 +746,7 @@ impl LocalAiSettings {
                 theme,
             ));
         }
-        Some(group.child(group_rule(theme)).into_any_element())
+        Some(group.into_any_element())
     }
 }
 
@@ -838,13 +813,9 @@ fn message(text: impl Into<SharedString>, problem: bool, theme: &Theme) -> AnyEl
 impl Render for LocalAiSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
-        let (settings, listening, error) = {
+        let (settings, error) = {
             let bridge = self.mcp.read(cx);
-            (
-                bridge.settings().clone(),
-                bridge.is_listening(),
-                bridge.last_error(),
-            )
+            (bridge.settings().clone(), bridge.last_error())
         };
         let enabled = settings.enabled;
         let tag = settings.allowlist_tag.clone();
@@ -853,7 +824,7 @@ impl Render for LocalAiSettings {
         let master_switch = keys::tab_stop(
             div().id("settings-mcp-enabled"),
             Role::Switch,
-            tr("Enable Local AI (MCP)"),
+            tr("Let AI apps use Flumen"),
             &theme,
         )
         .aria_toggled(if enabled {
@@ -868,16 +839,16 @@ impl Render for LocalAiSettings {
         .cursor_pointer()
         .on_click(cx.listener(|this, _, _, cx| this.toggle_enabled(cx)));
 
-        let master_detail = if enabled && listening {
-            tr("Listening on a user-private local pipe. No network ports open.")
-        } else if enabled {
-            tr("Enabled. Waiting for local pipe server.")
-        } else {
-            tr("Off by default with zero background threads. Lets local AI apps talk to Flumen.")
+        let master_detail = match enabled {
+            true => {
+                tr("AI apps on this PC can reach Flumen. What they read goes to their own service.")
+            }
+            false => tr(
+                "Apps such as Claude Code or Cursor can read and write the notes you share. Off until you turn it on.",
+            ),
         };
 
-        // 2. Notes access as a dropdown (Off / Read only / Read &
-        // Edit/Create).
+        // 2. Shared notes as a dropdown (Off / Read / Read and write).
         let notes_open = matches!(self.choice_menu, Some((Choice::Notes, _)));
         let notes_group = dropdown(
             keys::disabled(
@@ -885,7 +856,7 @@ impl Render for LocalAiSettings {
                     div().id("settings-mcp-notes"),
                     Role::Button,
                     trf!(
-                        "AI note access, {access}",
+                        "Shared notes, {access}",
                         access = settings.notes_access.label()
                     ),
                     &theme,
@@ -906,7 +877,7 @@ impl Render for LocalAiSettings {
         });
 
         // 2a. When a change to the notes Connect copies asks first: only
-        // with Read & Edit/Create.
+        // with Read and write.
         let can_ask = enabled && settings.notes_access.can_write();
         let ask_open = matches!(self.choice_menu, Some((Choice::Ask, _)));
         let ask_group = dropdown(
@@ -915,7 +886,7 @@ impl Render for LocalAiSettings {
                     div().id("settings-mcp-ask"),
                     Role::Button,
                     trf!(
-                        "AI changes to shared notes, {level}",
+                        "When AI apps change their own instructions, {level}",
                         level = settings.ask_level.label()
                     ),
                     &theme,
@@ -935,7 +906,7 @@ impl Render for LocalAiSettings {
             }))
         });
 
-        // 2b. Trash switch: only with Read & Edit/Create.
+        // 2b. Trash switch: only with Read and write.
         let can_trash = enabled && settings.notes_access.can_write();
         let trash_on = can_trash && settings.allow_trash;
         let trash_switch = keys::disabled(
@@ -960,7 +931,7 @@ impl Render for LocalAiSettings {
             el.on_click(cx.listener(|this, _, _, cx| this.toggle_trash(cx)))
         });
 
-        // 3. Allowlist tag field + Save button.
+        // 3. Sharing tag field + Save button.
         let apply_btn = button_frame(
             keys::disabled(
                 keys::tab_stop(
@@ -1067,7 +1038,7 @@ impl Render for LocalAiSettings {
             el.on_click(cx.listener(|this, _, _, cx| this.toggle_timer(cx)))
         });
 
-        // 6. Connected AI apps, a group whose heading carries its actions.
+        // 6. Apps, a group whose heading carries its actions.
         let pending_count = self
             .clients
             .iter()
@@ -1091,7 +1062,7 @@ impl Render for LocalAiSettings {
             icon_button(
                 "settings-mcp-refresh",
                 crate::editor::icons::RESTART,
-                tr("Refresh detected AI apps"),
+                tr("Look for AI apps again"),
                 &theme,
             )
             .cursor_pointer()
@@ -1108,11 +1079,9 @@ impl Render for LocalAiSettings {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(group_heading(tr("Connected AI apps"), &theme))
-                    .child(detail_tip(
-                        "settings-mcp-apps-detail",
-                        tr("Detected on this PC. One click adds Flumen, other servers untouched."),
-                        tr("Detected on this PC. One click registers Flumen safely without touching other servers."),
+                    .child(group_heading(tr("Apps"), &theme))
+                    .child(detail_text(
+                        tr("Found on this PC. Connect adds Flumen to an app and leaves its other settings alone."),
                         &theme,
                     )),
             )
@@ -1131,24 +1100,52 @@ impl Render for LocalAiSettings {
             } else {
                 self.way_for(kind, cx)
             };
-            let way_word = match way {
-                WayIn::Command => tr("Command"),
-                WayIn::Mcp => "MCP",
-            };
-            let detail: SharedString = match &client.status {
-                ClientStatus::Connected | ClientStatus::NotConnected => trf!(
-                    "{way} \u{b7} {detail}",
-                    way = way_word,
-                    detail = client.detail()
-                )
-                .into(),
-                ClientStatus::NeedsUpdate => trf!(
-                    "Needs an update \u{b7} {way} \u{b7} {detail}",
-                    way = way_word,
-                    detail = client.detail()
-                )
-                .into(),
+            // An app that can use both ways says when it uses the command.
+            let both = kind.ways().len() > 1;
+            let short: SharedString = match &client.status {
                 ClientStatus::ConfigError(msg) => msg.clone().into(),
+                status => {
+                    let mut line = client.detail();
+                    if matches!(status, ClientStatus::NeedsUpdate) {
+                        line = trf!("Needs an update. {detail}", detail = line);
+                    } else {
+                        // The list starts the line here, in any language.
+                        line = super::clients::line_start(&line, crate::i18n::current());
+                    }
+                    // How a connected app reaches Flumen, in plain words.
+                    if set_up {
+                        line = match way {
+                            WayIn::Command => {
+                                trf!("{detail}. Uses the flumen command.", detail = line)
+                            }
+                            WayIn::Mcp => trf!("{detail}. Uses MCP.", detail = line),
+                        };
+                    }
+                    line.into()
+                }
+            };
+            let long: SharedString = match &client.status {
+                ClientStatus::ConfigError(msg) => trf!(
+                    "{error} Fix the file, then look for apps again.",
+                    error = msg
+                )
+                .into(),
+                // The row's line leads only when it ends as a sentence, which
+                // it does once the app is set up ("... Uses MCP."). Before
+                // that it is a bare list of places, which the row shows
+                // whole, so the tooltip leaves it out.
+                _ => trf!(
+                    "{detail} Connect writes to {files}.",
+                    detail = if set_up {
+                        short.to_string()
+                    } else {
+                        String::new()
+                    },
+                    files = client.files_for(way)
+                )
+                .trim_start()
+                .to_owned()
+                .into(),
             };
             let (hover, danger) = (theme.hover, theme.danger);
             let action_el: AnyElement = match &client.status {
@@ -1195,40 +1192,41 @@ impl Render for LocalAiSettings {
                     .bg(theme.warning)
                     .text_size(px(crate::ui::TEXT_SM))
                     .text_color(theme.warning_text)
-                    .child(tr("Fix config"))
+                    .child(tr("Can’t connect"))
                     .into_any_element(),
             };
-            // The way-in switch, for an app that can use both.
-            let ways = kind.ways();
-            let mut way_switch = None;
-            if ways.len() > 1 {
-                let label = match way {
-                    WayIn::Command => tr("Command"),
-                    WayIn::Mcp => "MCP",
-                };
+            // The way in, for an app that can use both: a small menu.
+            let mut way_button = None;
+            if both {
                 let open = matches!(self.choice_menu, Some((Choice::Way(k), _)) if k == kind);
-                way_switch = Some(
-                    dropdown(
-                        keys::disabled(
-                            keys::tab_stop(
-                                div().id(("settings-mcp-way", idx)),
-                                Role::Button,
-                                trf!("Way in, {label}", label = label),
-                                &theme,
-                            ),
-                            !enabled,
+                way_button = Some(
+                    keys::disabled(
+                        crate::ui::icon_button(
+                            ("settings-mcp-way", idx),
+                            crate::editor::icons::MORE,
+                            tr("How the app reaches Flumen"),
+                            crate::ui::H,
+                            crate::ui::Lit::Off,
+                            &theme,
                         ),
-                        label,
-                        open,
-                        enabled,
-                        &theme,
+                        !enabled,
                     )
-                    .min_w(px(118.))
                     .aria_expanded(open)
+                    .child(probe("settings-mcp-way", idx))
+                    .when(!enabled, |el| el.opacity(0.42))
+                    // No tooltip over the menu it opened.
+                    .when(enabled && !open, |el| {
+                        el.tooltip(crate::key_sheet::tooltip(
+                            tr("How the app reaches Flumen"),
+                            &[],
+                        ))
+                    })
                     .when(enabled, |el| {
-                        el.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            this.toggle_choice(Choice::Way(kind), event, cx)
-                        }))
+                        el.cursor_pointer().on_click(cx.listener(
+                            move |this, event: &ClickEvent, _, cx| {
+                                this.toggle_choice(Choice::Way(kind), event, cx)
+                            },
+                        ))
                     }),
                 );
             }
@@ -1236,9 +1234,9 @@ impl Render for LocalAiSettings {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(8.))
-                .children(way_switch)
-                .child(action_el);
+                .gap(px(4.))
+                .child(action_el)
+                .children(way_button);
 
             let title_line = div()
                 .flex()
@@ -1257,178 +1255,27 @@ impl Render for LocalAiSettings {
                             .child(tr("Connected")),
                     )
                 });
-            let lines = div()
-                .flex()
-                .flex_col()
-                .child(
-                    detail_text(detail, &theme)
-                        .max_w_full()
-                        .truncate()
-                        .when(problem, |line| line.text_color(theme.warning_text)),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .truncate()
-                        .text_color(theme.ink_3)
-                        .child(client.files_for(way)),
-                );
+            let lines = detail_tip(("settings-mcp-app-detail", idx), short, long, &theme);
+            let lines = match problem {
+                true => div()
+                    .text_color(theme.warning_text)
+                    .child(lines)
+                    .into_any_element(),
+                false => lines,
+            };
             client_rows.push(
-                setting_row(title_line, Some(lines.into_any_element()), controls)
+                setting_row(title_line, Some(lines), controls)
+                    .id(("settings-mcp-app", idx))
+                    .when(both && enabled, |row| {
+                        row.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                this.open_choice_at(Choice::Way(kind), event.position, cx)
+                            }),
+                        )
+                    })
                     .into_any_element(),
             );
-
-            // A set-up app's project and Strict, nested under it.
-            if !set_up {
-                continue;
-            }
-            let connection = settings
-                .connections
-                .get(kind.key())
-                .cloned()
-                .unwrap_or_default();
-            let project_label: SharedString = connection
-                .project
-                .clone()
-                .unwrap_or_else(|| tr(FROM_REPO).to_owned())
-                .into();
-            let picker_open = self
-                .project_picker
-                .as_ref()
-                .filter(|(open, _)| *open == kind)
-                .map(|(_, picker)| picker.clone());
-            let project_button = button_frame(
-                keys::tab_stop(
-                    div().id(("settings-mcp-project", idx)),
-                    Role::Button,
-                    tr("Project folder"),
-                    &theme,
-                ),
-                true,
-                &theme,
-            )
-            .max_w(px(260.))
-            .child(div().truncate().child(project_label))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_project_picker(kind, window, cx);
-            }));
-            let mut project_control = div().relative().flex_none().child(project_button);
-            if let Some(picker) = picker_open {
-                project_control = project_control.child(popup_frame(
-                    picker.into_any_element(),
-                    Anchor::TopRight,
-                    &theme,
-                    cx,
-                    |this: &mut LocalAiSettings, _, cx| {
-                        this.project_picker = None;
-                        cx.notify();
-                    },
-                ));
-            }
-            client_rows.push(nested(
-                setting_row(
-                    tr("Project"),
-                    Some(detail_tip(
-                        ("settings-mcp-project-detail", idx),
-                        tr("New notes go here; browse and search start here."),
-                        tr("The folder this app works in. New notes go there, and browse and search start there. From the repo folder name: the shared folder named like the folder the app works in, such as Projects/Flumen for a repo named Flumen."),
-                        &theme,
-                    )),
-                    project_control,
-                ),
-                false,
-                true,
-                &theme,
-            ));
-            let strict_switch = keys::tab_stop(
-                div().id(("settings-mcp-strict", idx)),
-                Role::Switch,
-                tr("Strict: nothing outside the project"),
-                &theme,
-            )
-            .aria_toggled(if connection.strict {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-            .relative()
-            .flex_none()
-            .child(crate::focus_page::switch(connection.strict, &theme))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_strict(kind, cx)));
-            // Its commands carry no connection code, so while any app is
-            // strict they get the most restrictive scope.
-            let unproven = way == WayIn::Command && client.files.code_env.is_none();
-            let strict_detail = match unproven && settings.any_strict() {
-                true => detail_tip(
-                    ("settings-mcp-strict-detail", idx),
-                    tr("Sees nothing while any app is Strict. Use MCP for it."),
-                    tr("Flumen tells apps apart by a code Connect writes into each app’s own config. This app’s commands have no place for one, so Flumen can’t tell them from another program that names this app. While any app is Strict, a call that can’t prove its app sees nothing. Switch this app to MCP to give it its project."),
-                    &theme,
-                ),
-                false if connection.strict && connection.project.is_none() => detail_text(
-                    tr("Sees nothing until you allow the project its first call asks for, or pick one."),
-                    &theme,
-                )
-                .into_any_element(),
-                // Set up before connection codes: it proves nothing until
-                // Update writes its code.
-                false if settings.adopted.contains(kind.key()) => detail_text(
-                    tr("Click Update so its calls carry a code; until then it sees nothing while any app is Strict."),
-                    &theme,
-                )
-                .into_any_element(),
-                // Claude Code reads its env when it starts.
-                false if way == WayIn::Command && client.files.code_env.is_some() => detail_text(
-                    tr("The app sees nothing outside its project. Restart it after connecting, so its commands carry the code."),
-                    &theme,
-                )
-                .into_any_element(),
-                false => detail_text(tr("The app sees nothing outside its project."), &theme)
-                    .into_any_element(),
-            };
-            // A strict app with no project asked for its folder's: it sees
-            // nothing until the user allows it here.
-            let asked = connection
-                .asks
-                .clone()
-                .filter(|_| connection.strict && connection.project.is_none());
-            client_rows.push(nested(
-                setting_row(tr("Strict"), Some(strict_detail), strict_switch),
-                false,
-                asked.is_some(),
-                &theme,
-            ));
-            if let Some(asks) = asked {
-                let allow = row_button(("settings-mcp-allow", idx), tr("Allow"), false, &theme)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.allow_asked_project(kind, cx);
-                    }));
-                let other =
-                    row_button(("settings-mcp-pick", idx), tr("Pick another"), true, &theme)
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_project_picker(kind, window, cx);
-                        }));
-                client_rows.push(nested(
-                    setting_row(
-                        div().child(trf!("{app} asks for {asks}", app = kind.name(), asks = asks)),
-                        Some(
-                            detail_text(
-                                tr("Its first call worked in a folder named like this project. It sees nothing until you choose."),
-                                &theme,
-                            )
-                            .into_any_element(),
-                        ),
-                        div().flex().flex_none().gap(px(8.)).child(allow).child(other),
-                    ),
-                    false,
-                    false,
-                    &theme,
-                ));
-            }
         }
 
         let mut container = div()
@@ -1436,21 +1283,10 @@ impl Render for LocalAiSettings {
             .flex()
             .flex_col()
             .w_full()
-            .children(self.recent_changes(&theme, cx))
-            .child(group_heading(tr("Connection"), &theme))
             .child(group_box(
                 [row(
-                    tr("Enable Local AI (MCP)"),
-                    if enabled {
-                        detail_text(master_detail, &theme).into_any_element()
-                    } else {
-                        detail_tip(
-                            "settings-mcp-enabled-detail",
-                            tr("Lets local AI apps talk to Flumen. Off by default."),
-                            master_detail,
-                            &theme,
-                        )
-                    },
+                    tr("Let AI apps use Flumen"),
+                    detail_text(master_detail, &theme).into_any_element(),
                     master_switch,
                     false,
                 )],
@@ -1461,13 +1297,17 @@ impl Render for LocalAiSettings {
             container = container.child(message(err, true, &theme));
         }
 
+        let home_row = self.home_row(enabled, &theme, cx);
         container = container
             .child(group_rule(&theme))
             .child(group_heading(tr("Notes"), &theme))
-            .child(group_box([row(
-                tr("Tagged notes"),
+            .child(group_box(home_row.into_iter().chain([row(
+                tr("Shared notes"),
                 detail_text(
-                    trf!("Only #{tag} notes are visible.", tag = tag),
+                    trf!(
+                        "The AI folder, folders you share, and notes with #{tag}.",
+                        tag = tag
+                    ),
                     &theme,
                 )
                 .into_any_element(),
@@ -1476,40 +1316,33 @@ impl Render for LocalAiSettings {
                 false,
             ),
                 setting_row(
-                    tr("Changes to Preferences and Skills"),
+                    tr("When AI apps change their own instructions"),
                     Some(detail_tip(
                         "settings-mcp-ask-detail",
-                        tr("Also applies to project Index notes. Decisions happen in the AI app\u{2019}s chat."),
-                        tr("Preferences, Skills, and each project’s Index become the AI apps’ instructions. Every change an AI app makes to them is told in its reply and here, with Undo. Ask for crucial ones (a rewrite or delete of lines, a Skill, risky text such as a push to main or a secret, a move or Trash) or every change: the app shows you the change in its chat and goes on only on your yes. The app passes that yes on itself, so the notice and Undo stay the check."),
+                        tr("Preferences, Skills and each project’s Index."),
+                        tr("These notes become the AI apps’ instructions. Each change shows below, with Undo. To ask, the app shows you the change in its chat and goes on only when you say yes."),
                         &theme,
                     )),
                     ask_group,
                 ).into_any_element(),
                 setting_row(
-                    tr("Move to Trash"),
-                    Some(detail_tip(
-                        "settings-mcp-trash-detail",
-                        tr("Requires edit access. Permanent deletion is unavailable."),
-                        trf!(
-                            "Let AI apps move #{tag} notes to the Trash, see them there, and restore them; you can restore them too. Needs Read & Edit/Create.", tag = tag
-                        ),
+                    tr("Move notes to the Trash"),
+                    Some(detail_text(
+                        tr("AI apps can move shared notes to the Trash and back, never delete them for good. Needs Read and write."),
                         &theme,
-                    )),
+                    ).into_any_element()),
                     faded(trash_switch, !can_trash),
                 ).into_any_element(),
             row(
-                tr("Allowlist tag"),
-                detail_tip(
-                    "settings-mcp-tag-detail",
-                    tr("Removing this tag revokes access."),
-                    trf!(
-                        "Notes without #{tag} are completely hidden, even by ID. Removing #{tag} revokes access immediately.", tag = tag
-                    ),
+                tr("Sharing tag"),
+                detail_text(
+                    trf!("A note with #{tag} is shared wherever it is.", tag = tag),
                     &theme,
-                ),
+                )
+                .into_any_element(),
                 tag_control,
                 !enabled,
-            )], &theme));
+            )]), &theme));
 
         if let Some(msg) = self.tag_error {
             container = container.child(message(msg, true, &theme));
@@ -1563,7 +1396,7 @@ impl Render for LocalAiSettings {
                     .py(px(12.))
                     .text_size(px(12.))
                     .text_color(theme.ink_3)
-                    .child(tr("No supported AI apps detected yet (Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code Copilot).")),
+                    .child(tr("No AI apps found on this PC yet. Flumen works with Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code Copilot.")),
             );
         } else {
             container = container.child(group_box(client_rows, &theme).mt(px(8.)));
@@ -1576,7 +1409,7 @@ impl Render for LocalAiSettings {
                     .text_size(px(12.))
                     .text_color(theme.ink_3)
                     .child(tr(
-                        "Turn on Enable Local AI (MCP) above so connected apps can reach Flumen.",
+                        "Turn on Let AI apps use Flumen above so connected apps can reach Flumen.",
                     )),
             );
         }
@@ -1600,6 +1433,10 @@ impl Render for LocalAiSettings {
         }
         if !notes.is_empty() {
             container = container.child(message(notes.join(" · "), false, &theme));
+        }
+
+        if let Some(changes) = self.recent_changes(&theme, cx) {
+            container = container.child(group_rule(&theme)).child(changes);
         }
 
         let menu = self

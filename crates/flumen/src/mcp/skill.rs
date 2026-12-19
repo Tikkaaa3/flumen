@@ -73,9 +73,8 @@ impl SkillFlavor {
     }
 }
 
-/// The 21 tools the skill may name, in the order the contract lists them,
-/// and setup.
-pub const SKILL_TOOLS: [&str; 20] = [
+/// The 21 tools the skill may name.
+pub const SKILL_TOOLS: [&str; 21] = [
     "browse",
     "search",
     "read",
@@ -90,6 +89,7 @@ pub const SKILL_TOOLS: [&str; 20] = [
     "tasks",
     "create_task",
     "update_task",
+    "board",
     "timer",
     "note",
     "log",
@@ -108,7 +108,7 @@ enum Needs {
 
 /// Every file of the skill: its path inside the skill's folder, its
 /// template, and what it needs.
-const FILES: [(&str, &str, Needs); 9] = [
+const FILES: [(&str, &str, Needs); 10] = [
     (
         "SKILL.md",
         include_str!("../../skill/flumen/SKILL.md"),
@@ -117,6 +117,11 @@ const FILES: [(&str, &str, Needs); 9] = [
     (
         "rulebooks/setup.md",
         include_str!("../../skill/flumen/rulebooks/setup.md"),
+        Needs::Write,
+    ),
+    (
+        "rulebooks/workspace.md",
+        include_str!("../../skill/flumen/rulebooks/workspace.md"),
         Needs::Write,
     ),
     (
@@ -186,11 +191,11 @@ const JOBS: [(Job, &str); 11] = [
     (Job::Read, r#"- Find: `{{call:search query="sync plan"}}`"#),
     (
         Job::Read,
-        r#"- Read up to 10 notes: `{{call:read note=["Projects/Flumen/Log", "Index"]}}`"#,
+        r#"- Read up to 10 notes: `{{call:read note=["AI/Projects/Flumen/Log", "AI/Index"]}}`"#,
     ),
     (
         Job::Tasks,
-        r#"- A task: `{{call:create_task title="Renew my passport" due="2026-12-01" checklist=["Find the form"]}}`"#,
+        r#"- A task: `{{call:create_task title="Renew my passport" due="2026-12-01" reminder="09:00"}}`"#,
     ),
     (
         Job::TimerForTask,
@@ -860,7 +865,7 @@ mod tests {
     }
 
     #[test]
-    fn every_mark_names_one_of_the_twenty_tools_and_every_tool_is_taught() {
+    fn every_mark_names_one_of_the_tools_and_every_tool_is_taught() {
         let all_on = flavor(SkillVia::Mcp);
         let mut taught = Vec::new();
         for (path, text) in skill_files() {
@@ -972,7 +977,7 @@ mod tests {
             .map(|(p, _)| *p)
             .collect();
         assert!(paths.contains(&"rulebooks/tasks.md"));
-        assert_eq!(rendered_skill_files(&flavor(SkillVia::Mcp)).len(), 9);
+        assert_eq!(rendered_skill_files(&flavor(SkillVia::Mcp)).len(), 10);
     }
 
     #[test]
@@ -982,7 +987,7 @@ mod tests {
         let files = rendered_skill_files(&flavor);
         let skill = &files[0].1;
         assert!(skill.contains(
-            "`C:/Tools/Flumen/bin/flumen.exe search query=\"pdf export\" folder=Projects/Flumen`"
+            "`C:/Tools/Flumen/bin/flumen.exe search query=\"pdf export\" folder=AI/Projects/Flumen`"
         ));
         assert!(skill.contains("`C:/Tools/Flumen/bin/flumen.exe help <tool>`"));
         for (path, text) in &files {
@@ -1203,7 +1208,9 @@ mod tests {
         let jobs = one_call_jobs(&all, true);
         assert_eq!(jobs.lines().count(), 10, "{jobs}");
         assert!(
-            jobs.contains("- Read up to 10 notes: `flumen read note=Projects/Flumen/Log,Index`")
+            jobs.contains(
+                "- Read up to 10 notes: `flumen read note=AI/Projects/Flumen/Log,AI/Index`"
+            )
         );
         let mcp = one_call_jobs(&flavor(SkillVia::Mcp), true);
         assert!(mcp.contains(

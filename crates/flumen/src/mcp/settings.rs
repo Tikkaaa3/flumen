@@ -1,4 +1,4 @@
-//! Persisted settings for the opt-in Local AI (MCP) bridge.
+//! Persisted settings for AI apps, the opt-in bridge to Flumen.
 //!
 //! Stored in `<data_dir>/mcp.json` (atomic write) so the `flumen.exe --mcp`
 //! stdio bridge can check whether MCP is enabled before deciding whether to
@@ -6,7 +6,7 @@
 //! database.
 
 use crate::i18n::tr;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use flumen_model::{DEFAULT_AI_TAG, parse_allowlist_tag};
@@ -21,7 +21,7 @@ pub const SETTINGS_FILE: &str = "mcp.json";
 pub enum AskLevel {
     /// Never: each change lands and is told.
     Tell,
-    /// Crucial ones: a rewrite or delete, a Skill, risky text, a move.
+    /// Changes to persistent instructions, including appends and imports.
     #[default]
     Crucial,
     /// Every change.
@@ -34,8 +34,8 @@ impl AskLevel {
     pub fn label(self) -> &'static str {
         match self {
             AskLevel::Tell => tr("Tell me"),
-            AskLevel::Crucial => tr("Ask for crucial ones"),
-            AskLevel::Every => tr("Ask for every change"),
+            AskLevel::Crucial => tr("Ask for big changes"),
+            AskLevel::Every => tr("Always ask"),
         }
     }
 
@@ -72,8 +72,8 @@ impl NotesAccess {
     pub fn label(self) -> &'static str {
         match self {
             NotesAccess::Off => tr("Off"),
-            NotesAccess::ReadOnly => tr("Read only"),
-            NotesAccess::ReadWrite => tr("Read & Edit/Create"),
+            NotesAccess::ReadOnly => tr("Read"),
+            NotesAccess::ReadWrite => tr("Read and write"),
         }
     }
 
@@ -142,62 +142,27 @@ pub const APP_KEYS: [&str; 12] = [
 pub struct ConnectionSettings {
     /// `None`: the app's default way in.
     pub way: Option<WayIn>,
-    /// The project folder's path, as `Projects/Flumen`. `None`: taken from
-    /// the name of the folder the app works in.
-    pub project: Option<String>,
-    /// The app sees nothing outside its project.
-    pub strict: bool,
-    /// The project a strict app with none set asked for, by the folder its
-    /// first call worked in, as `Projects/Atlas`. It sees nothing until
-    /// the user allows it, or picks another, in Settings.
-    pub asks: Option<String>,
 }
 
 impl ConnectionSettings {
     /// A connection from its `mcp.json` value; a field that is missing or
-    /// of the wrong kind takes its default, except `strict`, which a value
-    /// that isn't `true` or `false` turns on, so a damaged file never
-    /// widens what an app sees.
+    /// of the wrong kind takes its default. Fields older versions wrote
+    /// (`project`, `strict`, `asks`) are read past and not written back.
     fn from_json(value: &Value) -> ConnectionSettings {
         ConnectionSettings {
             way: value
                 .get("way")
                 .and_then(Value::as_str)
                 .and_then(WayIn::from_key),
-            project: value
-                .get("project")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|path| !path.is_empty())
-                .map(str::to_owned),
-            strict: match value.get("strict") {
-                None | Some(Value::Null) => false,
-                Some(Value::Bool(strict)) => *strict,
-                Some(_) => true,
-            },
-            asks: value
-                .get("asks")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|path| !path.is_empty())
-                .map(str::to_owned),
         }
     }
 
     fn to_json(&self) -> Value {
-        let mut out = json!({
-            "way": self.way.map(WayIn::key),
-            "project": self.project,
-            "strict": self.strict,
-        });
-        if let Some(asks) = &self.asks {
-            out["asks"] = json!(asks);
-        }
-        out
+        json!({ "way": self.way.map(WayIn::key) })
     }
 }
 
-/// Opt-in Local AI (MCP) settings. Off by default.
+/// Opt-in settings for AI apps. Off by default.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct McpSettings {
     /// Master switch. Off by default; zero background threads when false.
@@ -225,18 +190,9 @@ pub struct McpSettings {
     /// apps only under this folder, so a data folder copied to another
     /// user, or one whose `mcp.json` was written by hand, writes nothing.
     pub connected_home: Option<String>,
-    /// Apps in `connected` that Flumen found set up by MCP before M31 and
-    /// took as connected without writing a file. Connect leaves their files
-    /// as they are until the user switches, updates, or disconnects one.
-    pub adopted: BTreeSet<String>,
     /// The one pass that tags every note already in a shared folder ran
     /// (M31c), so it never runs again.
     pub shared_notes_tagged: bool,
-    /// Each connected app's connection code, by key: a random secret
-    /// Connect writes only into that app's own config. A request that
-    /// carries it is that app's, whatever app it names; one that doesn't
-    /// can't take a connection's scope by naming it (see `Client`).
-    pub codes: BTreeMap<String, String>,
     /// The Flumen program Connect set the apps up from. Another Flumen on
     /// the same data folder (a dev build beside the installed one) leaves
     /// their files alone until the user connects or updates them there.
@@ -249,8 +205,9 @@ pub struct McpSettings {
     pub extra: serde_json::Map<String, Value>,
 }
 
-/// The keys of `mcp.json` this Flumen reads; the rest go to `extra`.
-const KNOWN_KEYS: [&str; 15] = [
+/// The keys of `mcp.json` this Flumen reads; the rest go to `extra`, but
+/// for [`RETIRED_KEYS`].
+const KNOWN_KEYS: [&str; 13] = [
     "enabled",
     "ask_level",
     "notes_access",
@@ -261,12 +218,14 @@ const KNOWN_KEYS: [&str; 15] = [
     "connections",
     "connected",
     "connected_home",
-    "adopted",
     "shared_notes_tagged",
-    "codes",
     "connected_exe",
     "unparsed_connections",
 ];
+
+/// Keys older versions wrote that this Flumen reads past and drops: the
+/// connection codes and the apps taken as connected from before M31.
+const RETIRED_KEYS: [&str; 2] = ["codes", "adopted"];
 
 impl Default for McpSettings {
     fn default() -> McpSettings {
@@ -281,9 +240,7 @@ impl Default for McpSettings {
             connections: BTreeMap::new(),
             connected: BTreeMap::new(),
             connected_home: None,
-            adopted: BTreeSet::new(),
             shared_notes_tagged: false,
-            codes: BTreeMap::new(),
             connected_exe: None,
             unparsed_connections: BTreeMap::new(),
             extra: serde_json::Map::new(),
@@ -377,25 +334,13 @@ impl McpSettings {
                 }
             }
         }
-        let codes = value
-            .get("codes")
-            .and_then(Value::as_object)
-            .map(|apps| {
-                apps.iter()
-                    .filter(|(key, _)| APP_KEYS.contains(&key.as_str()))
-                    .filter_map(|(key, code)| {
-                        let code = code.as_str()?.trim();
-                        // A code too short to be one Flumen made proves nothing.
-                        (code.len() >= CODE_MIN).then(|| (key.clone(), code.to_owned()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         let extra = value
             .as_object()
             .map(|all| {
                 all.iter()
-                    .filter(|(key, _)| !KNOWN_KEYS.contains(&key.as_str()))
+                    .filter(|(key, _)| {
+                        !KNOWN_KEYS.contains(&key.as_str()) && !RETIRED_KEYS.contains(&key.as_str())
+                    })
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect()
             })
@@ -409,17 +354,6 @@ impl McpSettings {
                     .filter_map(|(key, way)| {
                         Some((key.clone(), way.as_str().and_then(WayIn::from_key)?))
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let adopted = value
-            .get("adopted")
-            .and_then(Value::as_array)
-            .map(|keys| {
-                keys.iter()
-                    .filter_map(Value::as_str)
-                    .filter(|key| connected.get(*key) == Some(&WayIn::Mcp))
-                    .map(str::to_owned)
                     .collect()
             })
             .unwrap_or_default();
@@ -442,12 +376,10 @@ impl McpSettings {
                 .and_then(Value::as_str)
                 .filter(|home| !home.trim().is_empty())
                 .map(str::to_owned),
-            adopted,
             shared_notes_tagged: value
                 .get("shared_notes_tagged")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            codes,
             connected_exe: value
                 .get("connected_exe")
                 .and_then(Value::as_str)
@@ -478,9 +410,7 @@ impl McpSettings {
                 .map(|(key, way)| (key.clone(), json!(way.key())))
                 .collect::<serde_json::Map<String, Value>>(),
             "connected_home": self.connected_home,
-            "adopted": self.adopted,
             "shared_notes_tagged": self.shared_notes_tagged,
-            "codes": self.codes,
             "connected_exe": self.connected_exe,
         });
         if let Some(obj) = out.as_object_mut() {
@@ -497,39 +427,6 @@ impl McpSettings {
         out
     }
 
-    /// Whether any connection is held to its project. Only then can a
-    /// request that doesn't prove its app see less than the app it names:
-    /// with none strict, every connection sees every shared note.
-    pub fn any_strict(&self) -> bool {
-        self.connections.values().any(|c| c.strict)
-    }
-
-    /// Gives every connected app a connection code it lacks, and drops the
-    /// codes of apps no longer connected. Returns whether anything changed.
-    pub fn ensure_codes(&mut self, new_code: &mut dyn FnMut() -> String) -> bool {
-        let before = self.codes.clone();
-        let connected = &self.connected;
-        self.codes.retain(|key, _| connected.contains_key(key));
-        for key in self.connected.keys() {
-            if !self.codes.contains_key(key) {
-                self.codes.insert(key.clone(), new_code());
-            }
-        }
-        self.codes != before
-    }
-
-    /// The app whose connection code `code` is, if any.
-    pub fn app_for_code(&self, code: &str) -> Option<&str> {
-        let code = code.trim();
-        if code.len() < CODE_MIN {
-            return None;
-        }
-        self.codes
-            .iter()
-            .find(|(_, own)| same_secret(own.as_bytes(), code.as_bytes()))
-            .map(|(key, _)| key.as_str())
-    }
-
     /// Writes `mcp.json` atomically inside `data_dir`.
     pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
         let _ = std::fs::create_dir_all(data_dir);
@@ -539,29 +436,8 @@ impl McpSettings {
     }
 }
 
-/// The shortest connection code Flumen takes as one it made.
-pub const CODE_MIN: usize = 32;
-
-/// The environment variable that gives the `flumen` command its app's
-/// connection code, set by the app's own config (Claude Code's
-/// `settings.json`). It names no KEY or TOKEN, which some apps keep out of
-/// the commands they run.
-pub const CODE_ENV: &str = "FLUMEN_CONNECTION";
-
-/// Turns Strict off for the app `key`, which is no longer set up; its other
-/// connection settings stay for when it is again.
-pub fn clear_strict(settings: &mut McpSettings, key: &str) {
-    if let Some(connection) = settings.connections.get_mut(key) {
-        connection.strict = false;
-        connection.asks = None;
-        if *connection == ConnectionSettings::default() {
-            settings.connections.remove(key);
-        }
-    }
-}
-
-/// A new connection code: 32 random bytes from Windows' generator, as hex.
-pub fn new_code() -> String {
+/// A new random token: 32 random bytes from Windows' generator, as hex.
+pub fn random_token() -> String {
     use std::hash::{BuildHasher, Hasher};
     use windows::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
@@ -580,11 +456,6 @@ pub fn new_code() -> String {
         }
     }
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Whether two secrets are the same, taking as long whatever their bytes.
-fn same_secret(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// The command an AI app's config runs to reach Flumen: this `flumen.exe`
@@ -659,9 +530,6 @@ mod tests {
                     "claude".to_owned(),
                     ConnectionSettings {
                         way: Some(WayIn::Command),
-                        project: Some("Projects/Flumen".into()),
-                        strict: true,
-                        asks: None,
                     },
                 ),
                 ("claude-desktop".to_owned(), ConnectionSettings::default()),
@@ -671,9 +539,7 @@ mod tests {
                 ("claude-desktop".to_owned(), WayIn::Mcp),
             ]),
             connected_home: Some(r"C:\Users\me".into()),
-            adopted: BTreeSet::from(["claude-desktop".to_owned()]),
             shared_notes_tagged: true,
-            codes: BTreeMap::from([("claude".to_owned(), "c".repeat(64))]),
             connected_exe: Some("C:/Flumen/flumen.exe".into()),
             unparsed_connections: BTreeMap::new(),
             extra: serde_json::Map::new(),
@@ -704,7 +570,7 @@ mod tests {
 
         let odd = br#"{"enabled":true,"future":1,"connections":{
             "codex":{"way":"carrier pigeon","project":"   ","strict":"yes","later":[1]},
-            "cursor":{"way":"mcp","project":" Projects/Flumen "},
+            "cursor":{"way":"mcp","project":" Projects/Flumen ","strict":true,"asks":"Projects/Atlas"},
             "pi":"not an object",
             "":{"strict":true}
         }}"#;
@@ -714,21 +580,11 @@ mod tests {
         // What it can't read it keeps, so a save loses nothing.
         assert_eq!(parsed.unparsed_connections["pi"], json!("not an object"));
         assert_eq!(parsed.extra["future"], json!(1));
-        assert_eq!(
-            parsed.connections["codex"],
-            ConnectionSettings {
-                strict: true,
-                ..ConnectionSettings::default()
-            },
-            "a strict that isn't a bool fails closed"
-        );
+        assert_eq!(parsed.connections["codex"], ConnectionSettings::default());
         assert_eq!(
             parsed.connections["cursor"],
             ConnectionSettings {
                 way: Some(WayIn::Mcp),
-                project: Some("Projects/Flumen".into()),
-                strict: false,
-                asks: None,
             }
         );
         let saved = serde_json::to_vec(&parsed.to_json_value()).unwrap();
@@ -736,71 +592,24 @@ mod tests {
         let again: Value = serde_json::from_slice(&saved).unwrap();
         assert_eq!(again["future"], json!(1), "an unknown key outlasts a save");
         assert_eq!(again["unparsed_connections"]["pi"], json!("not an object"));
+        // What older versions wrote for Strict and the project is dropped.
+        assert_eq!(again["connections"]["cursor"], json!({ "way": "mcp" }));
         assert!(APP_KEYS.contains(&"gemini-cli") && APP_KEYS.contains(&"copilot"));
     }
 
     #[test]
-    fn connection_codes_follow_the_connected_apps_and_name_only_their_own() {
-        let mut settings = McpSettings::default();
-        let mut n = 0;
-        let mut next = || {
-            n += 1;
-            format!("{n:064}")
-        };
-        settings.connected.insert("claude".into(), WayIn::Command);
-        settings.connected.insert("codex".into(), WayIn::Mcp);
-        assert!(settings.ensure_codes(&mut next));
-        assert!(!settings.ensure_codes(&mut next), "nothing new");
-        let claude = settings.codes["claude"].clone();
-        assert_eq!(settings.app_for_code(&claude), Some("claude"));
-        assert_eq!(
-            settings.app_for_code(&format!(" {claude} ")),
-            Some("claude")
-        );
-        assert_eq!(settings.app_for_code("short"), None);
-        assert_eq!(settings.app_for_code(&"9".repeat(64)), None);
-        // Disconnected, its code goes, so an old config proves nothing.
-        settings.connected.remove("claude");
-        assert!(settings.ensure_codes(&mut next));
-        assert_eq!(settings.app_for_code(&claude), None);
-        // Codes outlast a save; a short or unknown one is dropped on load.
-        let mut raw = settings.to_json_value();
-        raw["codes"]["pi"] = json!("abc");
-        raw["codes"]["nobody"] = json!("x".repeat(64));
-        let loaded = McpSettings::from_json_bytes(&serde_json::to_vec(&raw).unwrap());
-        assert_eq!(loaded.codes, settings.codes);
-        // Real codes are long and differ.
-        let (a, b) = (new_code(), new_code());
+    fn retired_codes_and_adopted_apps_are_read_past_and_not_written_back() {
+        let older = br#"{"enabled":true,"connected":{"claude":"mcp"},
+            "codes":{"claude":"cccccccccccccccccccccccccccccccccccccccccccccccc"},
+            "adopted":["claude"]}"#;
+        let parsed = McpSettings::from_json_bytes(older);
+        assert!(parsed.enabled);
+        assert_eq!(parsed.connected["claude"], WayIn::Mcp);
+        assert!(parsed.extra.is_empty());
+        let saved = parsed.to_json_value();
+        assert!(saved.get("codes").is_none() && saved.get("adopted").is_none());
+        // Random tokens are long and differ.
+        let (a, b) = (random_token(), random_token());
         assert!(a.len() == 64 && a != b);
-    }
-
-    #[test]
-    fn strict_goes_with_the_app_and_the_rest_stays() {
-        let mut settings = McpSettings::default();
-        settings.connections.insert(
-            "claude".into(),
-            ConnectionSettings {
-                strict: true,
-                ..ConnectionSettings::default()
-            },
-        );
-        let atlas = ConnectionSettings {
-            project: Some("Projects/Atlas".into()),
-            strict: true,
-            ..ConnectionSettings::default()
-        };
-        settings.connections.insert("codex".into(), atlas);
-        clear_strict(&mut settings, "claude");
-        clear_strict(&mut settings, "codex");
-        clear_strict(&mut settings, "pi");
-        assert!(!settings.connections.contains_key("claude"));
-        assert_eq!(
-            settings.connections["codex"],
-            ConnectionSettings {
-                project: Some("Projects/Atlas".into()),
-                ..ConnectionSettings::default()
-            }
-        );
-        assert!(!settings.any_strict());
     }
 }

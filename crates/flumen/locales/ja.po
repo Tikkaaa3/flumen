@@ -4320,6 +4320,14 @@ msgstr ""
 msgid "Another Flumen window is still open, so your backup has not been restored yet. Close every Flumen window, then start Flumen again: the restore will finish then."
 msgstr "別の Flumen ウィンドウが開いたままのため、バックアップはまだ復元されていません。すべての Flumen ウィンドウを閉じてから Flumen を起動し直すと、復元が完了します。"
 
+#. A notice in Flumen about a folder an AI app moved, renamed, or removed.
+#. {app} is the AI app's name, such as Claude Code. {folder} is the folder's
+#. path, such as AI/Topics/Rust. {what} says what the app did, in English,
+#. such as "moved the folder from AI/Archive".
+#: mcp/changes.rs
+msgid "{app} changed the folder {folder}: {what}"
+msgstr "{app} がフォルダー「{folder}」を変更しました：{what}"
+
 #. A notice in Settings, AI apps, about a change an AI app made. {app} is the
 #. AI app's name, such as Claude Code. {note} is a note's title or path, such
 #. as Projects/Garden/Index. {summary} is the app's own short summary of the
@@ -4334,6 +4342,19 @@ msgstr "{app} が「{note}」に保存しました：{summary}"
 #: mcp/changes.rs
 msgid "{note} changed after that, so Undo would lose the newer change; open its History to pick a version."
 msgstr "「{note}」はその後も変更されているため、「元に戻す」を使うと新しい変更が失われます。履歴を開いてバージョンを選んでください。"
+
+#. An error in Settings, AI apps, after Undo: there is no earlier version to go
+#. back to.
+#: mcp/changes.rs
+msgid "Flumen kept no version from before this change."
+msgstr "Flumen はこの変更より前のバージョンを保存していません。"
+
+#. Shown in Settings, AI apps, Recent AI changes, when Undo of a folder an AI
+#. app moved, renamed, or removed can't run, because the folder was changed
+#. again since. {folder} is the folder's path, such as AI/Topics/Rust.
+#: mcp/changes.rs
+msgid "The folder {folder} changed after that, so Undo can’t put it back."
+msgstr "フォルダー「{folder}」はその後も変更されているため、「元に戻す」では戻せません。"
 
 #. An error in Settings, AI apps, after Undo on a change that dropped off the
 #. list. "Recent AI changes" is the name of that list.
@@ -4376,12 +4397,6 @@ msgstr "Flumen はノートを読み込めませんでした（{why}）。"
 msgid "Flumen couldn’t put that version back."
 msgstr "Flumen はそのバージョンに戻せませんでした。"
 
-#. An error in Settings, AI apps, after Undo: there is no earlier version to go
-#. back to.
-#: mcp/changes.rs
-msgid "Flumen kept no version from before this change."
-msgstr "Flumen はこの変更より前のバージョンを保存していません。"
-
 #. An error in Settings, AI apps. {file} is a settings file's path, such as
 #. C:\Users\Ana\.claude.json. {why} is the reason from Windows, often in
 #. English. Flumen leaves the file as it is so it loses nothing.
@@ -4396,37 +4411,45 @@ msgstr "Flumen は {file} を読み込めなかったため（{why}）、上書�
 msgid "Flumen couldn’t save {file}: {error}"
 msgstr "Flumen は {file} を保存できませんでした：{error}"
 
-#. One way an AI app runs, listed on its row in Settings, AI apps, such as "CLI
-#. and Claude app's Code tab". "Claude" is a product name; the Code tab is a tab
-#. in the Claude desktop app.
+#. One of the places an AI app is found, in the line under its row in Settings,
+#. AI apps: the app that runs in a terminal window, such as Claude Code's
+#. command line. Written as it reads inside a sentence, as the other places
+#. are.
+#: mcp/clients.rs
+msgid "terminal app"
+msgstr "ターミナルアプリ"
+
+#. One way an AI app runs, listed on its row in Settings, AI apps, such as
+#. "terminal app and Claude app's Code tab". "Claude" is a product name; the
+#. Code tab is a tab in the Claude desktop app.
 #: mcp/clients.rs
 msgid "Claude app’s Code tab"
 msgstr "Claude アプリの Code タブ"
 
 #. One way an AI app runs, listed on its row in Settings, AI apps: the chat tab
-#. of the Claude desktop app. Written as it reads inside a list such as "CLI
-#. and Chat tab".
+#. of the Claude desktop app. Written as it reads inside a list such as
+#. "terminal app and Chat tab".
 #: mcp/clients.rs
 msgid "Chat tab"
 msgstr "Chat タブ"
 
 #. One way an AI app runs, listed on its row in Settings, AI apps: a desktop
-#. code editor (IDE). Lower case, as it reads inside a list such as "CLI and
-#. desktop IDE".
+#. code editor (IDE). Lower case, as it reads inside a list such as "terminal
+#. app and desktop IDE".
 #: mcp/clients.rs
 msgid "desktop IDE"
 msgstr "デスクトップ IDE"
 
 #. One way an AI app runs, listed on its row in Settings, AI apps: the app is
-#. itself a code editor. Lower case, as it reads inside a list such as "CLI and
-#. editor".
+#. itself a code editor. Lower case, as it reads inside a list such as "terminal
+#. app and editor".
 #: mcp/clients.rs
 msgid "editor"
 msgstr "エディター"
 
 #. One way an AI app runs, listed on its row in Settings, AI apps: a desktop
-#. program. Lower case, as it reads inside a list such as "CLI and desktop
-#. app".
+#. program. Lower case, as it reads inside a list such as "terminal app and
+#. desktop app".
 #: mcp/clients.rs
 msgid "desktop app"
 msgstr "デスクトップアプリ"
@@ -4449,16 +4472,16 @@ msgstr "IDE 拡張機能"
 msgid "Not found on this PC any more"
 msgstr "この PC に見つかりません"
 
-#. Joins two names into a list, such as "CLI and desktop app", on an AI app's
-#. row in Settings, AI apps. {first} and {second} are names from the entries
-#. for the ways an app runs.
+#. Joins two names into a list, such as "terminal app and desktop app", on an AI
+#. app's row in Settings, AI apps. {first} and {second} are names from the
+#. entries for the ways an app runs.
 #: mcp/clients.rs
 msgid "{first} and {second}"
 msgstr "{first}と{second}"
 
-#. Joins three or more names into a list, such as "CLI, editor, and desktop
-#. app". {list} is all the names but the last, joined by the entry ", " with
-#. context "list separator". {last} is the last name. Drop the comma before
+#. Joins three or more names into a list, such as "terminal app, editor, and
+#. desktop app". {list} is all the names but the last, joined by the entry ", "
+#. with context "list separator". {last} is the last name. Drop the comma before
 #. "and" if your language doesn't use it.
 #: mcp/clients.rs
 msgid "{list}, and {last}"
@@ -4548,19 +4571,6 @@ msgstr "config.toml 内の Flumen のエントリが複数行にわたるため�
 msgid "Invalid JSON in settings ({error})"
 msgstr "設定ファイルの JSON が無効です（{error}）"
 
-#. An error in Settings, AI apps: an AI app's settings.json file has the wrong
-#. shape, so Flumen didn't change it. "Settings" here means that file, not
-#. Flumen's Settings.
-#: mcp/clients.rs
-msgid "Settings root must be a JSON object"
-msgstr "設定ファイルのルートは JSON オブジェクトである必要があります"
-
-#. An error in Settings, AI apps: a part of an AI app's settings file has the
-#. wrong shape. Keep "env" in quotes as it is: it is a name in the file.
-#: mcp/clients.rs
-msgid "\"env\" must be a JSON object"
-msgstr "\"env\" は JSON オブジェクトである必要があります"
-
 #. An error in Settings, AI apps: Flumen couldn't write an AI app's
 #. settings.json file out. {error} is the reason, in English.
 #: mcp/clients.rs
@@ -4631,64 +4641,113 @@ msgstr[0] "共有ノートから絵文字または非表示の文字を {count} 
 msgid "The connected apps run the Flumen at {path}, so this one left them alone. Click Update on an app to move it to this Flumen."
 msgstr "接続中のアプリは {path} の Flumen を実行するため、この Flumen は変更しませんでした。この Flumen に切り替えるには、アプリの「更新」をクリックしてください。"
 
-#. A choice in the "AI changes to shared notes" menu in Settings, AI apps: the
-#. AI app makes changes without asking and Flumen tells the person after. Keep
-#. it short.
+#. A choice in the "When AI apps change their own instructions" menu in
+#. Settings, AI apps: the AI app makes changes without asking and Flumen tells
+#. the person after. Keep it short.
 #: mcp/settings.rs
 msgid "Tell me"
 msgstr "通知する"
 
-#. A choice in the "AI changes to shared notes" menu in Settings, AI apps: the
-#. AI app asks first only for crucial changes (a rewrite, a delete, a move).
-#. "ones" means changes. Keep it short.
+#. A choice in the "When AI apps change their own instructions" menu in
+#. Settings, AI apps: the AI app asks the person in its chat before a big
+#. change, such as rewriting lines or moving a note. Keep it short.
 #: mcp/settings.rs
-msgid "Ask for crucial ones"
-msgstr "重要な変更は確認"
+msgid "Ask for big changes"
+msgstr "大きな変更は確認"
 
-#. A choice in the "AI changes to shared notes" menu in Settings, AI apps: the
-#. AI app asks before every change. Keep it short.
+#. A choice in the "When AI apps change their own instructions" menu in
+#. Settings, AI apps: the AI app asks the person in its chat before every
+#. change. Keep it short.
 #: mcp/settings.rs
-msgid "Ask for every change"
-msgstr "すべての変更を確認"
+msgid "Always ask"
+msgstr "常に確認"
 
 #. A choice that turns a setting off: in the move-reminder choices in Settings
-#. (beside "{n} min") and in the "AI note access" menu. An adjective naming the
-#. state; keep it short.
+#. (beside "{n} min") and in the "Shared notes" menu in Settings, AI apps. An
+#. adjective naming the state; keep it short.
 #: mcp/settings.rs settings.rs
 msgid "Off"
 msgstr "オフ"
 
-#. A choice in the "AI note access" menu in Settings, AI apps: AI apps can read
-#. notes but not change them. Keep it short.
+#. A choice in the "Shared notes" menu in Settings, AI apps: AI apps can read
+#. the shared notes but not change them. Keep it short.
 #: mcp/settings.rs
-msgid "Read only"
-msgstr "読み取り専用"
+msgid "Read"
+msgstr "読み取り"
 
-#. A choice in the "AI note access" menu in Settings, AI apps: AI apps can
-#. read, change and make notes. Keep it short.
+#. A choice in the "Shared notes" menu in Settings, AI apps: AI apps can read,
+#. change and make shared notes. Keep it short.
 #: mcp/settings.rs
-msgid "Read & Edit/Create"
-msgstr "読み取りと編集/作成"
+msgid "Read and write"
+msgstr "読み取りと書き込み"
 
-#. A choice in the Project menu of an AI app in Settings, AI apps: the app's
-#. project is the shared folder named like the code folder ("repo") it works
-#. in. Keep it short.
+#. The title of a row in Settings, AI apps: the folder where AI apps keep the
+#. notes they make. The folder itself is named AI and keeps that name in every
+#. language.
 #: mcp/settings_ui.rs
-msgid "From the repo folder name"
-msgstr "リポジトリのフォルダー名から"
+msgid "AI folder"
+msgstr "AI フォルダー"
 
-#. How an AI app reaches Flumen, a noun: it runs Flumen's command-line program.
-#. A choice in the "Way in" menu in Settings, AI apps, beside "MCP" (a
-#. technical name, not translated). Keep it short.
+#. Settings, AI apps, the AI folder row, shown instead of a Move button when
+#. the person made a folder named AI themselves and never shared it, so AI apps
+#. can’t use it. AI is the folder’s name: keep it in English.
 #: mcp/settings_ui.rs
-msgid "Command"
-msgstr "コマンド"
+msgid "You have a folder named AI that AI apps can’t see. Rename it, or share it with AI apps to keep their notes there."
+msgstr "AI アプリから見えない AI という名前のフォルダーがあります。名前を変更するか、AI アプリと共有して、そこにノートを保存できるようにしてください。"
 
-#. The screen-reader name of a dropdown menu in Settings, AI apps, such as the
-#. menu of note access levels. A noun; keep it short.
+#. A notice with an Undo button after the person clicked Move, in the notes bar
+#. and in Settings, AI apps. "The AI folder" is the folder named AI.
+#: mcp/settings_ui.rs spaces/bar_tree.rs
+msgid "Moved your AI notes into the AI folder."
+msgstr "AI のノートを AI フォルダーに移動しました。"
+
+#. Shown in Settings, AI apps beside the Move button, and as the tooltip of the
+#. notes bar row that offers it: notes AI apps made with an earlier Flumen sit
+#. at the top level, not in the folder named AI.
+#: mcp/settings_ui.rs spaces/bar_tree.rs
+msgid "Your AI notes are at the top level of your notes. Move them into the AI folder."
+msgstr "AI のノートがノートの最上位にあります。AI フォルダーに移動してください。"
+
+#. A button that moves the notes AI apps made from the top level of the
+#. person's notes into the folder named AI, in Settings, AI apps and in the
+#. notes bar. A verb.
+#: mcp/settings_ui.rs spaces/bar_tree.rs
+msgid "Move"
+msgstr "移動"
+
+#. A choice in the small menu on an AI app's row in Settings, AI apps: the app
+#. reaches Flumen by running the flumen command in its terminal. Keep "flumen"
+#. as it is: it is the command's name.
 #: mcp/settings_ui.rs
-msgid "Options"
-msgstr "オプション"
+msgid "Use the flumen command"
+msgstr "flumen コマンドを使用"
+
+#. A choice in the small menu on an AI app's row in Settings, AI apps: the app
+#. reaches Flumen through MCP, the standard way AI apps talk to other
+#. programs. Keep "MCP" as it is.
+#: mcp/settings_ui.rs
+msgid "Use MCP"
+msgstr "MCP を使用"
+
+#. A setting name in Settings, AI apps, and the name of its menu: which of the
+#. notes shared with AI apps they may read or change (Off, Read, Read and
+#. write). A noun; keep it short.
+#: mcp/settings_ui.rs
+msgid "Shared notes"
+msgstr "共有ノート"
+
+#. A setting name in Settings, AI apps, and the name of its menu: what happens
+#. when an AI app changes the notes that become its instructions (Preferences,
+#. Skills, a project's Index).
+#: mcp/settings_ui.rs
+msgid "When AI apps change their own instructions"
+msgstr "AI アプリが自身の指示を変更するとき"
+
+#. The name of the small menu on an AI app's row in Settings, AI apps, and
+#. that button's tooltip: whether the app uses the flumen command or MCP.
+#: mcp/settings_ui.rs
+msgid "How the app reaches Flumen"
+msgstr "アプリから Flumen への接続方法"
 
 #. Shown in Settings, AI apps, after Flumen was disconnected from several AI
 #. apps. {apps} is their names joined by the list separator, such as "Claude
@@ -4702,24 +4761,6 @@ msgstr "{apps} から Flumen を削除しました。"
 #: mcp/settings_ui.rs
 msgid "Enter a tag name of 1 to 40 characters."
 msgstr "1～40 文字のタグ名を入力してください。"
-
-#. Placeholder of the search field in the Project menu of an AI app, in
-#. Settings, AI apps. Keep it short.
-#: mcp/settings_ui.rs
-msgid "Find a folder"
-msgstr "フォルダーを検索"
-
-#. Shown in the Project menu of an AI app, in Settings, AI apps, when no shared
-#. folder matches the search.
-#: mcp/settings_ui.rs
-msgid "No shared folder matches."
-msgstr "一致する共有フォルダーはありません。"
-
-#. A hint under the "From the repo folder name" choice in the Project menu, in
-#. Settings, AI apps: what folder that choice picks.
-#: mcp/settings_ui.rs
-msgid "A folder in a top-level folder, named like the app’s folder"
-msgstr "最上位フォルダー内の、アプリのフォルダーと同じ名前のフォルダー"
 
 #. Shown in Settings, AI apps, after Connect. {app} is an AI app's name, such
 #. as Claude Code. {restart} is what to do next, from the entry "Restart {app}
@@ -4770,6 +4811,14 @@ msgstr "{when}、チャットで確認済み"
 #: mcp/settings_ui.rs
 msgid "{app}, {when}: {summary}"
 msgstr "{app}、{when}：{summary}"
+
+#. The tooltip of a row in Settings, AI apps, Recent AI changes, for a folder
+#. an AI app moved, renamed, or removed. {app} is the AI app's name, such as
+#. Claude Code. {what} says what it did, in English, such as "moved the folder
+#. from AI/Archive". {when} is a time, such as "today at 14:05".
+#: mcp/settings_ui.rs
+msgid "{app} {what} ({when}). Undo puts the folder back where it was, with its name."
+msgstr "{app} {what}（{when}）。「元に戻す」を押すと、フォルダーを元の場所と名前に戻します。"
 
 #. A tooltip on a row in Recent AI changes. {app} is an AI app's name. {what} is
 #. what it did to the note, in English, such as "added 3 lines" or "moved it to
@@ -4827,41 +4876,36 @@ msgstr "履歴を開く"
 msgid "Flumen couldn’t save this list ({why}); it lasts until Flumen closes."
 msgstr "Flumen はこの一覧を保存できませんでした（{why}）。一覧は Flumen を閉じるまで保持されます。"
 
-#. The name of the main switch in Settings, AI apps, and its screen-reader
-#. name: lets AI apps on this PC reach Flumen. Keep "MCP" as it is.
+#. The main switch in Settings, AI apps. Turning it on lets AI apps on this PC
+#. reach Flumen.
 #: mcp/settings_ui.rs
-msgid "Enable Local AI (MCP)"
-msgstr "ローカル AI を有効にする（MCP）"
+msgid "Let AI apps use Flumen"
+msgstr "AI アプリに Flumen の使用を許可"
 
-#. A status line under "Enable Local AI (MCP)" in Settings, AI apps, when it is
-#. on and working. A "pipe" is a private channel between programs on this PC.
+#. The line under the main switch in Settings, AI apps while it is on. "Their
+#. own service" is the AI company each app sends its words to.
 #: mcp/settings_ui.rs
-msgid "Listening on a user-private local pipe. No network ports open."
-msgstr "ユーザー専用のローカルパイプで待機しています。ネットワークポートは開いていません。"
+msgid "AI apps on this PC can reach Flumen. What they read goes to their own service."
+msgstr "この PC の AI アプリが Flumen にアクセスできます。読み取った内容は各アプリのサービスに送られます。"
 
-#. A status line under "Enable Local AI (MCP)" in Settings, AI apps, when it is
-#. on but not ready yet.
+#. The line under the main switch in Settings, AI apps while it is off. Keep
+#. Claude Code and Cursor as they are: they are app names.
 #: mcp/settings_ui.rs
-msgid "Enabled. Waiting for local pipe server."
-msgstr "有効です。ローカルパイプサーバーを待っています。"
+msgid "Apps such as Claude Code or Cursor can read and write the notes you share. Off until you turn it on."
+msgstr "Claude Code や Cursor などのアプリが、共有したノートを読み書きできます。オンにするまではオフです。"
 
-#. A status line under "Enable Local AI (MCP)" in Settings, AI apps, when it is
-#. off.
+#. What a screen reader says for the "Shared notes" menu button in Settings,
+#. AI apps. {access} is the choice in use: Off, Read, or Read and write.
 #: mcp/settings_ui.rs
-msgid "Off by default with zero background threads. Lets local AI apps talk to Flumen."
-msgstr "既定ではオフで、バックグラウンドスレッドは動作しません。ローカルの AI アプリが Flumen と通信できるようにします。"
+msgid "Shared notes, {access}"
+msgstr "共有ノート、{access}"
 
-#. Screen-reader name of the note access dropdown in Settings, AI apps.
-#. {access} is the chosen access: "Off", "Read only" or "Read & Edit/Create".
+#. What a screen reader says for the "When AI apps change their own
+#. instructions" menu button in Settings, AI apps. {level} is the choice in
+#. use: Tell me, Ask for big changes, or Always ask.
 #: mcp/settings_ui.rs
-msgid "AI note access, {access}"
-msgstr "AI のノートへのアクセス、{access}"
-
-#. Screen-reader name of a dropdown in Settings, AI apps. {level} is the choice
-#. in use: "Tell me", "Ask for crucial ones" or "Ask for every change".
-#: mcp/settings_ui.rs
-msgid "AI changes to shared notes, {level}"
-msgstr "共有ノートへの AI の変更、{level}"
+msgid "When AI apps change their own instructions, {level}"
+msgstr "AI アプリが自身の指示を変更するとき、{level}"
 
 #. Screen-reader name of the switch beside "Move to Trash" in Settings, AI
 #. apps.
@@ -4887,43 +4931,59 @@ msgstr "フォーカスタイマーへのアクセスを許可"
 msgid "Connect all"
 msgstr "すべて接続"
 
-#. Tooltip of a button in Settings, AI apps: looks again for AI apps on this
-#. PC.
+#. The tooltip of a button in Settings, AI apps that looks again for the AI
+#. apps installed on this PC.
 #: mcp/settings_ui.rs
-msgid "Refresh detected AI apps"
-msgstr "AI アプリを再検出"
+msgid "Look for AI apps again"
+msgstr "AI アプリを再検索"
 
-#. A group heading in Settings, AI apps, over the list of AI apps found on this
-#. PC.
+#. A group heading in Settings, AI apps, over the list of AI apps found on
+#. this PC. Keep it short.
 #: mcp/settings_ui.rs
-msgid "Connected AI apps"
-msgstr "接続された AI アプリ"
+msgid "Apps"
+msgstr "アプリ"
 
-#. A short line under "Connected AI apps" in Settings, AI apps. "servers" are
-#. other add-ons set up in each AI app, which Connect leaves as they are.
+#. The line under the Apps heading in Settings, AI apps. "Connect" is the
+#. button on each app's row.
 #: mcp/settings_ui.rs
-msgid "Detected on this PC. One click adds Flumen, other servers untouched."
-msgstr "この PC で検出されました。ワンクリックで Flumen を追加でき、他のサーバーには影響しません。"
+msgid "Found on this PC. Connect adds Flumen to an app and leaves its other settings alone."
+msgstr "この PC で見つかりました。「接続」はアプリに Flumen を追加し、そのアプリの他の設定は変更しません。"
 
-#. The tooltip of the line under "Connected AI apps" in Settings, AI apps.
-#. "servers" are other add-ons set up in each AI app.
+#. The line under an AI app's row in Settings, AI apps when Flumen's settings
+#. in that app are from an older Flumen. {detail} is where the app is found,
+#. such as "Terminal app and Claude app's Code tab". "Update" is the button
+#. on the row.
 #: mcp/settings_ui.rs
-msgid "Detected on this PC. One click registers Flumen safely without touching other servers."
-msgstr "この PC で検出されました。ワンクリックで Flumen を安全に登録し、他のサーバーには触れません。"
+msgid "Needs an update. {detail}"
+msgstr "更新が必要です。{detail}"
 
-#. An AI app's details line in Settings, AI apps, such as "MCP · CLI and
-#. desktop app". {way} is "Command" or "MCP". {detail} is the list of ways the
-#. app runs, built by "{first} and {second}".
+#. The line under an AI app's row in Settings, AI apps when it reaches Flumen
+#. by the flumen command. {detail} is where the app is found, such as "Terminal
+#. app and Claude app's Code tab". Keep "flumen" as it is.
 #: mcp/settings_ui.rs
-msgid "{way} · {detail}"
-msgstr "{way} · {detail}"
+msgid "{detail}. Uses the flumen command."
+msgstr "{detail}。flumen コマンドを使用します。"
 
-#. An AI app's details line in Settings, AI apps, when its connection is from
-#. an older Flumen. {way} is "Command" or "MCP". {detail} is the list of ways
-#. the app runs, such as "CLI and desktop app".
+#. The line under an AI app's row in Settings, AI apps when it reaches Flumen
+#. by MCP, the Model Context Protocol. {detail} is where the app is found, such
+#. as "Terminal app and Claude app's Code tab". Keep "MCP" as it is.
 #: mcp/settings_ui.rs
-msgid "Needs an update · {way} · {detail}"
-msgstr "更新が必要 · {way} · {detail}"
+msgid "{detail}. Uses MCP."
+msgstr "{detail}。MCP を使用します。"
+
+#. The tooltip of an AI app's row in Settings, AI apps when its settings file
+#. can't be read. {error} is a full sentence saying what is wrong, such as
+#. "Couldn't read config: ...".
+#: mcp/settings_ui.rs
+msgid "{error} Fix the file, then look for apps again."
+msgstr "{error} ファイルを修正してから、アプリを再検索してください。"
+
+#. The tooltip of an AI app's row in Settings, AI apps. {detail} is the row's
+#. line, such as "Terminal app and Claude app's Code tab". {files} lists the
+#. files Connect changes, such as "~\.claude\CLAUDE.md, ~\.claude\skills".
+#: mcp/settings_ui.rs
+msgid "{detail} Connect writes to {files}."
+msgstr "{detail}「接続」は {files} に書き込みます。"
 
 #. A button on an AI app's row in Settings, AI apps: takes Flumen out of that
 #. app. A verb; keep it short.
@@ -4944,17 +5004,10 @@ msgid "Update"
 msgstr "更新"
 
 #. A warning on an AI app's row in Settings, AI apps, in place of Connect: the
-#. app's settings file ("config") is broken and needs fixing by hand. Keep it
-#. short.
+#. app's settings file is broken and needs fixing by hand. Keep it short.
 #: mcp/settings_ui.rs
-msgid "Fix config"
-msgstr "構成を修正"
-
-#. Screen-reader name of the dropdown that picks how an AI app reaches Flumen.
-#. {label} is "Command" or "MCP".
-#: mcp/settings_ui.rs
-msgid "Way in, {label}"
-msgstr "接続方法、{label}"
+msgid "Can’t connect"
+msgstr "接続できません"
 
 #. A status on an AI app's row in Settings, AI apps, beside a green dot: the
 #. app is connected to Flumen. An adjective; keep it short.
@@ -4962,185 +5015,50 @@ msgstr "接続方法、{label}"
 msgid "Connected"
 msgstr "接続済み"
 
-#. Screen-reader name of the dropdown that picks an AI app's project folder, in
-#. Settings, AI apps.
+#. The line under Shared notes in Settings, AI apps: what AI apps can see. "The
+#. AI folder" is the folder named AI. {tag} is the sharing tag's name, such as
+#. "ai"; keep the # before it.
 #: mcp/settings_ui.rs
-msgid "Project folder"
-msgstr "プロジェクトフォルダー"
+msgid "The AI folder, folders you share, and notes with #{tag}."
+msgstr "AI フォルダー、共有したフォルダー、#{tag} の付いたノート。"
 
-#. A setting name under an AI app in Settings, AI apps: the folder of notes the
-#. app works in. A noun; keep it short.
+#. The line under "When AI apps change their own instructions" in Settings, AI
+#. apps: the notes it is about. Preferences and Skills are folder names; Index
+#. is a note name.
 #: mcp/settings_ui.rs
-msgid "Project"
-msgstr "プロジェクト"
+msgid "Preferences, Skills and each project’s Index."
+msgstr "Preferences、Skills、各プロジェクトの Index。"
 
-#. A short hint under an AI app's Project setting, in Settings, AI apps.
+#. The tooltip of the line under "When AI apps change their own instructions"
+#. in Settings, AI apps. "Below" is the Recent AI changes list; Undo is its
+#. button.
 #: mcp/settings_ui.rs
-msgid "New notes go here; browse and search start here."
-msgstr "新しいノートはここに作成され、参照と検索はここから始まります。"
+msgid "These notes become the AI apps’ instructions. Each change shows below, with Undo. To ask, the app shows you the change in its chat and goes on only when you say yes."
+msgstr "これらのノートは AI アプリへの指示になります。変更はそれぞれ下に「元に戻す」付きで表示されます。確認する場合、アプリはチャットで変更内容を示し、承認したときだけ続行します。"
 
-#. The tooltip of an AI app's Project setting. "From the repo folder name" is a
-#. choice in its menu; a "repo" is a folder of program code. Keep
-#. Projects/Flumen as it is.
+#. A setting name in Settings, AI apps, beside a switch: AI apps may move
+#. shared notes to the Trash and back.
 #: mcp/settings_ui.rs
-msgid "The folder this app works in. New notes go there, and browse and search start there. From the repo folder name: the shared folder named like the folder the app works in, such as Projects/Flumen for a repo named Flumen."
-msgstr "このアプリが作業するフォルダーです。新しいノートはそこに作成され、参照と検索もそこから始まります。「リポジトリのフォルダー名から」：アプリの作業フォルダーと同じ名前の共有フォルダー（例：リポジトリ名が Flumen なら Projects/Flumen）。"
+msgid "Move notes to the Trash"
+msgstr "ノートをゴミ箱に移動"
 
-#. Screen-reader name of an AI app's Strict switch, in Settings, AI apps: when
-#. on, the app sees only the notes in its project folder.
+#. The line under "Move notes to the Trash" in Settings, AI apps. "Read and
+#. write" is a choice of the "Shared notes" menu above it.
 #: mcp/settings_ui.rs
-msgid "Strict: nothing outside the project"
-msgstr "厳格：プロジェクト外は参照不可"
+msgid "AI apps can move shared notes to the Trash and back, never delete them for good. Needs Read and write."
+msgstr "AI アプリは共有ノートをゴミ箱に移動したり戻したりできますが、完全に削除することはありません。「読み取りと書き込み」が必要です。"
 
-#. A short hint under an AI app's Strict setting, for an app that connects by
-#. Command. "Strict" is a setting name; "MCP" is the other way to connect.
+#. A setting name in Settings, AI apps, beside a text field: the tag that
+#. shares a note with AI apps. A noun; keep it short.
 #: mcp/settings_ui.rs
-msgid "Sees nothing while any app is Strict. Use MCP for it."
-msgstr "いずれかのアプリが厳格の間は何も参照できません。MCP を使用してください。"
+msgid "Sharing tag"
+msgstr "共有用タグ"
 
-#. The tooltip of an AI app's Strict setting, for an app that connects by
-#. Command. "Connect" is a button; "Strict" is a setting name; "config" is the
-#. app's settings file.
+#. The line under "Sharing tag" in Settings, AI apps. {tag} is the tag's name,
+#. such as ai; "#{tag}" reads #ai. "Wherever it is" means in any folder.
 #: mcp/settings_ui.rs
-msgid "Flumen tells apps apart by a code Connect writes into each app’s own config. This app’s commands have no place for one, so Flumen can’t tell them from another program that names this app. While any app is Strict, a call that can’t prove its app sees nothing. Switch this app to MCP to give it its project."
-msgstr "Flumen は、「接続」が各アプリの構成ファイルに書き込むコードでアプリを見分けます。このアプリのコマンドにはそのコードを入れる場所がないため、Flumen はこのアプリを名乗る別のプログラムと区別できません。いずれかのアプリが厳格の間は、アプリを証明できない呼び出しは何も参照できません。プロジェクトを割り当てるには、このアプリを MCP に切り替えてください。"
-
-#. A hint under an AI app's Strict setting, in Settings, AI apps, when it has
-#. no project yet. "pick one" means choose a project.
-#: mcp/settings_ui.rs
-msgid "Sees nothing until you allow the project its first call asks for, or pick one."
-msgstr "最初の呼び出しで要求されたプロジェクトを許可するか、プロジェクトを選ぶまで、何も参照できません。"
-
-#. A hint under an AI app's Strict setting, in Settings, AI apps. "Update" is a
-#. button on the app's row; "Strict" is a setting name.
-#: mcp/settings_ui.rs
-msgid "Click Update so its calls carry a code; until then it sees nothing while any app is Strict."
-msgstr "「更新」をクリックすると呼び出しにコードが付きます。それまでは、いずれかのアプリが厳格の間は何も参照できません。"
-
-#. A hint under an AI app's Strict setting, in Settings, AI apps, for an app
-#. that connects by Command.
-#: mcp/settings_ui.rs
-msgid "The app sees nothing outside its project. Restart it after connecting, so its commands carry the code."
-msgstr "このアプリはプロジェクト外を参照できません。コマンドにコードが付くよう、接続後にアプリを再起動してください。"
-
-#. A hint under an AI app's Strict setting, in Settings, AI apps, when it is
-#. on.
-#: mcp/settings_ui.rs
-msgid "The app sees nothing outside its project."
-msgstr "このアプリはプロジェクト外を参照できません。"
-
-#. A setting name under an AI app in Settings, AI apps, with a switch: when on,
-#. the app sees only notes in its project folder. An adjective; keep it short.
-#: mcp/settings_ui.rs
-msgid "Strict"
-msgstr "厳格"
-
-#. A button in Settings, AI apps, beside "{app} asks for {asks}": gives the app
-#. the project folder it asked for. A verb; keep it short.
-#: mcp/settings_ui.rs
-msgid "Allow"
-msgstr "許可"
-
-#. A button in Settings, AI apps, beside "{app} asks for {asks}": opens the
-#. project menu to choose a different folder. "Pick" means choose. Keep it
-#. short.
-#: mcp/settings_ui.rs
-msgid "Pick another"
-msgstr "別のものを選択"
-
-#. A row in Settings, AI apps. {app} is an AI app's name, such as Claude Code.
-#. {asks} is the project folder it asked for, such as Projects/Garden.
-#: mcp/settings_ui.rs
-msgid "{app} asks for {asks}"
-msgstr "{app} が {asks} を要求しています"
-
-#. A hint under "{app} asks for {asks}" in Settings, AI apps. "It" is the AI
-#. app; "you choose" means Allow or Pick another.
-#: mcp/settings_ui.rs
-msgid "Its first call worked in a folder named like this project. It sees nothing until you choose."
-msgstr "最初の呼び出しは、このプロジェクトと同じ名前のフォルダーで行われました。選択するまで何も参照できません。"
-
-#. A group heading in Settings, AI apps, over the main "Enable Local AI (MCP)"
-#. switch.
-#: mcp/settings_ui.rs
-msgid "Connection"
-msgstr "接続"
-
-#. A short hint under "Enable Local AI (MCP)" in Settings, AI apps.
-#: mcp/settings_ui.rs
-msgid "Lets local AI apps talk to Flumen. Off by default."
-msgstr "ローカルの AI アプリが Flumen と通信できるようにします。既定ではオフです。"
-
-#. A setting name in Settings, AI apps, Notes group: which notes AI apps can
-#. see. A noun phrase; keep it short.
-#: mcp/settings_ui.rs
-msgid "Tagged notes"
-msgstr "タグ付きノート"
-
-#. A hint beside "Tagged notes" in Settings, AI apps. {tag} is the shared tag's
-#. name, such as "ai"; keep the # before it. AI apps see only notes with this
-#. tag.
-#: mcp/settings_ui.rs
-msgid "Only #{tag} notes are visible."
-msgstr "#{tag} のノートのみ表示されます。"
-
-#. A setting name in Settings, AI apps, with a menu: when an AI app must ask
-#. before it changes those notes. "Preferences" and "Skills" are names of note
-#. folders.
-#: mcp/settings_ui.rs
-msgid "Changes to Preferences and Skills"
-msgstr "Preferences と Skills への変更"
-
-#. A short hint under "Changes to Preferences and Skills" in Settings, AI apps.
-#. "Index" is the name of a note in each project folder.
-#: mcp/settings_ui.rs
-msgid "Also applies to project Index notes. Decisions happen in the AI app’s chat."
-msgstr "プロジェクトの Index ノートにも適用されます。判断は AI アプリのチャットで行います。"
-
-#. The tooltip of "Changes to Preferences and Skills". "Ask for crucial ones"
-#. quotes a menu choice. "a push to main" is a code-sharing command; translate
-#. the idea.
-#: mcp/settings_ui.rs
-msgid "Preferences, Skills, and each project’s Index become the AI apps’ instructions. Every change an AI app makes to them is told in its reply and here, with Undo. Ask for crucial ones (a rewrite or delete of lines, a Skill, risky text such as a push to main or a secret, a move or Trash) or every change: the app shows you the change in its chat and goes on only on your yes. The app passes that yes on itself, so the notice and Undo stay the check."
-msgstr "Preferences、Skills、各プロジェクトの Index は AI アプリへの指示になります。AI アプリがこれらに加えた変更はすべて、アプリの返信とここで通知され、元に戻せます。「重要な変更は確認」（行の書き換えや削除、Skill、main へのプッシュや秘密情報などの危険なテキスト、移動やゴミ箱）またはすべての変更の確認を選ぶと、アプリはチャットで変更を示し、承認された場合のみ続行します。この承認はアプリ自身が伝えるため、通知と「元に戻す」が最終的な確認手段です。"
-
-#. A command, a verb phrase: moves a note to the Trash. In a note's menu, the
-#. command palette and the notes bar's picked-notes bar. Also the name of a
-#. setting in Settings, AI apps, whose switch lets AI apps do this.
-#: mcp/settings_ui.rs palette.rs spaces/bar_pick.rs spaces/row_menu.rs
-msgid "Move to Trash"
-msgstr "ゴミ箱に移動"
-
-#. A short hint under "Move to Trash" in Settings, AI apps: AI apps need "Read
-#. & Edit/Create" access, and they can never delete notes for good.
-#: mcp/settings_ui.rs
-msgid "Requires edit access. Permanent deletion is unavailable."
-msgstr "編集権限が必要です。完全な削除はできません。"
-
-#. The tooltip of "Move to Trash" in Settings, AI apps. {tag} is the shared
-#. tag's name, such as "ai"; keep the # before it. "Read & Edit/Create" is an
-#. access choice.
-#: mcp/settings_ui.rs
-msgid "Let AI apps move #{tag} notes to the Trash, see them there, and restore them; you can restore them too. Needs Read & Edit/Create."
-msgstr "AI アプリに、#{tag} のノートをゴミ箱に移動し、ゴミ箱で表示して復元することを許可します。ご自身で復元することもできます。「読み取りと編集/作成」が必要です。"
-
-#. A setting name in Settings, AI apps, beside a text field: the tag that marks
-#. the notes AI apps may see. A noun; keep it short.
-#: mcp/settings_ui.rs
-msgid "Allowlist tag"
-msgstr "許可リストのタグ"
-
-#. A short hint under "Allowlist tag" in Settings, AI apps: taking the tag off
-#. a note hides it from AI apps.
-#: mcp/settings_ui.rs
-msgid "Removing this tag revokes access."
-msgstr "このタグを外すとアクセスが取り消されます。"
-
-#. The tooltip of "Allowlist tag" in Settings, AI apps. {tag} is the tag's
-#. name, such as "ai"; keep the # before it. "ID" is a note's internal number.
-#: mcp/settings_ui.rs
-msgid "Notes without #{tag} are completely hidden, even by ID. Removing #{tag} revokes access immediately."
-msgstr "#{tag} のないノートは、ID を使っても完全に非表示です。#{tag} を外すとすぐにアクセスが取り消されます。"
+msgid "A note with #{tag} is shared wherever it is."
+msgstr "#{tag} の付いたノートは、どこにあっても共有されます。"
 
 #. Shown under the tag field in Settings, AI apps, after Enter once. {line} is
 #. the sentence from the entry "{count} note already has #{tag} and will be
@@ -5173,17 +5091,17 @@ msgstr "フォーカスタイマー"
 msgid "Read, start, pause or stop a session."
 msgstr "セッションの読み取り、開始、一時停止、停止。"
 
-#. Shown in Settings, AI apps, when no AI app is found on this PC. The names in
-#. brackets are products; keep them as they are.
+#. Shown in Settings, AI apps when no AI app is installed. Keep the app names
+#. as they are.
 #: mcp/settings_ui.rs
-msgid "No supported AI apps detected yet (Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code Copilot)."
-msgstr "対応する AI アプリはまだ検出されていません（Claude Code、Claude アプリ、Codex、Antigravity、Gemini CLI、OpenCode、Pi、Cursor、Windsurf、VS Code Copilot）。"
+msgid "No AI apps found on this PC yet. Flumen works with Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code Copilot."
+msgstr "この PC ではまだ AI アプリが見つかりません。Flumen は Claude Code、Claude アプリ、Codex、Antigravity、Gemini CLI、OpenCode、Pi、Cursor、Windsurf、VS Code Copilot に対応しています。"
 
-#. Shown in Settings, AI apps, while the main switch is off. "Enable Local AI
-#. (MCP)" quotes that switch's name.
+#. Shown in Settings, AI apps while the main switch is off. "Let AI apps use
+#. Flumen" quotes that switch's name.
 #: mcp/settings_ui.rs
-msgid "Turn on Enable Local AI (MCP) above so connected apps can reach Flumen."
-msgstr "接続したアプリが Flumen にアクセスできるよう、上の「ローカル AI を有効にする（MCP）」をオンにしてください。"
+msgid "Turn on Let AI apps use Flumen above so connected apps can reach Flumen."
+msgstr "接続したアプリが Flumen にアクセスできるよう、上の「AI アプリに Flumen の使用を許可」をオンにしてください。"
 
 #. The text of the move reminder, a Windows notification that comes at a set
 #. interval. {count} is the number of minutes since the last one, such as 45.
@@ -5597,10 +5515,10 @@ msgid_plural "{count} more files (Flumen stopped reading after 1 GB)"
 msgstr[0] "残りのファイル {count} 個（Flumen は 1 GB で読み込みを停止しました）"
 
 #. The name of the Settings section for AI apps, and a command in the command
-#. palette that opens it. Keep "MCP" as it is. Keep it short.
+#. palette that opens it. Keep it short.
 #: palette.rs settings.rs
-msgid "Local AI (MCP)"
-msgstr "ローカル AI（MCP）"
+msgid "AI apps"
+msgstr "AI アプリ"
 
 #. A command and button that opens the tags dialog, where tags are renamed,
 #. coloured and deleted: in the command palette, the tags filter and the note
@@ -5671,6 +5589,13 @@ msgstr "タスクにリンク…"
 #: palette.rs spaces/row_menu.rs tabs.rs
 msgid "Open beside"
 msgstr "横に開く"
+
+#. A command, a verb phrase: moves a note to the Trash. In a note's menu, the
+#. command palette and the notes bar's picked-notes bar. Also the name of a
+#. setting in Settings, AI apps, whose switch lets AI apps do this.
+#: palette.rs spaces/bar_pick.rs spaces/row_menu.rs
+msgid "Move to Trash"
+msgstr "ゴミ箱に移動"
 
 #. A command in the command palette: switches the editor's toolbar to the
 #. Ribbon style: its tools in lines under the tabs. "Ribbon" and "Dock" are the
@@ -6028,8 +5953,8 @@ msgstr "ミニバーを表示"
 #. The tooltip of Flumen's icon in the Windows notification area while Flumen
 #. runs only for AI apps. Keep "Flumen" as it is.
 #: platform/tray.rs
-msgid "Flumen (Local AI)"
-msgstr "Flumen（ローカル AI）"
+msgid "Flumen (AI apps)"
+msgstr "Flumen（AI アプリ）"
 
 #. The title of a Windows notification for a task's reminder, and of the test
 #. notification from Settings. Also the whole text when the task has no title.
@@ -6706,8 +6631,8 @@ msgstr "{when} · ノート：{spaces} · 画像：{images}"
 #. name, such as Flumen. "<time>" stands for the date and time added to the
 #. name; you may translate the word inside the angle brackets.
 #: settings.rs
-msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, Local AI."
-msgstr "現在のデータは、この PC 上の Flumen のデータフォルダーの隣にある「{folder}-before-restore-<日時>」という名前のフォルダーに保持されます。何も削除されません。Flumen は閉じてから再び開き、AI アプリのノートへのアクセスは、設定の「ローカル AI」で再びオンにするまでオフになります。"
+msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
+msgstr "現在のデータは、この PC 上の Flumen のデータフォルダーの隣にある「{folder}-before-restore-<日時>」という名前のフォルダーに保持されます。何も削除されません。Flumen は閉じてから再び開き、AI アプリのノートへのアクセスは、設定の「AI アプリ」で再びオンにするまでオフになります。"
 
 #. A file size in megabytes, such as "2.4 MB", in Settings. {size} is a number
 #. with one decimal, written with your language's decimal mark (the "decimal
@@ -7220,6 +7145,12 @@ msgstr "「{title}」を {place} に復元しました。"
 msgid "Restored “{title}” to the top level."
 msgstr "「{title}」を最上位に復元しました。"
 
+#. A quiet row in the notes bar's AI view, before its Move button. Keep it
+#. short.
+#: spaces/bar_tree.rs
+msgid "Your AI notes are at the top level."
+msgstr "AI のノートが最上位にあります。"
+
 #. A message after a new note was made in a shared folder. {name} is that
 #. folder's name.
 #: spaces/bar_tree.rs
@@ -7305,6 +7236,13 @@ msgstr "下書き、{notes}"
 #: spaces/bar_tree.rs
 msgid "Quick notes not filed in a folder yet"
 msgstr "まだフォルダーに入れていないメモ"
+
+#. The tooltip of the AI row in the notes bar, which shows the folder named AI.
+#. It tells the person that AI apps see every note in that folder. AI is the
+#. folder’s name: keep it in English.
+#: spaces/bar_tree.rs
+msgid "The AI folder. AI apps can see everything in it."
+msgstr "AI フォルダー。AI アプリはこの中のすべてを見ることができます。"
 
 #. The screen-reader name of the "⋯" button on a folder row: opens the folder's
 #. menu. {name} is the folder's name.
@@ -8344,6 +8282,12 @@ msgstr "ノートはまだありません。+ で作成できます。"
 #: spaces.rs
 msgid "No note’s name holds that."
 msgstr "名前にその語を含むノートはありません。"
+
+#. Shown in the notes bar’s AI view when it lists nothing: no AI folder yet,
+#. or an empty one. AI apps are the person’s AI programs, such as Claude Code.
+#: spaces.rs
+msgid "No notes from AI apps yet."
+msgstr "AI アプリのノートはまだありません。"
 
 #. Shown in the notes list when the filters leave no notes.
 #: spaces.rs

@@ -217,7 +217,7 @@ fn folder_path(lib: &AppLibrary, id: SpaceId) -> String {
 
 /// What a call's reply says of a shared note its app can't see: no path,
 /// no lines.
-pub(super) const OUTSIDE: &str = "a shared note outside your project";
+pub(super) const OUTSIDE: &str = "a shared note this app can't see";
 
 /// Whether the app with `scope` may see note `id` in `lib`, in or out of
 /// the Trash.
@@ -237,7 +237,7 @@ impl Before {
     /// The shared notes now, with the AI tag `tag`, and those the app with
     /// `scope` sees. Load them first.
     pub fn take(lib: &AppLibrary, tag: &str, scope: &AiScope) -> Before {
-        let shared = crate::mcp::connect::shared(lib, tag);
+        let shared = crate::mcp::connect::guarded(lib, tag);
         let shots = shared
             .keys()
             .filter_map(|id| Some((*id, Shot::of(lib, *id)?)))
@@ -323,13 +323,16 @@ impl Touched {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Effect {
     pub notes: Vec<Touched>,
+    /// The `setup` call itself made it, so setup's own fixed Preferences
+    /// lines aren't judged. Any other call writing the same words is.
+    pub by_setup: bool,
 }
 
 impl Effect {
     /// What the call in the open trial did, from `before`, with the AI tag
     /// `tag`, by the app with `scope`. Load the shared notes first.
     pub fn of(lib: &AppLibrary, tag: &str, before: &Before, scope: &AiScope) -> Effect {
-        let after = crate::mcp::connect::shared(lib, tag);
+        let after = crate::mcp::connect::guarded(lib, tag);
         let ids: BTreeSet<SpaceId> = before.shared.keys().chain(after.keys()).copied().collect();
         let mut notes = Vec::new();
         for id in ids {
@@ -354,7 +357,10 @@ impl Effect {
             });
         }
         notes.sort_by_key(|t| t.path());
-        Effect { notes }
+        Effect {
+            notes,
+            by_setup: false,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -417,7 +423,8 @@ impl Effect {
                     continue;
                 };
                 let fields = new_fields(t.before.as_ref(), after);
-                outside |= t.skill()
+                outside |= t.was != t.now
+                    || t.skill()
                     || t.was.as_ref().map(Entry::path) != t.now.as_ref().map(Entry::path)
                     || (t.was.is_some() && fields.rewrites)
                     || !risky(&fields.read.join(
@@ -442,6 +449,9 @@ impl Effect {
                     why(format!("moves or renames {} to {}", was.path(), now.path()))
                 }
                 (None, Some(_)) if t.existed => why(format!("brings {path} into the shared notes")),
+                _ if !t.skill() && t.was != t.now => {
+                    why(format!("changes persistent AI instructions in {path}"))
+                }
                 _ => {}
             }
             let (Some(_), Some(after)) = (&t.now, &t.after) else {
@@ -451,13 +461,16 @@ impl Effect {
             if t.was.is_some() && fields.rewrites {
                 why(format!("rewrites or deletes what {path} holds"));
             }
-            for text in fields.read {
-                added.push_str(&text);
+            // Setup's own fixed lines aren't judged inside the setup call:
+            // the user ran setup.
+            let own = |t: &&String| self.by_setup && super::setup::own_line(t);
+            for text in fields.read.iter().filter(|t| !own(t)) {
+                added.push_str(text);
                 added.push('\n');
             }
         }
         for risk in risky(&added) {
-            why(format!("its text {risk}"));
+            why(format!("adds text that {risk}"));
         }
         if outside {
             why(format!("changes {OUTSIDE}"));
@@ -660,7 +673,8 @@ fn new_fields(before: Option<&Shot>, after: &Shot) -> NewFields {
         out.texts.push(("the title".into(), after.title.clone()));
         out.read.push(after.title.clone());
         out.names.push(("the title".into(), after.title.clone()));
-        out.rewrites |= before.is_some_and(|b| !b.title.is_empty());
+        // A new title is a rename, which `crucial` says as one; it rewrites
+        // nothing the note holds.
     }
     if before.is_none_or(|b| b.folder != after.folder) {
         for part in after.folder.split('/').filter(|p| !p.is_empty()) {

@@ -235,8 +235,10 @@ pub(super) enum TreeUndo {
     /// apps?", which does it once answered.
     MoveAll { picks: Vec<Pick>, target: Target },
     /// What one AI app's call saved to the notes Connect copies, by its
-    /// ids in Recent AI changes, which the Local AI bridge undoes.
+    /// ids in Recent AI changes, which the AI apps bridge undoes.
     AiChanges(Vec<u64>),
+    /// AI apps' notes moved from the top level into the AI folder.
+    HomeMove(flumen_model::HomeMove),
 }
 
 /// Where a drop lands: in a folder, or at the top level.
@@ -418,7 +420,8 @@ impl SpacesPage {
         let listed = self.listed(self.library.read(cx)).contains(&id);
         if self.filter.trash || !listed {
             self.clear_filters();
-            let ai = self.managed.contains(&id);
+            let library = self.library.read(cx);
+            let ai = self.hidden_in_main(library.space_folder(id), library);
             self.set_place(ai.then_some(super::Quick::Ai));
             self.filter.query.clear();
             self.search.update(cx, |field, cx| field.set_text("", cx));
@@ -893,8 +896,105 @@ impl SpacesPage {
             }
             TreeUndo::MoveAll { picks, target } => self.move_picks_now(picks, target, cx),
             TreeUndo::AiChanges(ids) => self.undo_ai_changes(ids, cx),
+            TreeUndo::HomeMove(moved) => {
+                if let Some(bridge) = crate::mcp::get(cx) {
+                    crate::mcp::McpBridge::undo_home_move(&bridge, &moved, cx);
+                }
+            }
         }
         cx.notify();
+    }
+
+    /// The AI entry's **Move**: AI apps' notes go from the top level into
+    /// the AI folder, as one step with Undo.
+    pub(super) fn move_ai_home(&mut self, cx: &mut Context<Self>) {
+        let Some(bridge) = crate::mcp::get(cx) else {
+            return;
+        };
+        let task = crate::mcp::McpBridge::move_home(&bridge, cx);
+        cx.spawn(async move |page, cx| {
+            let moved = task.await;
+            let _ = page.update(cx, |page, cx| match moved {
+                Some(moved) => page.offer_undo(
+                    tr("Moved your AI notes into the AI folder.").to_owned(),
+                    TreeUndo::HomeMove(moved),
+                    cx,
+                ),
+                None => cx.notify(),
+            });
+        })
+        .detach();
+    }
+
+    /// The AI entry's one quiet row while AI apps' notes are still at the
+    /// top level: what it is, and **Move**.
+    fn move_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let button =
+            crate::keys::tab_stop(div().id("notes-ai-move"), Role::Button, tr("Move"), theme)
+                .flex_none()
+                .px(px(8.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .rounded(px(crate::ui::R2))
+                .text_size(px(crate::ui::TEXT_SM))
+                .text_color(theme.text)
+                .hover(|s| s.bg(theme.hover))
+                .cursor_pointer()
+                .child(tr("Move"))
+                .child(probe("notes-ai-move", 0))
+                .on_click(cx.listener(|page, _, _, cx| page.move_ai_home(cx)));
+        div()
+            .id("notes-ai-at-top")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            // Two lines at the bar's default width: the words wrap, and
+            // the button stays beside them.
+            .min_h(px(TREE_ROW))
+            .py(px(3.))
+            .pl(px(8.))
+            .pr(px(2.))
+            .mx(px(ROW_INSET))
+            .text_size(px(crate::ui::TEXT_SM))
+            .text_color(theme.ink_3)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(tr("Your AI notes are at the top level.")),
+            )
+            .tooltip(|_, cx| {
+                cx.new(|_| {
+                    IconTip(tr(
+                        "Your AI notes are at the top level of your notes. Move them into the AI folder.",
+                    ))
+                })
+                .into()
+            })
+            .child(button)
+            .into_any_element()
+    }
+
+    /// `head` with the AI entry's Move row under it, while it shows.
+    fn with_move_row(
+        &mut self,
+        head: AnyElement,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !(self.ai_only() && self.ai_at_top) {
+            return head;
+        }
+        let row = self.move_row(theme, cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(head)
+            .child(row)
+            .into_any_element()
     }
 
     /// Makes a folder in `parent`, or at the top level, and opens its name
@@ -906,6 +1006,7 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) {
         self.popover = None;
+        let parent = parent.or(self.bar_root());
         let mut made = None;
         self.edit(cx, |library, now| {
             let name = library.free_folder_name(parent, "New folder");
@@ -1414,8 +1515,11 @@ impl SpacesPage {
                 .on_click(cx.listener(|page, _, _, cx| page.quick_view(super::Quick::Scratch, cx)))
             })
         };
+        // AI, the folder AI apps keep their notes in, as a tree of its own.
+        // A note or folder dropped on it moves into that folder.
         let ai = self.ai_tag.is_some().then(|| {
             let on = self.ai_only();
+            let root = self.ai_root.filter(|_| !on);
             bar_row(
                 crate::keys::tab_stop(div().id("managed-notes"), Role::CheckBox, "AI", theme)
                     .aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -1426,6 +1530,22 @@ impl SpacesPage {
             .child(row_icon(crate::editor::icons::menu::AI, on, theme))
             .child(div().flex_1().min_w_0().truncate().child("AI"))
             .child(probe("notes-ai", 0))
+            .tooltip(|_, cx| {
+                cx.new(|_| IconTip(tr("The AI folder. AI apps can see everything in it.")))
+                    .into()
+            })
+            .when_some(root, |row, root| {
+                row.on_drop(cx.listener(move |page, drag: &NoteDrag, window, cx| {
+                    if let Tab::Note(id) = drag.tab {
+                        page.drop_on(Pick::Note(id), Some(root), drag.from_row, window, cx);
+                    }
+                }))
+                .on_drop(cx.listener(
+                    move |page, drag: &FolderDrag, window, cx| {
+                        page.drop_on(Pick::Folder(drag.id), Some(root), true, window, cx);
+                    },
+                ))
+            })
             .on_click(cx.listener(|page, _, _, cx| page.quick_view(super::Quick::Ai, cx)))
         });
         let row = div()
@@ -1458,11 +1578,11 @@ impl SpacesPage {
                 if let Tab::Note(id) = drag.tab
                     && drag.from_row
                 {
-                    page.drop_on(Pick::Note(id), None, true, window, cx);
+                    page.drop_on(Pick::Note(id), page.bar_root(), true, window, cx);
                 }
             }))
             .on_drop(cx.listener(|page, drag: &FolderDrag, window, cx| {
-                page.drop_on(Pick::Folder(drag.id), None, true, window, cx);
+                page.drop_on(Pick::Folder(drag.id), page.bar_root(), true, window, cx);
             }))
     }
 
@@ -1481,39 +1601,19 @@ impl SpacesPage {
             let library = self.library.read(cx);
             // Folders by name beside each other: a parent's children come
             // in the order they are listed.
+            // The AI entry's tree starts inside the AI folder, whose own
+            // folders show at its top; the main tree, while that folder is
+            // AI apps' home, leaves it out.
+            let (root, ai) = (self.bar_root(), self.ai_only());
             let mut folders: Vec<(FolderId, Option<FolderId>, String)> = library
                 .folders()
+                .filter(|f| match (ai, root) {
+                    (true, Some(root)) => f.id() != root && library.folder_within(f.id(), root),
+                    (true, None) => false,
+                    (false, _) => !self.hidden_in_main(Some(f.id()), library),
+                })
                 .map(|f| (f.id(), f.parent(), f.name().to_lowercase()))
                 .collect();
-            if !filtered && !self.managed.is_empty() {
-                // Keep ancestors of every personal note and every genuinely empty folder.
-                let mut parents: std::collections::HashSet<_> =
-                    folders.iter().filter_map(|row| row.1).collect();
-                parents.extend(
-                    self.managed
-                        .iter()
-                        .filter_map(|id| library.space_folder(*id)),
-                );
-                for id in ids {
-                    if let Some(folder) = library.space_folder(*id) {
-                        parents.remove(&folder);
-                    }
-                }
-                loop {
-                    let before = parents.len();
-                    for (child, parent, _) in &folders {
-                        if !parents.contains(child)
-                            && let Some(parent) = parent
-                        {
-                            parents.remove(parent);
-                        }
-                    }
-                    if before == parents.len() {
-                        break;
-                    }
-                }
-                folders.retain(|row| !parents.contains(&row.0));
-            }
             folders.sort_by(|a, b| a.2.cmp(&b.2).then(a.0.cmp(&b.0)));
             let folders: Vec<(FolderId, Option<FolderId>)> = folders
                 .into_iter()
@@ -1549,6 +1649,7 @@ impl SpacesPage {
             folders.len()
         };
         let head = self.tree_head(ids.len(), shown_folders, filtered, theme, cx);
+        let head = self.with_move_row(head, theme, cx);
         let hits = self.text_hits(ids, self.library.read(cx));
         if empty.is_some() && (filtered || folders.is_empty()) && hits.is_empty() {
             self.bar_results = Rc::from([]);
@@ -1644,25 +1745,6 @@ impl SpacesPage {
             .read(cx)
             .folder(id)
             .map_or(SharedString::default(), |f| f.name().to_owned().into());
-        // The AI view lists its notes under plain folder headings, as in
-        // the design: every folder there is open, so there is nothing to
-        // fold.
-        if self.ai_only() {
-            return div()
-                .relative()
-                .flex()
-                .items_end()
-                .h(px(TREE_ROW))
-                .px(px(16.))
-                .pb(px(6.))
-                .text_size(px(12.))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.muted)
-                .child(div().truncate().child(name))
-                .child(probe("tree-folder", ix))
-                .child(probe("tree-folder-heading", ix))
-                .into_any_element();
-        }
         let keys = self
             .folder_keys
             .entry(id)
@@ -1767,7 +1849,12 @@ impl SpacesPage {
                 .group_hover(FOLDER_GROUP, |s| s.text_color(gpui::transparent_black()))
                 .child(count.to_string())
         });
-        let shared = ai_share::folder_mark(self.library.read(cx), id);
+        // Inside the AI view everything is shared by being there, so the
+        // mark would say nothing; the main tree and Find keep it.
+        let shared = match self.ai_only() {
+            true => None,
+            false => ai_share::folder_mark(self.library.read(cx), id),
+        };
         // A closed folder that hides the open note says so by its glyph,
         // in the accent, and its tooltip.
         let holds_open = self.hidden_open == Some(id);
@@ -2018,10 +2105,9 @@ impl SpacesPage {
             || self.pressed_row == Some(Pick::Note(id));
         let flash = self.flash.contains(&id);
         let kind = layout_label(row.layout);
-        // The ✦ shows only while AI apps can reach the notes at all.
-        let shared = self
-            .ai_tag
-            .is_some()
+        // The ✦ shows only while AI apps can reach the notes at all, and
+        // not in the AI view, where every row is shared.
+        let shared = (self.ai_tag.is_some() && !self.ai_only())
             .then(|| ai_share::note_mark(library, id, &scope))
             .flatten();
         let name = match shared {
@@ -2062,9 +2148,6 @@ impl SpacesPage {
                     .child(row.title)
                     .into_any_element(),
             };
-        // The AI view's headings stand in for the folders, so its notes
-        // sit flush under them.
-        let depth = if self.ai_only() { 0 } else { depth };
         let (hover, accent, accent_soft) = (theme.hover, theme.accent, theme.accent_soft);
         let searching = self.searching;
         let searched = self.lit_result() == Some(BarHit::Note(id));

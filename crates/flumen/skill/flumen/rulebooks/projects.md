@@ -1,16 +1,15 @@
 # Projects
 
-A project is one folder, such as `Projects/Flumen`: its `Index` (its rules for AI apps), `Roadmap`, `Architecture`, `Log`, and `Plans`, `Decisions`, `Research`, and `Diagrams`. The tools place and lay out its notes as the `Index` notes say, so you give only the parts. Calls are written as `SKILL.md` says.
+A project is one folder, such as `AI/Projects/Flumen`: its `Index` (its rules for AI apps), `Roadmap`, `Architecture`, `Log`, and `Plans`, `Decisions`, `Research`, and `Diagrams`. The tools place and lay out its notes as the `Index` notes say, so you give only the parts. Calls are written as `SKILL.md` says.
 
 ## Finding the project
 
-- A connection set to a project works in it: `log`, `decide`, `tick`, and notes made by kind go there. For another one, add `project`, as `project="Projects/Orbit"`.
-- `context` gives the project's `path`, its rules (`index`), `strict`, and `places`: the full path of its `Roadmap`, `Log`, and folders.
-- No project, but you work in a repo: the project is the folder named after the repo folder (`Flumen` for `C:\Users\me\Workspace\Flumen`). The user's name for the code, such as its crate's, means that same project: make a new project folder only when the user asks for a new project.
-- `strict` true: this app sees only that folder. Keep every note of the task in it.
-- `{{call:browse folder="Projects/Flumen"}}` lists a project, small folders' notes too.
+- You work in a repo: the project is the folder named after the repo folder (`Flumen` for `C:\Users\me\Workspace\Flumen`). `log`, `decide`, `tick`, and notes made by kind go there. For another one, add `project`, as `project="AI/Projects/Orbit"`.
+- `context` gives the project's `path`, its rules (`index`), and `places`: the full path of its `Roadmap`, `Log`, and folders.
+- The user's name for the code, such as its crate's, means that same project: make a new project folder only when the user asks for a new project.
+- `{{call:browse folder="AI/Projects/Flumen"}}` lists a project, small folders' notes too.
 <!-- only write -->
-- No folder yet: make its `Index` first, with one line in your words on what the project is: `{{call:create_page title="Index" folder="Projects/Flumen" markdown="Flumen: a notes app for Windows, written in Rust."}}`. Then tell the user: "Made Projects/Flumen for this repo."
+- No folder yet: make its `Index` first, with one line in your words on what the project is: `{{call:create_page title="Index" folder="AI/Projects/Flumen" markdown="Flumen: a notes app for Windows, written in Rust."}}`. Then tell the user: "Made AI/Projects/Flumen for this repo."
 
 ## The project's Index
 
@@ -24,7 +23,7 @@ Save it without asking, then tell the user its path. Flumen lays it out (Goal, S
 
 - These are all its fields, with no `folder`; `project` only for another project.
 - A plan of that title there already: the reply gives the `edit_page` call instead; `if_exists="append"` adds to its end. More text goes in `markdown`.
-- Tick its steps as the roadmap's below, with `note="Projects/Flumen/Plans/Sync plan"`.
+- Tick its steps as the roadmap's below, with `note="AI/Projects/Flumen/Plans/Sync plan"`.
 
 ## The roadmap
 
@@ -40,7 +39,7 @@ Record one when the user decides, or agrees to what you proposed, without asking
 
 - `status` is `accepted` unless you give another, such as `proposed`.
 - A decision is never rewritten. When a new one replaces it, record the new one, then change only the old one's Status line:
-  `{{call:edit_page note="Projects/Flumen/Decisions/0004 Keep versions in SQLite" ops=[{"op": "replace", "find": "Status: accepted", "with": "Status: replaced by 0007 Keep versions in files"}]}}`
+  `{{call:edit_page note="AI/Projects/Flumen/Decisions/0004 Keep versions in SQLite" ops=[{"op": "replace", "find": "Status: accepted", "with": "Status: replaced by 0007 Keep versions in files"}]}}`
 
 ## Research
 
@@ -54,6 +53,6 @@ Decisions, ticked steps, plans, research, and diagrams log themselves. Log only 
 
 `{{call:log text="Built the sync prototype."}}`
 
-- Link a note of the project by its path, since every project has a `Roadmap` and a `Log`: `[[Projects/Flumen/Roadmap|the roadmap]]`.
+- Link a note of the project by its path, since every project has a `Roadmap` and a `Log`: `[[AI/Projects/Flumen/Roadmap|the roadmap]]`.
 - No line for reads, small fixes, or tidying, unless the user asks. `log=false` leaves out a call's own line.
 <!-- end -->

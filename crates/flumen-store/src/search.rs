@@ -305,16 +305,16 @@ impl Words {
         (!words.is_empty()).then_some(Words { words })
     }
 
-    /// `unicode61` keeps a run of CJK characters, a sentence up to its
+    /// `unicode61` keeps a run of CJK or Thai characters, a sentence up to its
     /// punctuation, as one token, so a word inside one is no prefix of any
-    /// token. Each word that holds a CJK character also matches every token
+    /// token. Each word that holds a CJK or Thai character also matches every token
     /// of the indexes that holds it, read from their term lists. Other
     /// words, and so any Latin query, are left as they are.
-    fn within_cjk_runs(&self, conn: &Connection) -> rusqlite::Result<Words> {
+    fn within_unspaced_runs(&self, conn: &Connection) -> rusqlite::Result<Words> {
         let mut words = self.words.clone();
         for phrase in &mut words {
             let word = unphrase(phrase);
-            if !word.chars().any(is_cjk) {
+            if !word.chars().any(unspaced_script) {
                 continue;
             }
             let mut held: Vec<String> = vec![];
@@ -327,10 +327,10 @@ impl Words {
                 let mut found = conn.prepare_cached(&format!(
                     "SELECT term FROM temp.{terms} WHERE instr(term, ?1) > 1 LIMIT ?2"
                 ))?;
-                let mut rows = found.query(params![word, CJK_TERMS_MAX as i64])?;
+                let mut rows = found.query(params![word, INFIX_TERMS_MAX as i64])?;
                 while let Some(row) = rows.next()? {
                     let term: String = row.get(0)?;
-                    if held.len() < CJK_TERMS_MAX && !held.contains(&term) {
+                    if held.len() < INFIX_TERMS_MAX && !held.contains(&term) {
                         held.push(term);
                     }
                 }
@@ -362,7 +362,7 @@ impl Words {
 /// The most tokens a CJK word is matched within, over all indexes. A
 /// single common character can be in thousands of sentences; past this
 /// many, the ones the index lists first are searched.
-const CJK_TERMS_MAX: usize = 500;
+const INFIX_TERMS_MAX: usize = 500;
 
 /// The word a `Words` phrase quotes.
 fn unphrase(phrase: &str) -> String {
@@ -374,11 +374,11 @@ fn unphrase(phrase: &str) -> String {
 }
 
 /// True for the scripts written without spaces between words, which
-/// `unicode61` reads as one token per run: Han, kana, and Hangul.
-fn is_cjk(c: char) -> bool {
+/// `unicode61` reads as one token per run: Han, kana, Hangul, and Thai letters.
+pub fn unspaced_script(c: char) -> bool {
     matches!(
         c,
-        '\u{1100}'..='\u{11FF}'
+        '\u{0e00}'..='\u{0e7f}' | '\u{1100}'..='\u{11FF}'
             | '\u{3040}'..='\u{30FF}'
             | '\u{3130}'..='\u{318F}'
             | '\u{31F0}'..='\u{31FF}'
@@ -394,15 +394,15 @@ fn is_cjk(c: char) -> bool {
 
 impl Query {
     /// The query with each CJK word also matched inside CJK runs, as
-    /// `Words::within_cjk_runs` says.
-    fn within_cjk_runs(&self, conn: &Connection) -> rusqlite::Result<Query> {
+    /// `Words::within_unspaced_runs` says.
+    fn within_unspaced_runs(&self, conn: &Connection) -> rusqlite::Result<Query> {
         Ok(match self {
-            Query::Words(words) => Query::Words(words.within_cjk_runs(conn)?),
+            Query::Words(words) => Query::Words(words.within_unspaced_runs(conn)?),
             Query::Tagged { tags, words } => Query::Tagged {
                 tags: tags.clone(),
                 words: words
                     .as_ref()
-                    .map(|words| words.within_cjk_runs(conn))
+                    .map(|words| words.within_unspaced_runs(conn))
                     .transpose()?,
             },
         })
@@ -411,7 +411,7 @@ impl Query {
 
 /// What `unicode61` reads as part of a word: its default categories, and
 /// the marks that `remove_diacritics` folds into the letter they follow.
-fn in_word(c: char) -> bool {
+pub fn in_word(c: char) -> bool {
     is_token(c) || c.general_category_group() == GeneralCategoryGroup::Mark
 }
 
@@ -593,7 +593,7 @@ pub(crate) fn search(
     limit: usize,
     more: More,
 ) -> rusqlite::Result<Result<Vec<Hit>, SearchError>> {
-    let query = &query.within_cjk_runs(conn)?;
+    let query = &query.within_unspaced_runs(conn)?;
     Ok(Ok(match query {
         Query::Words(words) => {
             let hits = matching(conn, words, None, limit)?;
@@ -631,7 +631,7 @@ pub(crate) fn search_text(
     limit: usize,
     skip: &HashSet<SpaceId>,
 ) -> rusqlite::Result<Result<Vec<TextHit>, SearchError>> {
-    let query = &query.within_cjk_runs(conn)?;
+    let query = &query.within_unspaced_runs(conn)?;
     let (words, carried) = match query {
         Query::Words(words) => (words, None),
         Query::Tagged {

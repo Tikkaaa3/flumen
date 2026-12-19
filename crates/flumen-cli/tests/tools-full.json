@@ -24,7 +24,7 @@
     },
     {
       "name": "browse",
-      "description": "List a folder (default: the project, else the top): its Index line, folders, notes, newest first.",
+      "description": "List folder, project or root: Index, folders, newest notes.",
       "annotations": {
         "readOnlyHint": true
       },
@@ -60,7 +60,7 @@
         }
       },
       "example": {
-        "folder": "Projects/Flumen"
+        "folder": "AI/Projects/Flumen"
       }
     },
     {
@@ -124,7 +124,7 @@
     },
     {
       "name": "read",
-      "description": "Read notes: a page as Markdown, a note space as boxes and lines, and links.",
+      "description": "Read Markdown, boxes, lines and links.",
       "annotations": {
         "readOnlyHint": true
       },
@@ -225,12 +225,12 @@
         ]
       },
       "example": {
-        "note": "Projects/Flumen/Plans/Sync plan"
+        "note": "AI/Projects/Flumen/Plans/Sync plan"
       }
     },
     {
       "name": "create_page",
-      "description": "Make a page from Markdown, or by kind from its parts, placed and logged.",
+      "description": "Create and log a page from Markdown or fields.",
       "annotations": {
         "destructiveHint": false
       },
@@ -749,6 +749,9 @@
           "folder": {
             "type": "string"
           },
+          "project": {
+            "type": "string"
+          },
           "tags": {
             "type": "array",
             "items": {
@@ -822,7 +825,7 @@
     },
     {
       "name": "edit_page",
-      "description": "Change a page: append adds Markdown at the end or under a heading (?? lines are cards); ops change it, all or none, finding blocks by text.",
+      "description": "Append Markdown or edit by text atomically. ?? lines are cards.",
       "annotations": {},
       "inputSchema": {
         "type": "object",
@@ -968,7 +971,7 @@
         ]
       },
       "example": {
-        "note": "Projects/Flumen/Roadmap",
+        "note": "AI/Projects/Flumen/Roadmap",
         "under": "M2. Sync",
         "append": "- [ ] Show the last sync time"
       }
@@ -1838,7 +1841,7 @@
         ]
       },
       "example": {
-        "note": "Projects/Flumen/Diagrams/Sync flow",
+        "note": "AI/Projects/Flumen/Diagrams/Sync flow",
         "add_nodes": [
           {
             "id": "c",
@@ -1850,7 +1853,7 @@
     },
     {
       "name": "organize",
-      "description": "Move, rename, and tag notes.",
+      "description": "Move, rename, tag, star notes; set a page's cover. Move, rename, remove shared folders.",
       "annotations": {
         "destructiveHint": false
       },
@@ -1866,13 +1869,22 @@
             "maxItems": 50,
             "description": "Paths"
           },
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "move_to": {
             "type": "string",
-            "description": "Made if missing; \"\" is the top level"
+            "description": "Made if missing; \"\": top level"
           },
           "rename": {
             "type": "string",
-            "description": "For one note"
+            "description": "For one"
+          },
+          "remove": {
+            "type": "boolean"
           },
           "add_tags": {
             "type": "array",
@@ -1886,6 +1898,16 @@
               "type": "string"
             }
           },
+          "star": {
+            "type": "boolean"
+          },
+          "cover": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An image file's full path"
+          },
           "model": {
             "type": "string"
           },
@@ -1893,10 +1915,7 @@
             "type": "string",
             "description": "The token a needs_confirmation reply gave, once the user said yes"
           }
-        },
-        "required": [
-          "notes"
-        ]
+        }
       },
       "example": {
         "notes": [
@@ -2090,16 +2109,24 @@
     },
     {
       "name": "setup",
-      "description": "Set up the user's notes: no answers gives the rounds to show; answers make every folder and Index.",
+      "description": "Preview AI setup, then submit answers.",
       "annotations": {
         "destructiveHint": false
       },
       "inputSchema": {
         "type": "object",
         "properties": {
+          "review": {
+            "type": "string",
+            "description": "open or key"
+          },
+          "preview": {
+            "type": "object",
+            "description": "answers, workspace or reorganize"
+          },
           "answers": {
             "type": "object",
-            "description": "{}: the defaults; else lines by round.item, like {\"3.2\": \"Dates: 27.11.2026.\"}, and picks: [{text, to, from}]"
+            "description": "language, date, labels, project, about, picks, workspace or reorganize"
           },
           "model": {
             "type": "string"
@@ -2112,7 +2139,7 @@
       },
       "example": {
         "answers": {
-          "3.2": "Dates: 27.11.2026."
+          "date": "27.11.2026"
         }
       }
     },
@@ -2268,11 +2295,31 @@
             "type": "string",
             "description": "daily, weekly, monthly, yearly, or \"every 2 weeks\""
           },
+          "reminder": {
+            "type": [
+              "string",
+              "object"
+            ],
+            "description": "09:00, 2026-12-20 09:00 or {offset_days:-1,time:\"09:00\"}"
+          },
           "labels": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          },
+          "cover": {
+            "type": "string",
+            "enum": [
+              "red",
+              "orange",
+              "yellow",
+              "green",
+              "teal",
+              "blue",
+              "purple",
+              "pink"
+            ]
           },
           "model": {
             "type": "string"
@@ -2293,7 +2340,7 @@
     },
     {
       "name": "update_task",
-      "description": "Change a task or card; null clears due, estimate, or repeat.",
+      "description": "Change a task or card; null clears due, estimate, repeat, reminder, or cover.",
       "annotations": {
         "destructiveHint": false
       },
@@ -2351,12 +2398,29 @@
               "null"
             ]
           },
+          "reminder": {
+            "type": [
+              "string",
+              "object",
+              "null"
+            ]
+          },
           "labels": {
             "type": "array",
             "items": {
               "type": "string"
             },
             "description": "Replaces its labels"
+          },
+          "cover": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delete": {
+            "type": "boolean",
+            "description": "false undoes it"
           },
           "model": {
             "type": "string"
@@ -2372,12 +2436,61 @@
       },
       "example": {
         "task": "Renew my passport",
-        "done": true
+        "reminder": "1 day before 09:00"
+      }
+    },
+    {
+      "name": "board",
+      "description": "Make the board's columns and labels, rename one, or colour labels.",
+      "annotations": {
+        "destructiveHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "column": {
+            "type": [
+              "string",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "label": {
+            "type": [
+              "string",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "rename": {
+            "type": "string",
+            "description": "The new name of the one named"
+          },
+          "color": {
+            "type": "string",
+            "description": "A label's, as a card's cover"
+          },
+          "model": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The token a needs_confirmation reply gave, once the user said yes"
+          }
+        }
+      },
+      "example": {
+        "label": "Waiting",
+        "color": "orange"
       }
     },
     {
       "name": "timer",
-      "description": "Read or control the Focus timer.",
+      "description": "Read or control the Focus timer, and change its settings.",
       "annotations": {
         "destructiveHint": false
       },
@@ -2412,6 +2525,40 @@
           "task": {
             "type": "string",
             "description": "Its title or id"
+          },
+          "settings": {
+            "type": "object",
+            "description": "Minutes: focus, short_break, long_break, countdown; and long_break_every",
+            "properties": {
+              "focus": {
+                "type": "integer",
+                "description": "Minutes"
+              },
+              "short_break": {
+                "type": "integer",
+                "description": "Minutes"
+              },
+              "long_break": {
+                "type": "integer",
+                "description": "Minutes"
+              },
+              "countdown": {
+                "type": "integer",
+                "description": "Minutes"
+              },
+              "long_break_every": {
+                "type": "integer",
+                "description": "Focus intervals before a long break"
+              },
+              "sound": {
+                "type": "boolean",
+                "description": "Read only: the user's"
+              },
+              "notification": {
+                "type": "boolean",
+                "description": "Read only: the user's"
+              }
+            }
           },
           "model": {
             "type": "string"

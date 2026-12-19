@@ -10,6 +10,7 @@
 //! them on its `App`, and the tests on a real library with no window.
 
 mod auto_layout;
+mod board;
 mod browse;
 mod caller;
 mod cards;
@@ -24,9 +25,12 @@ mod host;
 mod jobs;
 mod keys;
 mod kinds;
+mod locale;
 mod organize;
+mod organize_folders;
 mod places;
 mod read;
+mod review;
 mod schema;
 mod search;
 mod setup;
@@ -35,6 +39,7 @@ mod tasks;
 mod tests;
 mod timer;
 mod view;
+pub(super) mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,13 +52,14 @@ use flumen_store::{ImageStore, Writer};
 use gpui::{TextSystem, WindowTextSystem};
 use serde_json::{Value, json};
 
+pub(super) use caller::Client;
 pub use caller::ModelMemory;
-pub(super) use caller::{Client, ask_project};
 pub(crate) use guard::digest_as;
 #[cfg(test)]
 pub(crate) use guard::digest_of;
 pub(crate) use guard::digest_with;
 pub use host::{AppHost, handle_ipc_request};
+pub(super) use places::home_move_names;
 #[allow(unused_imports)]
 pub use schema::tool_definitions;
 
@@ -77,8 +83,15 @@ pub(super) struct SavedFilter {
 /// What the tools need of the app, so they run the same on GPUI's `App`
 /// and in a test with no window.
 pub(super) trait Host {
-    fn record_managed(&mut self, _note: SpaceId) {}
     fn now(&mut self) -> Timestamp;
+    /// The English name of Flumen's interface language, as `Turkish`: what
+    /// `context` and `setup` tell AI apps.
+    fn language(&mut self) -> &'static str {
+        crate::i18n::current().english_name()
+    }
+    fn review(&mut self, _call: &Call, _key: &str, _found: setup::Found) -> Reply {
+        Err("Preference review needs a Flumen window".into())
+    }
     fn today(&mut self) -> Day;
     /// Reads the library.
     fn lib<R>(&mut self, read: impl FnOnce(&AppLibrary) -> R) -> R;
@@ -101,6 +114,9 @@ pub(super) trait Host {
     /// An AI call saved `saved` to those notes: the app shows its notice
     /// and brings the apps' copies up to date.
     fn saved(&mut self, _saved: &[crate::mcp::changes::Change]) {}
+    /// A task got a reminder: the app makes sure Windows will show its
+    /// toast, as setting one in Flumen does. The tests do nothing.
+    fn reminders_on(&mut self) {}
     /// Loads every note Connect copies, with the AI tag `tag`.
     async fn load_shared(&mut self, tag: &str) {
         let ids = self.lib(|lib| crate::mcp::connect::shared_ids(lib, tag));
@@ -139,6 +155,8 @@ pub(super) trait Host {
 
 /// One call: who makes it, what they may see, and what is switched on.
 pub(super) struct Call {
+    workspace: Option<workspace::Workspace>,
+    pub home: String,
     pub settings: McpSettings,
     pub client: Client,
     pub scope: AiScope,
@@ -178,7 +196,7 @@ pub(super) async fn handle_request<H: Host>(
         .and_then(Value::as_str)
         .unwrap_or_default();
     if !settings.enabled {
-        return ipc_error("Local AI is off in Flumen Settings.");
+        return ipc_error("AI apps are off in Flumen. Turn them on in Flumen: Settings, AI apps.");
     }
     match method {
         "ping" => ipc_ok(json!({ "ok": true })),
@@ -213,7 +231,7 @@ pub(super) async fn handle_request<H: Host>(
                 None | Some(Value::Null) => json!({}),
                 Some(args) => args.clone(),
             };
-            let client = Client::from_request(req.get("client"), &settings);
+            let client = Client::from_request(req.get("client"));
             let result = call_tool(host, &name, args, client, settings, memory).await;
             match result {
                 Ok(content) => ipc_ok(json!({ "content": content, "isError": false })),
@@ -243,7 +261,7 @@ pub(super) async fn instructions<H: Host>(
     settings: &McpSettings,
 ) -> Value {
     let tag = settings.allowlist_tag.clone();
-    let client = Client::from_request(req.get("client"), settings);
+    let client = Client::from_request(req.get("client"));
     if settings.enabled && settings.notes_access.can_read() {
         host.load_shared(&tag).await;
         let ids = host.lib(|lib| lib.ai_context_notes(&client.scope(lib, settings)));
@@ -275,7 +293,19 @@ async fn call_tool<H: Host>(
     let confirm = args
         .as_object_mut()
         .and_then(|fields| fields.remove("confirm"));
+
+    let custom = |v: &Value| v.get("workspace").is_some() || v.get("reorganize").is_some();
+    if name == "setup" && custom(&args["preview"]) {
+        if confirm.is_some() || args.get("answers").is_some() || args.get("review").is_some() {
+            return Err("preview requires a separate call".into());
+        }
+        args["answers"] = args.as_object_mut().unwrap().remove("preview").unwrap();
+    }
     validate::check_args(name, &schema, &args)?;
+    if name == "setup" && custom(&args["answers"]) && host.changes(|_| ()).is_none() {
+        return Err("workspace setup requires confirmation support".into());
+    }
+
     let now = host.now();
     let today = host.today();
     // Any call may say which model the app runs; it is kept for the day.
@@ -283,9 +313,31 @@ async fn call_tool<H: Host>(
     if let Some(model) = str_arg(&args, "model").filter(|model| !is_placeholder(model)) {
         memory.remember(&client, model, now, today);
     }
+
+    if settings.notes_access.can_read() {
+        let open = flumen_model::AiScope::new(settings.allowlist_tag.clone());
+        if let Some(id) = host.lib(|lib| {
+            lib.ai_home_index(lib.ai_home(&open), &open)
+                .filter(|id| lib.needs_document(*id))
+        }) {
+            let _ = host.load(id).await;
+        }
+    }
     let scope = host.lib(|lib| client.scope(lib, &settings));
+    let (workspace, home) = host.lib(|lib| {
+        (
+            settings
+                .notes_access
+                .can_read()
+                .then(|| workspace::read(lib, &scope))
+                .flatten(),
+            lib.ai_home_path(lib.ai_home(&scope)),
+        )
+    });
     let model = memory.model(&client, today);
     let call = Call {
+        workspace,
+        home,
         settings,
         client,
         scope,
@@ -306,9 +358,11 @@ async fn call_tool<H: Host>(
         host.set_blocking(false);
         return Err("Flumen is in the middle of another change; try again".into());
     }
+    host.changes(|changes| changes.drop_staged());
     let outcome = judged(host, &call, name, &args, confirm.as_ref(), &before).await;
     let (reply, saved, unseen) = match outcome {
         Judged::Refused(why) => {
+            host.changes(|changes| changes.drop_staged());
             host.lib_mut(|lib| lib.drop_trial());
             host.set_blocking(false);
             return why;
@@ -366,26 +420,54 @@ async fn judged<H: Host>(
         }
     }
     let reply = run_tool(host, call, name, args).await;
+
+    let managed = name == "setup"
+        && (args["answers"].get("workspace").is_some()
+            || args["answers"].get("reorganize").is_some());
+    if managed && reply.is_err() {
+        return Judged::Refused(reply);
+    }
+    let proposal = if managed {
+        reply
+            .as_ref()
+            .ok()
+            .and_then(|v| serde_json::from_str::<Value>(v.first()?["text"].as_str()?).ok())
+    } else {
+        None
+    };
     // Whatever the call did, even one that failed half way, counts.
     host.load_shared(&tag).await;
-    let effect = host.lib(|lib| guard::Effect::of(lib, &tag, before, &call.scope));
-    if effect.is_empty() {
+    let mut effect = host.lib(|lib| guard::Effect::of(lib, &tag, before, &call.scope));
+    effect.by_setup = name == "setup";
+    if effect.is_empty() && !managed {
         host.lib_mut(|lib| lib.keep_trial());
-        return Judged::Kept(reply, Vec::new(), Default::default());
+        let (app, now) = (call.client.known_name(), host.now());
+        let saved = host
+            .changes(|changes| changes.record_folders(&app, false, now))
+            .unwrap_or_default();
+        return Judged::Kept(reply, saved, Default::default());
     }
     if let Err(why) = effect.plain(args) {
         return Judged::Refused(Err(why));
     }
     let crucial = effect.crucial();
-    let asks = match call.settings.ask_level {
-        crate::mcp::AskLevel::Tell => false,
-        crate::mcp::AskLevel::Crucial => !crucial.is_empty(),
-        crate::mcp::AskLevel::Every => true,
-    };
+    let asks = managed
+        || match call.settings.ask_level {
+            crate::mcp::AskLevel::Tell => false,
+            crate::mcp::AskLevel::Crucial => !crucial.is_empty(),
+            crate::mcp::AskLevel::Every => true,
+        };
     let mut confirmed = false;
     if asks {
         let connection = call.client.caller_key();
-        let hash = effect.hash(&connection);
+        let mut hash = effect.hash(&connection);
+        if let Some(plan) = &proposal {
+            use sha2::{Digest, Sha256};
+            hash = format!(
+                "{:x}",
+                Sha256::digest(format!("{}{}{}", hash, args["answers"], plan).as_bytes())
+            );
+        }
         let now = host.now();
         match confirm.and_then(Value::as_str) {
             Some(token) => {
@@ -403,7 +485,17 @@ async fn judged<H: Host>(
                     .unwrap_or_default();
                 let drafts: Vec<_> =
                     host.lib(|lib| effect.notes.iter().map(|t| t.draft(lib)).collect());
-                return Judged::Refused(Ok(asking(&crucial, &effect, &drafts, &token)));
+                let mut ask = asking(&crucial, &effect, &drafts, &token);
+                if let Some(plan) = proposal {
+                    let mut value: Value =
+                        serde_json::from_str(ask[0]["text"].as_str().unwrap()).unwrap();
+                    value["proposal"] = plan;
+                    value["summary"] = json!(
+                        "Review the workspace proposal. Revise and preview again, cancel, or explicitly approve the exact changes."
+                    );
+                    ask = text(value);
+                }
+                return Judged::Refused(Ok(ask));
             }
         }
     }
@@ -427,12 +519,21 @@ async fn judged<H: Host>(
         _ => Vec::new(),
     };
     host.lib_mut(|lib| lib.keep_trial());
-    let drafts: Vec<_> = host.lib(|lib| effect.notes.iter().map(|t| t.draft(lib)).collect());
+    let mut drafts: Vec<_> = host.lib(|lib| effect.notes.iter().map(|t| t.draft(lib)).collect());
+    // A note a folder change only took along is the folder's change: its
+    // Undo puts the note back with the folder.
+    if host.changes(|changes| changes.has_staged()) == Some(true) {
+        drafts.retain(|draft| !draft.only_moved());
+    }
     let now = host.now();
-    let app = call.client.proven_name();
-    let saved = host
+    let app = call.client.known_name();
+    let mut saved = host
         .changes(|changes| changes.record(&drafts, &pins, &app, confirmed, now))
         .unwrap_or_default();
+    saved.extend(
+        host.changes(|changes| changes.record_folders(&app, confirmed, now))
+            .unwrap_or_default(),
+    );
     Judged::Kept(reply, saved, effect.unseen())
 }
 
@@ -542,14 +643,24 @@ const READS_ONLY: &[&str] = &["browse", "search", "read", "view", "context", "ta
 /// that only read, and `timer` asking only how it stands.
 fn writes(name: &str, args: &Value) -> bool {
     let status = name == "timer"
-        && ["action", "mode", "minutes", "task"]
+        && ["action", "mode", "minutes", "task", "settings"]
             .iter()
             .all(|key| args.get(*key).is_none_or(Value::is_null));
-    !READS_ONLY.contains(&name) && !status
+    !READS_ONLY.contains(&name)
+        && !status
+        && (name != "setup" || args.get("answers").is_some_and(|a| !a.is_null()))
 }
 
-/// Runs tool `name` for `call`.
+/// Runs tool `name` for `call`. The top-level `Index` is loaded first:
+/// its text says whether the home is `AI` or the older top level
+/// (`Library::ai_home`), which every tool's paths hang on.
 async fn run_tool<H: Host>(host: &mut H, call: &Call, name: &str, args: &Value) -> Reply {
+    let top = host.lib(|lib| lib.ai_folder_index(None, &call.scope));
+    if let Some(top) = top
+        && host.lib(|lib| lib.needs_document(top))
+    {
+        let _ = host.load(top).await;
+    }
     match name {
         "browse" => browse::browse(host, call, args).await,
         "search" => search::search(host, call, args).await,
@@ -566,6 +677,7 @@ async fn run_tool<H: Host>(host: &mut H, call: &Call, name: &str, args: &Value) 
         "tasks" => tasks::tasks(host, call, args),
         "create_task" => tasks::create_task(host, call, args),
         "update_task" => tasks::update_task(host, call, args).await,
+        "board" => board::board(host, call, args),
         "timer" => timer::timer(host, call, args),
         "note" => jobs::note(host, call, args).await,
         "log" => jobs::log(host, call, args).await,
@@ -625,8 +737,13 @@ pub(super) fn call_text(call: &Call, tool: &str, args: Value) -> String {
             let mut out = format!("flumen {tool}");
             for (key, value) in args.as_object().into_iter().flatten() {
                 let shown = match value {
-                    Value::String(text) => format!("\"{}\"", text.replace('"', "\\\"")),
-                    Value::Array(_) | Value::Object(_) => format!("'{value}'"),
+                    Value::String(text) => shell_text(text),
+                    // JSON in single quotes, which no shell looks inside; an
+                    // apostrophe in it is written as JSON's own escape, so
+                    // the quotes never end early.
+                    Value::Array(_) | Value::Object(_) => {
+                        format!("'{}'", value.to_string().replace('\'', "\\u0027"))
+                    }
                     other => other.to_string(),
                 };
                 out.push_str(&format!(" {key}={shown}"));
@@ -635,6 +752,31 @@ pub(super) fn call_text(call: &Call, tool: &str, args: Value) -> String {
         }
         _ => format!("{tool} {args}"),
     }
+}
+
+/// `text` quoted so a shell hands it to the command as it is, whatever a
+/// note or folder is named. Plain text takes double quotes. Text a shell
+/// would read into (a `"`, `$`, backtick, or backslash) takes single
+/// quotes, which bash and PowerShell both leave alone. Text that holds an
+/// apostrophe as well takes double quotes with bash's escapes.
+fn shell_text(text: &str) -> String {
+    let read_into = |c: char| matches!(c, '"' | '$' | '`' | '\\');
+    if !text.contains(read_into) {
+        return format!("\"{text}\"");
+    }
+    if !text.contains('\'') {
+        return format!("'{text}'");
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    out.push('"');
+    for c in text.chars() {
+        if read_into(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
 }
 
 /// Whether the call asks for the long fields.
@@ -855,17 +997,6 @@ pub(super) fn missing_note(lib: &AppLibrary, call: &Call, raw: &str) -> Option<V
     if SpaceId::parse_str(raw.trim()).is_some() || parts > flumen_model::AI_PATH_DEPTH_MAX + 1 {
         return None;
     }
-    // A strict connection saves only in its project, so a path outside it
-    // is never made.
-    if call.scope.strict {
-        let project = lib.ai_project(&call.scope).map(|id| lib.folder_path(id))?;
-        let inside = path
-            .to_lowercase()
-            .starts_with(&format!("{}/", project.to_lowercase()));
-        if !inside {
-            return None;
-        }
-    }
     let trashed = lib
         .ai_resolve_trashed(raw, &call.scope)
         .ok()
@@ -1057,7 +1188,8 @@ pub(super) fn require_read(settings: &McpSettings) -> Result<(), String> {
     match settings.notes_access.can_read() {
         true => Ok(()),
         false => Err(
-            "notes are off for AI apps; the user turns them on in Flumen Settings, Local AI".into(),
+            "notes are off for AI apps; the user sets Shared notes to Read in Flumen, Settings, AI apps"
+                .into(),
         ),
     }
 }
@@ -1066,7 +1198,7 @@ pub(super) fn require_write(settings: &McpSettings) -> Result<(), String> {
     match settings.notes_access.can_write() {
         true => Ok(()),
         false => Err(
-            "AI apps may only read notes here; the user allows editing in Flumen Settings, Local AI"
+            "AI apps may only read notes here; the user sets Shared notes to Read and write in Flumen, Settings, AI apps"
                 .into(),
         ),
     }
@@ -1077,7 +1209,7 @@ pub(super) fn require_trash(settings: &McpSettings) -> Result<(), String> {
     match settings.can_trash() {
         true => Ok(()),
         false => Err(
-            "the Trash is off for AI apps; the user turns it on in Flumen Settings, Local AI, or restores notes in Flumen"
+            "the Trash is off for AI apps; the user turns on Move notes to the Trash in Flumen, Settings, AI apps, or restores notes in Flumen"
                 .into(),
         ),
     }
@@ -1087,7 +1219,8 @@ pub(super) fn require_tasks(settings: &McpSettings) -> Result<(), String> {
     match settings.allow_tasks {
         true => Ok(()),
         false => Err(
-            "tasks are off for AI apps; the user turns them on in Flumen Settings, Local AI".into(),
+            "tasks are off for AI apps; the user turns on Tasks in Flumen, Settings, AI apps"
+                .into(),
         ),
     }
 }
@@ -1096,7 +1229,7 @@ pub(super) fn require_timer(settings: &McpSettings) -> Result<(), String> {
     match settings.allow_timer {
         true => Ok(()),
         false => Err(
-            "the timer is off for AI apps; the user turns it on in Flumen Settings, Local AI"
+            "the timer is off for AI apps; the user turns on Focus timer in Flumen, Settings, AI apps"
                 .into(),
         ),
     }

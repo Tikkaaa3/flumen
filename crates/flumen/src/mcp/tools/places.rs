@@ -1,10 +1,12 @@
 //! Where things go, as setup writes it in the `## Places` section of the
-//! top-level `Index`, and a project's own `Index` may override: the
-//! folders, the pages at the top of a project, and how decisions are
-//! named. The task tools (`note`, `log`, `decide`, `tick`) and `context`
-//! read it, so an agent never has to work it out.
+//! home's `Index`, and a project's own `Index` may override: the folders,
+//! the pages at the top of a project, and how decisions are named. The
+//! folder values are paths inside the home (`Library::ai_home`): `Projects`
+//! is `AI/Projects`, and a value that starts with `/` is from the top level.
+//! The task tools (`note`, `log`, `decide`, `tick`) and `context` read it,
+//! so an agent never has to work it out.
 
-use flumen_model::{AiScope, BlockKind, Document, FolderId, PathError, link_title};
+use flumen_model::{AiHome, AiScope, BlockKind, Document, FolderId, PathError, link_title};
 use serde_json::{Map, Value, json};
 
 use super::{Call, Host};
@@ -20,9 +22,12 @@ const DIGITS_MAX: usize = 9;
 pub(super) enum Quick {
     /// Scratch notes at the top level, tagged `scratch`.
     Scratch,
-    /// Notes in this top-level folder path.
+    /// Notes in this folder path.
     Folder(String),
 }
+
+/// The folder quick notes go to in the home `AI`, when no line names one.
+pub(super) const QUICK_NOTES: &str = "Quick notes";
 
 /// How decision pages are named, from an example of the first one such as
 /// `D-0001 Title`: what comes before the number, how many digits it is
@@ -152,6 +157,33 @@ pub(super) struct Places {
     pub named: bool,
     pub research: String,
     pub diagrams: String,
+}
+
+impl Places {
+    /// The places for `home` with no `## Places` lines: quick notes in its
+    /// `Quick notes` folder when it is `AI`, scratch notes in the older
+    /// top-level layout.
+    pub fn for_home(home: AiHome) -> Places {
+        Places {
+            quick: match home {
+                AiHome::Folder(_) => Quick::Folder(QUICK_NOTES.into()),
+                AiHome::Top | AiHome::Taken => Quick::Scratch,
+            },
+            ..Places::default()
+        }
+    }
+
+    /// The folders a `## Places` line names in the home, as paths from the
+    /// top level: `Projects` is `AI/Projects` when the home is `AI`.
+    /// The home folder is spelled as it is (`ai`).
+    pub fn in_home(mut self, lib: &AppLibrary, home: AiHome) -> Places {
+        self.projects = lib.ai_home_join(home, &self.projects);
+        self.topics = lib.ai_home_join(home, &self.topics);
+        if let Quick::Folder(folder) = &self.quick {
+            self.quick = Quick::Folder(lib.ai_home_join(home, folder));
+        }
+        self
+    }
 }
 
 impl Default for Places {
@@ -308,53 +340,86 @@ pub(super) fn section_lines(doc: &Document) -> Vec<String> {
     lines
 }
 
-/// The scope a call reads the `Index` notes with: as its own, without
-/// `strict`, since a project's `Index` is the user's instructions. A
-/// strict call never reads the top-level one, which is outside its
-/// project.
-fn open(scope: &AiScope) -> AiScope {
-    AiScope {
-        strict: false,
-        ..scope.clone()
-    }
-}
-
-/// The places for a call in `project` (or none): the top-level `Index`,
-/// then the project's, over the defaults. Loads both notes first.
+/// The places for a call in `project` (or none): the home's `Index`, then
+/// the project's, over the defaults, with the folders as paths from the
+/// top level. Loads the notes first: the top-level `Index` too, since its
+/// text says whether it is the home's.
 pub(super) async fn places<H: Host>(
     host: &mut H,
     call: &Call,
     project: Option<FolderId>,
 ) -> Places {
-    let open = open(&call.scope);
+    let scope = &call.scope;
     let reads = call.settings.notes_access.can_read();
-    let notes: [Option<_>; 2] = host.lib(|lib| {
-        [
-            lib.ai_folder_index(None, &open)
-                .filter(|_| !call.scope.strict),
-            project.and_then(|p| lib.ai_folder_index(Some(p), &open)),
-        ]
-    });
     if !reads {
-        return Places::default();
+        return host.lib(|lib| {
+            let home = lib.ai_home(scope);
+            Places::for_home(home).in_home(lib, home)
+        });
     }
+    let top = host.lib(|lib| lib.ai_folder_index(None, scope));
+    if let Some(top) = top
+        && host.lib(|lib| lib.needs_document(top))
+    {
+        let _ = host.load(top).await;
+    }
+    let (home, notes): (AiHome, [Option<_>; 2]) = host.lib(|lib| {
+        let home = lib.ai_home(scope);
+        (
+            home,
+            [
+                lib.ai_home_index(home, scope),
+                project.and_then(|p| lib.ai_folder_index(Some(p), scope)),
+            ],
+        )
+    });
     for note in notes.iter().flatten() {
         if host.lib(|lib| lib.needs_document(*note)) {
             let _ = host.load(*note).await;
         }
     }
     host.lib(|lib| {
-        let mut places = Places::default();
+        let mut places = Places::for_home(home);
         let lines = |id: Option<_>| -> Vec<String> {
             id.and_then(|id| lib.document(id))
                 .map(section_lines)
                 .unwrap_or_default()
         };
         places.apply(&lines(notes[0]), Lines::All);
+        if let Some(w) = &call.workspace {
+            w.apply(&mut places)
+        }
         // A project's own lines win, for what is inside it.
         places.apply(&lines(notes[1]), Lines::InProject);
-        places
+        places.in_home(lib, home)
     })
+}
+
+/// The top-level folders the `## Places` lines of the older layout's
+/// `Index` name for projects and topics, and `Preferences` and `Skills`:
+/// what the move into the home folder takes. Load the top-level `Index`
+/// first.
+pub(crate) fn home_move_names(lib: &AppLibrary, tag: &str) -> Vec<String> {
+    let scope = AiScope::new(tag.to_owned());
+    let mut places = Places::default();
+    if let Some(doc) = lib
+        .ai_folder_index(None, &scope)
+        .and_then(|id| lib.document(id))
+    {
+        places.apply(&section_lines(doc), Lines::All);
+    }
+    let mut names = vec![
+        flumen_model::PREFERENCES_FOLDER.to_owned(),
+        flumen_model::SKILLS_FOLDER.to_owned(),
+    ];
+    for path in [&places.projects, &places.topics] {
+        let path = path.trim_start_matches('/');
+        // Only a top-level folder moves; one inside another stays.
+        if !path.contains('/') && !names.iter().any(|n| n.eq_ignore_ascii_case(path)) {
+            names.push(path.to_owned());
+        }
+    }
+    names
 }
 
 /// The project a task tool works in: `project` when the call gives it (a
@@ -373,17 +438,17 @@ pub(super) fn project_folder(
                 _ => "\"project\": \"Projects/Orbit\"",
             };
             format!(
-                "project: this connection has no project folder; give project, as in {example}, added to this call"
+                "project: no project folder is named after the folder this app works in; give project, as in {example}, added to this call"
             )
         });
     };
     let top_level =
         || "project: give a project folder, like \"Projects/Orbit\", not the top level".to_owned();
     // A project that isn't there may be this repo's under another name (its
-    // crate's, say): the error names the connection's own.
+    // crate's, say): the error names the one of the app's working folder.
     let missing = |err: PathError| match lib.ai_project(scope) {
         Some(own) => format!(
-            "project: {err}; this connection's project is \"{}\", which calls use when project is left out",
+            "project: {err}; the project of the folder this app works in is \"{}\", which calls use when project is left out",
             lib.folder_path(own)
         ),
         None => format!("project: {err}"),
@@ -391,12 +456,14 @@ pub(super) fn project_folder(
     match lib.ai_resolve_folder(raw, scope) {
         Ok(Some(id)) => Ok(id),
         Ok(None) => Err(top_level()),
-        // A bare name is looked for in the projects folder too.
+        // A bare name is looked for in the projects folder too, then as a
+        // project folder anywhere, as `Projects/Flumen` outside the AI
+        // folder.
         Err(_) if !raw.contains('/') => {
             match lib.ai_resolve_folder(&format!("{projects}/{raw}"), scope) {
                 Ok(Some(id)) => Ok(id),
                 Ok(None) => Err(top_level()),
-                Err(err) => Err(missing(err)),
+                Err(err) => lib.project_for_cwd(raw, scope).ok_or_else(|| missing(err)),
             }
         }
         Err(err) => Err(missing(err)),
@@ -457,9 +524,8 @@ fn titles_in(lib: &AppLibrary, scope: &AiScope, folder: FolderId) -> Vec<String>
 }
 
 /// How the decisions in `folder` are named: as an `Index` the call read
-/// says; when none says, as most of the decision pages already there are
-/// (a strict call can't read the top-level `Index`, and its numbers go on
-/// from theirs); else the default.
+/// says; when none says, as most of the decision pages already there are,
+/// so their numbers go on; else the default.
 pub(super) fn naming_in(
     lib: &AppLibrary,
     scope: &AiScope,
@@ -515,7 +581,7 @@ impl Naming {
 }
 
 /// `context`'s `places` and `next_decision`: full paths, the project's
-/// when there is one. Under strict, only what is inside the project.
+/// when there is one.
 pub(super) fn context_places(
     lib: &AppLibrary,
     call: &Call,
@@ -524,16 +590,13 @@ pub(super) fn context_places(
 ) -> Map<String, Value> {
     let scope = &call.scope;
     let mut out = Map::new();
-    let quick = match (&places.quick, scope.strict, project) {
-        (_, true, Some(project)) => lib.folder_path(project),
-        (Quick::Scratch, _, _) => "scratch notes at the top level".into(),
-        (Quick::Folder(folder), _, _) => folder.clone(),
+    let quick = match &places.quick {
+        Quick::Scratch => "scratch notes at the top level".into(),
+        Quick::Folder(folder) => folder.clone(),
     };
     let mut paths = Map::new();
-    if !scope.strict {
-        for (key, value) in [("projects", &places.projects), ("topics", &places.topics)] {
-            paths.insert(key.into(), json!(value));
-        }
+    for (key, value) in [("projects", &places.projects), ("topics", &places.topics)] {
+        paths.insert(key.into(), json!(value));
     }
     if let Some(project) = project {
         let base = lib.folder_path(project);
@@ -545,19 +608,17 @@ pub(super) fn context_places(
             ("roadmap", &places.roadmap),
             ("log", &places.log),
         ] {
-            paths.insert(key.into(), json!(format!("{base}/{value}")));
+            paths.insert(key.into(), json!(call.destination(&base, value)));
         }
         let decisions = lib
-            .ai_resolve_folder(&format!("{base}/{}", places.decisions), scope)
+            .ai_resolve_folder(&call.destination(&base, &places.decisions), scope)
             .ok()
             .flatten();
         let naming = naming_in(lib, scope, decisions, places);
         let next = next_decision(lib, scope, decisions, &naming);
         out.insert("next_decision".into(), json!(naming.label(next)));
     }
-    if !scope.strict || project.is_some() {
-        paths.insert("quick".into(), json!(quick));
-    }
+    paths.insert("quick".into(), json!(quick));
     out.insert("places".into(), Value::Object(paths));
     out
 }

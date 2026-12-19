@@ -4,11 +4,13 @@
 
 mod diagrams;
 mod examples;
+mod folders;
 mod interface;
 mod jobs;
 mod layout;
 mod notes;
 mod privacy;
+mod reach;
 mod rest;
 mod setup;
 mod shared_notes;
@@ -31,7 +33,7 @@ use serde_json::{Value, json};
 use super::{Host, ModelMemory, SavedFilter, handle_request};
 use crate::loads;
 use crate::mcp::NotesAccess;
-use crate::mcp::settings::{ConnectionSettings, McpSettings};
+use crate::mcp::settings::McpSettings;
 use crate::shell::AppLibrary;
 
 /// 2026-11-26 12:00 UTC, the day the tests run on.
@@ -118,6 +120,8 @@ struct TestHost {
     told: Vec<crate::mcp::changes::Change>,
     now: Timestamp,
     dir: TempDir,
+    /// Flumen's interface language, as `context` and `setup` name it.
+    language: &'static str,
     /// What the app's observers do, run after each change the library
     /// tells them of, as the app runs them.
     pub(super) observer: Observer,
@@ -167,6 +171,7 @@ impl TestHost {
             told: vec![],
             now,
             dir,
+            language: "English",
             observer: Observer::default(),
         }
     }
@@ -228,6 +233,10 @@ impl Host for TestHost {
 
     fn saved_filters(&mut self) -> Vec<SavedFilter> {
         self.filters.clone()
+    }
+
+    fn language(&mut self) -> &'static str {
+        self.language
     }
 
     /// A home folder of the test's own: no test reads the real one.
@@ -327,16 +336,6 @@ impl Bench {
         Bench::in_dir(TempDir::new())
     }
 
-    /// A bench whose calls prove their app with its code (`true`), as
-    /// Connect sets an app up, or prove nothing (`false`).
-    fn caller(proven: bool) -> Bench {
-        let mut bench = Bench::new();
-        if !proven {
-            bench.client["connection"] = Value::Null;
-        }
-        bench
-    }
-
     fn in_dir(dir: TempDir) -> Bench {
         let mut host = TestHost::in_dir(dir);
         let now = host.now;
@@ -431,31 +430,7 @@ impl Bench {
 
     /// One request as the pipe gives it, answered whole.
     fn request(&mut self, method: &str, params: Value) -> Value {
-        // A named app carries its connection code, as Connect sets it up;
-        // a test of a caller that proves nothing gives `connection: null`.
-        let mut client = self.client.clone();
-        if let Some(app) = client.get("app").and_then(Value::as_str).map(str::to_owned)
-            && app != "unknown"
-            && client.get("connection").is_none()
-            && client.is_object()
-        {
-            let code = self
-                .settings
-                .codes
-                .entry(app.clone())
-                .or_insert_with(|| {
-                    format!(
-                        "{:0>64}",
-                        app.bytes().map(|b| format!("{b:02x}")).collect::<String>()
-                    )
-                })
-                .clone();
-            client["connection"] = json!(code);
-        }
-        // As the bridge does before every request: a strict app set to the
-        // repo folder's name asks for its first call's project.
-        let lib = self.host.lib.as_ref().unwrap();
-        super::ask_project(&mut self.settings, lib, Some(&client));
+        let client = self.client.clone();
         let req = json!({ "method": method, "params": params, "client": client });
         let reply = block_on(handle_request(
             &mut self.host,
@@ -518,17 +493,10 @@ impl Bench {
             .collect()
     }
 
-    /// A connection for the `claude` app with `project` and `strict`.
-    fn connect(&mut self, project: Option<&str>, strict: bool) {
-        self.settings.connections.insert(
-            "claude".into(),
-            ConnectionSettings {
-                way: None,
-                project: project.map(str::to_owned),
-                strict,
-                asks: None,
-            },
-        );
+    /// The app works in a folder named `name`, so its project is the
+    /// shared folder of that name in Projects (`project_for_cwd`).
+    fn work_in(&mut self, name: &str) {
+        self.client["cwd"] = json!(format!(r"C:\Work\{name}"));
     }
 
     /// Fails when anything the tools said names something private.
@@ -572,7 +540,7 @@ impl Bench {
 }
 
 /// Makes the notes every test starts from in the folder `FLUMEN_M31_FIXTURE_DIR`
-/// names, with Local AI on and everything allowed, for checking a real
+/// names, with AI apps on and everything allowed, for checking a real
 /// build over the pipe: `cargo test -p flumen seed_a_data_folder -- --ignored`.
 #[test]
 #[ignore = "writes the data folder FLUMEN_M31_FIXTURE_DIR names"]

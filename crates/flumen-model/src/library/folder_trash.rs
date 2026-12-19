@@ -492,24 +492,4 @@ mod tests {
         lib.restore_trashed_folder(attic, t(9));
         assert!(tagged(&lib, box_note), "taken");
     }
-
-    #[test]
-    fn a_strict_project_still_finds_its_notes_in_a_trashed_folder() {
-        let mut lib = open();
-        let project = lib.create_folder("Flumen", None, t(2)).unwrap();
-        let old = lib.create_folder("Old", Some(project), t(2)).unwrap();
-        let note = note_in(&mut lib, Some(old));
-        // The project shows to agents by a tagged note in it.
-        let index = note_in(&mut lib, Some(project));
-        for id in [note, index] {
-            lib.tag_space(id, &crate::TagName::parse("ai").unwrap(), t(3))
-                .unwrap();
-        }
-        lib.trash_folder_tree(old, t(4)).unwrap();
-        let strict = crate::AiScope::new("ai").with_project(Some(project), true);
-        assert!(lib.ai_visible_trashed(note, &strict).is_some());
-        let other = lib.create_folder("Other", None, t(5)).unwrap();
-        let elsewhere = crate::AiScope::new("ai").with_project(Some(other), true);
-        assert!(lib.ai_visible_trashed(note, &elsewhere).is_none());
-    }
 }

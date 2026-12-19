@@ -44,7 +44,7 @@ enum ListKind {
     Check,
 }
 
-/// Bullets and checklist items both start with `-`, so the Local AI form
+/// Bullets and checklist items both start with `-`, so the AI apps' form
 /// keeps them in one list; a numbered list keeps a blank line around it,
 /// so it reads back as its own list.
 fn dash_list(kind: Option<ListKind>) -> bool {
@@ -185,9 +185,9 @@ pub fn sniff_ext(bytes: &[u8]) -> Option<&'static str> {
 pub enum Cards {
     /// `**Q:** question` and `**A:** answer`, as the app exports them.
     Labelled,
-    /// `?? question` with the answer on the lines below, as the Local AI
-    /// tools write them, where that reads back as the same card. The Local
-    /// AI form also keeps list items of different kinds together, with no
+    /// `?? question` with the answer on the lines below, as the AI apps'
+    /// tools write them, where that reads back as the same card. The AI
+    /// apps' form also keeps list items of different kinds together, with no
     /// blank line between, as an agent writes them.
     Shorthand,
 }
@@ -226,7 +226,7 @@ where
     markdown_in(doc, &files_dir_name(stem), drawings, ext_of, style)
 }
 
-/// A visible note's title and the path the Local AI tools name it by, or
+/// A visible note's title and the path the AI apps' tools name it by, or
 /// `None` for a note Flumen no longer holds. A note the caller may not
 /// name gives its title and an empty path: a link to it reads as plain
 /// text, and as "private note" where its text is that title, which the
@@ -237,7 +237,7 @@ pub type NotePaths<'a> = &'a dyn Fn(SpaceId) -> Option<(String, String)>;
 /// would be that note's title.
 pub const PRIVATE_LINK: &str = "private note";
 
-/// `markdown_with` in the Local AI form, each note link whose text isn't
+/// `markdown_with` in the AI apps' form, each note link whose text isn't
 /// its note's title as `[[Folder/Title|text]]`, which links again when
 /// copied into another note.
 pub fn ai_markdown<'a, E>(
@@ -855,7 +855,7 @@ fn canvas_color(tint: Tint) -> Option<String> {
 
 /// Renders a Canvas text box's blocks as Markdown, preserving inline marks,
 /// paragraph breaks, lists, checklists, widened code fences, and flashcards,
-/// as the Local AI tools read them (Q&A cards in the `??` form). A note
+/// as the AI apps' tools read them (Q&A cards in the `??` form). A note
 /// card reads `note card` and nothing of its note, which the tools name
 /// apart, only when the caller may see it.
 pub fn box_markdown(doc: &Document, id: BoxId) -> String {
@@ -1179,7 +1179,7 @@ where
 }
 
 /// A note card as a link to its note: `[[Title]]` with the title its note
-/// has now, or the one it last showed. In the Local AI form it names the
+/// has now, or the one it last showed. In the AI apps' form it names the
 /// note's path, and a note the caller may not name reads as `note card`.
 fn format_note_card(block: &Block, target: SpaceId, titles: LinkNames<'_>) -> String {
     let last = block.card_title().map(str::to_owned);
@@ -2049,7 +2049,7 @@ interruption
 - b3
 ";
         assert_eq!(md, expected);
-        // The Local AI form keeps bullets and checklist items together, as
+        // The AI apps' form keeps bullets and checklist items together, as
         // an agent writes them, and a numbered list apart.
         let (md, _) = markdown_with(&doc, "Notes", vec![], |_| "png", Cards::Shorthand);
         assert_eq!(

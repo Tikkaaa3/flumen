@@ -6,14 +6,14 @@
 //! goes on the list, and one made with them is a card on the board.
 
 use flumen_model::{
-    ColumnId, Day, Estimate, LabelId, MonthDay, Repeat, RepeatFrom, Rule, SpaceId, Task, TaskId,
-    Unit, Weekdays,
+    ColumnId, Day, Estimate, LabelId, MonthDay, Reminder, Repeat, RepeatFrom, Rule, SpaceId,
+    TagColor, Task, TaskId, Timestamp, Unit, Weekdays,
 };
 use serde_json::{Map, Value, json};
 
 use super::{
-    Call, Host, Reply, bool_arg, day_text, full, keep_after, keep_before, parse_day, require_tasks,
-    stamp, str_arg, text,
+    Call, Host, Reply, bool_arg, call_text, day_text, full, keep_after, keep_before, parse_day,
+    require_tasks, stamp, str_arg, text,
 };
 use crate::shell::AppLibrary;
 
@@ -51,19 +51,39 @@ pub(super) fn tasks<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
                 .filter(|task| task_shows(lib, call, task))
                 .map(|task| task_entry(lib, call, task, detail))
                 .collect();
-            // Board cards stay off the list, as in the app, but a list says how
-            // many open ones there are, so an agent knows to ask for the board.
+            // Board cards stay off the list, as in the app's Today and
+            // Upcoming. Those views give the open cards due then beside
+            // it, so nothing due is missed; the whole list says how many
+            // open cards there are, so an agent knows to ask for the board.
             let columns = lib.board_columns();
-            let cards = columns
+            let open: Vec<&Task> = columns
                 .iter()
                 .filter(|col| !col.is_done())
                 .flat_map(|col| lib.column_cards(col.id()))
                 .filter(|card| task_shows(lib, call, card))
-                .count();
+                .collect();
             let mut out = json!({ "view": view, "tasks": tasks });
-            if cards > 0 {
-                out["board_cards"] = json!(cards);
-                out["see_board"] = json!("view: \"board\" lists them");
+            let due_then = |card: &&Task| match view {
+                "today" => card.due().is_some_and(|due| due <= today),
+                _ => card.due().is_some_and(|due| due > today),
+            };
+            match view {
+                "today" | "upcoming" => {
+                    let mut due: Vec<&Task> = open.into_iter().filter(due_then).collect();
+                    due.sort_by_key(|card| (card.due(), card.created_at(), card.id()));
+                    if !due.is_empty() {
+                        out["board"] = json!(
+                            due.into_iter()
+                                .map(|card| task_entry(lib, call, card, detail))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+                _ if !open.is_empty() => {
+                    out["board_cards"] = json!(open.len());
+                    out["see_board"] = json!("view: \"board\" lists them");
+                }
+                _ => {}
             }
             return Ok(out);
         }
@@ -107,7 +127,12 @@ pub(super) fn tasks<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
                 );
             }
         }
-        Ok(json!({ "view": "board", "columns": listed, "tasks": cards }))
+        let mut out = json!({ "view": "board", "columns": listed, "tasks": cards });
+        let labels = labels_listed(lib);
+        if !labels.is_empty() {
+            out["labels"] = json!(labels);
+        }
+        Ok(out)
     })?;
     Ok(text(out))
 }
@@ -121,49 +146,13 @@ pub(super) fn task_title(lib: &AppLibrary, call: &Call, task: &Task) -> String {
 /// Whether a task may come out. One that is, or was, a checklist line of
 /// a note has that note's text as its title, also after the line is
 /// deleted or stops being a checklist item. So it shows only when this
-/// connection may read that note; to any other it reads as no task. A
-/// strict connection sees nothing outside its project, and tasks sit in
-/// no folder, so it sees only the tasks of notes in its project: a line
-/// of one, or a task linked to one.
+/// connection may read that note; to any other it reads as no task.
 pub(super) fn task_shows(lib: &AppLibrary, call: &Call, task: &Task) -> bool {
     let reads = call.settings.notes_access.can_read();
     match task.line() {
         Some(line) => reads && lib.ai_visible(line.space(), &call.scope),
-        None if call.scope.strict => {
-            reads
-                && lib
-                    .task_spaces(task.id())
-                    .into_iter()
-                    .any(|note| lib.ai_visible(note, &call.scope))
-        }
         None => true,
     }
-}
-
-/// The note a task a strict connection makes is tied to, so it shows to
-/// that connection as a task of its project (`task_shows`) and to no other
-/// strict one: the project's `Index`, else its newest note. `None` for a
-/// connection that isn't strict. Refused when the project holds no note
-/// to tie it to, or the connection has no project.
-fn strict_anchor(lib: &AppLibrary, call: &Call) -> Result<Option<SpaceId>, String> {
-    if !call.scope.strict {
-        return Ok(None);
-    }
-    let Some(project) = lib.ai_project(&call.scope) else {
-        return Err("this connection is strict and has no project, so a task it made would show to no one; ask the user to pick its project in Flumen Settings, Local AI".into());
-    };
-    if let Some(index) = lib.ai_folder_index(Some(project), &call.scope) {
-        return Ok(Some(index));
-    }
-    lib.ai_visible_notes(&call.scope)
-        .into_iter()
-        .filter(|note| {
-            lib.space_folder(note.id())
-                .is_some_and(|folder| lib.folder_within(folder, project))
-        })
-        .max_by_key(|note| (note.updated_at(), note.id()))
-        .map(|note| Some(note.id()))
-        .ok_or_else(|| "this connection is strict, so a task it makes is tied to a note of its project, and the project holds none yet; make a page there first".into())
 }
 
 /// A task or a card as every reply gives it. `detail` adds its
@@ -184,6 +173,12 @@ fn task_entry(lib: &AppLibrary, call: &Call, task: &Task, detail: bool) -> Value
     }
     if let Some(repeat) = task.repeat() {
         entry.insert("repeat".into(), json!(repeat_text(repeat)));
+    }
+    if let Some(reminder) = task.reminder() {
+        entry.insert("reminder".into(), json!(reminder_text(reminder)));
+    }
+    if let Some(cover) = task.cover() {
+        entry.insert("cover".into(), json!(cover.key()));
     }
     let labels: Vec<&str> = lib
         .card_labels(task.id())
@@ -228,7 +223,7 @@ fn task_entry(lib: &AppLibrary, call: &Call, task: &Task, detail: bool) -> Value
     Value::Object(entry)
 }
 
-fn names<'a>(items: impl Iterator<Item = &'a str>) -> String {
+pub(super) fn names<'a>(items: impl Iterator<Item = &'a str>) -> String {
     let list: Vec<&str> = items.collect();
     match list.is_empty() {
         true => "none yet".into(),
@@ -236,8 +231,131 @@ fn names<'a>(items: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
+/// The board's labels as replies give them: each name with its colour.
+pub(super) fn labels_listed(lib: &AppLibrary) -> Vec<Value> {
+    lib.board_labels()
+        .iter()
+        .map(|label| json!({ "name": label.title(), "color": label.color().key() }))
+        .collect()
+}
+
+/// The colours a card or a label takes, as the board offers them.
+pub(super) const COLORS: &str = "red, orange, yellow, green, teal, blue, purple, or pink";
+
+/// A colour a call names for `field`.
+pub(super) fn color_named(field: &str, raw: &str) -> Result<TagColor, String> {
+    TagColor::from_key(&raw.trim().to_lowercase())
+        .ok_or_else(|| format!("{field}: {raw:?} isn't one of the board's colours; use {COLORS}"))
+}
+
+/// What a reminder may be written as, for errors.
+const REMINDER_FORMS: &str = "write \"09:00\" (on the due day), \"1 day before 09:00\", or a date and time like \"2026-12-20 09:00\"";
+
+/// A reminder as a call writes it: `09:00` on the due day, `1 day before
+/// 09:00` (or `after`), or `2026-12-20 09:00` in local time. A time tied to
+/// the due day needs `due`; a date and time must be still to come.
+fn clock(text: &str) -> Option<(u8, u8)> {
+    let (h, m) = text.trim().split_once(':')?;
+    let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?);
+    (h < 24 && m < 60).then_some((h, m))
+}
+fn reminder_arg(value: &Value, due: Option<Day>, now: Timestamp) -> Result<Reminder, String> {
+    if let Some(raw) = value.as_str() {
+        return parse_reminder(raw, due, now);
+    }
+    let bad = "reminder: give {offset_days: -1, time: \"09:00\"} and a due date";
+    let obj = value.as_object().filter(|o| o.len() == 2).ok_or(bad)?;
+    let offset = obj
+        .get("offset_days")
+        .and_then(Value::as_i64)
+        .and_then(|v| i16::try_from(v).ok())
+        .ok_or(bad)?;
+    let time = obj.get("time").and_then(Value::as_str).ok_or(bad)?;
+    let (h, m) = clock(time).ok_or(bad)?;
+    due.ok_or(bad)?;
+    Reminder::on_due(offset, h, m).ok_or_else(|| bad.to_owned())
+}
+fn parse_reminder(raw: &str, due: Option<Day>, now: Timestamp) -> Result<Reminder, String> {
+    let bad = || format!("reminder: {raw:?} isn't one; {REMINDER_FORMS}");
+    let lower = raw.trim().to_lowercase();
+    // A date and a time: one moment, in local time.
+    if let Some((date, time)) = lower.split_once([' ', 't'])
+        && date.contains('-')
+    {
+        let day = parse_day("reminder", date).map_err(|_| bad())?;
+        let (hour, minute) = clock(time).ok_or_else(bad)?;
+        let at = crate::platform::local_to_timestamp(day, u16::from(hour), u16::from(minute));
+        if at <= now {
+            return Err(format!(
+                "reminder: {} has passed; give a time still to come",
+                raw.trim()
+            ));
+        }
+        return Ok(Reminder::at(at));
+    }
+    // A time on the due day, or some days before or after it.
+    let (days, time) = match lower.split_once(" before ").or(lower.split_once(" after ")) {
+        Some((count, time)) => {
+            let n = count
+                .trim()
+                .strip_suffix("days")
+                .or_else(|| count.trim().strip_suffix("day"))
+                .and_then(|n| n.trim().parse::<u16>().ok())
+                .and_then(|n| i16::try_from(n).ok())
+                .ok_or_else(bad)?;
+            let sign = if lower.contains(" before ") { -1 } else { 1 };
+            (sign * n, time)
+        }
+        None => (0, lower.as_str()),
+    };
+    let (hour, minute) = clock(time).ok_or_else(bad)?;
+    if due.is_none() {
+        return Err(format!(
+            "reminder: {:?} is a time on the due day, and the task has no due date; give due too, or a date and time like \"2026-12-20 09:00\"",
+            raw.trim()
+        ));
+    }
+    Reminder::on_due(days, hour, minute).ok_or_else(|| {
+        format!(
+            "reminder: at most {} days before or after the due day",
+            Reminder::MAX_OFFSET_DAYS
+        )
+    })
+}
+
+/// A reminder as `parse_reminder` reads it.
+fn reminder_text(reminder: Reminder) -> String {
+    match reminder {
+        Reminder::OnDue {
+            offset_days,
+            hour,
+            minute,
+        } => {
+            let time = format!("{hour:02}:{minute:02}");
+            let days = |n: i16| match n.abs() {
+                1 => "1 day".to_owned(),
+                n => format!("{n} days"),
+            };
+            match offset_days {
+                0 => time,
+                n if n < 0 => format!("{} before {time}", days(n)),
+                n => format!("{} after {time}", days(n)),
+            }
+        }
+        Reminder::At(at) => {
+            let local = crate::platform::local_time(at);
+            format!(
+                "{} {:02}:{:02}",
+                day_text(local.day),
+                local.hour,
+                local.minute
+            )
+        }
+    }
+}
+
 /// The board's column called `name`, ignoring case.
-fn column_named(lib: &AppLibrary, name: &str) -> Result<ColumnId, String> {
+pub(super) fn column_named(lib: &AppLibrary, name: &str) -> Result<ColumnId, String> {
     let wanted = name.trim().to_lowercase();
     lib.board_columns()
         .iter()
@@ -251,7 +369,7 @@ fn column_named(lib: &AppLibrary, name: &str) -> Result<ColumnId, String> {
         })
 }
 
-fn label_named(lib: &AppLibrary, name: &str) -> Option<LabelId> {
+pub(super) fn label_named(lib: &AppLibrary, name: &str) -> Option<LabelId> {
     let wanted = name.trim().to_lowercase();
     lib.board_labels()
         .iter()
@@ -346,7 +464,7 @@ fn repeat_text(repeat: Repeat) -> String {
 /// The column a new card goes in: the one named, or the board's first
 /// open one. A board never shown has no columns yet, so it gets its
 /// starting ones, without changing which of the list and the board shows.
-fn column_for(
+pub(super) fn column_for(
     lib: &mut AppLibrary,
     name: Option<&str>,
     now: flumen_model::Timestamp,
@@ -404,7 +522,6 @@ fn strings<'a>(args: &'a Value, key: &str) -> Vec<&'a str> {
 
 pub(super) fn create_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_tasks(&call.settings)?;
-    let anchor = host.lib(|lib| strict_anchor(lib, call))?;
     let title = str_arg(args, "title").unwrap_or("");
     if title.trim().is_empty() {
         return Err("title: it is empty; give the task a title".into());
@@ -425,13 +542,23 @@ pub(super) fn create_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> R
             );
         }
     };
+    let now = host.now();
+    let reminder = args
+        .get("reminder")
+        .map(|raw| reminder_arg(raw, due, now))
+        .transpose()?;
+    let cover = str_arg(args, "cover")
+        .map(|raw| color_named("cover", raw))
+        .transpose()?;
     let column = str_arg(args, "column");
     let description = str_arg(args, "description");
     let checklist = strings(args, "checklist");
     let labels = strings(args, "labels");
-    let card =
-        column.is_some() || description.is_some() || !checklist.is_empty() || !labels.is_empty();
-    let now = host.now();
+    let card = column.is_some()
+        || description.is_some()
+        || !checklist.is_empty()
+        || !labels.is_empty()
+        || cover.is_some();
     let out = host.lib_mut(|lib| -> Result<Value, String> {
         let id = match card {
             true => {
@@ -450,6 +577,12 @@ pub(super) fn create_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> R
         if let Some(repeat) = repeat {
             lib.set_repeat(id, repeat, now);
         }
+        if reminder.is_some() {
+            lib.set_reminder(id, reminder, now);
+        }
+        if cover.is_some() {
+            lib.set_card_cover(id, cover, now);
+        }
         if let Some(description) = description {
             lib.set_card_description(id, description, now);
         }
@@ -459,15 +592,14 @@ pub(super) fn create_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> R
         if !labels.is_empty() {
             set_labels(lib, id, &labels, now);
         }
-        // Under strict, a task of the project: tied to one of its notes.
-        if let Some(note) = anchor {
-            lib.link_task(id, note);
-        }
         let task = lib
             .task(id)
             .ok_or_else(|| "the task wasn't kept; try again".to_owned())?;
         Ok(task_entry(lib, call, task, false))
     })?;
+    if reminder.is_some() {
+        host.reminders_on();
+    }
     Ok(text(out))
 }
 
@@ -520,6 +652,20 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
     require_tasks(&call.settings)?;
     let scope = &call.scope;
     let has = |key: &str| args.as_object().is_some_and(|o| o.contains_key(key));
+    if let Some(delete) = args.get("delete").and_then(Value::as_bool) {
+        let others = args
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(key, _)| !matches!(key.as_str(), "task" | "delete" | "model"));
+        if others {
+            return Err("delete: give it with task alone; nothing was changed".into());
+        }
+        return match delete {
+            true => delete_task(host, call, args),
+            false => undelete_task(host, call, args).await,
+        };
+    }
     let title = str_arg(args, "title");
     if title.is_some_and(|title| title.trim().is_empty()) {
         return Err("title: it is empty; leave it out to keep the task's title".into());
@@ -534,6 +680,11 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
         None => None,
         Some(Value::Null) => Some(None),
         Some(value) => Some(Some(parse_estimate(value)?)),
+    };
+    let cover = match args.get("cover") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(value) => Some(Some(color_named("cover", value.as_str().unwrap_or(""))?)),
     };
     let column = str_arg(args, "column");
     let description = str_arg(args, "description");
@@ -550,6 +701,7 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
         ("untick", untick.is_some()),
         ("remove_step", remove_step.is_some()),
         ("labels", labels.is_some()),
+        ("cover", cover.is_some()),
     ]
     .into_iter()
     .filter(|(_, given)| *given)
@@ -560,9 +712,10 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
         || due.is_some()
         || estimate.is_some()
         || has("repeat")
+        || has("reminder")
         || !card_fields.is_empty();
     if !changes {
-        return Err("nothing to change: give title, done, due, column, description, add_checklist, tick, untick, remove_step, estimate, repeat, or labels".into());
+        return Err("nothing to change: give title, done, due, reminder, column, description, add_checklist, tick, untick, remove_step, estimate, repeat, labels, cover, or delete".into());
     }
 
     // A task that is a checklist line of a note takes its title and its
@@ -620,6 +773,17 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
                 Some(Some(parse_repeat(value.as_str().unwrap_or(""), due)?))
             }
         };
+        // A time on the due day counts from the due date the call gives,
+        // else the one the task has.
+        let reminder = match args.get("reminder") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(value) => Some(Some(reminder_arg(
+                value,
+                due.unwrap_or(current.due()),
+                now,
+            )?)),
+        };
         let column = match column {
             Some(name) => Some(column_named(lib, name)?),
             None => None,
@@ -660,6 +824,12 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
         }
         if let Some(estimate) = estimate {
             lib.set_estimate(task, estimate, now);
+        }
+        if let Some(reminder) = reminder {
+            lib.set_reminder(task, reminder, now);
+        }
+        if let Some(cover) = cover {
+            lib.set_card_cover(task, cover, now);
         }
         match repeat {
             Some(Some(repeat)) => {
@@ -720,6 +890,102 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
     if let Some(note) = line_note {
         keep_after(host, call, note);
     }
+    if args.get("reminder").is_some_and(|r| !r.is_null()) {
+        host.reminders_on();
+    }
+    Ok(text(out))
+}
+
+/// Deletes a task, as Delete in Flumen does: it leaves every list and
+/// the board, and a checklist line it was stays in its note as a plain
+/// line. Flumen keeps it, so `delete: false` with its id brings it back.
+fn delete_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
+    let now = host.now();
+    let out = host.lib_mut(|lib| -> Result<Value, String> {
+        let id = task_named(lib, call, str_arg(args, "task").unwrap_or(""))?;
+        // A checklist line of a note stops being tracked, which changes
+        // that note: as for its title and done state, that needs edit
+        // access. A task joined to a note the app can't see reads as none
+        // (`task_named`).
+        if lib.task(id).is_some_and(|task| line_locked(lib, call, task)) {
+            return Err(LINE_LOCKED.into());
+        }
+        let title = lib
+            .task(id)
+            .map(|task| task_title(lib, call, task))
+            .unwrap_or_default();
+        lib.delete_task(id, now);
+        Ok(json!({
+            "deleted": { "id": id.to_string(), "title": title },
+            "undo": call_text(call, "update_task", json!({ "task": id.to_string(), "delete": false })),
+        }))
+    })?;
+    Ok(text(out))
+}
+
+/// What deleting or bringing back a task that is a note's checklist line
+/// says when the app may not change that note.
+const LINE_LOCKED: &str =
+    "task: it is a checklist line in a note this connection can't edit; delete it in Flumen";
+
+/// Whether `task` is, or rejoins when brought back, a checklist line of a
+/// note this connection can't change.
+fn line_locked(lib: &AppLibrary, call: &Call, task: &Task) -> bool {
+    task.line().is_some_and(|line| {
+        (task.joined_line().is_some() || !task.is_live())
+            && (!call.settings.notes_access.can_write()
+                || !lib.ai_visible(line.space(), &call.scope))
+    })
+}
+
+/// Brings back a task deleted before, found by its id only: a deleted
+/// task's title may be any old one's.
+async fn undelete_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
+    let raw = str_arg(args, "task").unwrap_or("").trim();
+    let found = host.lib(|lib| -> Result<TaskId, String> {
+        let id = TaskId::parse_str(raw)
+            .filter(|id| {
+                lib.task(*id)
+                    .is_some_and(|task| task_shows(lib, call, task))
+            })
+            .ok_or_else(|| {
+                format!("task: no task has the id {raw:?}; give the id the reply to delete gave")
+            })?;
+        match lib.task(id).is_some_and(Task::is_live) {
+            true => Err(format!(
+                "delete: {raw:?} isn't deleted; nothing was changed"
+            )),
+            false
+                if lib
+                    .task(id)
+                    .is_some_and(|task| line_locked(lib, call, task)) =>
+            {
+                Err(LINE_LOCKED.replace("delete it", "bring it back"))
+            }
+            false => Ok(id),
+        }
+    })?;
+    let now = host.now();
+    // A task that was a checklist line joins it again, which needs its
+    // note's text.
+    for _ in 0..2 {
+        let needs = host.lib_mut(|lib| lib.restore_task(found, now).err());
+        match needs {
+            None => break,
+            Some(flumen_model::NeedsDocument(note)) => {
+                host.load(note)
+                    .await
+                    .map_err(|_| "task: its note couldn't be read; try again".to_owned())?;
+            }
+        }
+    }
+    let out = host.lib(|lib| {
+        let task = lib
+            .task(found)
+            .filter(|task| task.is_live())
+            .ok_or_else(|| "task: it couldn't come back; try again".to_owned())?;
+        Ok::<Value, String>(json!({ "restored": task_entry(lib, call, task, false) }))
+    })?;
     Ok(text(out))
 }
 

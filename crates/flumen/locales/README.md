@@ -65,6 +65,8 @@ msgstr[2] "{count} notatek"
 3. **Keep the name Flumen**, key names (Ctrl, Shift, Alt, Enter, Esc,
    Tab, Space, ↵), file names and format names (Markdown, PDF, PNG, SVG,
    TSV, JSON Canvas, `.ics`), and the names of other apps.
+   Keep the folder and note names AI apps look for in English, as AI,
+   Index, Preferences and Skills: Flumen and the apps find them by name.
 4. **Keep digits as they are.** Numbers reach the app as Western digits.
 5. **Do not change letter case for effect.** Write each text in the case
    your language uses for that kind of label. The app never upper- or
@@ -125,7 +127,9 @@ usual word of your language for that thing.
 | History, earlier version | feature name | History is a note's list of its earlier versions; restoring one puts the note back as it was. In Focus, "History" is the list of past focus sessions; the note says which. |
 | Trash | feature name | Where deleted notes and folders wait 30 days before they go for good. They can be restored until then. |
 | backup | ordinary word | One file holding all of Flumen's data, made with Back up now and read back with Restore. |
-| AI apps | ordinary word | Other programs on the PC that use AI, such as coding assistants, which Flumen lets read and change notes. |
+| AI apps | feature name | Other programs on the PC that use AI, such as Claude Code or Cursor, which Flumen lets read and change the notes the person shares. Also the Settings section where they are turned on and connected ("Settings, AI apps"). |
+| AI folder | feature name | The folder named AI where AI apps keep the notes they make: their layout (Index), Preferences, Skills, projects, topics and quick notes. The notes bar's AI row shows it. The folder's name stays AI. |
+| sharing tag, shared notes | feature name | The sharing tag (`#ai` unless changed) shares a note with AI apps wherever it is; the notes that carry it, or sit in a shared folder, are the shared notes. |
 | capture, quick capture | feature name | Quick capture writes a quick note from anywhere, even outside Flumen, into the Inbox. A capture is one such quick note. |
 | Inbox | feature name | The list of captures (quick notes) waiting to be moved into a note or made a task. |
 | companion | feature name | The small floating bar that stays on screen outside the main window, for quick capture and the timer. |

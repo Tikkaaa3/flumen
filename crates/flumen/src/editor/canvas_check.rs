@@ -1,6 +1,6 @@
 //! Checks a canvas's layout as the editor lays it out: how tall each box
 //! is, how wide a box's text runs, and where lines and their labels run
-//! into boxes or each other. The Local AI tools report these so a model can
+//! into boxes or each other. The AI apps' tools report these so a model can
 //! fix a diagram it can't see.
 
 use std::collections::HashMap;

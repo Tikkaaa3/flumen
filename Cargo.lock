@@ -1561,6 +1561,7 @@ dependencies = [
  "regex",
  "resvg",
  "roughr",
+ "serde",
  "serde_json",
  "sha2",
  "tray-icon",

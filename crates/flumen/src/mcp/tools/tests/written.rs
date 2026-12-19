@@ -12,7 +12,7 @@ use super::Bench;
 
 fn in_focus() -> Bench {
     let mut bench = Bench::new();
-    bench.connect(Some("Projects/Flumen"), false);
+    bench.work_in("Flumen");
     bench
 }
 

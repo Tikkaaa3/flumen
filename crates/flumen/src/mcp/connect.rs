@@ -176,15 +176,8 @@ struct SkillIds {
 }
 
 fn skill_ids(lib: &AppLibrary, scope: &AiScope) -> Vec<SkillIds> {
-    let Some(skills) = lib
-        .folders()
-        .find(|f| {
-            f.parent().is_none()
-                && f.name().trim().eq_ignore_ascii_case(SKILLS_FOLDER)
-                && lib.ai_folder_shows(f.id(), scope)
-        })
-        .map(|f| f.id())
-    else {
+    let home = lib.ai_home(scope);
+    let Some(skills) = lib.ai_home_child(home, SKILLS_FOLDER, scope) else {
         return Vec::new();
     };
     let visible = lib.ai_visible_notes(scope);
@@ -236,15 +229,19 @@ async fn load_all(
 }
 
 /// The projects whose `Index` notes Connect copies, as `context`
-/// and the instructions give them: every folder that can be a
-/// connection's project, by the one rule Settings offers them with
+/// and the instructions give them: every folder that can be an
+/// app's project, by the one rule Settings offers them with
 /// (`Library::ai_project_folders`), by its path, with its `Index`. Never
 /// cut: an Index left out would change with no word to the user. The
 /// instructions carry only
 /// the caller's own project's.
 fn project_indexes(lib: &AppLibrary, scope: &AiScope) -> Vec<(FolderId, String, SpaceId)> {
+    // The AI folder's `Index` is the layout, as the top-level one was: no
+    // project's.
+    let home = lib.ai_home(scope).folder();
     lib.ai_project_folders(scope)
         .into_iter()
+        .filter(|f| Some(*f) != home)
         .filter_map(|f| {
             let index = lib.ai_folder_index(Some(f), scope)?;
             Some((f, lib.folder_path(f), index))
@@ -309,12 +306,14 @@ fn own_markdown(lib: &AppLibrary, id: SpaceId) -> Option<String> {
 
 /// What Connect copies now, of the notes AI apps see with no project
 /// (so nothing private): `Preferences/Index`, the Preferences topics, each
-/// skill's pages, and each project's `Index`, each whole. The top-level
-/// `Index` is no instruction the apps get. A note whose document isn't in
+/// skill's pages, and each project's `Index`, each whole. The layout's
+/// `Index`, in the AI folder or at the top level, is no instruction the
+/// apps get. A note whose document isn't in
 /// memory is there as not loaded, so a note that comes in before it is
 /// loaded still counts.
 pub fn shared(lib: &AppLibrary, tag: &str) -> Shared {
     let scope = AiScope::new(tag.to_owned());
+    let home = lib.ai_home_path(lib.ai_home(&scope));
     let mut out = Shared::new();
     for pref in lib.ai_preferences(tag) {
         let body = match (lib.document(pref.id), lib.ai_page_lines(pref.id, tag)) {
@@ -334,6 +333,7 @@ pub fn shared(lib: &AppLibrary, tag: &str) -> Shared {
                 title: pref.topic.title.trim().to_owned(),
                 body,
                 own: own_markdown(lib, pref.id),
+                home: home.clone(),
             },
         );
     }
@@ -359,6 +359,7 @@ pub fn shared(lib: &AppLibrary, tag: &str) -> Shared {
                     title: flumen_model::link_title(note).trim().to_owned(),
                     body,
                     own: own_markdown(lib, id),
+                    home: home.clone(),
                 },
             );
         }
@@ -376,9 +377,28 @@ pub fn shared(lib: &AppLibrary, tag: &str) -> Shared {
             title: flumen_model::link_title(note).trim().to_owned(),
             body,
             own: own_markdown(lib, id),
+            home: home.clone(),
         });
     }
     out
+}
+
+/// The home Index controls routing and templates without being published
+/// by Connect. Include its visible text when judging and undoing AI edits.
+pub(super) fn guarded(lib: &AppLibrary, tag: &str) -> Shared {
+    let mut notes = shared(lib, tag);
+    let scope = AiScope::new(tag.to_owned());
+    let home = lib.ai_home(&scope);
+    if let Some(id) = lib.ai_home_index(home, &scope) {
+        notes.entry(id).or_insert_with(|| Entry {
+            place: Place::Layout,
+            home: lib.ai_home_path(home),
+            title: flumen_model::INDEX_TITLE.to_owned(),
+            body: page_markdown(lib, id, &scope).map_or(Body::NotLoaded, Body::Markdown),
+            own: own_markdown(lib, id),
+        });
+    }
+    notes
 }
 
 /// An `Index` page's text as `context` and the instructions give a
@@ -480,11 +500,12 @@ fn snapshot_of(lib: &AppLibrary, tag: &str, copied: &[(SpaceId, Entry)]) -> Snap
     let scope = AiScope::new(tag.to_owned());
     let context = lib.ai_context_with(&scope, &preferences_of(copied));
     Snapshot {
-        always: context.always,
+        always: super::tools::workspace::instructions(lib, &scope, context.always),
         always_truncated: context.always_truncated,
         topics: context.topic_lines,
         skills: skills_of(copied),
         setup_done: context.setup_done,
+        home: context.home,
     }
 }
 
@@ -494,19 +515,20 @@ fn snapshot_of(lib: &AppLibrary, tag: &str, copied: &[(SpaceId, Entry)]) -> Snap
 
 /// Answers the bridge's `instructions` request once the notes it reads are
 /// loaded: what its instructions carry of the user, for the app the
-/// request's `client` proves.
+/// request's `client` names.
 pub fn instructions_result(lib: &AppLibrary, req: &Value, settings: &McpSettings) -> Value {
     if !settings.enabled {
-        return json!({ "ok": false, "error": "Local AI (MCP) is disabled in Flumen Settings." });
+        return json!({ "ok": false, "error": "AI apps are off in Flumen. Turn them on in Flumen: Settings, AI apps." });
     }
     if !settings.notes_access.can_read() {
         return json!({ "ok": true, "result": { "setup_done": true, "notes": "off" } });
     }
-    let client = Client::from_request(req.get("client"), settings);
+    let client = Client::from_request(req.get("client"));
     let context = lib.ai_context(&client.scope(lib, settings));
     json!({ "ok": true, "result": {
         "setup_done": context.setup_done,
-        "always": context.always,
+        "home": context.home,
+        "always": super::tools::workspace::instructions(lib,&client.scope(lib,settings),context.always),
         "always_truncated": context.always_truncated,
         "topics": context.topics,
         "topic_lines": context.topic_lines.iter().map(|topic| json!({
@@ -516,7 +538,6 @@ pub fn instructions_result(lib: &AppLibrary, req: &Value, settings: &McpSettings
         })).collect::<Vec<_>>(),
         "project": context.project,
         "project_index": context.project_index,
-        "strict": context.strict,
         "can_write": settings.notes_access.can_write(),
     }})
 }

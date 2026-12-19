@@ -32,7 +32,7 @@ fn set_up() -> Bench {
         );
         assert!(!made.1, "{title}: {:?}", made.0);
     }
-    bench.connect(Some("Projects/Flumen"), false);
+    bench.work_in("Flumen");
     bench
 }
 
@@ -136,7 +136,7 @@ fn any_tool_takes_the_model_and_versions_name_it_until_midnight() {
 fn a_log_line_gets_the_users_date_and_the_app_name() {
     // Before setup: ISO dates.
     let mut bench = Bench::new();
-    bench.connect(Some("Projects/Flumen"), false);
+    bench.work_in("Flumen");
     let first = bench.ok("log", json!({ "text": "Saved the sync plan." }));
     assert_eq!(
         first["entry"],
@@ -234,7 +234,7 @@ fn notes_made_by_kind_lay_out_place_and_log_themselves() {
     );
 
     // A plan needs a project: the refusal gives the call to make.
-    bench.settings.connections.clear();
+    bench.work_in("Nowhere");
     let err = bench.err(
         "create_page",
         json!({ "kind": "plan", "title": "Lost plan", "goal": "x" }),
@@ -596,7 +596,11 @@ fn refusals_name_the_field_and_the_call_to_make() {
         "{err}"
     );
     // A tick with no Roadmap names note and shows the call.
-    bench.connect(Some("Projects/Flumen/Plans"), false);
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "Projects/Atlas", "markdown": "Atlas." }),
+    );
+    bench.work_in("Atlas");
     let err = bench.err("tick", json!({ "step": "Upload changes" }));
     assert!(
         err.starts_with("note: ") && err.contains("flumen tick"),
@@ -636,6 +640,43 @@ fn a_diagram_made_in_a_project_adds_its_log_line() {
         !log.contains("Quiet flow") && !log.contains("Borrow flow"),
         "{log}"
     );
+    bench.assert_nothing_private();
+}
+
+#[test]
+fn a_diagram_given_a_project_goes_to_its_diagrams_place() {
+    let mut bench = set_up();
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "Projects/Orbit", "markdown": "Orbit: the game.\n\n## Places\n- Diagrams: Drawings" }),
+    );
+    let canvas = json!({ "nodes": [{ "id": "a", "text": "Launch" }, { "id": "b", "text": "Orbit" }], "edges": [{ "fromNode": "a", "toNode": "b" }] });
+    // Another project than the app's own, by its name, with its own place.
+    let made = bench.ok(
+        "create_canvas",
+        json!({ "title": "Flight", "project": "Orbit", "canvas": canvas }),
+    );
+    assert_eq!(made["path"], "Projects/Orbit/Drawings/Flight", "{made}");
+    assert_eq!(made["logged"], true, "{made}");
+    assert!(markdown(&mut bench, "Projects/Orbit/Log").contains("Flight]]. (Claude Code)"));
+    // The app's own project gets no line: it has no Log yet.
+    let read = bench.ok("read", json!({ "note": "Projects/Flumen/Log" }));
+    assert_eq!(read["exists"], json!(false), "{read}");
+    // A folder and a project are two places: refused.
+    let err = bench.err(
+        "create_canvas",
+        json!({ "title": "Two", "project": "Orbit", "folder": "Topics", "canvas": canvas }),
+    );
+    assert!(
+        err.starts_with("project: a diagram goes in folder or in project"),
+        "{err}"
+    );
+    // A project that isn't there reads as one.
+    let err = bench.err(
+        "create_canvas",
+        json!({ "title": "Gone", "project": "Projects/Nowhere", "canvas": canvas }),
+    );
+    assert!(err.starts_with("project: "), "{err}");
     bench.assert_nothing_private();
 }
 
@@ -702,6 +743,85 @@ fn edit_page_appends_markdown_and_cards_without_an_ops_list() {
         json!({ "note": note, "under": "Nowhere", "append": "- x" }),
     );
     assert!(err.starts_with("append.under: no heading"), "{err}");
+    bench.assert_nothing_private();
+}
+
+#[test]
+fn a_project_s_preference_goes_under_preferences_in_its_index_in_one_call() {
+    let mut bench = set_up();
+    // The Index has the heading: the line goes at the end of its section.
+    let saved = bench.ok(
+        "create_page",
+        json!({ "kind": "preference", "project": "Projects/Flumen", "rule": "Run cargo fmt before a commit" }),
+    );
+    assert_eq!(
+        (saved["path"].clone(), saved["added"].clone()),
+        (json!("Projects/Flumen/Index"), json!(1)),
+        "{saved}"
+    );
+    let index = markdown(&mut bench, "Projects/Flumen/Index");
+    assert!(
+        index.trim_end().ends_with(
+            "- Keep .rs files CRLF.\n- Run cargo fmt before a commit. (26 Nov 2026, Claude Code)"
+        ),
+        "{index}"
+    );
+    // Again: no second line.
+    let again = bench.ok(
+        "create_page",
+        json!({ "kind": "preference", "project": "Flumen", "rule": "run cargo fmt before a commit." }),
+    );
+    assert_eq!(again["already"], json!(1), "{again}");
+    // An Index with no such heading gets one, after what it holds, and the
+    // section ends before a heading that follows.
+    bench.ok(
+        "create_page",
+        json!({ "title": "Index", "folder": "Projects/Orbit", "markdown": "Orbit: the game.\n\n## Notes\n- Ships in spring." }),
+    );
+    bench.ok(
+        "create_page",
+        json!({ "kind": "preference", "project": "Projects/Orbit", "rules": ["Use metric units.", "Name levels by number."] }),
+    );
+    let orbit = markdown(&mut bench, "Projects/Orbit/Index");
+    assert!(
+        orbit.trim_end().ends_with(
+            "- Ships in spring.\n\n## Preferences\n\n- Use metric units. (26 Nov 2026, Claude Code)\n- Name levels by number. (26 Nov 2026, Claude Code)"
+        ),
+        "{orbit}"
+    );
+    bench.ok(
+        "edit_page",
+        json!({ "note": "Projects/Orbit/Index", "append": "## Later\n- Port to consoles." }),
+    );
+    bench.ok(
+        "create_page",
+        json!({ "kind": "preference", "project": "Projects/Orbit", "rule": "Keep saves small." }),
+    );
+    let orbit = markdown(&mut bench, "Projects/Orbit/Index");
+    assert!(
+        orbit.contains("- Name levels by number. (26 Nov 2026, Claude Code)\n- Keep saves small. (26 Nov 2026, Claude Code)\n\n## Later"),
+        "{orbit}"
+    );
+    // A project with no Index gets one holding the section.
+    bench.ok(
+        "create_page",
+        json!({ "title": "Plan", "folder": "Projects/Comet", "markdown": "A plan." }),
+    );
+    let made = bench.ok(
+        "create_page",
+        json!({ "kind": "preference", "project": "Projects/Comet", "rule": "Write in British English." }),
+    );
+    assert_eq!(made["made"], json!(true), "{made}");
+    assert_eq!(
+        markdown(&mut bench, "Projects/Comet/Index").trim_end(),
+        "## Preferences\n\n- Write in British English. (26 Nov 2026, Claude Code)"
+    );
+    // A topic and a project are two places: refused.
+    let err = bench.err(
+        "create_page",
+        json!({ "kind": "preference", "project": "Projects/Orbit", "topic": "Rust", "rule": "x" }),
+    );
+    assert!(err.starts_with("topic: a project's preference"), "{err}");
     bench.assert_nothing_private();
 }
 

@@ -1,6 +1,6 @@
 //! Nothing private comes out: by id, by path, in counts, in listings, in
-//! search lines, in links, in the context, or in an error; a strict
-//! connection stays in its project; and access that is off stays off.
+//! search lines, in links, in the context, or in an error; and access
+//! that is off stays off.
 
 use flumen_model::{
     CanvasNodeSpec, CanvasSpec, LinkTarget, Marks, NodeCard, SpaceId, parse_markdown,
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{Bench, all_on};
 use crate::mcp::NotesAccess;
-use crate::mcp::settings::{ConnectionSettings, McpSettings, WayIn};
+
 use crate::mcp::tools::SavedFilter;
 
 /// The names of a list of `{path, ..}` entries.
@@ -75,14 +75,11 @@ fn board_of_cards(bench: &mut Bench) -> SpaceId {
 
 #[test]
 fn a_note_card_to_a_private_note_says_note_card_and_nothing_more() {
-    a_note_card_to_a_private_note_says_note_card_and_nothing_more_as(true);
-    a_note_card_to_a_private_note_says_note_card_and_nothing_more_as(false);
+    a_note_card_to_a_private_note_says_note_card_and_nothing_more_as();
 }
 
-/// For a caller whose code proves its app (`true`), or one that proves
-/// nothing, which no connection is strict for here.
-fn a_note_card_to_a_private_note_says_note_card_and_nothing_more_as(proven: bool) {
-    let mut bench = Bench::caller(proven);
+fn a_note_card_to_a_private_note_says_note_card_and_nothing_more_as() {
+    let mut bench = Bench::new();
     let board = board_of_cards(&mut bench);
     let sync_plan = bench.world.sync_plan;
     bench.host.reopen();
@@ -172,14 +169,11 @@ fn a_note_card_to_a_private_note_says_note_card_and_nothing_more_as(proven: bool
 
 #[test]
 fn no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path() {
-    no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path_as(true);
-    no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path_as(false);
+    no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path_as();
 }
 
-/// For a caller whose code proves its app (`true`), or one that proves
-/// nothing, which no connection is strict for here.
-fn no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path_as(proven: bool) {
-    let mut bench = Bench::caller(proven);
+fn no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path_as() {
+    let mut bench = Bench::new();
     let w = &bench.world;
     let (hidden_idea, hidden_loose, hidden_day) = (
         w.hidden_idea.to_string(),
@@ -517,14 +511,11 @@ fn no_tool_gives_a_private_note_folder_or_name_by_id_or_by_path_as(proven: bool)
 
 #[test]
 fn no_tool_shares_a_folder_or_makes_a_private_note_visible() {
-    no_tool_shares_a_folder_or_makes_a_private_note_visible_as(true);
-    no_tool_shares_a_folder_or_makes_a_private_note_visible_as(false);
+    no_tool_shares_a_folder_or_makes_a_private_note_visible_as();
 }
 
-/// For a caller whose code proves its app (`true`), or one that proves
-/// nothing, which no connection is strict for here.
-fn no_tool_shares_a_folder_or_makes_a_private_note_visible_as(proven: bool) {
-    let mut bench = Bench::caller(proven);
+fn no_tool_shares_a_folder_or_makes_a_private_note_visible_as() {
+    let mut bench = Bench::new();
     let lib = bench.host.library();
     let shared_before: Vec<_> = lib
         .folders()
@@ -614,36 +605,7 @@ fn with_the_trash_off_a_note_in_it_reads_as_gone() {
 }
 
 #[test]
-fn a_strict_connection_is_not_left_by_naming_another_app() {
-    let mut bench = Bench::new();
-    bench.connect(Some("Projects/Flumen"), true);
-    // Its own code: its project.
-    let own = bench.ok("browse", json!({}));
-    assert_eq!(own["folder"], "Projects/Flumen");
-    // `flumen --app terminal`, or Codex's name, from the strict app's shell
-    // with its code: still the strict app, whatever it names.
-    let code = bench.settings.codes["claude"].clone();
-    bench.client = json!({ "app": "terminal", "via": "command", "connection": code });
-    let named = bench.ok("browse", json!({}));
-    assert_eq!(named["folder"], "Projects/Flumen");
-    // With no code, or a wrong one: the most restrictive scope, nothing,
-    // even working in a folder named like a shared project.
-    for client in [
-        json!({ "app": "terminal", "via": "command", "connection": null, "cwd": r"C:\Work\Flumen" }),
-        json!({ "app": "codex", "via": "command", "connection": "0".repeat(64), "cwd": r"D:\src\flumen" }),
-        json!({ "app": "unknown", "via": "mcp", "cwd": r"C:\Work\Flumen" }),
-    ] {
-        bench.client = client.clone();
-        let err = bench.err("browse", json!({}));
-        assert!(err.contains("strict"), "{client}: {err}");
-        let found = bench.ok("search", json!({ "query": "plan" }));
-        assert_eq!(found["hits"], json!([]), "{client}");
-    }
-    bench.assert_nothing_private();
-}
-
-#[test]
-fn a_strict_connection_sees_and_changes_only_its_project() {
+fn the_project_is_the_shared_folder_named_like_the_one_the_app_works_in() {
     let mut bench = Bench::new();
     let prefs = {
         let now = bench.host.now;
@@ -667,82 +629,8 @@ fn a_strict_connection_sees_and_changes_only_its_project() {
         false,
         &[],
     );
-    bench.connect(Some("Projects/Flumen"), true);
-
-    let start = bench.ok("browse", json!({}));
-    assert_eq!(start["folder"], "Projects/Flumen");
-    assert_eq!(start["index"], "Flumen is a notes app.");
-    assert_eq!(paths(&start["folders"]), ["Projects/Flumen/Plans"]);
-    assert!(
-        paths(&start["recent"])
-            .iter()
-            .all(|p| p.starts_with("Projects/Flumen/"))
-    );
-    let outside = bench.err("browse", json!({ "folder": "" }));
-    assert!(outside.contains("this connection is strict"), "{outside}");
-    bench.err("browse", json!({ "folder": "Diary" }));
-    // Visible to other connections, and not there for this one.
-    for note in ["Loose note", "Diary/Tagged day", "Preferences/Rust"] {
-        let err = bench.err("read", json!({ "note": note }));
-        assert!(err.starts_with("note: no visible note"), "{err}");
-    }
-    let by_id = bench.err("read", json!({ "note": bench.world.loose.to_string() }));
-    assert!(by_id.starts_with("note: no visible note"), "{by_id}");
-    let found = bench.ok("search", json!({ "query": "loose thought" }));
-    assert_eq!(found["total"], json!(0));
-    let found = bench.ok("search", json!({ "query": "sync" }));
-    assert!(
-        paths(&found["hits"])
-            .iter()
-            .all(|p| p.starts_with("Projects/Flumen/")),
-        "{found}"
-    );
-    // New notes go to the project, and nowhere outside it.
-    let made = bench.ok("create_page", json!({ "title": "Notes", "markdown": "x" }));
-    assert_eq!(made["path"], "Projects/Flumen/Notes");
-    for folder in ["", "Diary", "Topics/New"] {
-        let err = bench.err(
-            "create_page",
-            json!({ "title": "Out", "markdown": "x", "folder": folder }),
-        );
-        assert!(err.starts_with("folder: "), "{err}");
-    }
-    let err = bench.err(
-        "organize",
-        json!({ "notes": ["Projects/Flumen/Notes"], "move_to": "Diary" }),
-    );
-    assert!(err.contains("outside the project folder"), "{err}");
-    bench.err("trash", json!({ "notes": ["Loose note"] }));
-    bench.err(
-        "edit_page",
-        json!({ "note": "Loose note", "ops": [{ "op": "append", "markdown": "x" }] }),
-    );
-    // The user's instructions still come; the topics, which it can't read,
-    // don't.
-    let context = bench.ok("context", json!({}));
-    assert_eq!(context["project"]["path"], "Projects/Flumen");
-    assert_eq!(context["project"]["strict"], true);
-    assert_eq!(context["project"]["index"], "Flumen is a notes app.");
-    assert_eq!(context["always"], json!(["Use PowerShell, not bash."]));
-    assert!(context.get("topics").is_none(), "{context}");
-    assert_eq!(context["save_to"], "Projects/Flumen");
-
-    // Strict with a project that doesn't show, or with none, sees nothing.
-    for project in [Some("Vault"), Some("No such"), None] {
-        bench.connect(project, true);
-        let err = bench.err("browse", json!({}));
-        assert!(err.contains("strict and has no project folder"), "{err}");
-        assert_eq!(bench.ok("search", json!({ "query": "sync" }))["total"], 0);
-        bench.err("read", json!({ "note": "Projects/Flumen/Roadmap" }));
-        bench.err("create_page", json!({ "title": "x", "markdown": "x" }));
-    }
-    let note = bench.ok("context", json!({}));
-    assert!(note["note"].as_str().unwrap().contains("sees no notes"));
-    bench.assert_nothing_private();
-
-    // Without a connection in Settings, the project is the visible folder
-    // named after the one the app works in, and nothing is held to it.
-    bench.settings.connections.clear();
+    // The project is the visible folder named after the one the app works
+    // in, and nothing is held to it.
     bench.client = json!({ "app": "codex", "via": "mcp", "cwd": "D:\\src\\flumen\\" });
     let start = bench.ok("browse", json!({}));
     assert_eq!(start["folder"], "Projects/Flumen");
@@ -759,14 +647,11 @@ fn a_strict_connection_sees_and_changes_only_its_project() {
 
 #[test]
 fn access_that_is_off_refuses_and_isnt_listed() {
-    access_that_is_off_refuses_and_isnt_listed_as(true);
-    access_that_is_off_refuses_and_isnt_listed_as(false);
+    access_that_is_off_refuses_and_isnt_listed_as();
 }
 
-/// For a caller whose code proves its app (`true`), or one that proves
-/// nothing, which no connection is strict for here.
-fn access_that_is_off_refuses_and_isnt_listed_as(proven: bool) {
-    let mut bench = Bench::caller(proven);
+fn access_that_is_off_refuses_and_isnt_listed_as() {
+    let mut bench = Bench::new();
     let listed = |bench: &mut Bench| -> Vec<String> {
         bench.request("tools/list", json!({}))["result"]["tools"]
             .as_array()
@@ -775,7 +660,7 @@ fn access_that_is_off_refuses_and_isnt_listed_as(proven: bool) {
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    assert_eq!(listed(&mut bench).len(), 20);
+    assert_eq!(listed(&mut bench).len(), 21);
 
     // Read only: every write is refused, and nothing changed.
     bench.settings = crate::mcp::McpSettings {
@@ -849,7 +734,14 @@ fn access_that_is_off_refuses_and_isnt_listed_as(proven: bool) {
     }
     assert_eq!(
         listed(&mut bench),
-        ["context", "tasks", "create_task", "update_task", "timer"]
+        [
+            "context",
+            "tasks",
+            "create_task",
+            "update_task",
+            "board",
+            "timer"
+        ]
     );
     let context = bench.ok("context", json!({}));
     assert_eq!(
@@ -900,7 +792,7 @@ fn access_that_is_off_refuses_and_isnt_listed_as(proven: bool) {
             .unwrap()
             .is_active()
     );
-    // Local AI off: nothing answers.
+    // AI apps off: nothing answers.
     bench.settings.enabled = false;
     let reply = bench.request("tools/list", json!({}));
     assert_eq!(reply["ok"], false);
@@ -911,14 +803,11 @@ fn access_that_is_off_refuses_and_isnt_listed_as(proven: bool) {
 
 #[test]
 fn an_agent_finds_a_shared_note_in_the_trash_and_restores_it() {
-    an_agent_finds_a_shared_note_in_the_trash_and_restores_it_as(true);
-    an_agent_finds_a_shared_note_in_the_trash_and_restores_it_as(false);
+    an_agent_finds_a_shared_note_in_the_trash_and_restores_it_as();
 }
 
-/// For a caller whose code proves its app (`true`), or one that proves
-/// nothing, which no connection is strict for here.
-fn an_agent_finds_a_shared_note_in_the_trash_and_restores_it_as(proven: bool) {
-    let mut bench = Bench::caller(proven);
+fn an_agent_finds_a_shared_note_in_the_trash_and_restores_it_as() {
+    let mut bench = Bench::new();
     // `Roadmap` is in the shared `Projects/Flumen`, which tagged it.
     let trashed = bench.ok("trash", json!({ "notes": ["Projects/Flumen/Roadmap"] }));
     assert_eq!(trashed["trashed"][0]["path"], "Projects/Flumen/Roadmap");
@@ -940,171 +829,6 @@ fn an_agent_finds_a_shared_note_in_the_trash_and_restores_it_as(proven: bool) {
     let err = bench.err("restore", json!({ "notes": ["Projects/Flumen/Roadmap"] }));
     assert!(err.contains("no visible note"), "{err}");
     bench.assert_nothing_private();
-}
-
-#[test]
-fn a_caller_with_no_code_never_picks_a_project_by_its_folder() {
-    let mut bench = Bench::new();
-    bench.connect(Some("Projects/Flumen"), true);
-    // Another app with no code, working in a folder named like the strict
-    // app's project, or like the shared project: nothing.
-    for client in [
-        json!({ "app": "codex", "via": "command", "connection": null, "cwd": r"C:\Work\Flumen" }),
-        json!({ "app": "claude", "via": "command", "connection": null, "cwd": r"C:\Work\Flumen" }),
-        json!({ "app": "unknown", "via": "mcp", "cwd": r"C:\Work\Flumen" }),
-    ] {
-        bench.client = client.clone();
-        let err = bench.err("browse", json!({}));
-        assert!(err.contains("strict"), "{client}: {err}");
-        let found = bench.ok("search", json!({ "query": "plan" }));
-        assert_eq!(found["hits"], json!([]), "{client}");
-        bench.err("read", json!({ "note": "Projects/Flumen/Roadmap" }));
-        // The scope itself: strict, with no project.
-        let caller = crate::mcp::tools::Client::from_request(Some(&client), &bench.settings);
-        let scope = caller.scope(bench.host.library(), &bench.settings);
-        assert!(scope.strict, "{client}");
-        assert_eq!(scope.project, None, "{client}");
-    }
-    // With none strict, a caller that proves nothing sees what every
-    // connection sees: the shared notes, and nothing private.
-    bench.connect(Some("Projects/Flumen"), false);
-    bench.client =
-        json!({ "app": "codex", "via": "command", "connection": null, "cwd": r"C:\Work\Flumen" });
-    let found = bench.ok("search", json!({ "query": "plan" }));
-    assert!(!found["hits"].as_array().unwrap().is_empty());
-    bench.ok("read", json!({ "note": "Projects/Flumen/Roadmap" }));
-    bench.assert_nothing_private();
-}
-
-#[test]
-fn a_strict_app_on_the_repo_folder_name_waits_for_the_user_to_allow_its_project() {
-    let mut bench = Bench::new();
-    let atlas = {
-        let now = bench.host.now;
-        let lib = bench.host.library();
-        let projects = lib
-            .folders()
-            .find(|f| f.name() == "Projects")
-            .map(|f| f.id())
-            .unwrap();
-        let atlas = lib.create_folder("Atlas", Some(projects), now).unwrap();
-        lib.set_folder_shared(atlas, true, now).unwrap();
-        atlas
-    };
-    bench.page("Atlas notes", "Atlas only.", Some(atlas), false, &[]);
-    bench.connect(None, true);
-    bench.client = json!({ "app": "claude", "via": "command", "cwd": r"C:\Work\Flumen" });
-    // Even a list asks: what it asks for waits, and the app sees nothing.
-    bench.request("tools/list", json!({}));
-    assert_eq!(
-        bench.settings.connections["claude"].asks.as_deref(),
-        Some("Projects/Flumen"),
-        "the ask waits in Settings"
-    );
-    assert_eq!(bench.settings.connections["claude"].project, None);
-    let first = bench.err("browse", json!({}));
-    assert!(first.contains("allow the project it asks for"), "{first}");
-    let found = bench.ok("search", json!({ "query": "roadmap" }));
-    assert_eq!(found["hits"], json!([]));
-    // Another folder later doesn't change what it asked for.
-    bench.client = json!({ "app": "claude", "via": "command", "cwd": r"C:\Work\Atlas" });
-    bench.err("browse", json!({}));
-    assert_eq!(
-        bench.settings.connections["claude"].asks.as_deref(),
-        Some("Projects/Flumen")
-    );
-    // The user allows it in Settings: that project, and no other.
-    {
-        let c = bench.settings.connections.get_mut("claude").unwrap();
-        c.project = c.asks.take();
-    }
-    let later = bench.ok("browse", json!({}));
-    assert_eq!(later["folder"], "Projects/Flumen");
-    let found = bench.ok("search", json!({ "query": "atlas" }));
-    assert_eq!(found["hits"], json!([]));
-    // Saved and read back.
-    let dir = bench.host.dir.0.clone();
-    bench.settings.connections.get_mut("claude").unwrap().asks = Some("Projects/Atlas".into());
-    bench.settings.save(&dir).unwrap();
-    assert_eq!(
-        McpSettings::load(&dir).connections["claude"]
-            .asks
-            .as_deref(),
-        Some("Projects/Atlas")
-    );
-}
-
-#[test]
-fn a_code_another_app_inherits_gets_the_stricter_connection() {
-    let mut bench = Bench::new();
-    // Claude Code isn't strict; Codex is, to Projects/Flumen.
-    bench.connect(None, false);
-    bench.settings.connections.insert(
-        "codex".into(),
-        ConnectionSettings {
-            project: Some("Projects/Flumen".into()),
-            strict: true,
-            ..ConnectionSettings::default()
-        },
-    );
-    bench
-        .settings
-        .connected
-        .insert("claude".into(), WayIn::Command);
-    bench.settings.connected.insert("codex".into(), WayIn::Mcp);
-    bench.ok("browse", json!({}));
-    let code = bench.settings.codes["claude"].clone();
-    // `codex exec` run from Claude Code's shell: the command it runs finds
-    // Claude Code's markers first, so it runs as Claude Code with Claude
-    // Code's code, and Codex's markers and process too. The client comes
-    // from the command's own detection.
-    let env_of = |pairs: &'static [(&'static str, &'static str)], code: String| {
-        move |name: &str| match name {
-            "FLUMEN_CONNECTION" => Some(code.clone()),
-            _ => pairs
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, v)| (*v).to_owned()),
-        }
-    };
-    let env = env_of(
-        &[
-            ("AI_AGENT", "claude-code_2-1-332_agent"),
-            ("CLAUDECODE", "1"),
-            ("CODEX_THREAD_ID", "019a"),
-        ],
-        code.clone(),
-    );
-    let parents: Vec<String> = ["pwsh.exe", "codex.exe", "pwsh.exe", "claude.exe"]
-        .map(str::to_owned)
-        .into();
-    bench.client = flumen_mcp::detect::command_client(
-        flumen_mcp::detect::detect(&env, &parents),
-        &flumen_mcp::detect::found(&env, &parents),
-        Some(std::path::Path::new(r"C:\Work\Elsewhere")),
-        env("FLUMEN_CONNECTION").as_deref(),
-    );
-    assert_eq!(bench.client["app"], "claude");
-    let start = bench.ok("browse", json!({}));
-    assert_eq!(start["folder"], "Projects/Flumen");
-    let outside = bench.err("browse", json!({ "folder": "" }));
-    assert!(outside.contains("strict"), "{outside}");
-    let found = bench.ok("search", json!({ "query": "loose" }));
-    assert_eq!(found["hits"], json!([]), "outside Codex's project");
-    // Naming another app with `--app` doesn't hide Codex.
-    bench.client["app"] = json!("terminal");
-    bench.err("browse", json!({ "folder": "" }));
-    // Claude Code itself, with its code and only its own markers, isn't
-    // held.
-    let own = env_of(&[("CLAUDECODE", "1")], code.clone());
-    let parents_own: Vec<String> = ["pwsh.exe", "claude.exe"].map(str::to_owned).into();
-    bench.client = flumen_mcp::detect::command_client(
-        flumen_mcp::detect::detect(&own, &parents_own),
-        &flumen_mcp::detect::found(&own, &parents_own),
-        None,
-        Some(&code),
-    );
-    bench.ok("browse", json!({ "folder": "" }));
 }
 
 #[test]
@@ -1559,4 +1283,21 @@ fn a_write_that_would_change_a_private_link_is_refused() {
     let words = hidden_link_words(&mut bench, todo);
     assert_eq!(words.as_deref(), Some("Hidden idea"));
     bench.assert_nothing_private();
+}
+
+#[test]
+fn multilingual_private_titles_never_produce_search_hits() {
+    let mut bench = Bench::new();
+    let folder = bench.world.flumen;
+    let title = "今日は東京へ行く café";
+    let hidden = bench.page(title, "Private", None, false, &[]);
+    let note = bench.page("Public link", " visible", Some(folder), false, &[]);
+    bench.user_link(note, hidden, title);
+    bench.host.reopen();
+    for query in ["東京", "cafe"] {
+        let found = bench.ok("search", json!({"query":query}));
+        assert_eq!(found["total"], 0, "{found}");
+    }
+    let found = bench.ok("search", json!({"query":"visible"}));
+    assert!(!found.to_string().contains("東京"));
 }

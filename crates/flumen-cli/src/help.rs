@@ -23,14 +23,14 @@ current folder is deleted once the call is done. In names, - and _ are the
 same.
 
 Exit codes: 0 done, 1 the tool said error, 2 a usage error, 3 Flumen can't be
-reached, Local AI is off, or there is no Flumen data folder there.";
+reached, AI apps are off in Flumen, or there is no Flumen data folder there.";
 
 pub const USAGE: &str = "\
 Usage:
   flumen <tool> [value] [name=value ...]
   flumen help <tool>";
 
-const OFF_TOOLS: &str = "A tool that is off in Flumen isn't listed. To turn it on, open Flumen, then Settings, Local AI.";
+const OFF_TOOLS: &str = "A tool that is off in Flumen isn't listed. To turn it on, open Flumen, then Settings, AI apps.";
 
 /// The tool list with one line per tool.
 pub fn overview(tools: &[Value]) -> String {
@@ -40,7 +40,7 @@ pub fn overview(tools: &[Value]) -> String {
     let names: Vec<&str> = tools.iter().map(name).collect();
     let width = names.iter().map(|n| n.len()).max().unwrap_or(0);
     if tools.is_empty() {
-        out.push_str("  (none: Local AI gives this connection no tools)\n");
+        out.push_str("  (none: Flumen gives this connection no tools)\n");
     }
     for (tool, name) in tools.iter().zip(&names) {
         let summary = first_sentence(description(tool));
@@ -338,7 +338,7 @@ mod tests {
             );
         }
         assert!(
-            text.contains("Settings, Local AI"),
+            text.contains("Settings, AI apps"),
             "it says how to turn a tool on"
         );
         assert!(text.contains("Exit codes"));

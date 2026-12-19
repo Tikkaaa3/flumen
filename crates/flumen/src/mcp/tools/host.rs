@@ -1,5 +1,5 @@
 //! The tools' host in the app: GPUI's `App`, the library entity, the
-//! store, and the Local AI bridge.
+//! store, and the AI apps bridge.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -63,6 +63,16 @@ impl Host for AppHost<'_> {
         self.cx.update(|cx| Clock::now(cx))
     }
 
+    fn review(
+        &mut self,
+        call: &super::Call,
+        key: &str,
+        found: super::setup::Found,
+    ) -> super::Reply {
+        self.cx
+            .update(|cx| super::review::review(cx, call, key, found))
+    }
+
     fn today(&mut self) -> Day {
         self.cx.update(|cx| Clock::today(cx))
     }
@@ -116,17 +126,16 @@ impl Host for AppHost<'_> {
             .ok()
     }
 
-    fn record_managed(&mut self, note: SpaceId) {
-        let _ = self.bridge.update(self.cx, |bridge, cx| {
-            bridge.record_managed([note]);
-            cx.notify();
-        });
-    }
-
     fn saved(&mut self, saved: &[crate::mcp::changes::Change]) {
         let _ = self
             .bridge
             .update(self.cx, |bridge, cx| bridge.saved(saved, cx));
+    }
+
+    fn reminders_on(&mut self) {
+        if !self.cx.update(|cx| crate::replay::probing(cx)) {
+            crate::platform::register_toasts();
+        }
     }
 
     fn set_blocking(&mut self, on: bool) {

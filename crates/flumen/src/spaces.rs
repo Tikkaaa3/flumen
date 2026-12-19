@@ -12,8 +12,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use flumen_model::{
-    BlockId, Layout, Lifecycle, NoteFilter, NoteSort, Page, Space, SpaceId, TRASH_RETENTION_DAYS,
-    TagColor, TagId, TagMatch, TaskId, Timestamp,
+    BlockId, FolderId, Layout, Lifecycle, NoteFilter, NoteSort, Page, Space, SpaceId,
+    TRASH_RETENTION_DAYS, TagColor, TagId, TagMatch, TaskId, Timestamp,
 };
 use flumen_store::Writer;
 use gpui::{
@@ -408,7 +408,15 @@ pub struct SpacesPage {
     review_focus: FocusHandle,
     /// What the bar lists, and in what order, for the session.
     filter: NoteFilter,
-    managed: HashSet<SpaceId>,
+    /// The top-level `AI` folder while AI apps are on: the bar's AI entry
+    /// shows it as its own tree.
+    ai_root: Option<FolderId>,
+    /// The main tree leaves `ai_root` out: it is the home AI apps keep
+    /// their notes in, not the older top-level layout.
+    ai_hides: bool,
+    /// AI apps' notes still have the layout from before the AI folder, so
+    /// the AI entry offers to move them.
+    ai_at_top: bool,
     ai_tag: Option<String>,
     /// Which of the bar's places shows, Starred, Scratch, AI or the Trash,
     /// and the view from before one came on.
@@ -789,7 +797,9 @@ impl SpacesPage {
             review_load_gen: 0,
             review_focus: cx.focus_handle(),
             filter: NoteFilter::default(),
-            managed: HashSet::new(),
+            ai_root: None,
+            ai_hides: false,
+            ai_at_top: false,
             ai_tag: None,
             places: Places::default(),
             search,
@@ -1170,8 +1180,14 @@ impl SpacesPage {
     fn create(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.popover = None;
         self.leave_trash();
+        let root = self.bar_root();
         self.edit(cx, |library, now| {
-            library.new_note(layout, now);
+            if let Some(id) = library.new_note(layout, now)
+                && root.is_some()
+            {
+                let _ = library.set_space_folder(id, root);
+                library.mark_made_new(id);
+            }
         });
     }
 
@@ -1272,26 +1288,37 @@ impl SpacesPage {
             let settings = bridge.read(cx).settings();
             settings.enabled.then(|| settings.allowlist_tag.clone())
         });
-        if tag.is_none() {
-            if self.ai_only() {
-                self.set_place(None);
+        if tag.is_none() && self.ai_only() {
+            self.set_place(None);
+        }
+        (self.ai_root, self.ai_hides, self.ai_at_top) = match &tag {
+            None => (None, false, false),
+            Some(tag) => {
+                let library = self.library.read(cx);
+                let scope = flumen_model::AiScope::new(tag.clone());
+                let home = library.ai_home(&scope);
+                // The main tree leaves the AI folder out only once AI
+                // apps have their Index in it, from setup or Move. A
+                // folder named AI the person made and shared stays where
+                // they see it: sharing a folder never moves it.
+                let settled = library.ai_home_index(home, &scope).is_some();
+                let root = home.folder().or_else(|| {
+                    library
+                        .child_folders(None)
+                        .into_iter()
+                        .find(|f| f.name().eq_ignore_ascii_case(flumen_model::AI_FOLDER))
+                        .map(|f| f.id())
+                });
+                match home {
+                    // A private `AI` is the person's own: an ordinary folder
+                    // in the main tree, and the AI entry has none to show
+                    // and no Move.
+                    flumen_model::AiHome::Taken => (None, false, false),
+                    flumen_model::AiHome::Top => (root, false, true),
+                    flumen_model::AiHome::Folder(_) => (root, root.is_some() && settled, false),
+                }
             }
-            self.managed.clear();
-        }
-        if tag.is_some()
-            && let Some(bridge) = crate::mcp::get(cx)
-        {
-            self.managed = bridge
-                .read(cx)
-                .managed_notes()
-                .filter(|id| {
-                    self.library
-                        .read(cx)
-                        .space(*id)
-                        .is_some_and(|space| space.is_active())
-                })
-                .collect();
-        }
+        };
         self.ai_tag = tag;
         let theme = *cx.global::<Theme>();
         let library = self.library.read(cx);
@@ -1363,7 +1390,11 @@ impl SpacesPage {
         } else {
             Vec::new()
         };
-        let empty = (ids.is_empty() && trash_folders.is_empty()).then(|| self.empty_text(library));
+        // The old layout's AI view says nothing under its Move row: the
+        // row says where the notes are.
+        let empty =
+            (ids.is_empty() && trash_folders.is_empty() && !(self.ai_only() && self.ai_at_top))
+                .then(|| self.empty_text(library));
         // Picks belong to the tree: the Trash and the flat list let go of them.
         if !self.shows_tree() && !self.picks.is_empty() {
             self.picks.clear();
@@ -2125,6 +2156,8 @@ impl SpacesPage {
             tr("No notes yet. Make one with +.")
         } else if !self.filter.query.trim().is_empty() {
             tr("No note’s name holds that.")
+        } else if self.ai_only() && !self.narrows() {
+            tr("No notes from AI apps yet.")
         } else {
             tr("No notes match the filters.")
         }
@@ -5466,26 +5499,52 @@ impl SpacesPage {
                 .filter(|id| library.trash_folder_of(*id).is_none())
                 .collect();
         }
-        if !self.filter.trash
-            && !self.filter.favorites
+        // The AI entry lists the AI folder's notes as a tree of their own;
+        // the main tree, while it is AI apps' home, leaves them out.
+        let in_root = |root: FolderId, id: &SpaceId| {
+            library
+                .space_folder(*id)
+                .is_some_and(|folder| library.folder_within(folder, root))
+        };
+        if self.ai_only() {
+            return match self.ai_root {
+                Some(root) => ids.iter().copied().filter(|id| in_root(root, id)).collect(),
+                None => Rc::from([]),
+            };
+        }
+        if self.places.on.is_none()
+            && self.ai_hides
             && self.changed_by_ai.is_none()
-            && !self.managed.is_empty()
+            && let Some(root) = self.ai_root
         {
             return ids
                 .iter()
                 .copied()
-                .filter(|id| self.managed.contains(id) == self.ai_only())
+                .filter(|id| !in_root(root, id))
                 .collect();
-        }
-        if self.ai_only() && self.managed.is_empty() {
-            return Rc::from([]);
         }
         ids
     }
 
+    /// The folder the bar's tree starts from: the AI folder in the AI
+    /// entry, else the top level. A new note or folder, and a drop on the
+    /// list, land there.
+    fn bar_root(&self) -> Option<FolderId> {
+        self.ai_root.filter(|_| self.ai_only())
+    }
+
+    /// Whether `folder` is the AI folder or inside it while the main tree
+    /// leaves it out.
+    fn hidden_in_main(&self, folder: Option<FolderId>, library: &AppLibrary) -> bool {
+        match (self.ai_root, folder) {
+            (Some(root), Some(folder)) if self.ai_hides => library.folder_within(folder, root),
+            _ => false,
+        }
+    }
+
     /// Whether anything but the order narrows what the bar lists.
     fn narrows(&self) -> bool {
-        self.ai_only() || self.filter.narrows() || self.changed_by_ai.is_some()
+        self.filter.narrows() || self.changed_by_ai.is_some()
     }
 
     /// Turns **Changed by AI** on or off; on, it asks the store which notes

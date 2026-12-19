@@ -338,7 +338,7 @@ pub struct Library<P: Persist> {
     card_study: study::CardStudy,
     /// What links to each note, and the titles note links last showed.
     note_links: note_links::NoteLinks,
-    /// The tag that lets AI apps see a note, from Local AI settings; the
+    /// The tag that lets AI apps see a note, from Settings, AI apps; the
     /// app sets it with `set_ai_tag`. Folders shared with AI apps put it on
     /// their notes.
     ai_tag: crate::tag::TagName,
@@ -1174,6 +1174,8 @@ fn touch(
 }
 
 mod ai;
+mod ai_folders;
+mod ai_home;
 mod ai_scope;
 mod ai_tagging;
 mod board;
@@ -1206,6 +1208,8 @@ pub use ai::{
     LabelAt, MeasureBox, NOTE_CARD_SIZE, NodeCard, PageEdits, PageOp, Removed, ShapeLabel,
     UpdatedCanvas, label_shape, parse_allowlist_tag, shape_label, shape_labels,
 };
+pub use ai_folders::{FolderEdit, FolderEditKind, FolderPlace};
+pub use ai_home::{AiHome, HomeMove, is_setup_line};
 pub use ai_scope::{
     AI_PATH_DEPTH_MAX, ALWAYS_MAX, AiAuthor, AiContext, AiPreference, AiScope, AiTopic,
     INDEX_LINE_MAX, INDEX_TITLE, PREFERENCES_FOLDER, PROJECT_INDEX_MAX, PROJECTS_FOLDER, PathError,
@@ -1263,6 +1267,8 @@ pub use tags::{RECENT_WINDOW_MS, Refused, Renamed, SpaceFilter, SpacesView};
 use tasks::Tasks;
 pub use vault::{KnownTitles, VaultBody, VaultBuild, VaultFile, VaultImported};
 
+#[cfg(test)]
+mod ai_home_tests;
 #[cfg(test)]
 mod ai_scope_tests;
 #[cfg(test)]

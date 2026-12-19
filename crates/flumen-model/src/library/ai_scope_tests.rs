@@ -255,61 +255,29 @@ fn the_trimmed_tree_shows_shared_folders_their_parents_and_folders_of_tagged_not
 }
 
 #[test]
-fn strict_sees_only_its_project_and_a_private_project_sees_nothing() {
+fn a_project_only_says_where_to_start_and_a_private_one_counts_as_none() {
     let w = world();
     let lib = &w.lib;
-    let strict = scope().with_project(Some(w.flumen), true);
+    // The project limits nothing: every shared note still shows.
+    let s = scope().with_project(Some(w.flumen));
+    assert!(lib.ai_visible(w.loose, &s));
+    assert!(lib.ai_visible(w.tagged_day, &s));
+    assert_eq!(lib.ai_project(&s), Some(w.flumen));
+    assert_eq!(lib.ai_resolve_folder("/", &s), Ok(None));
     assert_eq!(
-        titles(&lib.ai_visible_notes(&strict)),
-        ["Roadmap", "Sync plan"]
+        lib.ai_resolve_folder("Diary", &s).is_ok(),
+        lib.ai_resolve_folder("Diary", &scope()).is_ok()
     );
-    assert!(!lib.ai_visible(w.loose, &strict));
-    assert!(!lib.ai_visible(w.tagged_day, &strict));
-    assert_eq!(
-        paths(lib, &lib.ai_visible_folders(&strict)),
-        ["Projects/Flumen", "Projects/Flumen/Plans"]
-    );
-    assert_eq!(
-        lib.ai_resolve_note("Projects/Flumen/Plans/Sync plan", &strict),
-        Ok(w.sync_plan)
-    );
-    let outside = lib.ai_resolve_folder("Diary", &strict).unwrap_err();
-    assert_eq!(
-        outside.to_string(),
-        "\"Diary\" is outside the project folder \"Projects/Flumen\", and this connection is \
-         strict; use a path inside it"
-    );
-    assert!(matches!(
-        lib.ai_resolve_folder("/", &strict),
-        Err(PathError::OutsideProject { .. })
-    ));
-    assert_eq!(
-        lib.ai_resolve_folder("projects/flumen", &strict),
-        Ok(Some(w.flumen))
-    );
-    assert!(matches!(
-        lib.ai_resolve_note("Loose note", &strict),
-        Err(PathError::NoNote { .. })
-    ));
-    // Not strict, the same project only says where to start.
-    let loose = scope().with_project(Some(w.flumen), false);
-    assert!(lib.ai_visible(w.loose, &loose));
-    assert_eq!(lib.ai_project(&loose), Some(w.flumen));
-
     // A project folder that doesn't show counts as none, and names nothing.
     for private in [w.secret, w.secret_inner] {
-        let strict = scope().with_project(Some(private), true);
-        assert!(lib.ai_project(&strict).is_none());
-        assert!(lib.ai_visible_notes(&strict).is_empty());
-        assert!(lib.ai_visible_folders(&strict).is_empty());
-        let error = lib.ai_resolve_folder("Secret", &strict).unwrap_err();
-        assert_eq!(error, PathError::NoProject);
-        clean(&error.to_string());
-        clean(&format!("{:?}", lib.ai_context(&strict)));
+        let s = scope().with_project(Some(private));
+        assert!(lib.ai_project(&s).is_none());
+        assert_eq!(
+            titles(&lib.ai_visible_notes(&s)),
+            titles(&lib.ai_visible_notes(&scope()))
+        );
+        clean(&format!("{:?}", lib.ai_context(&s)));
     }
-    // Strict with no project sees nothing either.
-    let none = scope().with_project(None, true);
-    assert!(lib.ai_visible_notes(&none).is_empty());
 }
 
 #[test]
@@ -317,9 +285,8 @@ fn no_function_and_no_error_names_a_private_folder_or_note() {
     let mut w = world();
     let scopes = [
         scope(),
-        scope().with_project(Some(w.flumen), true),
-        scope().with_project(Some(w.secret), false),
-        scope().with_project(Some(w.secret), true),
+        scope().with_project(Some(w.flumen)),
+        scope().with_project(Some(w.secret)),
     ];
     // Paths an agent might try, none naming a private thing itself.
     let asks = [
@@ -566,23 +533,6 @@ fn an_agent_makes_shared_folders_and_stops_at_a_private_one() {
             .unwrap()
             .is_some()
     );
-
-    // Strict: only inside the project.
-    let strict = scope().with_project(Some(w.flumen), true);
-    assert!(matches!(
-        w.lib.ai_ensure_folder("Topics/Other", &strict, t(56)),
-        Err(PathError::OutsideProject { .. })
-    ));
-    assert!(matches!(
-        w.lib.ai_ensure_folder("", &strict, t(56)),
-        Err(PathError::OutsideProject { .. })
-    ));
-    let decisions = w
-        .lib
-        .ai_ensure_folder("Projects/Flumen/Decisions", &strict, t(57))
-        .unwrap()
-        .unwrap();
-    assert!(w.lib.ai_folder_shows(decisions, &strict));
 }
 
 #[test]
@@ -611,16 +561,10 @@ fn a_new_or_moved_note_from_an_agent_is_always_tagged() {
     assert!(w.lib.space(in_projects).unwrap().tags().contains(&tag));
     assert!(w.lib.ai_visible(in_projects, &s));
 
-    // Not into a private folder, nor the top level under strict.
+    // Not into a private folder.
     assert_eq!(
         w.lib
             .create_ai_page_in(Some("No"), vec![], Some(w.secret), &s, &[], t(62)),
-        Err(AiNoteError::NotFound)
-    );
-    let strict = scope().with_project(Some(w.flumen), true);
-    assert_eq!(
-        w.lib
-            .create_ai_page_in(Some("No"), vec![], None, &strict, &[], t(62)),
         Err(AiNoteError::NotFound)
     );
     let canvas = w
@@ -629,13 +573,13 @@ fn a_new_or_moved_note_from_an_agent_is_always_tagged() {
             Some("Diagram"),
             CanvasSpec::default(),
             Some(w.flumen),
-            &strict,
+            &s,
             &[],
             &|_, _| [40., 20.],
             t(63),
         )
         .unwrap();
-    assert!(w.lib.ai_visible(canvas.space_id, &strict));
+    assert!(w.lib.ai_visible(canvas.space_id, &s));
 
     // An agent's move out of the shared folder keeps the tag, so the note
     // stays visible to it.
@@ -687,11 +631,6 @@ fn scoped_edits_reach_shared_notes_and_never_private_ones() {
     }];
     assert_eq!(
         w.lib.ai_apply_page_ops(w.hidden_day, &s, None, ops, t(71)),
-        Err(AiNoteError::NotFound)
-    );
-    let strict = scope().with_project(Some(w.flumen), true);
-    assert_eq!(
-        w.lib.ai_find_block(w.tagged_day, &strict, "x"),
         Err(AiNoteError::NotFound)
     );
 }
@@ -809,7 +748,7 @@ fn an_index_note_is_found_by_title_and_gives_its_first_line() {
 #[test]
 fn the_context_gives_ten_always_lines_the_topics_and_the_project_index() {
     let mut w = world();
-    let s = scope().with_project(Some(w.flumen), false);
+    let s = scope().with_project(Some(w.flumen));
     assert!(!w.lib.ai_context(&s).setup_done);
     let prefs = w
         .lib
@@ -889,22 +828,14 @@ fn the_context_gives_ten_always_lines_the_topics_and_the_project_index() {
         context.project_index.as_deref(),
         Some("Flumen is a notes app.\n\n- Plans go in Plans/")
     );
-    assert!(!context.strict);
-
-    // Strict: the user's instructions still come, the topics don't.
-    let strict = scope().with_project(Some(w.flumen), true);
-    let context = w.lib.ai_context(&strict);
-    assert!(context.strict && context.setup_done);
-    assert_eq!(context.root_index, None, "it sits outside the project");
-    assert_eq!(context.always.len(), ALWAYS_MAX);
-    assert!(context.topics.is_empty() && context.topic_lines.is_empty());
-    assert!(context.project_index.is_some());
-    let strict_notes = w.lib.ai_context_notes(&strict);
-    assert!(!strict_notes.contains(&rust) && !strict_notes.contains(&three_d));
+    let notes = w
+        .lib
+        .ai_context_notes(&scope().with_project(Some(w.flumen)));
+    assert!(notes.contains(&rust) && notes.contains(&three_d));
 
     // A long project Index is cut.
     let mut w = world();
-    let s = scope().with_project(Some(w.flumen), false);
+    let s = scope().with_project(Some(w.flumen));
     page(
         &mut w.lib,
         "Index",
