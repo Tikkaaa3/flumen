@@ -680,8 +680,7 @@ fn paint(n: u32, units: f32, at: impl Fn(f32, f32, f32) -> (Rgb, f32)) -> Vec<u8
     rgba
 }
 
-/// The app tile, `n`×`n` RGBA. It is one tile in both themes and with
-/// either accent: its own edge holds it apart from a dark taskbar.
+/// The midnight tile. Its own edge holds it apart from a dark taskbar.
 pub fn tile_rgba(dark: bool, blue: bool, n: u32) -> Vec<u8> {
     let tile = Tile::new(dark, blue, n as f32);
     paint(n, 64., |x, y, aa| tile.at(x, y, aa))
@@ -902,26 +901,73 @@ mod tests {
         }
     }
 
-    /// Writes the four app icons in `assets` from the tile, each with every
-    /// size Windows asks for, as PNG frames. Run it after changing the tile:
+    const APP_ICONS: [(&str, bool, bool); 4] = [
+        ("flumen.ico", false, false),
+        ("flumen-dark.ico", true, false),
+        ("flumen-blue.ico", false, true),
+        ("flumen-blue-dark.ico", true, true),
+    ];
+
+    #[test]
+    fn windows_icons_have_white_or_midnight_tiles_with_clear_corners() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        for (name, dark, _) in APP_ICONS {
+            let ico = std::fs::read(assets.join(name)).unwrap();
+            let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+            assert_eq!(count, 11);
+            for entry in ico[6..].chunks_exact(16).take(count) {
+                let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
+                let frame = image::load_from_memory(&ico[offset..])
+                    .unwrap()
+                    .into_rgba8();
+                let n = frame.width();
+                let background = frame.get_pixel(n / 4, n / 4).0;
+                assert_eq!(background[3], 255, "{name} {n}");
+                if dark {
+                    assert!(background[0] < 100, "{name} {n}");
+                } else {
+                    assert_eq!(background, [255; 4], "{name} {n}");
+                }
+                assert!(frame.get_pixel(0, 0)[3] < 32, "{name} {n}");
+                assert_ne!(frame.get_pixel(n / 2, n / 2).0, background, "{name} {n}");
+            }
+        }
+    }
+
+    fn app_icon(dark: bool, blue: bool, n: u32) -> Vec<u8> {
+        if dark {
+            return tile_rgba(true, blue, n);
+        }
+        let master = Master::of(n as f32, true);
+        let glyph = Glyph::from(&master);
+        let ink = lin([21., 28., 52.]);
+        paint(n, 64., |x, y, aa| {
+            let alpha = cover(squircle(x, y, master.tile), aa);
+            let wave = glyph.wave.distance(x, y, 4.);
+            let mut stem = cover(glyph.stem.distance(x, y, 4.), aa);
+            if glyph.gap > 0. {
+                stem *= 1. - cover(wave - glyph.gap, aa);
+            }
+            let base = over([1.; 3], 1., ink, stem).0;
+            let colour = lin(spectrum(glyph.share(x), true));
+            (over(base, 1., colour, cover(wave, aa)).0, alpha)
+        })
+    }
+
+    /// Writes the four app icons in `assets`, each with every size Windows
+    /// asks for, as PNG frames. Run it after changing the artwork:
     /// `cargo test -p flumen write_app_icons -- --ignored`.
     #[test]
     #[ignore]
     fn write_app_icons() {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-        let icons = [
-            ("flumen.ico", false, false),
-            ("flumen-dark.ico", true, false),
-            ("flumen-blue.ico", false, true),
-            ("flumen-blue-dark.ico", true, true),
-        ];
-        for (name, dark, blue) in icons {
+        for (name, dark, blue) in APP_ICONS {
             let sizes = [16u32, 20, 24, 32, 40, 48, 64, 72, 96, 128, 256];
             let frames: Vec<Vec<u8>> = sizes
                 .iter()
                 .map(|&n| {
                     let mut png = Vec::new();
-                    image::RgbaImage::from_raw(n, n, tile_rgba(dark, blue, n))
+                    image::RgbaImage::from_raw(n, n, app_icon(dark, blue, n))
                         .unwrap()
                         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
                         .unwrap();

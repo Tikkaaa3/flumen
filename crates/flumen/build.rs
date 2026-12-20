@@ -5,7 +5,7 @@
 //!
 //! On Windows it also compiles the four app icons in `assets` as icon
 //! resources `1` to `4` and links them into the `flumen` binary. Resource
-//! `1`, the light red icon, supplies Explorer, shortcuts, the `.pdf`
+//! `1`, the light icon, supplies Explorer, shortcuts, the `.pdf`
 //! Open-with entry, and GPUI's window class icon.
 
 use std::path::{Path, PathBuf};
@@ -39,8 +39,7 @@ fn main() {
     copy_if_changed(&dll, &profile.join("pdfium.dll"));
 }
 
-/// The app icons, in resource ID order from `1`: light and dark (the
-/// paper and slate tiles) with the red frame, then with the blue one.
+/// White and midnight tiles for each accent group, in resource ID order.
 /// `platform::set_window_icon` and the shortcut sync pick one by the
 /// Light/Dark and Accent settings, as `Theme::icon_index` says.
 const ICONS: [&str; 4] = [

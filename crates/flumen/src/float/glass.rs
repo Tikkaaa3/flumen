@@ -274,10 +274,12 @@ pub fn paint_glyph(bounds: Bounds<Pixels>, stem: Hsla, wave: Hue, window: &mut W
     paint_strokes(&platform::Glyph::alone(side), bounds, stem, wave, window);
 }
 
-/// Paints the app's tile in `bounds`: the midnight square lit from above
-/// with its light edge, the white stem and the wave in the logo's colours.
-/// The edge keeps the tile apart from dark chrome as well as light.
-pub fn paint_tile_mark(bounds: Bounds<Pixels>, window: &mut Window) {
+/// The standalone mark on light chrome and the Windows tile on dark chrome.
+pub fn paint_app_mark(bounds: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
+    if !theme.dark {
+        paint_glyph(bounds, rgb(0x151c34).into(), Glass::of(theme).hue(), window);
+        return;
+    }
     // The app's icon as Windows shows it in the taskbar, drawn for exactly
     // this many device pixels and placed on whole ones, so each of its
     // pixels is one of the screen's: no scaling and no path edges.

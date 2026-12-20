@@ -24,7 +24,7 @@ use gpui::{
     WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 
-pub use glass::paint_tile_mark;
+pub use glass::paint_app_mark;
 pub use prefs::load as load_bar_prefs;
 pub use quick::Kept;
 

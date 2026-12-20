@@ -2896,7 +2896,7 @@ impl Workspace {
             .gap(px(6.))
             .pb(px(60.))
             .bg(theme.sheet)
-            .child(orbit_tile(42.))
+            .child(orbit_mark(42.))
             .child(
                 div()
                     .mt(px(12.))
@@ -2945,13 +2945,11 @@ fn layout_icon(layout: Layout) -> crate::editor::icons::Glyph {
     }
 }
 
-/// The Orbit tile `side` px square. Its own light edge keeps its midnight
-/// square apart from the chrome behind it in either theme.
-pub fn orbit_tile(side: f32) -> AnyElement {
+pub fn orbit_mark(side: f32) -> AnyElement {
     canvas(
         |_, _, _| (),
-        move |bounds: Bounds<Pixels>, _, window, _| {
-            crate::float::paint_tile_mark(bounds, window);
+        move |bounds: Bounds<Pixels>, _, window, cx| {
+            crate::float::paint_app_mark(bounds, cx.global::<Theme>(), window);
         },
     )
     .size(px(side))

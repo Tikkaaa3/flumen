@@ -1273,7 +1273,7 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .window_control_area(gpui::WindowControlArea::Drag)
-                    .child(crate::tabs::orbit_tile(RAIL_MARK)),
+                    .child(crate::tabs::orbit_mark(RAIL_MARK)),
             )
             .children(RAIL.into_iter().enumerate().map(
                 |(ix, (entry, id, label, action, glyph))| {
