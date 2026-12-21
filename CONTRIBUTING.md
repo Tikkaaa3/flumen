@@ -12,7 +12,7 @@ Please don't paste private notes, sign-in tokens or other personal data into an 
 
 ## Pull requests
 
-Flumen doesn't accept pull requests. It is developed in a private repository and published here with each release. Its source is offered under a noncommercial license with separate commercial licensing, which outside code would complicate. Pull requests are closed without review.
+Flumen doesn't accept outside pull requests. One person develops it here, and its source is offered under a noncommercial license with separate commercial licensing, which outside code would complicate. Pull requests from others are closed without review.
 
 The best way to help with code is an issue that describes the problem and, if you found it, where it happens.
 

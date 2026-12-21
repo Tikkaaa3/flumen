@@ -149,7 +149,7 @@ $gates = @(
         Paths = @('crates/flumen/src/**', 'scripts/check-keyboard.ps1', 'scripts/keyboard/**') }
     @{ Name = 'check-a11y'; Run = 'beside'; Args = @()
         Paths = @('crates/flumen/src/**', 'scripts/check-a11y.ps1', 'scripts/a11y/**') }
-    @{ Name = 'compare-pages'; Run = 'beside'; Args = @('-Baseline', '6ecc983')
+    @{ Name = 'compare-pages'; Run = 'beside'; Args = @('-Baseline', '28aa981f')
         Paths = @($editor, $spaces, 'scripts/compare-pages.ps1') }
     @{ Name = 'check-pages'; Run = 'session'; Args = @()
         Paths = @($editor, 'scripts/check-pages.ps1') }

@@ -1,6 +1,6 @@
 # Architecture
 
-Flumen is a desktop notes app for Windows, written in Rust on GPUI. This document describes how the code works now. Read it before you change a subsystem, and edit it in the same pull request when your change makes a sentence here false.
+Flumen is a desktop notes app for Windows, written in Rust on GPUI. This document describes how the code works now. Read it before you change a subsystem, and edit it in the same change when your change makes a sentence here false.
 
 The records under `docs/decisions/` hold the reasons for the choices that are costly to reverse.
 
@@ -933,7 +933,7 @@ AI apps on the PC use Flumen through one set of tools. When **Let AI apps use Fl
 
 - The methods are `tools/list` (with `detail: "full"`, every field of every argument, for `flumen help`), `tools/call`, `ping`, and `instructions`, which `connect::instructions_reply` answers before the tools' dispatch. `prompts/list` and `resources/list` answer empty lists for older bridges.
 - `client` is `{app, app_name, via, cwd}`: the app's key (`unknown` when it gives none Flumen knows), its name for history, `command` or `mcp`, and the folder it works in. `Client::scope` makes the `AiScope`: the tag and the project named after the working folder (`project_for_cwd`, which finds `Projects/<repo>` or `AI/Projects/<repo>`). A tool's own `project` argument names another for that call.
-- Any process on the PC can open the pipe and name any app, and every app sees the same shared notes, so the app's name is only a label for history, notices, and Recent AI changes. A `connection` or `apps` field that a bridge or command from before 2.0 sends is ignored.
+- Only programs running as your Windows account can open the pipe: its access list (`current_user_pipe_sddl` in `platform/pipe.rs`) names your account alone, and it refuses remote clients. Any of those programs can name any app, and every app sees the same shared notes, so the app's name is only a label for history, notices, and Recent AI changes. A `connection` or `apps` field that a bridge or command from before 2.0 sends is ignored.
 
 **The tools.** `mcp/tools/` holds the 21 tools, one file per job: `context`, `browse`, `search`, `read`, `create_page`, `create_canvas`, `edit_page`, `edit_canvas`, `organize`, `trash`, `restore`, `tasks`, `create_task`, `update_task`, `board`, `timer`, `setup`, and the task tools `note`, `log`, `decide`, and `tick`. `view.rs` draws the pictures `read` gives with `render` or `image`; a call to `view` says so.
 
@@ -1210,7 +1210,7 @@ Every change keeps the standing gates green.
 
 A gate that fails beside others runs once more, alone, after them. If it passes alone, the run still passes, and the summary says `PASSED ALONE AFTER FAILING BESIDE OTHERS` with both logs. That gate is load-sensitive, and its check needs a fix or the gate needs `alone`. A gate that fails alone fails the run.
 
-`6ecc983` is the commit Pages is compared against. The script builds it in a separate worktree, runs the same replay on both builds, and requires identical reports and dumps. The head build opens its window with `--window-size 1040x716`, taller by the toolbar's 36 px, so its document area is the size of the baseline's, which has no toolbar. Pass the commit explicitly. The script's default, `m4-prep`, is a branch name that a fresh clone has only as `origin/m4-prep`.
+`28aa981f` is the commit Pages is compared against, and the script's default. The script builds it in a separate worktree, runs the same replay on both builds, and requires identical reports and dumps. The head build opens its window with `--window-size 1040x716`, taller by the toolbar's 36 px, so its document area is the size of the baseline's, which has no toolbar.
 
 `check-pages.ps1`, `check-paging.ps1`, `check-fold.ps1`, `check-float-real.ps1`, and the measure scripts are not standing gates, because they need the real mouse and keyboard, or for `measure-images.ps1` the foreground on a quiet PC. `scripts/gates.ps1` never runs them, and `-List` names each one whose paths a change touches as needing a session at the PC. Run them in a session at the PC after a change to the editor's input, layout, or painting, or for `check-float-real.ps1`, to the companion's input or foreground.
 

@@ -1,5 +1,5 @@
 # Proves Pages behaves as it did before M4's canvas editor.
-#   pwsh -File scripts/compare-pages.ps1 [-Baseline m4-prep]
+#   pwsh -File scripts/compare-pages.ps1 [-Baseline <commit>]
 # It builds -Baseline in a separate worktree with its own target directory,
 # seeds the same 20-page document with 200 strokes through each build's own
 # seed, and runs the same replay on both: it scrolls, clicks, types, adds a
@@ -24,7 +24,7 @@
 # dump's one `space` line, the note's name, which is mapped back to the
 # baseline's "20 pages" and compared like every other line.
 param(
-    [string]$Baseline = 'm4-prep',
+    [string]$Baseline = '28aa981f',
     [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-compare-pages')
 )
 

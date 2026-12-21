@@ -35,7 +35,7 @@ Check ($embedded.Count -ge 2 -and -not @($embedded | Where-Object { -not (Test-P
 # `only` names the whole selection. `all` means every gate this script can
 # run. `with` names gates that must be among the selection.
 $cases = @(
-    @{ what = 'ordinary documentation'; files = 'README.md,ROADMAP.md,docs/architecture.md,crates/flumen/locales/README.md'; only = @() }
+    @{ what = 'ordinary documentation'; files = 'README.md,CONTRIBUTING.md,docs/architecture.md,crates/flumen/locales/README.md'; only = @() }
     @{ what = 'the embedded skill'; files = 'crates/flumen/skill/flumen/SKILL.md'; only = @('check') }
     @{ what = 'documentation beside a rulebook'; files = 'README.md,crates/flumen/skill/flumen/rulebooks/canvas.md'; only = @('check') }
     @{ what = 'the CLI source'; files = 'crates/flumen-cli/src/args.rs'; all = $true }
