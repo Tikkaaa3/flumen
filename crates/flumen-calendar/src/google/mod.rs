@@ -20,7 +20,11 @@ use crate::event::{Event, When};
 use crate::net::{Http, Request, Response, encode};
 use crate::zone::{Local, Zone};
 
-pub const SCOPES: &str = "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.app.created";
+/// What a sign-in asks for, and nothing wider: the list of calendars, the
+/// events on them to read, and a calendar of Flumen's own to write to.
+pub const SCOPES: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly \
+    https://www.googleapis.com/auth/calendar.events.readonly \
+    https://www.googleapis.com/auth/calendar.app.created";
 
 /// The name of the calendar Flumen creates for tasks.
 pub const TASK_CALENDAR: &str = "Flumen";

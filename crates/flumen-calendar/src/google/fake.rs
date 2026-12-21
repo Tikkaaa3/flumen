@@ -38,6 +38,8 @@ pub struct State {
     pub gone: bool,
     /// Refuse the refresh token.
     pub signed_out: bool,
+    /// The permissions the token answer names, when it names them.
+    pub granted: Option<String>,
     /// Answer 500 to this many calls from now on, after `fail_after` more
     /// succeed.
     pub fail_after: Option<usize>,
@@ -75,6 +77,7 @@ impl Fake {
             page_size: 250,
             gone: false,
             signed_out: false,
+            granted: None,
             fail_after: None,
             log: vec![],
             next_calendar: 1,
@@ -290,11 +293,12 @@ fn route(
             if state.signed_out {
                 (400, json!({"error": "invalid_grant"}))
             } else {
-                (
-                    200,
-                    json!({"access_token": "fake-access", "expires_in": 3600,
-                        "refresh_token": "fake-refresh"}),
-                )
+                let mut reply = json!({"access_token": "fake-access", "expires_in": 3600,
+                    "refresh_token": "fake-refresh"});
+                if let Some(granted) = &state.granted {
+                    reply["scope"] = json!(granted);
+                }
+                (200, reply)
             }
         }
         ("GET", ["calendar", "v3", "users", "me", "calendarList"]) => {

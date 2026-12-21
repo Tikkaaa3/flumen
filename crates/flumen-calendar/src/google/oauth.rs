@@ -54,6 +54,8 @@ pub fn challenge(verifier: &str) -> String {
 pub enum SignInError {
     /// The person closed the page, refused, or took too long.
     Cancelled,
+    /// A permission on Google's page was left unticked.
+    NotAllowed,
     /// Google refused the request or the code.
     Refused(String),
     Network(String),
@@ -63,10 +65,24 @@ impl std::fmt::Display for SignInError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SignInError::Cancelled => f.write_str("The sign-in was cancelled."),
+            SignInError::NotAllowed => f.write_str(
+                "Flumen needs every permission on Google\u{2019}s page. Sign in again and tick each box.",
+            ),
             SignInError::Refused(why) => write!(f, "Google refused the sign-in ({why})."),
             SignInError::Network(why) => write!(f, "Google can\u{2019}t be reached ({why})."),
         }
     }
+}
+
+/// Whether every permission a sign-in asks for is in `granted`, Google's
+/// list of the ones given. Its page has a box for each, and one left
+/// unticked still signs in. An answer without the list counts as all.
+fn all_granted(granted: Option<&str>) -> bool {
+    granted.is_none_or(|granted| {
+        SCOPES
+            .split_whitespace()
+            .all(|asked| granted.split_whitespace().any(|given| given == asked))
+    })
 }
 
 /// A sign-in waiting for the browser.
@@ -143,6 +159,9 @@ impl SignIn {
         let response = http.send(&request).map_err(|e| SignInError::Network(e.0))?;
         let body = response.json().unwrap_or(serde_json::Value::Null);
         match body["refresh_token"].as_str() {
+            Some(_) if response.status == 200 && !all_granted(body["scope"].as_str()) => {
+                Err(SignInError::NotAllowed)
+            }
             Some(token) if response.status == 200 => Ok(token.to_owned()),
             _ => Err(SignInError::Refused(
                 body["error"]
@@ -233,6 +252,10 @@ fn answer(
         } else {
             SignInError::Refused(error.clone())
         }));
+    }
+    if !all_granted(fields.get("scope").map(String::as_str)) {
+        respond(&mut stream, "Flumen wasn\u{2019}t signed in.");
+        return Some(Err(SignInError::NotAllowed));
     }
     respond(&mut stream, "Flumen is signed in to Google Calendar.");
     fields.get("code").cloned().map(Ok)
@@ -328,6 +351,62 @@ mod tests {
             assert!(refused.contains("didn\u{2019}t come from Flumen"));
         }
         assert!(right.contains("Flumen is signed in"));
+    }
+
+    #[test]
+    fn a_sign_in_asks_for_the_smallest_permissions() {
+        let endpoints = Endpoints::local("http://127.0.0.1:9");
+        let (sign_in, ..) = begin(&endpoints);
+        let query = sign_in.url.split_once('?').unwrap().1;
+        let scope = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("scope="))
+            .unwrap();
+        assert_eq!(
+            decode(scope).split(' ').collect::<Vec<_>>(),
+            [
+                "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+                "https://www.googleapis.com/auth/calendar.events.readonly",
+                "https://www.googleapis.com/auth/calendar.app.created",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_permission_left_unticked_is_not_a_sign_in() {
+        let some = SCOPES.split_whitespace().next().unwrap();
+        // Google names the permissions in the browser's answer, in the
+        // token's, or in both.
+        for (in_browser, in_token, signed_in) in [
+            (None, None, true),
+            (Some(SCOPES), Some(SCOPES), true),
+            (Some(some), Some(some), false),
+            (None, Some(some), false),
+        ] {
+            let fake = super::super::fake::Fake::start();
+            fake.with(|s| s.granted = in_token.map(str::to_owned));
+            let endpoints = Endpoints::local(&fake.base());
+            let (sign_in, client, send) = begin(&endpoints);
+            let mut path = format!("/?code=abc&state={}", sign_in.state);
+            if let Some(scope) = in_browser {
+                path.push_str(&format!("&scope={}", encode(scope)));
+            }
+            let browser = std::thread::spawn(move || send(&path));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let http = crate::net::WinHttp::new(Duration::from_secs(2)).unwrap();
+            let result =
+                sign_in.finish(&http, &endpoints, &client, Duration::from_secs(20), &cancel);
+            let page = browser.join().unwrap();
+            if signed_in {
+                assert_eq!(result, Ok("fake-refresh".into()));
+                assert!(page.contains("Flumen is signed in"), "{page}");
+            } else {
+                assert_eq!(result, Err(SignInError::NotAllowed));
+                if in_browser.is_some() {
+                    assert!(page.contains("wasn\u{2019}t signed in"), "{page}");
+                }
+            }
+        }
     }
 
     #[test]
