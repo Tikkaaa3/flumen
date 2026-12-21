@@ -1860,8 +1860,8 @@ pub fn remove_code_env(path: &Path) -> Result<(), String> {
 /// Where a write of `path` lands: the file a symbolic link there names,
 /// followed a few links deep, so a config a dotfiles folder links in stays
 /// a link. A link to a network path is refused, so Windows never signs in
-/// to another computer for it. (PR #118's
-/// `flumen_store::write_atomic_through_link` does this in the store.)
+/// to another computer for it. (`flumen_store::write_atomic_through_link`
+/// does this in the store.)
 fn through_link(path: &Path) -> Result<PathBuf, String> {
     let mut at = path.to_path_buf();
     for _ in 0..8 {

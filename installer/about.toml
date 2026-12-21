@@ -3,8 +3,9 @@
 #
 # A library offered under several licenses is listed under the first of
 # these it accepts, so GPL and LGPL choices are never taken. MIT comes
-# first because it asks for no NOTICE file. scripts/third-party-notices.ps1
-# adds the NOTICE files of the libraries that are Apache-2.0 only.
+# first because it asks for no NOTICE file. No library taken under
+# Apache-2.0 ships a NOTICE file today; if one ever does, its text must be
+# added to the notices.
 accepted = [
     "MIT",
     "MIT-0",

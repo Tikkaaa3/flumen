@@ -44,7 +44,7 @@ if ($running) {
 # command (flumen-cli) is built the same way, so it reaches the same folder.
 $env:FLUMEN_INSTALLER_BUILD = '1'
 try {
-    cargo build --release -q -p flumen -p flumen-store -p flumen-cli --bins --examples
+    cargo build --release --locked -q -p flumen -p flumen-store -p flumen-cli --bins --examples
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 } finally {
     Remove-Item Env:FLUMEN_INSTALLER_BUILD -ErrorAction SilentlyContinue

@@ -6,9 +6,14 @@
 # - A tag such as flumen-v1.0.1 (it must match the version in
 #   crates/flumen/Cargo.toml) also gets a draft release with the setup exe,
 #   SHA256SUMS.txt and THIRD-PARTY-NOTICES.html. Write its notes, then publish.
-# - While the repository is public, the setup exe also gets a signed build
-#   provenance attestation. Anyone can check that a download was built here,
-#   from that tag, with: gh attestation verify <file> -R Tikkaaa3/flumen
+# - While the repository is public, a tag's setup exe also gets a signed
+#   build provenance attestation. Anyone can check that a download was built
+#   by this workflow from that tag, as README.md shows:
+#     gh attestation verify <file> -R Tikkaaa3/flumen
+#       --signer-workflow Tikkaaa3/flumen/.github/workflows/installer.yml
+#       --source-ref refs/tags/flumen-v<version>
+#   A release build also starts without the Rust cache, so nothing an
+#   earlier run left goes into it.
 #
 # A release build needs the repository secrets FLUMEN_GOOGLE_CLIENT_ID and
 # FLUMEN_GOOGLE_CLIENT_SECRET, the Google sign-in client built into official
@@ -74,6 +79,7 @@ jobs:
           rustc --version
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           shared-key: installer
 
@@ -110,7 +116,7 @@ jobs:
           Get-Content target/installer/SHA256SUMS.txt
 
       - name: Attest the setup exe
-        if: github.event_name != 'pull_request' && github.event.repository.visibility == 'public'
+        if: startsWith(github.ref, 'refs/tags/flumen-v') && github.event.repository.visibility == 'public'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: target/installer/Flumen-*-setup.exe

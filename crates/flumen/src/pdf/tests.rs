@@ -181,7 +181,7 @@ fn planned_bytes(pages: &[PageSize], wants: &[(u32, u32)]) -> u64 {
 
 #[test]
 fn thin_wide_pages_all_in_view_still_stay_within_the_cache() {
-    // The reviewer's file: 170 pages of 1,000,000 by 1 points, every one in
+    // A file found in testing: 170 pages of 1,000,000 by 1 points, every one in
     // view at once.
     let thin = vec![
         PageSize {

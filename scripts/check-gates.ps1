@@ -41,7 +41,7 @@ $cases = @(
     @{ what = 'the CLI source'; files = 'crates/flumen-cli/src/args.rs'; all = $true }
     @{ what = 'the CLI tests'; files = 'crates/flumen-cli/tests/tools-list.json'; only = @('check') }
     @{ what = 'the MCP skill source'; files = 'crates/flumen/src/mcp/skill.rs'; only = @('check', 'check-gates', 'check-keyboard', 'check-a11y') }
-    @{ what = 'the MCP bridge'; files = 'crates/flumen-mcp/src/main.rs'; all = $true }
+    @{ what = 'the MCP bridge'; files = 'crates/flumen-mcp/src/lib.rs'; all = $true }
     @{ what = 'a translation catalog'; files = 'crates/flumen/locales/pl.po'; all = $true }
     @{ what = 'a migration'; files = 'crates/flumen-store/migrations/0044_cover.sql'; all = $true }
     @{ what = 'backup code'; files = 'crates/flumen-store/src/backup.rs'; with = @('check', 'check-backup', 'check-kills', 'check-save-fail') }

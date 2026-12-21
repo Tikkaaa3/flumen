@@ -546,7 +546,7 @@ fn the_old_layout_keeps_working_and_setup_asks_for_the_move() {
     assert_eq!(bench.ok("setup", json!({}))["setup"], "done");
 }
 
-/// The owner's library: the old layout, and their own visible folder
+/// A user's library: the old layout, and their own visible folder
 /// named `ai` beside it.
 #[test]
 fn ai_paths_in_the_old_layout_beside_a_folder_named_ai_mean_the_top_level_layout() {

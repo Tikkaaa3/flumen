@@ -18,7 +18,11 @@ Download the installer from [flumennote.app](https://flumennote.app) or [GitHub 
 
 The installer isn't code-signed yet. Windows SmartScreen will likely show **Windows protected your PC**: choose **More info**, then **Run anyway**. If Smart App Control is on, Windows blocks unsigned apps and offers no way to run them. To check the file before you run it, compare the output of `Get-FileHash .\Flumen-<version>-setup.exe` with the SHA-256 in the release's `SHA256SUMS.txt`.
 
-From 1.0.1, GitHub builds each installer from this repository's release tag ([Installer workflow](.github/workflows/installer.yml)) and signs a record of that build. To check that a download came from that build, run `gh attestation verify .\Flumen-<version>-setup.exe -R Tikkaaa3/flumen` with the [GitHub CLI](https://cli.github.com).
+From 1.0.1, GitHub builds each installer from this repository's release tag ([Installer workflow](.github/workflows/installer.yml)) and signs a record of that build. To check that a download came from that build, run this with the [GitHub CLI](https://cli.github.com), with the version in place of `<version>`:
+
+```powershell
+gh attestation verify .\Flumen-<version>-setup.exe -R Tikkaaa3/flumen --signer-workflow Tikkaaa3/flumen/.github/workflows/installer.yml --source-ref refs/tags/flumen-v<version>
+```
 
 Windows 10 is untested. There are no macOS or Linux builds. To build the installer yourself, see [Build from source](#build-from-source).
 

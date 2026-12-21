@@ -1289,7 +1289,7 @@ fn a_box_added_to_a_note_with_many_lines_changes_no_line_that_stays() {
 // architecture from the user's words, and in every direction the line
 // from the HTTP API to the search index ran through the auth service's box.
 
-/// The Orbit architecture as the tester's agent drew it by command: twelve
+/// The example architecture as an AI app drew it by command: twelve
 /// boxes and fourteen labelled lines, no places.
 fn orbit_by_command() -> Value {
     let boxes = [
@@ -1328,7 +1328,7 @@ fn orbit_by_command() -> Value {
     })
 }
 
-/// The same architecture as the tester's agent drew it over MCP: the
+/// The same architecture as an AI app drew it over MCP: the
 /// boxes in another order, other words.
 fn orbit_by_mcp() -> Value {
     let boxes = [
@@ -1367,7 +1367,7 @@ fn orbit_by_mcp() -> Value {
     })
 }
 
-/// The same architecture as a third tester's agent drew it: the search
+/// The same architecture as a third AI app drew it: the search
 /// index listed before the stores.
 fn orbit_third() -> Value {
     let boxes = [
