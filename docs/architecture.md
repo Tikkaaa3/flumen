@@ -213,7 +213,7 @@ Focus 1.0 kept quick captures in one Pages Space with the fixed id `SpaceId::INB
 - Migration 41 (`0041_inbox_to_notes.sql`, with its Rust half in `flumen-store/src/inbox_split.rs`) moves each capture an old file holds into a scratch note of its own, with its creation time, ink, and images. The Inbox row stays, empty, because the store and the model still expect it.
 - Migration 6 inserts the row. `trash_space` and `rename_space` do nothing for it, and two triggers refuse to trash, rename, or delete it. `Library::active()` and `recent` leave it out.
 - The model's capture verbs stay with the row: `capture`, `move_capture`, `capture_to_task`, `delete_capture`, and `set_capture_draft`, with `Document::capture_at`, which says what one capture is (a run of neighbouring Inbox blocks with text that share one `created_at`). Tests and the `seed` example call them. The editor's capture menu (`editor/capture.rs`) calls them too, but it shows only in an open Inbox, which nothing opens.
-- The companion's bar saves into notes and tasks through `Library::save_quick`, never into the Inbox. See "The popup".
+- The companion's bar saves into notes and tasks through `Library::save_quick`, never into the Inbox. See "The bar".
 
 ### The companion record
 
@@ -248,7 +248,7 @@ Each verb changes memory and hands every changed record to the sink as one `Vec<
 | Captures, kept for old data | `capture`, `move_capture`, `capture_to_task`, `delete_capture`, `set_capture_draft` |
 | Companion | `set_companion`, `place_icon` |
 
-- `set_companion` writes the whole record. The settings popover and the tray call it.
+- `set_companion` writes the whole record. Settings and the tray call it.
 - `place_icon(monitor, at, now)` stores where a drag left the icon on `monitor` and makes it the latest place. A drag that leaves the latest place where it was writes nothing. `placed_at` is `now`, or 1 ms past the latest when the clock went back, so the latest is never a tie.
 - Neither companion verb calls `commit_now`, so a kill can lose a change made in the last autosave window.
 
@@ -465,7 +465,7 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 
 - The main window is 1040 by 680 at first and 640 by 420 at least.
 - `on_window_closed` quits once no `Shell` window remains. GPUI's Windows backend keeps running after the last window closes, and the companion's windows alone do not keep the app open.
-- The quit hook calls `Shell::before_quit`, which saves the open canvas's view and lets the companion keep the popup's text and let go of the tray icon and the hotkey. Then the hook flushes the writer, prints any reports, and prints `clock-offset=<ms>`.
+- The quit hook calls `Shell::before_quit`, which saves the open canvas's view and lets the companion keep the bar's text and let go of the tray icon and the hotkey. Then the hook flushes the writer, prints any reports, and prints `clock-offset=<ms>`.
 
 ### The shell and the pages
 
@@ -478,7 +478,7 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 | Tasks | `tasks.rs` | The Today, Upcoming, and All views, the add field, and each task's row |
 
 - `Navigate(Page)`, `ShowTask`, and `OpenLine` are app-level actions, so they work wherever focus is. `Ctrl+1` and `Ctrl+N` start a new scratch note in a new tab, `Ctrl+2` opens the notes bar, `Ctrl+3` and `Ctrl+4` show Focus and Tasks, and `Ctrl+,` opens Settings (`bind_navigation_keys`). The companion's windows stop these keys at their roots, so those keys typed there never change the page of a main window the user cannot see.
-- The title bar is drawn by the app, 32 px tall, with `WindowControlArea` cells that Windows hit-tests for drag, minimize, maximize, and close. It always says "Flumen". The window title, which the taskbar shows, carries the timer.
+- The main window's title row is drawn by the app, 44 px tall (`titlebar::MAIN_HEIGHT`). It is the tab strip (`tabs.rs`): the notes bar's button, the tabs and `+`, an empty part that drags the window, the split button, Tab actions, and the window's buttons. The app mark sits at the top of the rail, in the same row. `WindowControlArea` cells let Windows hit-test drag, minimize, maximize, and close. Other windows, such as the error window, use `titlebar::title_bar`, 32 px tall (`titlebar::HEIGHT`), which says "Flumen". The window title, which the taskbar shows, carries the timer.
 - `Theme` is a GPUI global with a light and a dark palette. It follows the Windows setting, and `--theme light|dark` replaces that at launch. Every window draws from it, and a change of the Windows setting redraws them all.
 - A start with no tabs to bring back and no note left open makes a new scratch note with the caret in it, so typing at once lands in a note. A file in use opens on its last page, with its tabs.
 - `text_field.rs` is the one text field, single-line or multi-line. Both modes lay text out as rows through `rows.rs`, which the editor's blocks also use. The multi-line keys bind in a second key context, `TextArea`.
@@ -488,23 +488,27 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 
 ### Reviewing cards
 
-`Review` in `flumen-model/src/review.rs` is one study run over a document's cards. It reads no clock and no randomness, and it writes nothing, so it is not a `Library` verb.
+Cards are scheduled with FSRS. `CardSchedule` in `flumen-model/src/fsrs.rs` holds one study item's state (due day, stability, difficulty, reps, and lapses) and computes the next one with the FSRS-4.5 default weights and a target retention of 90%, with nothing to set up. The schedules are stored in SQLite, one row per card and cloze.
 
-- `Review::cards` is the one place that says which blocks are reviewed: every `Card` with text, in block order. The count on the Study button comes from it too.
-- `Review::start(doc, seed)` shuffles the card ids with splitmix64 and Fisher-Yates. The app passes the `Clock` time as the seed.
-- While a card is up, the review shows its question or its answer. `flip` shows the answer, and `grade` takes `Got it` or `Again` while the answer shows. Again puts the card at the back of the queue, and Got it removes it. When the queue is empty the review is `Finished { total, needed_again }`, where `needed_again` counts distinct cards.
-- It holds only ids and reads each card's text from the document when it shows. A card whose block is gone or no longer a card when it comes up is skipped, and its Again no longer counts. A `flip` or `grade` for a card that vanished does nothing, so a key never acts on the next card. It still returns `true`, because the card showing changed, and the overlay redraws on `true`.
+`Review` in `flumen-model/src/review.rs` is one study run over the cards of one note or of several. It reads no clock and no randomness of its own and writes nothing: the caller passes the time and a seed, and stores each grade.
 
-`spaces/review.rs` draws the overlay over the editor. `Space` or `Enter` or a click flips, `1` is Again, `2` or `Enter` is Got it, and the end screen offers Review again and Close. A key held down repeats, and the review ignores the repeats, so a held `Enter` acts once. Card text shows plain, without marks.
+- `Review::cards` is the one place that says which blocks are reviewed: every `Card` with text, in block order. `Review::card_items` makes the study items (`CardRef`) from them: one for a question-and-answer card, and one for each cloze index of a cloze card.
+- `Review::study(items, seed, now)` puts the due cards first, then the new cards, which have no schedule yet, then the rest, each part shuffled with splitmix64 and Fisher-Yates. "Study all" uses `Review::study_mixed`, one shuffle over every card. `Review::start_items` takes a list as review cards with no learning steps. The overlay passes the `Clock` time as the seed. Two items of one card never come up back to back while anything else is left.
+- While a card is up, the review shows its question or its answer. `flip` shows the answer, and `grade` takes one of `Grade::ALL`, Again, Hard, Good, or Easy, while the answer shows. Again brings the card back after `AGAIN_STEP_MINUTES` (1 minute), a new card graded Hard comes back once more after `LEARN_STEP_MINUTES` (10 minutes), and Good or Easy is done with it for the session. A waiting card comes up once its time comes, before unseen ones, and when only waiting cards are left the soonest shows at once. When nothing is left the review is `Finished { total, needed_again }`, where `needed_again` counts the distinct cards graded Again.
+- Each grade goes to `Library::grade_card`, which stores what `CardSchedule::after_session_grade` says. A card's first sight in a session is an ordinary FSRS review (`CardSchedule::review`). A repeat after an Again follows FSRS's same-day rules, so a card is never left due today and a review card lapses once a session. Each grade button shows what it would do: a learning step in minutes, or the days until the card is due again.
+- It holds only ids and reads each card's text from the documents when it shows. A card whose block is gone or no longer a card when it comes up is skipped. A `flip` or `grade` for a card that vanished does nothing, so a key never acts on the next card. It still says something changed, because the card showing changed, and the overlay redraws. `undo` takes back the last grade, skip, or drop.
+
+`spaces/review.rs` draws the overlay over one note's pane, or over the content area for the cards of several notes: the picked tags', or the notes linked to a Focus session. `Space` or a click flips, and `1` to `4` grade Again, Hard, Good, and Easy. `Enter` advances: it flips a question, grades Good on an answer, and on the end screen starts a run over every card. `Ctrl+Z` takes back the last grade, and `Escape` closes. The toolbar has Undo, Edit, Skip, and Suspend, and the end screen has Undo, Review again, and Done. A key held down repeats, and the review ignores the repeats, so a held `Enter` acts once. Cards show their marks, clozes, highlighted code, and images (`spaces/review_card.rs`).
 
 ### Tags, the star, and filters
 
-- `+ Tag` under an open Space's title opens the picker. Typing lists the matching tags the Space doesn't carry first, then the ones it carries, checked, then "Create tag" for the typed name. Enter takes the first row, so it adds a matching tag before it makes a new one. Picking a carried tag removes it.
-- The filter row's tab and picked tags live in the page's view and reset on restart. A picked tag that loses its last active carrier is unpicked. The list builds rows only for the range in view.
+- "Add tag" under an open Space's title opens the picker. Typing lists the matching tags the Space doesn't carry first, then the ones it carries, checked, then "Create tag" for the typed name. Enter takes the first row, so it adds a matching tag before it makes a new one. Picking a carried tag removes it.
+- The filter panel (`filter_panel` in `spaces/tags.rs`) has one row of options: All, the kinds (Pages, Spaces, PDFs), Scratch, Trash, and Changed by AI. A kind is one of the kinds, and the others each add to it. Under the row are a chip for each tag, with how many listed notes carry it, and Match all or Match any. Starred is not in the panel: it is a row at the top of the notes bar's tree (`starred_row` in `spaces/bar_tree.rs`), which shows only starred notes, or all again. While anything narrows the list, a hint line under the bar's top row says what does, with one x to clear it (`spaces/filter_strip.rs`).
+- The picked options and tags live in the page's view and reset on restart. A picked tag that loses its last active carrier is unpicked. The list builds rows only for the range in view.
 - Rename and delete open from a filter chip's right-click menu, `F2` or `Delete` on a focused chip, or the `...` tag list, which counts carriers in the Trash too. Rename is an inline field that says when it merged two tags. The delete confirm opens with the keys on Cancel.
-- A click on a star, an x, or `+ Tag` leaves the keys with the editor. `Esc` closes a popover and gives the keys back to the control that opened it, or to the page's keys home.
-- Each active Space's row in the list has a menu, opened by a right-click or by its `...`, which shows on hover and on keyboard focus. Its items are Rename (an inline field on the row), Star or Unstar, Tags... (the `+ Tag` picker, anchored to the row), and Move to Trash. The Inbox's row and the Trash's rows have none. `row_menu.rs` holds the items as one table, which the menu and the report both read.
-- A row's popover closes, and the keys go to the list, when its row stops drawing: scrolled out of view, filtered out, unstarred in Favorites, or trashed. `close_popover` is the one place that decides where the keys go.
+- A click on a star, an x, or "Add tag" leaves the keys with the editor. `Esc` closes a popover and gives the keys back to the control that opened it, or to the page's keys home.
+- A note has one menu (`spaces/row_menu.rs`). A row of the notes bar opens it by its `...`, which shows on hover and on keyboard focus, or by a right-click, and the `...` in a note's corner opens the same items in the same order. `note_menu_lines` lists them, in groups: Fit all and Dot grid on a note space; Star or Unstar, Rename (an inline field on a row), Tags... (the "Add tag" picker, anchored to the row), Move to folder..., and Link to a task...; Note details, History..., and a page's Outline; a page's cover items, or a PDF's file items; Study cards while it has cards, Study all cards while only some are due, and Make cards from callouts; Open beside, Close this pane while it shows in one of two, Show in notes bar, and Export... for a note that is not a PDF; Keyboard shortcuts; a note page's counts; and Move to Trash. A Trash row has no menu: it shows Restore and Delete.
+- A row's popover closes, and the keys go to the list, when its row stops drawing: scrolled out of view, filtered out, unstarred while Starred is on, or trashed. `close_popover` is the one place that decides where the keys go.
 
 ### The Ctrl+P palette
 
@@ -518,11 +522,11 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 ### The outline and the word count
 
 - **Outline**, in a note page's `...` menu and the palette (`NoteItem::Outline`), opens a slim list of the page's headings at its right edge (`editor/outline.rs`), each indented by its level. The heading in view, the last whose top has scrolled above the middle of the view, where a jump puts a heading, is marked with a short accent bar, and a click puts the caret at a heading and centres it (`jump_to`). The list stays open for that note until its close button or the menu item closes it, for the run of the app (`OutlineOpen`).
-- A note page's `...` menu ends with its word and character count, words as Unicode splits them and every character but a line break, and the selection's while there is one (`DocumentEditor::selected_text`). No count shows on the page.
+- A note page's `...` menu shows its word and character count just before Move to Trash, words as Unicode splits them and every character but a line break, and the selection's while there is one (`DocumentEditor::selected_text`). No count shows on the page.
 
 ### The Ctrl+K search
 
-`search.rs` holds the overlay that `Shell` draws over any page of the main window. `Ctrl+K` is an app-level binding, so it works wherever the keys are, the editor included. The icon's and the popup's roots stop it as they stop `Navigate`. The handler opens the overlay in `cx.defer`, because the key's dispatch still holds the main window when the action runs.
+`search.rs` holds the overlay that `Shell` draws over any page of the main window. `Ctrl+K` is an app-level binding, so it works wherever the keys are, the editor included. The icon's and the bar's roots stop it as they stop `Navigate`. The handler opens the overlay in `cx.defer`, because the key's dispatch still holds the main window when the action runs.
 
 - Each edit of the field sends `Writer::search` with the next number, 20 hits at most. Only the reply to the newest number is shown, and the UI thread never waits for one. An empty field lists the recent Spaces at once.
 - `Enter` opens the selected row. While the newest search is still out, `Enter` waits for its answer and opens that answer's first row, so a pasted query and a quick `Enter` never open an older list's row.
@@ -548,11 +552,11 @@ Data moves through three places: **Open** brings anything in, each note's **Expo
 - A press on a toolbar button, in the Dock or on the Ribbon, keeps the keys where they were (`keys::keep_keys_on_click`) and then focuses the editor it acts on, so the editor has the keys even when nothing had them, and typing goes on in the document.
 - On the Tasks page a rename ends on `Enter`, on a press outside its field, or on a blur. Only `Enter` and `Escape` give the focus back to the page.
 - A single-line field leaves `Up` and `Down` to whatever holds it, which the picker needs.
-- While the settings popover is open, it sees each keystroke in the main window before any key binding. With the recorder idle it takes only `Escape`, which closes it. While the recorder listens it takes every key, so `Ctrl+1` becomes a hotkey and not a page change.
+- While the Settings page shows, it sees each keystroke in the main window before any key binding. With the recorder idle it takes only `Escape`, which closes the page while the page has the keys. While the recorder listens it takes every key, so `Ctrl+1` becomes a hotkey and not a page change.
 - While the review overlay is open it has the keys, so no editor binding or typing reaches the document. `Esc`, Close, or a search landing in the Space ends it and gives the keys back to the editor. Leaving the page ends it too, and the page that shows takes the keys.
 - `SpacesPage::keys_home` is the one place that says where the keys go back to when the header lets them go: a popover closing, `Enter` or `Esc` in the title, or `Esc` with nothing open. It is the review while one is open, and the open Space's editor otherwise.
 - `keys.rs` holds the keys every window shares. `Tab` and `Shift+Tab` walk the tab stops in the order they paint. They bind at the window's root, so a page's own `Tab`, such as the search's, wins, and the editor keeps `Tab`. `keys::tab_stop` makes a control a tab stop with the focus ring, a 2 px accent shadow that shows only while the keys reach it, and GPUI clicks a focused control when `Enter` or `Space` comes up. A text field and the editor are tab stops through their own handles and show the keys with their caret. The rail stays out of the walk, because `Ctrl+1` to `Ctrl+4` reach it, and `Ctrl+,` opens and closes the settings.
-- `popup_frame`, the Tasks list, and the Spaces list set the `Items` key context, where `Up` and `Down` walk as `Tab` and `Shift+Tab` do, except in a text field. A popup opened from the keys takes them on its own container, so `Tab` or `Down` goes on to its first item: the date menu, the Focus page's menus, the settings popover, and the capture menu.
+- `popup_frame`, the Tasks list, and the Spaces list set the `Items` key context, where `Up` and `Down` walk as `Tab` and `Shift+Tab` do, except in a text field. A popup opened from the keys takes them on its own container, so `Tab` or `Down` goes on to its first item: the date menu, the Focus page's menus, and the capture menu.
 - After a page change the shell gives Tasks or Focus the keys once the page has painted, unless something on it has them. Spaces takes them itself. When a control that has the keys leaves the screen, as a deleted task's buttons or a closed popover's do, its nearest focusable ancestor takes them, else the page: the Tasks or Focus page. The Spaces page's own handlers say where its keys go, and when none does they go to the list or the open Space's editor.
 - The search and a picker keep `Tab` and `Shift+Tab`, so neither stays open without the keys. In the search `Tab` completes a tag or moves the pick, and in a picker both move the pick.
 - A list scrolls the row the keys reach into view: the Tasks list, the Focus history, and the Spaces list. The Spaces list builds rows only for the range in view, so a walk off the last or first row drawn scrolls on to the next one.
@@ -561,7 +565,7 @@ Data moves through three places: **Open** brings anything in, each note's **Expo
 - On a canvas with no caret, `Enter` waits at the view's centre for typing to start a box there, or puts the caret at the end of a lone picked text box. `Tab` and `Shift+Tab` pick the boxes in the order their blocks run, and `Shift+Tab` with nothing picked leaves the editor. The arrows move the pick 10 units, 50 with `Shift`, and with nothing picked pan the view 40 px, 200 with `Shift`. `Alt+Left` and `Alt+Right` resize a lone picked box, or a picked Pages image, by 10 units, 50 with `Shift`. A move or a resize by keys goes through the pointer's own release, so it is one undo step and is saved as a drag is. `Ctrl+=`, `Ctrl+-`, and `Ctrl+0` zoom a step in, a step out, and back to 100% around the view's centre. Ink stays pointer-only.
 - `scripts/keyboard/inventory.psd1` lists every page's actions with the keys that do them and the few that stay pointer-only, and `scripts/check-keyboard.ps1` walks it.
 - Screen readers read GPUI's AccessKit tree, which Windows serves through UI Automation once a client asks for it. A node is a stateful element with a role, so `keys::tab_stop` takes the control's role and the name a screen reader says, and a Tab stop can't be built without one. Its states use GPUI's own setters at the call site: `aria_toggled` for check boxes and switches, `aria_selected` for tabs and rows, `aria_expanded` for buttons that open a popover. GPUI has no setter for a disabled control, so `keys::disabled` sets it on the node GPUI built. The rail is a tab list of the pages, each page's root is a landmark named for it, popovers are dialogs or menus, and the editor and text fields are text inputs whose value is the field's text or the caret's block. Every element that tracks a focus handle has a role too, or a screen reader that lands on it hears only the window: the Spaces list is a list, the review is a dialog whose description is the card's question and, once shown, its answer, and each task row is a group named for its task. GPUI drops a node whose element id repeats one in the same id path, silently in a release build, and the focus that lands on it is reported on the other element. `scripts/check-a11y.ps1` reads the running app's tree with UI Automation at the stops in `scripts/a11y/checks.psd1`.
-- The companion's windows open without the keyboard focus. The icon never takes the foreground. The popup takes it through `Effect::Foreground`, and its capture view puts the caret in its field. Its timer view gives the focus to the popup's root, where `Escape` still closes it. `Tab` walks its two tabs, Open Flumen, the field, and the timer's buttons. When a focused button gives way to another, as Pause does to Start break, the view takes the keys back.
+- The companion's windows open without the keyboard focus. The icon never takes the foreground. The bar takes it through `Effect::Foreground`, and its capture view puts the caret in its field. Its timer view gives the keys to its first button, and `Escape` still closes it. In the capture view, `Tab` goes from a card's question to its answer, and from a note's field to the timer view. When a focused button gives way to another, as Pause does to Start break, the view takes the keys back.
 
 ### The editor
 
@@ -747,32 +751,38 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 
 `Ticker` in `ticker.rs` is one entity the shell holds, in the main window. While the timer runs it sets one timer for 10 ms after the shown second next turns, and none otherwise. Every change of the library sets it again. The main window is never destroyed while the companion is on, so the ticker keeps running while the window is hidden.
 
-- A tick that ends nothing notifies the ticker's observers, which are the Focus page, the companion icon, and the popup, and sets the window title. A tick that ends an interval notifies the library, so every page and the companion show the end.
-- `Face::of` turns the timer into what a view shows, `ticker::ring` into how much of the icon's ring is drawn, and `focus_page::timer_controls` into the buttons for a face. The Focus page, the icon, and the popup all draw the timer through them.
+- A tick that ends nothing notifies the ticker's observers, which are the Focus page, the companion icon, and the bar, and sets the window title. A tick that ends an interval notifies the library, so every page and the companion show the end.
+- `Face::of` turns the timer into what a view shows, `ticker::ring` into how much of the icon's ring is drawn, and `focus_page::timer_controls` into the buttons for a face. The Focus page, the icon, and the bar all draw the timer through them.
 - The window title is the time and "Flumen", such as `24:13 · Flumen`. Paused adds "Paused", and `Waiting` shows "Break time" or "Back to focus".
 - When a verb returns `Chime::Ring`, the ticker plays the chime if the sound is on and shows a toast if notifications are on.
 
 ### The floating companion
 
-The companion is an always-on-top icon, a popup with Quick Capture and a compact timer, a tray icon, and a global hotkey. Its code is in `crates/flumen/src/float/`. `Float` in `float/mod.rs` is its controller, one entity that `Shell` builds once, in the main window.
+The companion is an always-on-top icon, a bar for quick capture and the timer, a tray icon, and a global hotkey. Its code is in `crates/flumen/src/float/`. `Float` in `float/mod.rs` is its controller, one entity that `Shell` builds once, in the main window.
 
-`Float` owns the icon window and the popup window while they are open, the tray icon, the hotkey's registration and its status, the main window's handle, and the window the popup gives the foreground back to. It reads the `Companion` record from the `Library` and keeps only the last record it saw, to notice a change.
+`Float` owns the icon window and the bar's window while they are open, the tray icon, the hotkey's registration and its status, the main window's handle, and the window the bar gives the foreground back to. It reads the `Companion` record from the `Library` and keeps only the last record it saw, to notice a change.
 
-**One channel.** Every input becomes one `FloatEvent` on one `async-channel` channel. Each source only sends, apart from the popup's own close, which "The popup" describes. The tray, menu, and hotkey handlers run inside Windows' window procedures, and the second-launch waiter runs on its own thread. None of them touches the GPUI `App`.
+**One channel.** Every input becomes one `FloatEvent` on one `async-channel` channel. Each source only sends, apart from the bar's own ways of closing, which "The bar" describes. The tray, menu, and hotkey handlers run inside Windows' window procedures, and the second-launch waiter runs on its own thread. None of them touches the GPUI `App`.
 
 | Source | Event |
 |---|---|
-| The global hotkey | `Hotkey` |
+| The global hotkey, and Preview in Settings | `Hotkey` |
 | A left click on the tray icon, and a row of its menu | `TrayClick`, `TrayMenu(Toggle)`, `TrayMenu(Capture)`, `TrayMenu(Open)`, `TrayMenu(Quit)` |
 | A second launch on the same data folder | `SecondLaunch` |
+| A press on the disc that moves past the drag threshold | `DragStarted` |
 | The end of the user's move loop on the icon | `DragEnded(hwnd)` |
 | A press on the icon that came up without moving | `IconClicked` |
+| The icon's view, when what it shows needs another width | `IconWidth(u16)`, in logical pixels |
+| A `WM_CLOSE` to the icon from outside the app | `IconCloseAsked` |
 | The main window's Close, with the companion on | `MainCloseAsked` |
-| The popup's `Enter`, `Escape`, and loss of the foreground | `Dismiss(Enter)`, `Dismiss(Escape)`, `Dismiss(Away)` |
-| The popup's "Open Flumen" | `OpenMain` |
+| A Windows session end the main window refused while saves fail or a field holds text | `SessionEndRefused` |
+| The bar's `Escape`, an `Enter` that saved, its loss of the foreground, and the end of its confirmation | `Dismiss(Escape)`, `Dismiss(Saved)`, `Dismiss(Away)`, `Dismiss(Done)` |
+| The bar's "Open Flumen" | `OpenMain` |
 | GPUI's display observer | `DisplaysChanged` |
 | A change of the `Companion` record, and the main window's first frame | `CompanionChanged` |
 | A replay's `os` step | The event the step stands for |
+
+`Dismiss` also has `Toggle`, `OpenMain`, and `Off`, which the controller passes when it closes the bar itself: on a click on the icon, on leaving for the main window, and when the companion turns off.
 
 **The receiver task.** One task, spawned by `Float::new`, takes each message in order. For an event it calls `Float::handle` inside an `update`. `handle` changes GPUI state and returns `Effects`, the changes to make to Windows' windows. With that update over and no `App` borrowed, the task calls `platform::apply(effects)`. A second update then records what Windows reports, for `--report-float`. The task is the app's only caller of `platform::apply`.
 
@@ -793,21 +803,22 @@ An effect on a window that is gone does nothing. To move a window onto a monitor
 **The reconcile.** `Float::reconcile` makes what exists match the record and the launch, and running it again changes nothing. The companion is on when the record says `enabled` and the launch did not pass `--no-companion`.
 
 - With the companion on, the tray icon is made when it is missing, and its toggle row follows `icon_shown`. The record's hotkey is registered, or its refusal is recorded. The icon window is opened when it is missing, then shown or hidden by `icon_shown`.
-- With the companion off, the popup closes and keeps its text, the icon window closes, the tray icon goes, the hotkey is let go, and a hidden main window comes back.
+- With the companion off, the bar closes and keeps its text, the icon window closes, the hotkey is let go, the tray icon goes, and a hidden main window comes back. After a `--tray` start, while the main window has not been shown yet, a minimal tray icon stays instead and the window stays hidden (see the table below).
 
-`CompanionChanged` runs it. The main window's first frame sends the first one, so the companion never delays launch. After that, an observer of the `Library` sends one whenever the record differs from the one `Float` last saw. The settings popover and the tray's toggle are what change the record.
+`CompanionChanged` runs it. The main window's first frame sends the first one, so the companion never delays launch; after a `--tray` start the first one is sent at once, because a hidden window draws no frame. After that, an observer of the `Library` sends one whenever the record differs from the one `Float` last saw. Settings and the tray's toggle are what change the record.
 
 `main` decides once, in `float::Launch`, what the run may do:
 
-| Field | False under | Effect |
+| Field | Set by | Effect |
 |---|---|---|
-| `companion` | `--no-companion` | The run acts as if the record had the companion off, and writes nothing |
-| `take_foreground` | `--no-activate` | No window takes the foreground, and the popup records no window to give it back to |
-| `system_wide` | `--replay`, `--exit-after-first-frame` | The tray icon and the hotkey are recorded and never registered with Windows, so a check never takes the hotkey from the user's own Flumen |
+| `companion` | False under `--no-companion` | The run acts as if the record had the companion off, and writes nothing |
+| `take_foreground` | False under `--no-activate` | No window takes the foreground, and the bar records no window to give it back to |
+| `system_wide` | False under `--replay`, `--exit-after-first-frame` | The tray icon and the hotkey are recorded and never registered with Windows, so a check never takes the hotkey from the user's own Flumen |
+| `start_in_tray` | True under `--tray` | The main window starts hidden. With the companion off, a minimal tray icon, with only "Open Flumen" and "Quit Flumen", stays until the main window is first shown, so the app can still be reached or quit |
 
 `Launch::taken` holds the hotkeys `--hotkey-taken` names, which the pretended registration refuses as taken.
 
-**Ignored events.** `Float::ignores` says why an event would do nothing now. With the companion off, every event except `CompanionChanged`, `SecondLaunch`, and `OpenMain` does nothing. `Dismiss` does nothing while the popup is closed, and `DisplaysChanged` while the icon is not open. `handle` asks first and prints a `float-ignored` line for an ignored event. A replay's `os` step asks before it sends.
+**Ignored events.** `Float::ignores` says why an event would do nothing now. With the companion off, every event does nothing except `CompanionChanged`, `SecondLaunch`, `OpenMain`, `MainCloseAsked`, `IconCloseAsked`, and `SessionEndRefused`, and, while a minimal tray icon exists, a left click on it and its two rows. `Dismiss` does nothing while the bar is closed, `Dismiss(Done)` while the confirmation is not showing, and `Dismiss(Away)` while the disc is pressed, because the disc's click then decides. `IconWidth`, `DragStarted`, and `DisplaysChanged` do nothing while the icon is not open. `handle` asks first and prints a `float-ignored` line for an ignored event. A replay's `os` step asks before it sends.
 
 ### The main window and the second launch
 
@@ -816,28 +827,28 @@ With the companion on, closing the main window hides it, and `Shell` with everyt
 | State | Entered by | Left by |
 |---|---|---|
 | Shown | The launch, and `Effect::BringBack` from Hidden. A minimized window counts as shown | Close with the companion on, while the tray icon exists or the icon shows, gives Hidden. Any other Close gives Gone. The tray's "Quit Flumen" ends the app |
-| Hidden | Close with the companion on, while the tray icon exists or the icon shows | A second launch, the tray's "Open Flumen", and the popup's "Open Flumen" give Shown. The tray's "Quit Flumen" ends the app |
+| Hidden | Close with the companion on, while the tray icon exists or the icon shows, and a `--tray` start | A second launch, the tray's "Open Flumen", and the bar's "Open Flumen" give Shown. The tray's "Quit Flumen" ends the app |
 | Gone | Close with the companion off, or with no tray icon and no icon showing | Nothing. `on_window_closed` quits once no `Shell` window remains |
 
 - `Float::main_may_close` is the one place that decides whether Close hides or closes. `on_window_should_close` saves the canvas view, then asks it. To hide, it sends `MainCloseAsked` and returns false, and the controller applies `Effect::Hide`. To close, it returns true, GPUI destroys the window, and the app quits. `main_closes` is the pure rule behind it. The window closes when the companion is off, and also when the tray icon failed to appear and the icon is hidden, because nothing on screen could then bring a hidden window back.
-- A `WM_CLOSE` from outside the app goes through the same handler, so with the companion on it hides the window.
-- A second launch, the tray's "Open Flumen", and the popup's "Open Flumen" each close an open popup, apply `BringBack`, and give the main window the foreground when the run may take it.
+- A `WM_CLOSE` from outside the app goes through the same handler, so with the companion on it hides the window. The same message to the icon quits the app (see "The companion icon").
+- A second launch, the tray's "Open Flumen", and the bar's "Open Flumen" each close an open bar, apply `BringBack`, and give the main window the foreground when the run may take it.
 - Turning the companion off brings a hidden main window back, so the window is never hidden with no way to reach it.
 - Nothing may assume the main window is visible. `cx.windows()` holds it while it is hidden, and GPUI draws no frames for it then.
 
 **One Flumen per data folder.** Before the store opens, `platform::claim_instance` creates a named auto-reset event, `Local\Flumen.` and a 64-bit FNV-1a hash of the data folder's full path, spelled one way and in lower case.
 
 - The process that creates the event is the first. A thread in it, `flumen-instance`, waits on the event and sends `SecondLaunch` each time it is set. A wake that comes before the thread waits stays set in the event, so it is not lost.
-- A process that finds the event already there is a second launch. It lets any process take the foreground with `AllowSetForegroundWindow`, sets the event, prints `flumen: second-launch woke=<true|false>`, and exits with code 0. It opens no file, window, tray icon, or hotkey. A second launch with `--replay` or `--exit-after-first-frame` wakes nobody. It prints why and exits with code 2, so a check never passes by waking another Flumen.
+- A process that finds the event already there is a second launch. It lets any process take the foreground with `AllowSetForegroundWindow`, sets the event, prints `flumen: second-launch woke=<true|false>`, and exits with code 0. It opens no file, window, tray icon, or hotkey.
 - A second launch with `--replay` or `--exit-after-first-frame` prints why and exits with code 2 instead, so a check never passes by waking another Flumen.
 - Two data folders are two instances. When Windows refuses the event, each launch runs on its own.
 
 ### The companion icon
 
-`float/icon.rs` draws a 44 px disc with a pen glyph in a window 56 logical pixels square.
+`float/icon.rs` draws a disc 40 logical pixels across (`icon::DISC`, and `place::SIDE` for its place) with the logo's f alone on it. While a session runs it grows into a pill with the time, and a label shows beside it on hover. The window is as wide as what shows: the view sends `IconWidth`, and `icon_rect` widens the window away from the screen edge the disc rests on. Its region is that shape, so the window's corners take no click. Idle and not hovered, the icon sits at reduced opacity.
 
 - The icon window opens hidden. Its `Seat` gives it `WS_EX_NOACTIVATE`, so a click on it leaves the foreground with the user's app. Then `Show` or `Hide` follows `icon_shown`, so an icon the setting hides never flashes for a frame.
-- The icon and the popup refuse `WM_CLOSE`. Only the controller closes them.
+- Only the controller closes the icon and the bar. The bar's window refuses `WM_CLOSE`. A `WM_CLOSE` to the icon from outside the app, as `taskkill` without `/f` or an installer sends to every window, sends `IconCloseAsked`, and the app quits, saving as Quit does. While saves fail, the main window comes up with the question instead.
 - `float/place.rs` turns places into rectangles in physical pixels, and back. Positions from displays of different scales are not one coordinate space in GPUI's logical pixels, so every position the companion computes is a `PhysRect`.
 - The default place is the middle of the right edge of the primary monitor's work area, 12 logical pixels in from it. Windows shows its notifications in the bottom-right corner, so the icon keeps clear of them.
 - The icon opens at the latest place among the monitors plugged in, at that monitor's scale and settled inside its work area. With no such place it opens at the default place. Opening writes nothing.
@@ -845,16 +856,17 @@ With the companion on, closing the main window hides it, and `Shell` with everyt
 - The end of a drag is known from `WM_EXITSIZEMOVE`, which only the user's move loop sends. `watch_drag_end` subclasses the icon's window and turns that message into `DragEnded`. The app's own `Seat` and `Move` never send it.
 - Only a drag end writes a place. `Float::icon_dropped` puts the icon on the monitor that holds its centre, or the nearest one, at that monitor's size and fully inside its work area. It moves the icon there when the drop left it partly outside, then calls `Library::place_icon`.
 - `DisplaysChanged` sizes the icon for its monitor's scale and settles it inside the work area. When its monitor is gone it moves the icon to where it would open. It writes nothing.
-- While the timer runs, a 2 px ring around the disc shows how far the interval has gone, clockwise from the top. `ticker::ring` decides it: no ring while idle or waiting, the whole ring for a stopwatch, and the share gone so far for a timed interval. The ring takes the accent colour, and the muted one during a break. GPUI paints it at the window's scale, so it stays sharp at 125%.
+- While the timer runs, a rim around the mark fills clockwise from the top, in the logo's colours, to show how far the interval has gone. `ticker::ring` decides it: no rim while idle or waiting, the whole rim for a stopwatch, and the share gone so far for a timed interval. Its track is dashed while paused. GPUI paints it at the window's scale, so it stays sharp at 125%.
 
-### The popup
+### The bar
 
-`float/popup.rs` holds Quick Capture and the compact timer in one window, 320 by 176 logical pixels for both views, so it never resizes. It opens fresh each time and is destroyed when it closes.
+`float/bar.rs` holds the bar: one slim line at the top centre of the screen that captures a note, flashcards, a task, a checklist, a list, or code, swaps to the timer, and shrinks into a short confirmation once it has saved. Its window is 720 by 432 logical pixels (`WINDOW_W`, `WINDOW_H`), as wide as the widest bar and as tall as the tallest with a list open under it, and it never resizes. What shows of it is its region, which the bar sets from its own layout each time that changes, so only the bar takes clicks and a click beside it goes to the window under it. It opens fresh each time and is destroyed when it closes.
 
-- The hotkey, the tray's "Quick capture", and a click on the icon open it in the capture view. While it is open, the hotkey and "Quick capture" switch it back to the capture view, and a click on the icon closes it.
-- Two tabs switch the views. The capture view is a multi-line `TextField` two rows tall, and longer text scrolls inside it. A click anywhere in the capture view that is not on a button leaves the keyboard in the field. The timer view shows the time, the state, and the buttons `timer_controls` gives the Focus page, without Reset, and they run the same verbs on the one timer. "Open Flumen" brings the main window back.
-- `Enter` saves and closes. `Shift+Enter` starts a new line. `Escape` closes without saving, from the field or from the timer view; cards already saved in a run stay. Losing the foreground saves and closes, but only once the popup has had it.
-- The popup's own `Enter`, `Escape`, and loss of the foreground are handled through `cx.defer` as soon as GPUI has dispatched them, not a turn later through the channel. So a kill right after `Enter` or a click away still finds the text saved. Their effects still go to the receiver task.
+- `PopupView` says what it shows: `Capture`, `Timer`, or `Confirm`.
+- The hotkey, the tray's "Quick capture", and Preview in Settings open it in the capture view. A click on the icon opens the timer view while a session runs or waits, and the capture view otherwise. While it is open, the hotkey and "Quick capture" switch it to the capture view, and a click on the icon closes it.
+- The capture view is a multi-line `TextField` that grows to `MAX_ROWS` (5) lines, and longer text scrolls inside it. Its chip, or a `/` typed, opens the list of types. A card has a question and an answer field. The destination list and the tags list open under the bar. The timer chip, or `Tab` in a note's field, swaps to the timer view, which shows the time, the state, and the buttons `timer_controls` gives the Focus page, and they run the same verbs on the one timer. "Open Flumen" brings the main window back.
+- `Enter` saves, and the bar shows the confirmation for `CONFIRM_FOR` (1.6 seconds), then closes. An empty bar just closes. On a card's answer, `Enter` saves the card and starts the next. `Shift+Enter` starts a new line. `Escape` closes without saving, from the field or from the timer view; cards already saved in a run stay, and the confirmation shows them. Losing the foreground saves and closes, but only once the bar has had it.
+- The bar's own `Enter`, `Escape`, and loss of the foreground are handled through `cx.defer` as soon as GPUI has dispatched them, not a turn later through the channel. So a kill right after `Enter` or a click away still finds the text saved. Their effects still go to the receiver task.
 - At quit, `Float::before_quit` has the bar keep what it holds (`finish_quietly`) before the writer flushes.
 
 **Text is never dropped.** The companion's bar (`float/bar.rs`) saves what it holds through `capture::keep`, or `capture::keep_task` for a task. `Esc` is the one way to throw text away.
@@ -865,24 +877,24 @@ With the companion on, closing the main window hides it, and `Shell` with everyt
 
 `capture.rs` holds `keep`, `keep_task`, and `count`. The store is asked to commit at once, so a kill right after a save keeps the text.
 
-**The foreground.** Before the popup opens, `Float` records the window to give the foreground back to. `return_to` keeps only another app's window, or the main window while it shows. Any other window of the app is never recorded, because the tray library puts its own hidden window in the foreground before it shows its menu. The popup then takes the foreground through `Effect::Foreground`. `Enter`, `Escape`, and a click on the icon give it back to the recorded window. A click elsewhere leaves it where the user went, and so do "Open Flumen" and turning the companion off. Under `--no-activate` nothing is recorded or taken.
+**The foreground.** Before the bar opens, `Float` records the window to give the foreground back to. `return_to` keeps only another app's window, or the main window while it shows. Any other window of the app is never recorded, because the tray library puts its own hidden window in the foreground before it shows its menu. The bar then takes the foreground through `Effect::Foreground`. `Enter`, `Escape`, and a click on the icon give it back to the recorded window. A click elsewhere leaves it where the user went, and so do "Open Flumen" and turning the companion off. Under `--no-activate` nothing is recorded or taken.
 
-**Where it opens.** The popup opens beside the icon, 8 logical pixels from it and level with its centre. It goes on the left when the icon's centre is in the right half of the work area, and on the right otherwise. Then it moves inside the work area at any edge. With the icon hidden or not open, it opens in the middle of the work area of the monitor that holds the foreground window, or of the primary monitor.
+**Where it opens.** `bar::place` centres the bar's window across the work area, `BELOW_TOP` (40 logical pixels) below its top, so it is below a taskbar at the top. The monitor is the icon's while the icon shows, else the one that holds the window the foreground goes back to, else the pointer's, else the primary monitor.
 
-### The tray, the hotkey, and the settings popover
+### The tray, the hotkey, and the companion settings
 
-**The tray.** `platform::Tray` builds the tray icon with `tray-icon`. The icon is a dark disc with an orange ring, drawn in code, and its tooltip is "Flumen". A left click toggles `icon_shown`. A right click opens the menu.
+**The tray.** `platform::Tray` builds the tray icon with `tray-icon`. The icon is the logo's f alone, drawn in code at the size the tray shows it (`art::glyph_rgba`): the stem white on a dark taskbar and ink on a light one, by the taskbar's theme, and the wave in the logo's colours. It is drawn again when the theme changes. Its tooltip is "Flumen". A left click toggles `icon_shown`. A right click opens the menu. The minimal tray icon of a `--tray` start with the companion off has the tooltip "Flumen (AI apps)" and only the "Open Flumen" and "Quit Flumen" rows, and a left click on it opens the main window.
 
 | Row | Does |
 |---|---|
 | "Hide companion", or "Show companion" while the icon is hidden | Toggles `icon_shown`, as a left click does |
-| "Quick capture" | Opens the popup |
+| "Quick capture" | Opens the bar in the capture view |
 | "Open Flumen" | Brings the main window back and gives it the foreground |
 | "Quit Flumen" | Quits the app |
 
 Each row's menu id is its name, `toggle`, `capture`, `open`, or `quit`, which replay steps and report lines also use. When the tray icon fails to appear, the app prints why and runs without it, and Close then hides the main window only while the icon shows.
 
-**The hotkey.** `platform::Hotkeys` holds the one registered hotkey through `global-hotkey`. A new hotkey is registered before the old one is let go. `HotkeyStatus` is what the settings popover shows and the report prints.
+**The hotkey.** `platform::Hotkeys` holds the one registered hotkey through `global-hotkey`. A new hotkey is registered before the old one is let go. `HotkeyStatus` is what Settings shows and the report prints.
 
 | Status | Report name | Means |
 |---|---|---|
@@ -894,12 +906,11 @@ Each row's menu id is its name, `toggle`, `capture`, `open`, or `quit`, which re
 
 A refused hotkey stays in the record, and nothing is registered in its place. The next reconcile tries it again.
 
-**The settings popover.** The gear at the foot of the rail opens `SettingsPanel` in `settings.rs`, above the gear. The shell makes a new one each time it opens. It holds the "Floating companion" switch and the shortcut, and it writes only the `Companion` record. `Float` makes Windows match.
+**The companion settings.** The companion's rows are on the Settings page (`SettingsPage` in `settings.rs`): the "Floating companion" switch, "Show floating icon", and "Capture shortcut", which shows the shortcut as key caps beside a Preview button that opens the bar as the hotkey does. They write only the `Companion` record, and `Float` makes Windows match.
 
-- A click outside the popover, a second click on the gear, or `Escape` closes it.
-- A click on the shortcut starts the recorder. A modifier alone waits for the key, and `Escape` cancels. A keystroke that holds Ctrl, Alt, or Win and ends in a letter, a digit, an F key, or `Space` becomes the hotkey. Any other keystroke is shown as refused and changes nothing.
-- The line under the shortcut says what the recorder wants, or how the hotkey stands. A taken or refused hotkey shows on a warning line.
-- With the companion off, the shortcut is muted and a click on it does nothing.
+- A click on the shortcut starts the recorder, and a second click stops it. A modifier alone waits for the key, and `Escape` cancels. A keystroke that holds Ctrl, Alt, or Win and ends in a letter, a digit, an F key, or `Space` becomes the hotkey. Any other keystroke is shown as refused and changes nothing. Hiding or leaving the main window stops the recorder.
+- The line under the shortcut shows only what the recorder wants, or a taken or refused hotkey, on a warning line.
+- With the companion off, the icon switch, the shortcut, and Preview are muted, and a click on them does nothing.
 
 ### AI apps
 
@@ -1067,7 +1078,7 @@ Run every command from the repository root on Windows, in PowerShell 7.
 
 ### The replay format
 
-`--replay <file>` feeds timed steps to the app's windows after the main window's first frame. Nothing goes through Windows, so a replay moves no real cursor and needs no foreground. While a replay runs, the real mouse reaches no handler in any window that draws `frame_start`, which the main window, the icon, and the popup all do. The file is a JSON list, and `at` is milliseconds after the replay starts. Steps that share an `at` run in one turn.
+`--replay <file>` feeds timed steps to the app's windows after the main window's first frame. Nothing goes through Windows, so a replay moves no real cursor and needs no foreground. While a replay runs, the real mouse reaches no handler in any window that draws `frame_start`, which the main window, the icon, and the bar all do. The file is a JSON list, and `at` is milliseconds after the replay starts. Steps that share an `at` run in one turn.
 
 | Step | Runs in | Does |
 |---|---|---|
@@ -1118,7 +1129,7 @@ Each flag keeps values in memory and prints when the app quits. A snapshot is ke
 | `--report-ink` | `ink snapshot= strokes=`, an `ink-stroke seq= anchor= block= at= sheet= origin= bounds=` line per stroke, then `ink-paint frames= deferred= first= last=`. On a canvas also `canvas-paint` per run of frames drawn the same way |
 | `--report-canvas` | `canvas snapshot= view= zoom= size= pointer= boxes= caret= picked= picked-strokes= ime= marked=`, with `canvas-box` and `canvas-stroke` lines when they change, and a `canvas-image box= block= w= h= hash= paint=` line under the snapshot each time an image's paint changes |
 | `--report-focus` | One snapshot line per page that changed, each followed by its detail lines. `tasks` has `task-row` and `task-link`. `space-lines` has `line-mark`. `spaces-list` has `spaces-tag`, `spaces-row`, and `spaces-pick`. `space-tags` has `tag-pick`. `search` has `search-row` or `search-tag`, and a `search-latency-ms` line follows each answer. `inbox` has `capture`, `pick`, and `pick-more`. `linked` has `linked-task` and `linked-session`. `timer` has `timer-pick`. `focus-face` and `review` stand alone. `review` gives the open Space's card count and what the overlay shows: `closed`, `question`, `answer`, or `done`, with the question, the cards left, the Again count, and the total. `history` has `history-day`, `history-row`, and `history-link`. A `sound` or `toast` line is kept each time one would play. Snapshots carry `unix-ms` |
-| `--report-float` | `float snapshot= main= icon= popup= tray= hotkey= hotkey-status=` after each event's effects ran, read from Windows, so a line cannot disagree with the screen. `float-icon snapshot= monitor= rect= dpi= offset=` for each place of the icon. `float-face snapshot= where= state= shown= ring=` for each change of what the icon or the popup drew. Then a `float-event kind=` line per handled event, a `float-capture outcome= text=` line per text the popup kept, with `saved`, `blank`, or `kept-as-draft`, a `float-foreground action= ok=` line per close of the popup before quit, with `returned`, `left`, or `none`, and a `float-ignored kind= why=` line per ignored event. Every line carries `unix-ms` |
+| `--report-float` | `float snapshot= main= icon= popup= tray= hotkey= hotkey-status=` after each event's effects ran, read from Windows, so a line cannot disagree with the screen. `float-icon snapshot= monitor= rect= dpi= offset=` for each place of the icon. `float-face snapshot= where= state= shown= ring=` for each change of what the icon or the bar drew. Then a `float-event kind=` line per handled event, a `float-capture outcome= text=` line per text the bar kept, with `saved`, `blank`, or `kept-as-draft`, a `float-foreground action= ok=` line per close of the bar before quit, with `returned`, `left`, or `none`, and a `float-ignored kind= why=` line per ignored event. Every line carries `unix-ms` |
 | `--report-latency` | Stat lines of the form `<name> n= p50= p95= max=`: `edit-latency`, `editor-frame-ms`, `later-frame-ms`, `frame-gap-ms`, `scroll-frame-ms`, `scroll-gap-ms`, `zoom-frame-ms`, `zoom-gap-ms`, `prepare-ms`, `ink-ms`, `paint-ms`, `paint-ink-ms`, `paint-boxes-ms`, `fill-ms`, `highlight-ms`, `image-decode-ms`, `paint-images-ms`. Also `measure-all`, `zoom-steps`, `canvas-fill`, `canvas-unfilled`, `text-deferred`, and the `-worst` lines. Once an editor has shown an image, also `image-uploads frames= max-per-frame=`, the frames that painted an image for the first time and the most in one, and `image-decodes n= on-main=` |
 | `--report-code` | `code snapshot= blocks=` each time the code blocks in view or their colours change, with a `code-block block= lang= classes=` line per block giving the bytes each class covers, and `code-picker block= query= rows=` while the language picker is open. Then `code-colored frames=`, the frames from opening the Space to every code block in view coloured |
 | `--report-toolbar` | `toolbar snapshot= bar=`, `text` or `draw`, each time the editor toolbar draws differently, with a `toolbar-item id= lit= inert= tip=` line per button. A `toolbar-tip text= note=` line each time a tooltip's view draws a different tooltip than the last, with `note=-` unless the button is inert |
@@ -1203,7 +1214,7 @@ The folders hold what the scripts read: `scripts/float/` and `scripts/images/` a
 - `check-float.ps1` puts a real topmost icon on the screen and hides and shows a real main window. Every launch in it but one passes `--no-activate` and runs a replay, so it takes no foreground and registers no tray icon or hotkey. The other is a second process on a folder a replay already runs on, which only wakes the first and exits. Each run uses its own data folder, named after the process, because two runs on one folder would be each other's second launch.
 - A real-input script takes the foreground and sends keys through `scripts/win.ps1`. Nobody may use the mouse or keyboard while it runs. Every input function in `win.ps1` refuses to send unless the Flumen window is the foreground window.
 - The measure scripts in timing mode need a quiet PC and an active window.
-- `scripts/win.ps1` holds the shared helpers: window lookup, `PrintWindow` captures, guarded input, `Resize-Window`, and the monitors as Windows describes them. `[FlumenWin]::WindowsOf` leaves out tool windows, such as the icon and the popup, so a lookup of the main window never returns one. `[FlumenWin]::ToolWindowsOf` and `Wait-Window -Tool` find them.
+- `scripts/win.ps1` holds the shared helpers: window lookup, `PrintWindow` captures, guarded input, `Resize-Window`, and the monitors as Windows describes them. `[FlumenWin]::WindowsOf` leaves out tool windows, such as the icon and the bar, so a lookup of the main window never returns one. `[FlumenWin]::ToolWindowsOf` and `Wait-Window -Tool` find them.
 
 ### The crash suite checks what the store committed
 
@@ -1302,7 +1313,7 @@ These numbers are a record: they were measured from 11 to 16 November 2026 on th
 - Idle CPU does not drop while the window is minimized.
 - A canvas box or image moves and resizes, and a canvas pans and zooms, only with the pointer or the wheel. Ink stays pointer-only.
 - The Focus history builds lines only for the range in view, so `Tab` stops at the last session drawn.
-- The companion's popup was not walked by `check-keyboard.ps1`, which runs with `--no-companion`. `check-float.ps1` covers the popup's captures and its timer.
+- The companion's bar was not walked by `check-keyboard.ps1`, which runs with `--no-companion`. `check-float.ps1` covers the bar's captures and its timer.
 - Typing straight after a normal launch into the new scratch note was not confirmed by hand. The checks prove the note has the caret in a window opened without activation.
 
 **Screen readers**
@@ -1315,7 +1326,7 @@ Every control a key or the pointer reaches has a role, a name, and its state, an
 - Moving through search results or a picker with the arrows isn't announced, because the keys stay in the field. GPUI reports a picked row as focused only when it sits inside the focused element, and the list sits beside the field. Each row reports whether it is picked.
 - A canvas's boxes and ink have no nodes: picking a box with `Tab` says nothing, and a drawing has no text.
 - Dialogs aren't modal to a screen reader: GPUI has no setter for it, so its browse mode can leave a popover.
-- AccessKit reports focus only while the window is active, so `check-a11y.ps1` posts `WM_ACTIVATE` to the window rather than take the foreground. The companion's popup isn't checked, because the check runs with `--no-companion`. Narrator itself was not run.
+- AccessKit reports focus only while the window is active, so `check-a11y.ps1` posts `WM_ACTIVATE` to the window rather than take the foreground. The companion's bar isn't checked, because the check runs with `--no-companion`. Narrator itself was not run.
 
 **Editor**
 
@@ -1387,12 +1398,12 @@ Every control a key or the pointer reaches has a role, a name, and its state, an
 - Windows 11 puts a new tray icon in the overflow area until a person pins it.
 - Behaviour beside a full-screen app was not tried.
 - Windows reads `AltGr` as `Ctrl+Alt`. On a keyboard layout where `AltGr+N` types a character, the default hotkey `Ctrl+Alt+N` takes that character from every app.
-- A kill while the popup is open loses its text, which lives only in the popup until it closes.
-- With the companion on, a `WM_CLOSE` from outside the app, such as `taskkill` without `/f` or an installer, hides the main window instead of ending the app. The icon and the popup refuse it.
-- When Windows refuses the popup the foreground, a click elsewhere does not close it, because only a popup that has had the foreground closes on losing it. `Enter`, `Escape`, and a click on the icon still close it.
-- When `global-hotkey` cannot start, the run carries on with a pretended hotkey. The settings popover then says the shortcut opens capture from any app, though nothing is registered.
+- A kill while the bar is open loses its text, which lives only in the bar until it closes.
+- With the companion on, a `WM_CLOSE` from outside the app, such as `taskkill` without `/f` or an installer, hides the main window. Such a sender sends it to every window, and the one to the icon quits the app, saving as Quit does.
+- When Windows refuses the bar the foreground, a click elsewhere does not close it, because only a bar that has had the foreground closes on losing it. `Enter`, `Escape`, and a click on the icon still close it.
+- When `global-hotkey` cannot start, the run carries on with no hotkey, and Settings says Windows refused the shortcut.
 - Flumen does not start at sign-in.
-- Whether the icon and the popup stay out of Alt+Tab was not looked at. Both are tool windows.
+- Whether the icon and the bar stay out of Alt+Tab was not looked at. Both are tool windows.
 
 **Storage**
 
