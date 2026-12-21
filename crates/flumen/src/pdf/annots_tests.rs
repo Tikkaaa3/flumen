@@ -115,10 +115,10 @@ fn render(bytes: Vec<u8>, width: u32) -> Rendered {
 }
 
 /// The pixel at a place on the shown page, as RGB, at one pixel a point.
-/// The render's bytes are in the order GPUI's images take, red first.
+/// The render's bytes are in the order GPUI's images take, blue first.
 fn pixel(r: &Rendered, [x, y]: [f32; 2]) -> [u8; 3] {
     let at = (y as usize * r.width as usize + x as usize) * 4;
-    [r.bgra[at], r.bgra[at + 1], r.bgra[at + 2]]
+    [r.bgra[at + 2], r.bgra[at + 1], r.bgra[at]]
 }
 
 fn foreign_of(bytes: Vec<u8>) -> Vec<super::annots::Foreign> {

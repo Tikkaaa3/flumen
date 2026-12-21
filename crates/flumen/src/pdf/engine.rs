@@ -551,6 +551,9 @@ fn render(doc: &PdfDocument<'static>, (page, width): Want) -> Result<Rendered, S
         .set_fixed_size(width as Pixels, height as Pixels)
         .render_form_data(true)
         .render_annotations(true)
+        // Blue first, as GPUI's images take them; the crate's default is
+        // red first.
+        .set_reverse_byte_order(false)
         .set_clear_color(PdfColor::WHITE);
     let bitmap = page
         .render_with_config(&config)
