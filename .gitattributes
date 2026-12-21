@@ -1,1 +1,5 @@
 *.sql text eol=lf
+# scripts/third-party-notices.ps1 reads these. LF on every checkout, whatever
+# core.autocrlf says, makes the notices file the same on every machine.
+installer/about.hbs text eol=lf
+vendor/**/LICENSE* text eol=lf

@@ -26,6 +26,7 @@ on:
       - "scripts/fetch-pdfium.ps1"
       - "scripts/third-party-notices.ps1"
       - "LICENSE-BINARY.txt"
+      - ".gitattributes"
   workflow_dispatch:
 
 permissions:
