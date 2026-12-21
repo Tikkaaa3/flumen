@@ -1,19 +1,23 @@
 # Builds the Windows installer from this repository on GitHub's machines, with
-# scripts/build-installer.ps1 and pinned tools.
+# scripts/build-installer.ps1 and pinned tools. A build takes about 40 minutes,
+# so it runs only when asked:
 #
-# - A pull request that changes the installer gets the setup exe as a build
-#   artifact.
 # - A tag such as flumen-v1.0.1 (it must match the version in
-#   crates/flumen/Cargo.toml) also gets a draft release with the setup exe,
+#   crates/flumen/Cargo.toml) gets a draft release with the setup exe,
 #   SHA256SUMS.txt and THIRD-PARTY-NOTICES.html. Write its notes, then publish.
+# - Run workflow (workflow_dispatch) builds any branch and keeps the setup exe
+#   as a build artifact for three days. Test an installer change this way, or
+#   on your own PC with scripts/build-installer.ps1 and
+#   scripts/check-installer.ps1.
 # - While the repository is public, a tag's setup exe also gets a signed
 #   build provenance attestation. Anyone can check that a download was built
 #   by this workflow from that tag, as README.md shows:
 #     gh attestation verify <file> -R Tikkaaa3/flumen
 #       --signer-workflow Tikkaaa3/flumen/.github/workflows/installer.yml
 #       --source-ref refs/tags/flumen-v<version>
-#   A release build also starts without the Rust cache, so nothing an
-#   earlier run left goes into it.
+#
+# Each run builds from nothing, with no cache, so nothing an earlier run left
+# goes into a release.
 #
 # A release build needs the repository secrets FLUMEN_GOOGLE_CLIENT_ID and
 # FLUMEN_GOOGLE_CLIENT_SECRET, the Google sign-in client built into official
@@ -23,23 +27,10 @@ name: Installer
 on:
   push:
     tags: ["flumen-v*"]
-  pull_request:
-    paths:
-      - ".github/workflows/installer.yml"
-      - "installer/**"
-      - "scripts/build-installer.ps1"
-      - "scripts/fetch-pdfium.ps1"
-      - "scripts/third-party-notices.ps1"
-      - "LICENSE-BINARY.txt"
-      - ".gitattributes"
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: installer-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   RUST_TOOLCHAIN: "1.97.1"
@@ -78,11 +69,6 @@ jobs:
           rustup default $env:RUST_TOOLCHAIN
           rustc --version
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        with:
-          shared-key: installer
-
       - name: Install cargo-about ${{ env.CARGO_ABOUT_VERSION }}
         run: |
           $have = if (Get-Command cargo-about -ErrorAction SilentlyContinue) { cargo about --version } else { '' }
@@ -112,7 +98,7 @@ jobs:
           if ($env:GITHUB_REF -like 'refs/tags/*' -and (-not $env:FLUMEN_GOOGLE_CLIENT_ID -or -not $env:FLUMEN_GOOGLE_CLIENT_SECRET)) {
             throw 'A release needs the FLUMEN_GOOGLE_CLIENT_ID and FLUMEN_GOOGLE_CLIENT_SECRET secrets.'
           }
-          ./scripts/build-installer.ps1 -OutDir target/installer
+          ./scripts/build-installer.ps1 -OutDir target/installer -AppOnly
           Get-Content target/installer/SHA256SUMS.txt
 
       - name: Attest the setup exe
@@ -129,7 +115,7 @@ jobs:
             target/installer/SHA256SUMS.txt
             target/installer/THIRD-PARTY-NOTICES.html
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   release:
     needs: build

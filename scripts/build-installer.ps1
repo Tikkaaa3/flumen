@@ -3,11 +3,15 @@
 # Writes Flumen-<version>-setup.exe, SHA256SUMS.txt and THIRD-PARTY-NOTICES.html
 # into target\installer, and prints the setup exe's path last.
 # -Define passes more ISPP defines, as `Name=Value`.
+# -AppOnly builds only the two programs the installer ships, as the release
+# workflow does. Without it the build also makes the example tools, such as
+# seed.exe, that local checks like check-picks.ps1 run from target\release.
 # Needs Inno Setup 6.3 or newer and cargo-about (see third-party-notices.ps1).
 # .github\workflows\installer.yml runs this on GitHub's machines for releases.
 param(
     [string]$OutDir = 'target\installer',
-    [string[]]$Define = @()
+    [string[]]$Define = @(),
+    [switch]$AppOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,7 +48,11 @@ if ($running) {
 # command (flumen-cli) is built the same way, so it reaches the same folder.
 $env:FLUMEN_INSTALLER_BUILD = '1'
 try {
-    cargo build --release --locked -q -p flumen -p flumen-store -p flumen-cli --bins --examples
+    if ($AppOnly) {
+        cargo build --release --locked -q -p flumen -p flumen-cli --bins
+    } else {
+        cargo build --release --locked -q -p flumen -p flumen-store -p flumen-cli --bins --examples
+    }
     if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 } finally {
     Remove-Item Env:FLUMEN_INSTALLER_BUILD -ErrorAction SilentlyContinue
