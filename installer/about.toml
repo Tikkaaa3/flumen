@@ -1,0 +1,31 @@
+# Settings for `cargo about`, which writes the license notices of the Rust
+# libraries in Flumen's two programs. scripts/third-party-notices.ps1 runs it.
+#
+# A library offered under several licenses is listed under the first of
+# these it accepts, so GPL and LGPL choices are never taken. MIT comes
+# first because it asks for no NOTICE file. scripts/third-party-notices.ps1
+# adds the NOTICE files of the libraries that are Apache-2.0 only.
+accepted = [
+    "MIT",
+    "MIT-0",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "0BSD",
+    "Unlicense",
+    "CC0-1.0",
+    "BSL-1.0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "Unicode-3.0",
+    "NCSA",
+    "MPL-2.0",
+]
+# Flumen ships only for 64-bit Windows.
+targets = ["x86_64-pc-windows-msvc"]
+# Build tools and test-only libraries are not in the programs.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# Flumen's own crates (publish = false) are covered by LICENSE.md.
+private = { ignore = true }

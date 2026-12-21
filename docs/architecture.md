@@ -2,15 +2,18 @@
 
 Flumen is a desktop notes app for Windows, written in Rust on GPUI. This document describes how the code works now. Read it before you change a subsystem, and edit it in the same pull request when your change makes a sentence here false.
 
-`ROADMAP.md` holds the plan and what the product is. The records under `docs/decisions/` hold the reasons for the choices that are costly to reverse.
+The records under `docs/decisions/` hold the reasons for the choices that are costly to reverse.
 
-## The workspace has three crates
+## The workspace has six crates
 
 | Crate | Owns | Depends on |
 |---|---|---|
-| `crates/flumen-model` | The pure domain: every record type, the edit rules, undo, the timer, and `Library`, the single owner of app state | `uuid` |
-| `crates/flumen-store` | The SQLite file: migrations, loading, and the one writer thread. The image files in the data folder | `flumen-model`, `rusqlite` (bundled SQLite), `async-channel`, `image` with five decoders, `sha2` |
-| `crates/flumen` | The GPUI binary: the main window, the four pages, the editor, the floating companion, and the check levers | both crates above, `gpui`, `async-channel`, `global-hotkey`, `image`, `raw-window-handle`, `serde_json`, `tray-icon`, `tree-sitter` with `tree-sitter-highlight` and one grammar crate per language, `unicode-segmentation`, `windows`, `windows-registry` |
+| `crates/flumen-model` | The pure domain: every record type, the edit rules, undo, the timer, and `Library`, the single owner of app state | `uuid`, `unicode-normalization`, `unicode-properties` |
+| `crates/flumen-store` | The SQLite file: migrations, loading, and the one writer thread. The image files in the data folder, backups and note history | `flumen-model`, `rusqlite` (bundled SQLite), `async-channel`, `image`, `flate2`, `crc32fast`, `serde_json`, `sha2`, `unicode-properties` |
+| `crates/flumen-calendar` | `.ics` feeds, Google Calendar, and syncing dated tasks with Google. Every network call is in `net`, on the calendar thread | `flumen-model`, `async-channel`, `jiff`, `serde_json`, `sha2`, `windows` (WinHTTP and Credential Manager) |
+| `crates/flumen-mcp` | The MCP bridge behind `flumen.exe --mcp`, and the named-pipe client it shares with the command | `serde_json`, `sha2`, `windows` |
+| `crates/flumen-cli` | The `flumen` command: every tool Flumen gives AI apps, as a command, over the same pipe | `flumen-mcp`, `base64`, `serde_json`, `windows` |
+| `crates/flumen` | The GPUI binary: the main window, the pages, the editor, note spaces, PDFs, the floating companion, the MCP server, and the check levers | the four library crates above, `gpui`, `pdfium-render`, `tree-sitter` with `tree-sitter-highlight` and one grammar crate per language, `tray-icon`, `global-hotkey`, `windows` and more; its `Cargo.toml` has the full list |
 
 The crate boundaries enforce the layering. `flumen-model` has no GPUI and no SQLite, so its tests run every rule against `Library<Vec<Vec<Change>>>` with no window and no file. No `rusqlite` type crosses the boundary of `flumen-store`, so the app cannot open a connection. Every module of `flumen-model` and `flumen-store` is private, and each `lib.rs` re-exports the public names.
 

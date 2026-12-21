@@ -4,21 +4,21 @@ Flumen is a local notebook for **Windows 11 x64**. Write on a page, sketch a dia
 
 Your notes live on your PC. You can write, draw, study and plan offline without an account. Calendars and connections to AI apps are optional.
 
-[Install](#install) · [First steps](#first-steps) · [Notes and diagrams](#notes-and-diagrams) · [Study](#study) · [Tasks and focus](#tasks-and-focus) · [Your data](#your-data) · [AI apps](#ai-apps) · [Build from source](#build-from-source)
+[Install](#install) · [First steps](#first-steps) · [Notes and diagrams](#notes-and-diagrams) · [Study](#study) · [Tasks and focus](#tasks-and-focus) · [Your data](#your-data) · [AI apps](#ai-apps) · [Build from source](#build-from-source) · [Feedback](#feedback) · [License](#license)
 
 ![A light Flumen window showing a mountain journal with a landscape cover and a flashcard about larches](docs/images/main-window.png)
 
 ## Install
 
-To build the Windows installer, follow the [build instructions](#build-from-source). The output is `target\installer\Flumen-<version>-setup.exe`.
+Download the installer from [flumennote.app](https://flumennote.app) or [GitHub Releases](https://github.com/Tikkaaa3/flumen/releases/latest).
 
 1. Quit any running copy of Flumen from the system tray.
-2. Run the setup file. It installs for your Windows user under `%LOCALAPPDATA%\Programs\Flumen` without administrator access.
+2. Run `Flumen-<version>-setup.exe`. It installs for your Windows user under `%LOCALAPPDATA%\Programs\Flumen` without administrator access.
 3. Open **Flumen** from the Start menu. Setup offers a desktop shortcut and adds Flumen to **Open with** for PDFs, Markdown, text and images. Your default apps stay the same.
 
-The installer built by this repository is unsigned. Windows SmartScreen may show a warning. Only run a build you trust.
+The installer isn't code-signed yet. Windows SmartScreen will likely show **Windows protected your PC**: choose **More info**, then **Run anyway**. If Smart App Control is on, Windows blocks unsigned apps and offers no way to run them. To check the file before you run it, compare the output of `Get-FileHash .\Flumen-<version>-setup.exe` with the SHA-256 in the release's `SHA256SUMS.txt`.
 
-Windows 10 is untested. There are no macOS or Linux builds. The GitHub repository still uses the former name **Focus**.
+Windows 10 is untested. There are no macOS or Linux builds. To build the installer yourself, see [Build from source](#build-from-source).
 
 ## First steps
 
@@ -107,7 +107,7 @@ AI access is off by default. Flumen can give compatible tools on your PC a share
 ### Connect and control access
 
 1. Open **Settings → AI apps** and turn on **Let AI apps use Flumen**.
-2. Choose **Connect** beside a detected app. Examples include Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor and VS Code Copilot. Choose the `flumen` command for terminal tools or the built-in Model Context Protocol (MCP) server for MCP clients.
+2. Choose **Connect** beside a detected app. Flumen detects Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code with Copilot. Choose the `flumen` command for terminal tools or the built-in Model Context Protocol (MCP) server for MCP clients.
 3. Share individual notes with the configured sharing tag or use **Share with AI** on a folder. Folder sharing also applies to new notes added there.
 4. Set **Shared notes** to **Off**, **Read** or **Read and write**. Tasks, the focus timer and moving notes to the Trash have separate controls. AI tools cannot permanently delete notes.
 
@@ -118,7 +118,7 @@ The CLI and MCP bridge talk to Flumen through a local Windows named pipe. Flumen
 Ask a connected app to set up a Flumen workspace. Preview the proposed folders, writing language, date format and project structure before confirming. You can keep a project log, roadmap, decisions and diagrams together. The workspace layout and folder names are customizable.
 
 - **Preferences** hold instructions that apply across apps or to a topic or project.
-- **Skills** are reusable workflows. In the default layout, a folder such as `AI/Skills/Trip planning` becomes a skill when it has an `Index` note. Its first line describes when to use the skill. Other notes in that folder can supply detailed instructions.
+- **Skills** are reusable workflows. In the default layout, a folder such as `AI/Skills/PR review` becomes a skill when it has an `Index` note. Its first line describes when to use the skill. Other notes in that folder can supply detailed instructions.
 - **Recent AI changes** lets you inspect and undo changes to instructions. Choose **Always ask** to require confirmation for changes to Preferences, Skills and project indexes. Note history also records earlier versions of edited notes.
 
 ### Command line
@@ -139,7 +139,7 @@ Use `flumen help <tool>` for the available parameters. See the [bundled skill](c
 Use Windows 11 x64, Git, stable Rust with the MSVC toolchain, Visual Studio Build Tools with the C++ workload and Windows SDK, and PowerShell 7. To package the installer, also install Inno Setup 6.3 or later.
 
 ```powershell
-git clone https://github.com/Tikkaaa3/Focus.git flumen
+git clone https://github.com/Tikkaaa3/flumen.git
 cd flumen
 pwsh -File scripts/fetch-pdfium.ps1
 cargo build --release --locked -p flumen
@@ -186,19 +186,30 @@ Most gates use `--replay` to send input directly to Flumen. Scripts such as `che
 | `crates/flumen-mcp` | The MCP bridge behind `flumen.exe --mcp`, and the pipe client it shares with the command |
 | `crates/flumen-cli` | The `flumen` command |
 | `crates/flumen-calendar` | `.ics` calendars and Google Calendar |
-| `installer/` | The Inno Setup script and third-party notices |
+| `vendor/` | Two GPUI crates with Flumen's patches for touchpad panning and right-to-left text |
+| `installer/` | The Inno Setup script, the third-party notices and the notice generator's settings |
 | `scripts/` | Checks, gates, the setup build and the PDFium fetch |
 | `spikes/` | Small test apps that measured GPUI before the app was built |
 | `docs/` | The architecture notes and decision records |
 
 ## Documentation
 
-- [Roadmap](ROADMAP.md) covers milestones and their results.
 - [Architecture](docs/architecture.md) covers storage, the editor, AI tools, performance and known limits.
 - [Decision records](docs/decisions/) explain choices such as the single SQLite writer and the block editor.
 
-## Licence
+## Feedback
 
-No licence has been chosen yet.
+Report bugs and ideas in [Issues](https://github.com/Tikkaaa3/flumen/issues). Flumen doesn't accept pull requests; [CONTRIBUTING.md](CONTRIBUTING.md) explains why. For a security problem, follow [SECURITY.md](SECURITY.md).
 
-Flumen ships PDFium and draws its cursors from the Phosphor icons; their notices are in [`installer/notices`](installer/notices).
+## License
+
+Flumen is free to use and source-available. It is not open source.
+
+- **The app.** Official releases from [flumennote.app](https://flumennote.app) or [GitHub Releases](https://github.com/Tikkaaa3/flumen/releases) are free for everyone, including at work and across an organization. See the [terms for official releases](LICENSE-BINARY.txt).
+- **The source code** is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You may study, change and share it for noncommercial purposes. Commercial use of the source, including builds made from it, requires a separate license.
+- **The Flumen skill** in [`crates/flumen/skill`](crates/flumen/skill), which Flumen copies into connected AI apps, is under the [MIT License](crates/flumen/skill/LICENSE).
+- **The name and logo.** "Flumen" and the Flumen logo are not covered by any of these licenses. Forks must use a different name and logo.
+
+For a commercial license, contact hello@flumennote.app.
+
+Third-party material keeps its own license: the vendored GPUI crates and `crates/flumen/src/text_field.rs`, which is adapted from GPUI (Apache-2.0), the Phosphor cursor outlines (MIT), PDFium, and the Rust libraries Flumen builds on. The PDFium and Phosphor notices are in [`installer/notices`](installer/notices). Each release also publishes the notices of the Rust libraries in its build.

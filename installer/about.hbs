@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flumen third-party notices</title>
+<style>
+  body { font: 15px/1.5 "Segoe UI", system-ui, sans-serif; max-width: 54rem; margin: 2rem auto; padding: 0 1rem; color: #1f2328; background: #fff; }
+  h1 { font-size: 1.6rem; }
+  h2 { font-size: 1.15rem; margin-top: 2.5rem; }
+  pre { white-space: pre-wrap; background: #f6f8fa; padding: 1rem; border-radius: 6px; font-size: 13px; }
+  ul.crates { columns: 2; padding-left: 1.2rem; }
+  a { color: #0b57d0; }
+</style>
+</head>
+<body>
+<h1>Third-party notices</h1>
+<p>Flumen is built on the Rust libraries listed here. Each keeps its own license, reproduced below. The notices for PDFium and the Phosphor icons are in the <code>notices</code> folder beside <code>flumen.exe</code>.</p>
+<p><code>gpui-pre</code> and <code>gpui-pre-windows</code> include Flumen's changes; the changed source is in the Flumen repository under <code>vendor/</code>. Every other library is used unchanged, and its source is available from crates.io at its link below.</p>
+<h2>Licenses</h2>
+<ul>
+{{#each overview}}
+  <li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+</ul>
+{{#each licenses}}
+<h2 id="{{id}}">{{name}}</h2>
+<p>Used by:</p>
+<ul class="crates">
+{{#each used_by}}
+  <li><a href="https://crates.io/crates/{{crate.name}}/{{crate.version}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>

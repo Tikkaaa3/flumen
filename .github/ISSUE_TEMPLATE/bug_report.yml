@@ -1,0 +1,65 @@
+name: Bug report
+description: Something in Flumen doesn't work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Please don't paste private notes, sign-in tokens or other personal data.
+        For a security problem, use **Report a vulnerability** on the Security tab instead.
+  - type: input
+    id: version
+    attributes:
+      label: Flumen version
+      description: Windows lists it under Settings → Apps → Installed apps.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Run `winver` to see it.
+      placeholder: "Windows 11 24H2 (build 26100)"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a note page
+        2. Type ...
+        3. Press ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Add a screenshot if it helps. Check that it shows nothing private.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Note pages
+        - Note spaces (canvas)
+        - Ink and PDFs
+        - Flashcards and study
+        - Tasks, Focus and calendars
+        - Companion and quick capture
+        - AI apps, MCP or the flumen command
+        - Backup, export and import
+        - Installer or startup
+        - Something else
+    validations:
+      required: true

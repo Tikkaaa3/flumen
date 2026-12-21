@@ -3,3 +3,14 @@
 *.db-wal
 *.db-shm
 /spikes/**/out/
+
+# Local tools and design files that stay out of the repository
+/.ripgraph/
+/.claude/settings.local.json
+/.claude/worktrees/
+/.flumen-idx*.json
+/*.html
+/*.zip
+/*.svg
+.env
+.env.*

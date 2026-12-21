@@ -1,0 +1,79 @@
+Flumen - Terms of Use for Official Releases
+
+Copyright 2026 Tikkaaa3. All rights reserved except as granted below.
+Last updated: 21 December 2026.
+
+These terms apply to the official, unmodified builds of Flumen published by
+Tikkaaa3 on https://flumennote.app or at
+https://github.com/Tikkaaa3/flumen/releases ("Official Releases"). The Flumen
+source code is licensed separately under the PolyForm Noncommercial License
+1.0.0 (see LICENSE.md in the source repository). Builds made by anyone else,
+including builds of modified or unmodified source code, are covered only by
+that source license and not by these terms.
+
+1. Free use for everyone
+
+   You may install and use Official Releases free of charge for any purpose,
+   personal or professional. Individuals, companies, schools and other
+   organizations may use them, and an organization may deploy them to its own
+   computers for its own staff.
+
+2. Sharing
+
+   You may share copies of an Official Release only if you share it free of
+   charge, unmodified, complete (including its third-party notices), and with
+   a link to the official download page at https://flumennote.app. You may not
+   sell Official Releases, charge for access to them, bundle them with other
+   software, or present them as your own product.
+
+3. Restrictions
+
+   You may not modify, repackage, or rebrand Official Releases, or remove or
+   alter their copyright and license notices. You may not extract credentials
+   or keys built into Official Releases, such as the Google sign-in client, or
+   use them in any other software. Nothing in these terms limits rights that
+   applicable law gives you regardless of these terms.
+
+4. Your notes and the files Flumen writes for you
+
+   Your notes are yours. These terms give the author no rights in them. When
+   you connect an AI app, Flumen writes a skill, an instructions block and a
+   settings entry into that app's folders. You may use, change and share
+   those files freely. The skill templates are also available under the MIT
+   License in the source repository.
+
+5. Name and logo
+
+   "Flumen" and the Flumen logo are not licensed under these terms or under
+   the source license. You may refer to Flumen by name to describe it
+   truthfully, but you may not use the name or logo for another product,
+   including a fork, or in a way that suggests endorsement.
+
+6. Third-party components
+
+   Official Releases include third-party components (such as PDFium, Phosphor
+   icon outlines and Rust libraries) that remain under their own licenses.
+   Their notices are included in the "notices" folder of the installed app or
+   published with the release, and nothing in these terms limits the rights
+   they give you.
+
+7. Services and apps run by others
+
+   Flumen connects, only when you choose, to services and apps run by others,
+   such as Google Calendar, calendar feeds and AI apps on your PC. Their own
+   terms and privacy policies apply to them. The author does not control them
+   and is not responsible for what they do with information you share with
+   them, or for changes they make to your notes. Flumen's privacy policy is at
+   https://flumennote.app/privacy/.
+
+8. No warranty
+
+   Official Releases are provided "as is", without warranty of any kind. To
+   the extent permitted by law, the author is not liable for any damage or
+   loss, including loss of data, arising from their use.
+
+9. Commercial licensing
+
+   For any use not covered by these terms or by the source license, including
+   using Flumen source code in a commercial product, contact
+   hello@flumennote.app.
