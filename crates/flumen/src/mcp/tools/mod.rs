@@ -299,7 +299,10 @@ async fn call_tool<H: Host>(
         if confirm.is_some() || args.get("answers").is_some() || args.get("review").is_some() {
             return Err("preview requires a separate call".into());
         }
-        args["answers"] = args.as_object_mut().unwrap().remove("preview").unwrap();
+        args["answers"] = args
+            .as_object_mut()
+            .and_then(|fields| fields.remove("preview"))
+            .expect("a custom preview is a field of the call");
     }
     validate::check_args(name, &schema, &args)?;
     if name == "setup" && custom(&args["answers"]) && host.changes(|_| ()).is_none() {
@@ -488,7 +491,8 @@ async fn judged<H: Host>(
                 let mut ask = asking(&crucial, &effect, &drafts, &token);
                 if let Some(plan) = proposal {
                     let mut value: Value =
-                        serde_json::from_str(ask[0]["text"].as_str().unwrap()).unwrap();
+                        serde_json::from_str(ask[0]["text"].as_str().unwrap_or_default())
+                            .expect("asking writes its text as JSON");
                     value["proposal"] = plan;
                     value["summary"] = json!(
                         "Review the workspace proposal. Revise and preview again, cancel, or explicitly approve the exact changes."

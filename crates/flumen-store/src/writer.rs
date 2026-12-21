@@ -37,6 +37,13 @@ pub(crate) enum Msg {
     Changes(Vec<Change>),
     /// Commit everything sent before this message, then reply.
     Flush(SyncSender<Result<(), String>>),
+    /// Fail the next this many commits, as a full or failing drive would:
+    /// a replay step's way to show what the app does while saves fail.
+    FailCommits(u32),
+    /// Make each commit take this much longer, as a slow drive would: a
+    /// replay step's way to show what the app does when a save doesn't
+    /// finish in time. Zero ends it.
+    SlowCommits(Duration),
     /// Commit everything sent before this message without waiting for the
     /// window's deadline. Nobody waits for the result.
     CommitNow,
@@ -372,8 +379,10 @@ struct Storage {
     scratch: Option<Connection>,
     /// Whether this session thinned every note's history yet.
     thinned: bool,
-    #[cfg(test)]
+    /// Commits still to fail, from `Msg::FailCommits`.
     fail_commits: u32,
+    /// How much longer each commit takes, from `Msg::SlowCommits`.
+    slow_commits: Duration,
     #[cfg(test)]
     commit_log: Option<std::sync::mpsc::Sender<Committed>>,
     #[cfg(test)]
@@ -406,8 +415,8 @@ pub(crate) fn run(
         version_idle: VERSION_IDLE,
         scratch: None,
         thinned: false,
-        #[cfg(test)]
         fail_commits: 0,
+        slow_commits: Duration::ZERO,
         #[cfg(test)]
         commit_log: None,
         #[cfg(test)]
@@ -526,6 +535,8 @@ impl Storage {
                 }
             }
             Msg::Flush(reply) => replies.push(reply),
+            Msg::FailCommits(count) => self.fail_commits = count,
+            Msg::SlowCommits(by) => self.slow_commits = by,
             // While a commit is failing, the retry keeps its backoff.
             Msg::CommitNow => {
                 if matches!(self.health, Health::Saving) {
@@ -969,7 +980,9 @@ impl Storage {
         for change in ordered {
             apply(&tx, change)?;
         }
-        #[cfg(test)]
+        if !self.slow_commits.is_zero() {
+            std::thread::sleep(self.slow_commits);
+        }
         if self.fail_commits > 0 {
             self.fail_commits -= 1;
             return Err(rusqlite::Error::SqliteFailure(

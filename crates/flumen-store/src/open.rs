@@ -49,10 +49,16 @@ pub(crate) fn open_and_load(path: &Path) -> Result<(Connection, Snapshot), OpenE
     match open {
         Some((space, _)) if space == SpaceId::INBOX => snapshot.open_document = inbox,
         Some((space, layout)) => {
-            snapshot.open_document = Some(
-                load_document(&conn, space, layout)
-                    .map_err(|reason| OpenError::Corrupt { reason })?,
-            );
+            // A bad row in the note left open doesn't stop the launch
+            // either: the note isn't loaded here, so it loads as it shows
+            // and its page says why it can't.
+            snapshot.open_document = match load_document(&conn, space, layout) {
+                Ok(document) => Some(document),
+                Err(reason) => {
+                    eprintln!("flumen: the note left open didn't load: {reason}");
+                    None
+                }
+            };
             snapshot.inbox_document = inbox;
         }
         None => snapshot.inbox_document = inbox,

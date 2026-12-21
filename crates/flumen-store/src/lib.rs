@@ -200,8 +200,25 @@ impl Batches {
 }
 
 impl Writer {
+    /// Makes the next `count` commits fail, as a failing drive would, and
+    /// then saves work again. Only a `--replay` step calls it, to show
+    /// what the app does while saves fail; nothing else in the app does.
+    #[doc(hidden)]
+    pub fn fail_next_commits_for_replay(&self, count: u32) {
+        let _ = self.send(Msg::FailCommits(count));
+    }
+
+    /// Makes each commit take `by` longer, as a slow drive would, until it
+    /// is called with zero. Only a `--replay` step calls it, to show what
+    /// the app does when a save doesn't finish in time.
+    #[doc(hidden)]
+    pub fn slow_commits_for_replay(&self, by: Duration) {
+        let _ = self.send(Msg::SlowCommits(by));
+    }
+
     /// Commits everything sent before this call and waits up to `timeout`
-    /// for the result.
+    /// for the result. A timeout says nothing of whether the changes
+    /// reached the file.
     pub fn flush(&self, timeout: Duration) -> Result<(), FlushError> {
         let (reply, result) = mpsc::sync_channel(1);
         self.send(Msg::Flush(reply))
@@ -392,6 +409,14 @@ impl Writer {
         created_at: Timestamp,
     ) -> Result<BackupSummary, BackupError> {
         let _job = backup::JobGuard::acquire("backup").ok_or(BackupError::Busy)?;
+        // The list of Recent AI changes is read before the notes are copied,
+        // on this thread, so it is never newer than the copy and typing never
+        // waits for it. The backup holds these bytes, and stops if the list
+        // on disk changed while the notes were copied: the copy may then hold
+        // an AI edit the list doesn't.
+        let ai_list = backup::read_ai_list(data_dir)?;
+        #[cfg(test)]
+        let _ = backup::inject::take(zip_path, backup::inject::Fault::AiEditBeforeCopy);
         let temp_db = backup::temp_db_path();
         // The copy runs on the storage thread, so its cleanup must be in place
         // before the message is sent. Every exit path then removes the file.
@@ -403,7 +428,10 @@ impl Writer {
         })
         .map_err(|_| BackupError::Stopped)?;
         let copy = result.recv().map_err(|_| BackupError::Stopped)??;
-        backup::write_backup_zip(temp_db, copy, data_dir, zip_path, created_at)
+        if backup::read_ai_list(data_dir)? != ai_list {
+            return Err(BackupError::AiChangesMoved);
+        }
+        backup::write_backup_zip(temp_db, copy, data_dir, zip_path, created_at, ai_list)
     }
 
     /// Deletes `<64 lowercase hex>` files in `<data_dir>/images` that no
@@ -599,9 +627,27 @@ impl Writer {
 /// (`Writer::pin_versions`), whose images image cleanup keeps.
 pub const PINNED_DIR: &str = "pinned-versions";
 
+/// Whether `name` is a pinned version's file name, as `Writer::pin_versions`
+/// gives it: `<note id>-<16 hex digits>.version`, one plain name in
+/// [`PINNED_DIR`]. Anything else, such as a path, `..`, or a device name,
+/// is no pin, so it is never joined to the folder.
+pub fn is_pin_file_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".version") else {
+        return false;
+    };
+    let Some((space, hash)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    hash.len() == 16
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && SpaceId::parse_str(space).is_some_and(|id| id.to_string() == space)
+}
+
 /// The images the pinned versions in `dir` show. An error when the folder
 /// is there but a file in it can't be read, so cleanup keeps everything.
-fn pinned_images(dir: &Path) -> io::Result<BTreeSet<String>> {
+pub(crate) fn pinned_images(dir: &Path) -> io::Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,

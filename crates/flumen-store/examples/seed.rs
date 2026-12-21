@@ -116,6 +116,9 @@
 //! past its text, so the Inbox's document no longer loads and the rest of
 //! the file does. It needs an Inbox that holds a stored block.
 
+// A check tool, like a test: a step that fails stops it with its message.
+#![allow(clippy::unwrap_used)]
+
 #[path = "../../flumen/src/pdf/make.rs"]
 mod make_pdf;
 #[path = "../tests/support/sample.rs"]

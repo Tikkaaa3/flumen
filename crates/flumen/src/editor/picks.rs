@@ -1172,11 +1172,7 @@ impl DocumentEditor {
     ) -> Option<(u64, Hit)> {
         let reach = f32::from(self.view.page_length(px(HIT_REACH)));
         let spot = at.coords();
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let doc = self.library.read(cx).shown(self.space)?;
         let mut best: Option<(u64, Hit)> = None;
         let mut offer = |seq: u64, hit: Hit| {
             if best.is_none_or(|(top, _)| seq >= top) {
@@ -1381,11 +1377,9 @@ impl DocumentEditor {
         radius: f32,
         cx: &App,
     ) {
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let Some(doc) = self.library.read(cx).shown(self.space) else {
+            return;
+        };
         let (a, b) = (from.coords(), to.coords());
         let touched: Vec<ShapeId> = doc
             .shapes()
@@ -1439,11 +1433,9 @@ impl DocumentEditor {
         cx: &mut Context<Self>,
     ) -> Vec<(u64, PlacedInk)> {
         let preview = self.pick_preview(cx);
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let Some(doc) = self.library.read(cx).shown(self.space) else {
+            return Vec::new();
+        };
         let erased: (&[ShapeId], &[ConnectionId]) = self
             .draw
             .as_ref()

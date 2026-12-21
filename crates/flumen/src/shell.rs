@@ -710,11 +710,50 @@ impl Shell {
         let closing = workspace.clone();
         let closing_reminders = reminders.clone();
         let asked = float.clone();
-        window.on_window_should_close(cx, move |_, cx| {
+        // A quit while saves seem fine keeps what the companion bar and the
+        // tabs hold, then waits for the file, so a save that first fails
+        // now still asks. A save that doesn't finish in time asks too:
+        // nobody knows then whether the changes reached the file.
+        let saving = workspace.clone();
+        let saving_float = float.clone();
+        let last_writer = writer.clone();
+        crate::quit_ask::set_last_save(
+            move |cx| {
+                saving_float.update(cx, |float, cx| float.keep_popup_text(cx));
+                saving.update(cx, |workspace, cx| workspace.before_quit(cx));
+                last_writer.flush(Duration::from_secs(2)).is_err()
+            },
+            cx,
+        );
+        // A Windows shutdown, restart or sign-out skips the close steps,
+        // so the window itself refuses it while saves fail or a field
+        // holds typed text. Windows may ask while the app is busy: this
+        // save only waits for the file, and any error, a timeout too,
+        // refuses.
+        let session_writer = writer.clone();
+        crate::platform::guard_session_end(
+            crate::platform::Hwnd::of(window),
+            float.read(cx).os_sender(),
+            move || session_writer.flush(Duration::from_secs(2)).is_err(),
+        );
+        window.on_window_should_close(cx, move |window, cx| {
             // Hidden to the tray, the window keeps its tabs and their
             // editors, so an empty scratch note in one goes only when the
             // app quits. Gone sooner, its editor had no note to show.
             let closes = asked.read(cx).main_may_close(cx);
+            // While saves fail, closing would lose the unsaved changes: the
+            // window stays until the person answers.
+            if closes
+                && crate::quit_ask::asks(
+                    crate::quit_ask::QuitWay::Close(crate::platform::Hwnd::of(window)),
+                    cx,
+                )
+            {
+                return false;
+            }
+            if !closes {
+                crate::quit_ask::close_hid(cx);
+            }
             // Closing quits the app, and the companion goes with the
             // window, so the hotkey popup keeps what it holds now, as Quit
             // has it do.
@@ -738,6 +777,7 @@ impl Shell {
                     StoreEvent::Stopped => SaveHealth::Stopped,
                 };
                 let updated = shell.update(cx, |shell, cx| {
+                    crate::quit_ask::set_failing(!matches!(save, SaveHealth::Saving), cx);
                     shell.save = save;
                     cx.notify();
                 });
@@ -1012,6 +1052,16 @@ impl Shell {
     /// What the app keeps and lets go of before it quits: scratch notes
     /// left empty go, where an open canvas is viewed is kept, then the
     /// companion's tray icon and hotkey.
+    /// A replay's `fail_saves` step: the next `count` saves fail.
+    pub fn slow_saves_for_replay(&self, ms: u32) {
+        self.store
+            .slow_commits_for_replay(Duration::from_millis(u64::from(ms)));
+    }
+
+    pub fn fail_saves_for_replay(&self, count: u32) {
+        self.store.fail_next_commits_for_replay(count);
+    }
+
     pub fn before_quit(&self, cx: &mut App) {
         self.workspace.update(cx, |workspace, cx| {
             workspace.discard_empty_scratches(cx);
@@ -1663,6 +1713,7 @@ impl Render for Shell {
                                             .rounded_tl(px(crate::ui::R_POP))
                                     })
                                     .children(self.banner(&theme))
+                                    .children(crate::quit_ask::ask_bar(&theme, cx))
                                     .children(crate::pdf::notice_bar(&theme, keyed_note, cx))
                                     .children(crate::open_file::folder_ask_bar(&theme, cx))
                                     .child(

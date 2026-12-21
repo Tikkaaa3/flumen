@@ -1,5 +1,9 @@
+#![allow(clippy::unwrap_used)]
+
 #[path = "support/block_on.rs"]
 mod block_on;
+#[path = "support/open_note.rs"]
+mod open_note;
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -15,6 +19,7 @@ use flumen_store::{OpenError, start};
 use rusqlite::Connection;
 
 use block_on::block_on;
+use open_note::start_and_load_open_note;
 
 const PAGES_HASH: &str = "919297fff5c8b79844d4e888db05983b1dba339fb4485112b6dbd65fa4e18223";
 const CANVAS_HASH: &str = "c149e3c35d17ae001493c013d466a287f416211e3cd77cd45f031bc38acde41d";
@@ -665,7 +670,7 @@ fn an_image_row_that_does_not_parse_is_corrupt() {
         row.insert(&conn, 1).unwrap();
         drop(conn);
 
-        let opened = start(path).wait().map(|_| ());
+        let opened = start_and_load_open_note(path);
         assert!(
             matches!(&opened, Err(OpenError::Corrupt { reason: r }) if r.contains(reason)),
             "{why} in the open Space is corrupt, naming {reason}: {opened:?}"

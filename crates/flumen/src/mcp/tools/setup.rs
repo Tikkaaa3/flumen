@@ -420,7 +420,7 @@ async fn ask<H: Host>(host: &mut H, call: &Call, preview: Option<&Value>) -> Rep
     ];
     let example = super::dates::configured(&fields)
         .ok_or("Unsupported date format")?
-        .write(flumen_model::Day::from_civil(2026, 11, 27).unwrap());
+        .write(flumen_model::Day::from_civil(2026, 11, 27).expect("a real date"));
     let mut out = json!({
         "workspace_help":WORKSPACE_HELP,"message": message(&here,language,&example),
         "language": here.language,
@@ -1564,7 +1564,11 @@ fn private_refusal(private: &str, project: Option<&str>) -> String {
 
 async fn make<H: Host>(host: &mut H, call: &Call, raw: &Value) -> Reply {
     if let Some(moves) = raw.get("reorganize") {
-        if raw.as_object().unwrap().len() != 1
+        if raw
+            .as_object()
+            .expect("raw has a key, so it is an object")
+            .len()
+            != 1
             || !moves.as_object().is_some_and(|o| {
                 o.keys()
                     .all(|k| matches!(k.as_str(), "folders" | "move_to" | "rename"))
@@ -1612,7 +1616,7 @@ async fn make<H: Host>(host: &mut H, call: &Call, raw: &Value) -> Reply {
         if existing
             && input
                 .as_object()
-                .unwrap()
+                .expect("input held the workspace, so it is an object")
                 .keys()
                 .any(|k| !matches!(k.as_str(), "project" | "about"))
         {
@@ -1659,7 +1663,7 @@ async fn make<H: Host>(host: &mut H, call: &Call, raw: &Value) -> Reply {
                 markdown: answers
                     .about
                     .clone()
-                    .unwrap_or_else(|| p.rsplit('/').next().unwrap().to_string()),
+                    .unwrap_or_else(|| p.rsplit('/').next().unwrap_or(p).to_string()),
                 add: vec![],
             })
             .collect()
@@ -1698,7 +1702,9 @@ async fn make<H: Host>(host: &mut H, call: &Call, raw: &Value) -> Reply {
                 prefs.markdown = prefs.add.join("\n");
             }
             let l = super::locale::labels(answers.language.as_deref().unwrap_or(here.language));
-            let index = notes.last_mut().unwrap();
+            let index = notes
+                .last_mut()
+                .expect("a new setup always writes its notes");
             index.markdown = w.index_markdown(&here.today, VERSION, l, &answers.labels);
         }
         for (root, extra, pages) in std::iter::once((&here.home, &w.folders, &w.pages)).chain(
@@ -1752,7 +1758,7 @@ async fn make<H: Host>(host: &mut H, call: &Call, raw: &Value) -> Reply {
                     continue;
                 };
                 if matches!(key, "log" | "roadmap") {
-                    folders.insert(full.rsplit_once('/').unwrap().0.to_string());
+                    folders.insert(full.rsplit_once('/').map_or("", |(f, _)| f).to_string());
                 } else {
                     folders.insert(full);
                 }

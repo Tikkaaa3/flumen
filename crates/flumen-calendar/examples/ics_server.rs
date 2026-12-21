@@ -7,13 +7,13 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
-fn main() {
+fn main() -> std::io::Result<()> {
     let mut args = std::env::args().skip(1);
     let file = args.next().expect("ics_server <file> [port]");
     let port: u16 = args.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-    let listener = TcpListener::bind(("127.0.0.1", port)).expect("listen on 127.0.0.1");
-    println!("port={}", listener.local_addr().unwrap().port());
-    std::io::stdout().flush().unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    println!("port={}", listener.local_addr()?.port());
+    std::io::stdout().flush()?;
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else {
             continue;
@@ -47,6 +47,7 @@ fn main() {
         );
         let _ = std::io::stdout().flush();
     }
+    Ok(())
 }
 
 /// A small checksum of the file, as its ETag.

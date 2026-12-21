@@ -314,12 +314,14 @@ impl Workspace {
     }
     pub fn details(&self) -> Value {
         let mut v = serde_json::to_value(self).expect("workspace");
-        v.as_object_mut().unwrap().retain(|_, x| match x {
-            Value::String(s) => !s.is_empty(),
-            Value::Array(a) => !a.is_empty(),
-            Value::Object(o) => !o.is_empty(),
-            _ => true,
-        });
+        v.as_object_mut()
+            .expect("a workspace serializes to an object")
+            .retain(|_, x| match x {
+                Value::String(s) => !s.is_empty(),
+                Value::Array(a) => !a.is_empty(),
+                Value::Object(o) => !o.is_empty(),
+                _ => true,
+            });
         v
     }
     pub fn index_markdown(

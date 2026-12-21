@@ -2036,13 +2036,6 @@ impl SpacesPage {
             .into_any_element()
     }
 
-    /// Opens the inline search field with the keys in it.
-    #[allow(dead_code)]
-    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.search.focus_handle(cx), cx);
-        cx.notify();
-    }
-
     /// What the bar just did, as a small card floating at the bottom-right
     /// of the window, over the page, so nothing in the bar moves for it.
     /// A brief one goes by itself after a few seconds; one with Undo after
@@ -2163,23 +2156,6 @@ impl SpacesPage {
         }
     }
 
-    /// Schedules background cleanup of orphaned image files after one or more
-    /// trashed notes are permanently removed.
-    fn clean_unused_images(&self, cx: &mut Context<Self>) {
-        let Some(data_dir) = cx
-            .try_global::<crate::pdf::PdfDataDir>()
-            .map(|dir| dir.0.clone())
-        else {
-            return;
-        };
-        let writer = self.store.clone();
-        cx.background_executor()
-            .spawn(async move {
-                let _ = writer.remove_unused_images(&data_dir);
-            })
-            .detach();
-    }
-
     /// The Trash's line over its list: its name and count, and Empty…,
     /// which asks on the same line.
     fn trash_header(&mut self, count: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -2202,11 +2178,10 @@ impl SpacesPage {
                 cx.notify();
                 purged
             });
+            // Unused images are cleaned at the next launch, not here: Undo
+            // can still bring back a block that shows one.
             for hash in purged.freed_pdfs {
                 crate::pdf::remove_copy_file(hash, page.library.clone(), cx);
-            }
-            if purged.spaces > 0 {
-                page.clean_unused_images(cx);
             }
         });
         let small = |id: &'static str| {
@@ -2357,11 +2332,8 @@ impl SpacesPage {
             cx.notify();
             freed
         });
-        if let Ok(freed_hash) = freed {
-            if let Some(hash) = freed_hash {
-                crate::pdf::remove_copy_file(hash, self.library.clone(), cx);
-            }
-            self.clean_unused_images(cx);
+        if let Ok(Some(hash)) = freed {
+            crate::pdf::remove_copy_file(hash, self.library.clone(), cx);
         }
     }
 

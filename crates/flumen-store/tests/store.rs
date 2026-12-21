@@ -1,5 +1,9 @@
+#![allow(clippy::unwrap_used)]
+
 #[path = "support/block_on.rs"]
 mod block_on;
+#[path = "support/open_note.rs"]
+mod open_note;
 #[path = "support/sample.rs"]
 mod sample;
 
@@ -16,6 +20,7 @@ use flumen_store::{LoadError, OpenError, start};
 use rusqlite::Connection;
 
 use block_on::block_on;
+use open_note::start_and_load_open_note;
 
 fn summary(spaces: &[Space]) -> Vec<(Layout, Option<String>, bool)> {
     spaces
@@ -609,9 +614,9 @@ fn a_corrupt_kind_or_marks_value_names_the_block() {
             .unwrap();
         drop(conn);
         assert_eq!(
-            start(path.clone()).wait().map(|_| ()),
+            start_and_load_open_note(path.clone()),
             Err(OpenError::Corrupt { reason }),
-            "{damage}, prefetched at startup"
+            "{damage}, loaded as the open note"
         );
 
         let conn = Connection::open(&path).unwrap();
@@ -690,9 +695,9 @@ fn a_corrupt_stroke_row_names_the_stroke() {
         drop(conn);
 
         assert_eq!(
-            start(path.clone()).wait().map(|_| ()),
+            start_and_load_open_note(path.clone()),
             Err(OpenError::Corrupt { reason }),
-            "{damage}, prefetched at startup"
+            "{damage}, loaded as the open note"
         );
 
         let conn = Connection::open(&path).unwrap();
@@ -1427,9 +1432,9 @@ fn list_depth_quotes_and_links_come_back_and_a_bad_row_is_corrupt() {
         conn.execute("RELEASE damage", []).unwrap();
         drop(conn);
         assert_eq!(
-            start(path.clone()).wait().map(|_| ()),
+            start_and_load_open_note(path.clone()),
             Err(OpenError::Corrupt { reason }),
-            "{damage}, read at startup as the open note"
+            "{damage}, loaded as the open note"
         );
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
@@ -1502,7 +1507,7 @@ fn a_divider_comes_back_and_a_divider_row_on_another_kind_is_corrupt() {
     .unwrap();
     drop(conn);
     assert_eq!(
-        start(path.clone()).wait().map(|_| ()),
+        start_and_load_open_note(path.clone()),
         Err(OpenError::Corrupt {
             reason: format!("block {}: a divider row on a Heading(One)", ids[1])
         }),
@@ -1584,7 +1589,7 @@ fn a_callout_comes_back_with_its_look_name_and_fold_and_a_bad_row_is_corrupt() {
     .unwrap();
     drop(conn);
     assert_eq!(
-        start(path.clone()).wait().map(|_| ()),
+        start_and_load_open_note(path.clone()),
         Err(OpenError::Corrupt {
             reason: format!("block {}: a callout row on a Heading(One)", ids[0])
         }),
@@ -1891,7 +1896,7 @@ fn a_table_comes_back_with_its_columns_and_a_bad_row_is_corrupt() {
     .unwrap();
     drop(conn);
     assert_eq!(
-        start(path.clone()).wait().map(|_| ()),
+        start_and_load_open_note(path.clone()),
         Err(OpenError::Corrupt {
             reason: format!("block {id}: a table row on a Heading(Two)")
         }),

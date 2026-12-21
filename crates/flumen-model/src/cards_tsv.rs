@@ -837,7 +837,9 @@ fn parse_html_field(raw: &str) -> (String, Marks) {
             i += consumed;
             continue;
         }
-        let ch = raw[i..].chars().next().unwrap();
+        let Some(ch) = raw[i..].chars().next() else {
+            break;
+        };
         if !ch.is_control() || ch == '\n' {
             text.push(ch);
         }

@@ -1946,8 +1946,9 @@ impl<P: Persist> Library<P> {
                     if let Some(tint) = upd.tint {
                         tx.change_connection(upd.id, &ConnectionChange::Tint(tint));
                     }
-                    if upd.from_head.is_some() || upd.to_head.is_some() {
-                        let cur = tx.document().connection(upd.id).unwrap();
+                    if (upd.from_head.is_some() || upd.to_head.is_some())
+                        && let Some(cur) = tx.document().connection(upd.id)
+                    {
                         let from = upd.from_head.unwrap_or(cur.from().head);
                         let to = upd.to_head.unwrap_or(cur.to().head);
                         tx.change_connection(upd.id, &ConnectionChange::Heads { from, to });

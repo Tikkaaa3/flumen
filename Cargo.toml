@@ -15,6 +15,11 @@ flumen-store = { path = "crates/flumen-store" }
 flumen-calendar = { path = "crates/flumen-calendar" }
 uuid = { version = "=1.29.0", features = ["v7"] }
 
+[workspace.lints.clippy]
+# No unwrap() in app code: `?` or an expect whose reason always holds.
+# Tests may unwrap (clippy.toml). The spikes don't take these lints.
+unwrap_used = "deny"
+
 [profile.dev.package."*"]
 opt-level = 2
 

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 #[path = "support/block_on.rs"]
 mod block_on;
 
@@ -8,7 +10,7 @@ use flumen_model::{
     Block, BlockKind, CodeLang, Document, Edit, InsertBy, Layout, Library, Mark, MarkSet, MarkSpan,
     Point, Selected, Selection, SpaceId, TagColor, Timestamp,
 };
-use flumen_store::{Hit, HitAt, OpenError, start};
+use flumen_store::{Hit, HitAt, LoadError, start};
 use rusqlite::Connection;
 
 use block_on::block_on;
@@ -284,13 +286,19 @@ fn an_unknown_language_or_kind_is_corrupt() {
         .unwrap();
         drop(conn);
 
-        let opened = start(path).wait().map(|_| ());
+        // The open Space's bad row doesn't stop the launch: its document
+        // isn't loaded then, and loading it says why it can't.
+        let (writer, snapshot) = start(path).wait().unwrap();
+        let notes = SpaceId::from_bytes(&NOTES).unwrap();
+        assert_eq!(snapshot.ui.open_space(), Some(notes));
+        assert!(snapshot.open_document.is_none(), "{why}");
+        let loaded = block_on(writer.load_document(notes, Layout::Pages));
         assert!(
             matches!(
-                &opened,
-                Err(OpenError::Corrupt { reason }) if reason.contains("unknown kind")
+                &loaded,
+                Err(LoadError::Corrupt { reason }) if reason.contains("unknown kind")
             ),
-            "{why} in the open Space is corrupt: {opened:?}"
+            "{why} in the open Space is corrupt: {loaded:?}"
         );
     }
 }

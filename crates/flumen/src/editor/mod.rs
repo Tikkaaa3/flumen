@@ -19,6 +19,7 @@ mod drawn;
 mod element;
 mod embed;
 mod find;
+mod gone;
 pub use find::{FindInNote, FindNext, FindPrev};
 pub(crate) use ink::Tool as DrawTool;
 pub use outline::toggle as toggle_outline;
@@ -1692,7 +1693,17 @@ impl DocumentEditor {
         self.library
             .read(cx)
             .shown(self.space)
-            .expect("the editor's document stays loaded")
+            .unwrap_or_else(|| gone::document(self.note_layout()))
+    }
+
+    /// The kind of note this editor shows, which the stand-in for a note
+    /// gone from memory matches.
+    fn note_layout(&self) -> Layout {
+        match (self.pdf, self.canvas.is_some()) {
+            (true, _) => Layout::Pdf,
+            (false, true) => Layout::Canvas,
+            (false, false) => Layout::Pages,
+        }
     }
 
     /// Whether the note is still in memory. An empty scratch note closed in
@@ -1818,7 +1829,7 @@ impl DocumentEditor {
         let document = library
             .read(cx)
             .shown(self.space)
-            .expect("the editor's document stays loaded");
+            .unwrap_or_else(|| gone::document(self.note_layout()));
         self.cards.sync(document, self.selection);
         let blocks: Vec<(&Block, Rev)> = document.iter().collect();
         let room = self.surface.room();
@@ -2178,11 +2189,9 @@ impl DocumentEditor {
         cx: &mut Context<Self>,
     ) -> (Vec<PlacedInk>, Option<PageRect>) {
         let editor = cx.entity();
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let Some(doc) = self.library.read(cx).shown(self.space) else {
+            return (Vec::new(), None);
+        };
         let gesture = self.draw.as_ref().map(|draw| &draw.gesture);
         let picked = gesture.and_then(Gesture::picked);
         let shift = gesture.map_or([0., 0.], Gesture::shift);
@@ -2669,11 +2678,9 @@ impl DocumentEditor {
 
     /// Sets the selection, which takes a card's face whole.
     fn place_selection(&mut self, selection: Selection, cx: &App) {
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let Some(doc) = self.library.read(cx).shown(self.space) else {
+            return;
+        };
         // No caret lands in a body a folded callout hides, nor in the
         // heading a page's head stands for.
         let selection = self.past_title(motion::shown_selection(doc, selection), cx);
@@ -2787,11 +2794,11 @@ impl DocumentEditor {
             }
             (false, None) => false,
         };
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let Some(doc) = self.library.read(cx).shown(self.space) else {
+            self.selection = None;
+            cx.notify();
+            return false;
+        };
         if !landed {
             self.selection = self.selection.and_then(|selection| {
                 let start = doc.start()?;
@@ -4306,11 +4313,9 @@ impl DocumentEditor {
             return;
         }
         let extra = self.pick_extra(frame, cx);
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let Some(doc) = self.library.read(cx).shown(self.space) else {
+            return;
+        };
         if let Some(draw) = &mut self.draw {
             draw.fresh = None;
             let mut screen =
@@ -4569,11 +4574,9 @@ impl DocumentEditor {
             return;
         }
         let erasing = draw.gesture.erase_step(at);
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let Some(doc) = self.library.read(cx).shown(self.space) else {
+            return;
+        };
         let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
         draw.gesture.drag(at, &mut screen);
         if let Gesture::Shaping(draft) = &mut draw.gesture {
@@ -4612,11 +4615,9 @@ impl DocumentEditor {
         };
         let moved = draw.gesture.picked().and_then(pointer::Picked::of_ink);
         let extra = self.pick_extra(&frame, cx);
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let Some(doc) = self.library.read(cx).shown(self.space) else {
+            return;
+        };
         let Some(draw) = &mut self.draw else {
             return;
         };

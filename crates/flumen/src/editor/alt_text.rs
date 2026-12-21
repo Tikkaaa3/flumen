@@ -22,6 +22,9 @@ pub struct AltEdit {
     block: BlockId,
     field: Entity<TextField>,
     _events: [Subscription; 3],
+    /// The alt text reaches the note when the field closes, so a Windows
+    /// session end waits while it is open.
+    _held: crate::platform::HeldInput,
 }
 
 impl DocumentEditor {
@@ -78,6 +81,7 @@ impl DocumentEditor {
             block,
             field,
             _events: events,
+            _held: crate::platform::HeldInput::new(),
         });
         cx.notify();
     }

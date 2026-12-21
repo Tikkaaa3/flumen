@@ -287,3 +287,33 @@ fn deleting_a_folder_trashes_every_note_and_folder_in_it_and_nothing_else_across
     assert_eq!(library.folder(old).and_then(|f| f.parent()), Some(plans));
     assert_eq!(library.folder(plans).and_then(|f| f.parent()), Some(work));
 }
+
+#[test]
+fn a_bad_row_in_the_note_left_open_does_not_stop_the_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flumen.db");
+    let (writer, snapshot) = open(&path);
+    let mut library = Library::open(snapshot, writer.clone(), t(1000));
+    let note = library.save_scratch("first line\nsecond", t(1001)).unwrap();
+    library.open_space(note, t(1002));
+    drop((library, writer));
+
+    let conn = Connection::open(&path).unwrap();
+    conn.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    conn.execute(
+        "UPDATE block SET kind = 'no-such-kind' WHERE space = ?1",
+        [note.to_bytes().to_vec()],
+    )
+    .unwrap();
+    drop(conn);
+
+    // The app starts with the note's document not loaded; loading it later
+    // fails with the reason, which its page shows.
+    let (writer, snapshot) = open(&path);
+    assert_eq!(snapshot.ui.open_space(), Some(note));
+    assert!(snapshot.open_document.is_none());
+    drop(writer);
+    let conn = Connection::open(&path).unwrap();
+    assert!(crate::rows::load_document(&conn, note, Layout::Pages).is_err());
+}

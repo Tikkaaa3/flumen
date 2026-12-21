@@ -69,6 +69,7 @@ windows = { version = "=0.62.2", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Pipes",
+    "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_WinRT",
@@ -89,3 +90,6 @@ pdfium-render = { version = "=0.9.5", default-features = false, features = ["pdf
 resvg = "=0.46.0"
 base64 = "=0.22.1"
 sha2 = "=0.10.9"
+
+[lints]
+workspace = true

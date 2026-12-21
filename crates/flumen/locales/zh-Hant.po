@@ -73,7 +73,7 @@ msgstr "請在瀏覽器中完成登入。"
 #. A button that closes a dialog or confirm bar without changing anything: in
 #. Settings, the Trash, export, tags, covers, PDFs and calendars. A verb; keep
 #. it short.
-#: calendars/settings.rs editor/cover.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
+#: calendars/settings.rs editor/cover.rs mcp/tools/review.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
 msgid "Cancel"
 msgstr "取消"
 
@@ -5924,6 +5924,19 @@ msgid "{count} more. Type to find one."
 msgid_plural "{count} more. Type to find one."
 msgstr[0] "還有 {count} 項。輸入以尋找。"
 
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen can't save. Keep it short.
+#: platform/end_session.rs
+msgid "Flumen can’t save your latest changes. Ending the session now loses them."
+msgstr "Flumen 無法儲存你最近的變更。現在結束工作階段會遺失這些變更。"
+
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen keeps text still in a field,
+#. such as the companion bar. Keep it short.
+#: platform/end_session.rs
+msgid "Flumen is saving text you were typing. Try again in a moment."
+msgstr "Flumen 正在儲存你輸入的文字。請稍後再試。"
+
 #. The title of the system window that picks a folder of Markdown files to open
 #. as notes. A short imperative.
 #: platform/pick.rs
@@ -5955,6 +5968,37 @@ msgstr "顯示浮動列"
 #: platform/tray.rs
 msgid "Flumen (AI apps)"
 msgstr "Flumen（AI 應用程式）"
+
+#. A bar over the page when the person restores a backup while saves are
+#. failing, with Keep trying and Restore and lose changes.
+#: quit_ask.rs
+msgid "Flumen can’t save right now, so restoring loses the changes it hasn’t saved."
+msgstr "Flumen 目前無法儲存，還原會遺失尚未儲存的變更。"
+
+#. A button on the bar shown when a restore would lose unsaved changes. It
+#. restores the backup anyway. Keep it short.
+#: quit_ask.rs
+msgid "Restore and lose changes"
+msgstr "還原並遺失變更"
+
+#. A bar over the page when the person quits or closes Flumen, or Windows is
+#. shutting down, while saves are failing, with Keep trying and Quit and lose
+#. changes.
+#: quit_ask.rs
+msgid "Flumen can’t save right now, so quitting loses the changes it hasn’t saved."
+msgstr "Flumen 目前無法儲存，結束會遺失尚未儲存的變更。"
+
+#. A button on the bar shown when quitting would lose unsaved changes. It
+#. quits anyway. Keep it short.
+#: quit_ask.rs
+msgid "Quit and lose changes"
+msgstr "結束並遺失變更"
+
+#. A button on the bar shown when quitting or restoring would lose unsaved
+#. changes. It keeps Flumen open and saving. Keep it short.
+#: quit_ask.rs
+msgid "Keep trying"
+msgstr "繼續嘗試"
 
 #. The title of a Windows notification for a task's reminder, and of the test
 #. notification from Settings. Also the whole text when the task has no title.
@@ -6187,11 +6231,25 @@ msgid "{count} image"
 msgid_plural "{count} images"
 msgstr[0] "{count} 張圖片"
 
+#. Added after "Backed up {count} notes and …" in Settings, Your data, when a
+#. backup left out images or PDFs whose files were already gone. {count} is
+#. a number; the backup still finished.
+#: settings.rs
+msgid "It left out {count} file a note shows, which was already missing from the data folder."
+msgid_plural "It left out {count} files notes show, which were already missing from the data folder."
+msgstr[0] "已略過筆記中顯示的 {count} 個檔案，因為它們已不在資料夾中。"
+
 #. An error in Settings, Your data. {reason} is a lower-case reason, such as
 #. the entry "another backup or restore is already running", or one in English.
 #: settings.rs
 msgid "Restore failed: {reason}"
 msgstr "還原失敗：{reason}"
+
+#. Follows "Restore failed: " in Settings, Backup, so it starts in lower case.
+#. {cancel} is the system's reason the staged restore could not be removed.
+#: settings.rs
+msgid "the last changes could not be saved, and the prepared restore could not be undone: {cancel}"
+msgstr "無法儲存最近的變更，也無法復原已準備的還原：{cancel}"
 
 #. A reason put into "Restore failed: {reason}": Flumen couldn't restart, and
 #. then couldn't undo the restore it had set up either. {error} and {cancel}
@@ -6666,6 +6724,22 @@ msgstr "另一個備份或還原正在進行"
 #: settings.rs
 msgid "Flumen stopped saving, so the backup stopped."
 msgstr "Flumen 已停止儲存，因此備份已中止。"
+
+#. The reason in "Backup failed: {reason}" in Settings, Your data, when images
+#. or PDFs are missing and something is already at the file picked: an
+#. incomplete backup never replaces anything, so that file is kept. {count}
+#. is a number.
+#: settings.rs
+msgid "{count} file a note shows is missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name."
+msgid_plural "{count} files notes show are missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name."
+msgstr[0] "筆記中顯示的 {count} 個檔案已遺失，這份備份會不完整。不完整的備份只會以新名稱儲存，因此保留了既有的同名檔案。請選擇其他名稱。"
+
+#. The reason in "Backup failed: {reason}" in Settings, Your data, when an AI
+#. app such as Claude changed notes or Recent AI changes while the backup
+#. copied them. Starts lower-case, after the colon.
+#: settings.rs
+msgid "an AI app changed your notes while the backup ran, so it stopped and the last backup is kept. Try again."
+msgstr "備份期間有 AI 應用程式變更了你的筆記，因此備份已停止，上一份備份保持不變。請再試一次。"
 
 #. An error in Settings, Your data. {reason} is a lower-case reason, such as
 #. the entry "another backup or restore is already running", or one in English.

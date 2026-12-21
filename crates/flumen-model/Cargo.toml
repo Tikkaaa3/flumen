@@ -11,3 +11,6 @@ unicode-normalization = "=0.1.25"
 
 [dev-dependencies]
 fastrand = "=2.5.0"
+
+[lints]
+workspace = true

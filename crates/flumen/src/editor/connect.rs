@@ -905,6 +905,9 @@ pub struct LabelEdit {
     id: Labelled,
     field: Entity<TextField>,
     _events: [Subscription; 3],
+    /// The label reaches the note when the field closes, so a Windows
+    /// session end waits while it is open.
+    _held: crate::platform::HeldInput,
 }
 
 /// What a label's field writes: a connection's label, or a frame's title.
@@ -1374,6 +1377,7 @@ impl DocumentEditor {
                 id,
                 field,
                 _events: events,
+                _held: crate::platform::HeldInput::new(),
             });
         }
         cx.notify();

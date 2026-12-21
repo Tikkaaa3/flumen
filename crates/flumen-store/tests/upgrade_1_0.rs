@@ -2,6 +2,8 @@
 //! (scripts/v1-data), open in 2.0 with every Inbox capture as a scratch
 //! note, and a 2.0 folder made from them backs up and restores whole.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "support/block_on.rs"]
 mod block_on;
 

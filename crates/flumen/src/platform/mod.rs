@@ -17,6 +17,7 @@ mod backdrop;
 mod clipboard;
 mod cursors;
 mod desk;
+mod end_session;
 pub mod path_env;
 mod pick;
 mod pipe;
@@ -44,6 +45,9 @@ pub use desk::{
     pointer_over, primary_button_down,
 };
 pub use desk::{set_window_icon, start_drag};
+pub use end_session::{
+    HeldInput, ask_session_end, guard_session_end, session_end_saved, set_saves_failing,
+};
 pub use shortcuts::sync_app_icon_shortcuts;
 pub use speech::speak;
 pub use tray::{Hotkeys, OsEvent, OsEvents, OsSender, Refusal, Tray, TrayItem};

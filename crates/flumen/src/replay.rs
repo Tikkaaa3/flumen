@@ -100,6 +100,16 @@
 //! replay's pointer belong to the window that painted them. Pointer,
 //! editor, and `stray` steps go to the main window.
 //!
+//! `{"fail_saves": 3}` makes the next three saves fail, as a failing drive
+//! would, after which saves work again; a large number keeps them failing
+//! for the run. `{"slow_saves": 3000}` makes each save take that many
+//! milliseconds longer, as a slow drive would, so a save the app waits for
+//! doesn't finish in time; 0 ends it.
+//!
+//! `{"session_end": "main"}` asks the main window what Windows asks at a
+//! shutdown, restart or sign-out, and prints `session-end allowed=..`; it
+//! never ends the session.
+//!
 //! `{"close": "main"}` posts `WM_CLOSE` to the main window, as its Close
 //! button does, so the window's own close handler decides what happens.
 //! `{"gone": "main" | "icon" | "popup"}` waits up to 2 seconds until that
@@ -289,6 +299,12 @@ enum Event {
     Os(OsEvent, bool),
     /// A PDF step (see `pdf/replay.rs`).
     Pdf(crate::pdf::replay::PdfStep),
+    /// Fails the next this many saves.
+    FailSaves(u32),
+    /// Makes each save take this many milliseconds longer.
+    SlowSaves(u32),
+    /// Asks the main window whether the Windows session may end.
+    SessionEnd,
     Quit,
 }
 
@@ -346,6 +362,9 @@ impl Event {
             Event::Gone(_) => "gone",
             Event::Os(..) => "os",
             Event::Pdf(_) => "pdf",
+            Event::FailSaves(_) => "fail_saves",
+            Event::SlowSaves(_) => "slow_saves",
+            Event::SessionEnd => "session_end",
             Event::Quit => "quit",
         }
     }
@@ -383,9 +402,14 @@ impl Event {
             Event::Os(OsEvent::DragIcon { .. }, _) => &["expect", "by"],
             Event::Os(..) => &["expect"],
             Event::Pdf(_) => crate::pdf::replay::FIELDS,
-            Event::Advance(_) | Event::Stray(_) | Event::Close | Event::Gone(_) | Event::Quit => {
-                &[]
-            }
+            Event::Advance(_)
+            | Event::Stray(_)
+            | Event::Close
+            | Event::Gone(_)
+            | Event::FailSaves(_)
+            | Event::SlowSaves(_)
+            | Event::SessionEnd
+            | Event::Quit => &[],
         };
         (self.name(), fields.to_vec())
     }
@@ -588,13 +612,31 @@ fn parse_step(step: &Value) -> Result<Step, String> {
             Some(_) => return Err("expect must be ignored".into()),
         };
         Event::Os(parse_os(os, step)?, expect_ignored)
+    } else if let Some(count) = step.get("fail_saves") {
+        Event::FailSaves(
+            count
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("fail_saves must be a count")?,
+        )
+    } else if let Some(ms) = step.get("slow_saves") {
+        Event::SlowSaves(
+            ms.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("slow_saves must be a count of milliseconds")?,
+        )
+    } else if let Some(window) = step.get("session_end") {
+        if window.as_str() != Some("main") {
+            return Err("session_end must be main".into());
+        }
+        Event::SessionEnd
     } else if step.get("quit").is_some() {
         Event::Quit
     } else {
         return Err(
             "no down, move, up, key, hold, repeat, release, text, action, backup, \
              restore, export, answer, wheel, touchpad, pinch, blur, compose, commit, click, hover, scroll, \
-             wait, advance, stray, close, gone, os, or quit"
+             wait, advance, stray, close, gone, os, fail_saves, slow_saves, session_end, or quit"
                 .into(),
         );
     };
@@ -1317,6 +1359,18 @@ async fn one_step(
                 }
             }
         }),
+        Event::FailSaves(count) => shell
+            .update(cx, |shell, _| shell.fail_saves_for_replay(count))
+            .map_err(|_| "the main window is gone".to_string()),
+        Event::SlowSaves(ms) => shell
+            .update(cx, |shell, _| shell.slow_saves_for_replay(ms))
+            .map_err(|_| "the main window is gone".to_string()),
+        Event::SessionEnd => {
+            // The window answers at once, so it is asked outside its update.
+            let hwnd = on(Target::Main, cx, |window, _| Ok(platform::Hwnd::of(window)))?;
+            println!("session-end allowed={}", platform::ask_session_end(hwnd));
+            Ok(())
+        }
         Event::Quit => {
             cx.update(|cx| cx.quit());
             Ok(())
@@ -2149,7 +2203,7 @@ mod tests {
             bad(r#"[{"at": 1}]"#),
             "step 0: no down, move, up, key, hold, repeat, release, text, action, backup, \
              restore, export, answer, wheel, touchpad, pinch, blur, compose, commit, click, hover, scroll, \
-             wait, advance, stray, close, gone, os, or quit"
+             wait, advance, stray, close, gone, os, fail_saves, slow_saves, session_end, or quit"
         );
         assert_eq!(
             bad(r#"[{"at": 0, "scroll": "linked-task"}]"#),

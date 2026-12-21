@@ -1364,8 +1364,7 @@ impl<'d> Tx<'d> {
         }
         let reuse = existing_ids.len().min(copies.len());
         let mut iter = copies.into_iter();
-        for &bid in &existing_ids[..reuse] {
-            let copy = iter.next().unwrap();
+        for (&bid, copy) in existing_ids[..reuse].iter().zip(iter.by_ref()) {
             let ix = self.ix(bid);
             if self.block(ix).kind().is_image() {
                 continue;

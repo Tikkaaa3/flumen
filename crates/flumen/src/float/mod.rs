@@ -69,6 +69,8 @@ pub enum FloatEvent {
     /// or an installer's Restart Manager sends it to every window: the app
     /// quits, saving as Quit does.
     IconCloseAsked,
+    /// The main window refused a Windows session end while saves fail.
+    SessionEndRefused,
 }
 
 impl FloatEvent {
@@ -98,6 +100,7 @@ impl FloatEvent {
             FloatEvent::OpenMain => "open-main",
             FloatEvent::DisplaysChanged => "displays-changed",
             FloatEvent::CompanionChanged => "companion-changed",
+            FloatEvent::SessionEndRefused => "session-end-refused",
         }
     }
 }
@@ -111,6 +114,7 @@ impl From<OsEvent> for FloatEvent {
             OsEvent::SecondLaunch => FloatEvent::SecondLaunch,
             OsEvent::DragEnded(hwnd) => FloatEvent::DragEnded(hwnd),
             OsEvent::WorkAreaChanged => FloatEvent::DisplaysChanged,
+            OsEvent::SessionEndRefused => FloatEvent::SessionEndRefused,
         }
     }
 }
@@ -564,7 +568,35 @@ impl Float {
                 self.show_main(&mut out, cx)
             }
 
-            FloatEvent::TrayMenu(TrayItem::Quit) | FloatEvent::IconCloseAsked => cx.quit(),
+            // While saves fail, quitting would lose the unsaved changes:
+            // the main window comes up with the question instead.
+            // The last save keeps the companion bar's text, which updates
+            // this controller, so it runs once this event is handled.
+            FloatEvent::TrayMenu(TrayItem::Quit) | FloatEvent::IconCloseAsked => {
+                let events = self.events.clone();
+                cx.defer(move |cx| {
+                    if crate::quit_ask::asks(crate::quit_ask::QuitWay::Quit, cx) {
+                        events.send(FloatEvent::OpenMain);
+                    } else {
+                        cx.quit();
+                    }
+                });
+            }
+            // Windows was told to wait and shows why. What the fields hold
+            // is kept and saved; if that save fails or doesn't finish, the
+            // main window comes up with the question, as a Quit while saves
+            // fail does, and otherwise the session may end.
+            FloatEvent::SessionEndRefused => {
+                let events = self.events.clone();
+                cx.defer(move |cx| {
+                    if crate::quit_ask::last_save_fails(cx) {
+                        crate::quit_ask::show_ask(crate::quit_ask::QuitWay::Quit, cx);
+                        events.send(FloatEvent::OpenMain);
+                    } else {
+                        platform::session_end_saved();
+                    }
+                });
+            }
             // The companion may have turned off, or its tray icon gone,
             // since Close was asked: then the window closes after all, by
             // its own close handler, rather than ignore the click.
@@ -590,7 +622,8 @@ impl Float {
             | FloatEvent::SecondLaunch
             | FloatEvent::OpenMain
             | FloatEvent::MainCloseAsked
-            | FloatEvent::IconCloseAsked => None,
+            | FloatEvent::IconCloseAsked
+            | FloatEvent::SessionEndRefused => None,
             FloatEvent::TrayClick | FloatEvent::TrayMenu(TrayItem::Open | TrayItem::Quit)
                 if self.tray.is_some() =>
             {
@@ -768,6 +801,11 @@ impl Float {
 
     /// Shows the main window, restored if it was minimized, and gives it
     /// the foreground when this run may take it.
+    /// Where Windows events for the companion go.
+    pub fn os_sender(&self) -> OsSender {
+        self.os.clone()
+    }
+
     fn show_main(&mut self, out: &mut Effects, cx: &mut Context<Float>) {
         self.launched_hidden = false;
         if self.popup().is_some() {
@@ -1144,6 +1182,13 @@ impl Float {
                 let _ = float.events.0.try_send(Message::Apply(effects));
             });
         }));
+    }
+
+    /// Keeps what the companion bar holds, as a quit does, and leaves the
+    /// bar open: the last save before a quit runs this, and the quit may
+    /// still wait for an answer.
+    pub fn keep_popup_text(&mut self, cx: &mut Context<Float>) {
+        self.finish_quietly(cx);
     }
 
     fn finish_quietly(&mut self, cx: &mut Context<Float>) {

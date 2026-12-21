@@ -286,6 +286,50 @@ fn an_empty_scratch_note_is_removed_and_never_one_with_anything_in_it() {
 }
 
 #[test]
+fn typing_into_a_discarded_scratch_note_changes_no_other_note() {
+    // An editor can outlive its note for a frame (hidden to the tray, the
+    // companion still typing). Its edits name the gone note and must land
+    // nowhere, never in the note left open beside it.
+    let mut lib = empty();
+    let kept = lib.create_scratch(t(1));
+    type_at_end(&mut lib, kept, "keep me", 2);
+    let gone = lib.create_scratch(t(3));
+    let end = lib.document(gone).unwrap().end().unwrap();
+    let range = lib.document(gone).unwrap().range(end, end).unwrap();
+    assert!(lib.discard_empty_scratch(gone));
+    lib.sink.clear();
+    let typed = |lib: &mut Lib, space| {
+        lib.edit(
+            space,
+            Selected::Text(Selection::caret(end)),
+            Edit::Insert {
+                range,
+                text: "lost".into(),
+                marks: MarkSet::EMPTY,
+                by: InsertBy::Typing,
+            },
+            t(4),
+        )
+    };
+    assert!(
+        typed(&mut lib, gone).is_none(),
+        "the gone note takes nothing"
+    );
+    assert!(lib.sink.is_empty(), "nothing is saved");
+    assert!(lib.document(gone).is_none(), "the note stays gone");
+    // Its caret and range don't fit the kept note either.
+    assert!(typed(&mut lib, kept).is_none());
+    assert_eq!(
+        title(&lib, kept),
+        Some("keep me"),
+        "the kept note is unchanged"
+    );
+    // Negative control: typing into the kept note at its own end works.
+    type_at_end(&mut lib, kept, " too", 5);
+    assert_eq!(title(&lib, kept), Some("keep me too"));
+}
+
+#[test]
 fn empty_scratch_created_during_a_session_or_with_a_kind_change_is_still_discarded() {
     let mut lib = empty();
     let _ = lib.start_timer(t(1));

@@ -250,6 +250,9 @@ pub struct Bar {
     ring_active: Tween,
     /// The region last sent, so an unchanged frame sends none.
     sent: Option<Outline>,
+    /// Held while the capture fields hold text not kept yet, so a Windows
+    /// session end waits until the app keeps it.
+    held: Option<platform::HeldInput>,
 }
 
 impl Bar {
@@ -401,6 +404,7 @@ impl Bar {
             ring_part: Tween::still(init_part),
             ring_active: Tween::still(init_active),
             sent: None,
+            held: None,
         };
         bar.rise.retarget(1., glass::RISE, Instant::now());
         if let Dest::Note(id) = cards_to {
@@ -996,6 +1000,9 @@ impl Bar {
         self.tags.clear();
         self.tag_field.update(cx, |f, cx| f.set_text("", cx));
         self.due = DueChip::new(Clock::today(cx));
+        // Kept or thrown away, the text is no longer held, even before
+        // the bar draws again.
+        self.held = None;
     }
 
     /// After cards were saved: the card note stays the one they went to
@@ -2484,6 +2491,15 @@ impl Render for Bar {
         let g = Glass::of(&theme);
         let now = Instant::now();
         let view = self.view.get();
+        // Every edit of a capture field draws the bar again, so this follows
+        // what the fields hold.
+        let holds = view != PopupView::Confirm
+            && [Field::Main, Field::Question, Field::Answer]
+                .iter()
+                .any(|field| !self.text(*field, cx).trim().is_empty());
+        if holds != self.held.is_some() {
+            self.held = holds.then(platform::HeldInput::new);
+        }
         self.width
             .retarget(self.target_width(cx), glass::RESIZE, now);
         let mut hints =

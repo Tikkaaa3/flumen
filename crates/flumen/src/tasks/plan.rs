@@ -434,8 +434,10 @@ fn initial_reminder_draft(task: &Task, now: Timestamp, today: Day) -> (Day, i16,
             let lt = crate::platform::local_time(ts);
             (lt.day, 0, lt.hour, lt.minute)
         }
-        None if task.due().is_some() => (task.due().unwrap(), 0, 9, 0),
         None => {
+            if let Some(due) = task.due() {
+                return (due, 0, 9, 0);
+            }
             let next_half = Timestamp::from_millis(now.as_millis() + 30 * 60_000);
             let lt = crate::platform::local_time(next_half);
             let minute = if lt.minute < 30 { 0 } else { 30 };

@@ -30,6 +30,7 @@ mod palette;
 mod pdf;
 mod picker;
 mod platform;
+mod quit_ask;
 mod reminders;
 mod replay;
 mod report;
@@ -633,7 +634,11 @@ fn main() {
             // Each note changed since its newest version keeps one, inside
             // the same wait as the flush.
             quit_writer.keep_versions();
-            let _ = quit_writer.flush(Duration::from_secs(2));
+            // A failure here was asked about before the quit (`quit_ask`),
+            // except for what the quit steps themselves just saved.
+            if let Err(error) = quit_writer.flush(Duration::from_secs(2)) {
+                eprintln!("flumen: the last save before quitting failed: {error:?}");
+            }
             if let Some(report) = cx.try_global::<Report>() {
                 for line in report.lines() {
                     println!("{line}");

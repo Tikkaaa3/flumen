@@ -78,7 +78,7 @@ msgstr "أكمل تسجيل الدخول في متصفحك."
 #. A button that closes a dialog or confirm bar without changing anything: in
 #. Settings, the Trash, export, tags, covers, PDFs and calendars. A verb; keep
 #. it short.
-#: calendars/settings.rs editor/cover.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
+#: calendars/settings.rs editor/cover.rs mcp/tools/review.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
 msgid "Cancel"
 msgstr "إلغاء"
 
@@ -6124,6 +6124,19 @@ msgstr[3] "{count} عناصر أخرى. اكتب للعثور على واحد."
 msgstr[4] "{count} عنصرًا آخر. اكتب للعثور على واحد."
 msgstr[5] "{count} عنصر آخر. اكتب للعثور على واحد."
 
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen can't save. Keep it short.
+#: platform/end_session.rs
+msgid "Flumen can’t save your latest changes. Ending the session now loses them."
+msgstr "يتعذر على Flumen حفظ آخر تغييراتك. إنهاء الجلسة الآن يفقدها."
+
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen keeps text still in a field,
+#. such as the companion bar. Keep it short.
+#: platform/end_session.rs
+msgid "Flumen is saving text you were typing. Try again in a moment."
+msgstr "يحفظ Flumen النص الذي كنت تكتبه. حاول مرة أخرى بعد لحظة."
+
 #. The title of the system window that picks a folder of Markdown files to open
 #. as notes. A short imperative.
 #: platform/pick.rs
@@ -6155,6 +6168,37 @@ msgstr "إظهار الشريط العائم"
 #: platform/tray.rs
 msgid "Flumen (AI apps)"
 msgstr "Flumen (تطبيقات الذكاء الاصطناعي)"
+
+#. A bar over the page when the person restores a backup while saves are
+#. failing, with Keep trying and Restore and lose changes.
+#: quit_ask.rs
+msgid "Flumen can’t save right now, so restoring loses the changes it hasn’t saved."
+msgstr "يتعذر على Flumen الحفظ الآن، لذا فإن الاستعادة تفقد التغييرات التي لم يحفظها."
+
+#. A button on the bar shown when a restore would lose unsaved changes. It
+#. restores the backup anyway. Keep it short.
+#: quit_ask.rs
+msgid "Restore and lose changes"
+msgstr "الاستعادة وفقد التغييرات"
+
+#. A bar over the page when the person quits or closes Flumen, or Windows is
+#. shutting down, while saves are failing, with Keep trying and Quit and lose
+#. changes.
+#: quit_ask.rs
+msgid "Flumen can’t save right now, so quitting loses the changes it hasn’t saved."
+msgstr "يتعذر على Flumen الحفظ الآن، لذا فإن الإنهاء يفقد التغييرات التي لم يحفظها."
+
+#. A button on the bar shown when quitting would lose unsaved changes. It
+#. quits anyway. Keep it short.
+#: quit_ask.rs
+msgid "Quit and lose changes"
+msgstr "الإنهاء وفقد التغييرات"
+
+#. A button on the bar shown when quitting or restoring would lose unsaved
+#. changes. It keeps Flumen open and saving. Keep it short.
+#: quit_ask.rs
+msgid "Keep trying"
+msgstr "مواصلة المحاولة"
 
 #. The title of a Windows notification for a task's reminder, and of the test
 #. notification from Settings. Also the whole text when the task has no title.
@@ -6397,11 +6441,30 @@ msgstr[3] "{count} صور"
 msgstr[4] "{count} صورة"
 msgstr[5] "{count} صورة"
 
+#. Added after "Backed up {count} notes and …" in Settings, Your data, when a
+#. backup left out images or PDFs whose files were already gone. {count} is
+#. a number; the backup still finished.
+#: settings.rs
+msgid "It left out {count} file a note shows, which was already missing from the data folder."
+msgid_plural "It left out {count} files notes show, which were already missing from the data folder."
+msgstr[0] "لم يُضمَّن {count} ملف تعرضه الملاحظات لأنه كان مفقودًا من مجلد البيانات."
+msgstr[1] "لم يُضمَّن ملف واحد تعرضه ملاحظة لأنه كان مفقودًا من مجلد البيانات."
+msgstr[2] "لم يُضمَّن ملفان تعرضهما الملاحظات لأنهما كانا مفقودين من مجلد البيانات."
+msgstr[3] "لم تُضمَّن {count} ملفات تعرضها الملاحظات لأنها كانت مفقودة من مجلد البيانات."
+msgstr[4] "لم يُضمَّن {count} ملفًا تعرضه الملاحظات لأنه كان مفقودًا من مجلد البيانات."
+msgstr[5] "لم يُضمَّن {count} ملف تعرضه الملاحظات لأنه كان مفقودًا من مجلد البيانات."
+
 #. An error in Settings, Your data. {reason} is a lower-case reason, such as
 #. the entry "another backup or restore is already running", or one in English.
 #: settings.rs
 msgid "Restore failed: {reason}"
 msgstr "فشلت الاستعادة: {reason}"
+
+#. Follows "Restore failed: " in Settings, Backup, so it starts in lower case.
+#. {cancel} is the system's reason the staged restore could not be removed.
+#: settings.rs
+msgid "the last changes could not be saved, and the prepared restore could not be undone: {cancel}"
+msgstr "تعذر حفظ آخر التغييرات، وتعذر التراجع عن الاستعادة المُعدّة: {cancel}"
 
 #. A reason put into "Restore failed: {reason}": Flumen couldn't restart, and
 #. then couldn't undo the restore it had set up either. {error} and {cancel}
@@ -6891,6 +6954,27 @@ msgstr "توجد عملية نسخ احتياطي أو استعادة أخرى �
 #: settings.rs
 msgid "Flumen stopped saving, so the backup stopped."
 msgstr "توقف Flumen عن الحفظ، لذا توقف النسخ الاحتياطي."
+
+#. The reason in "Backup failed: {reason}" in Settings, Your data, when images
+#. or PDFs are missing and something is already at the file picked: an
+#. incomplete backup never replaces anything, so that file is kept. {count}
+#. is a number.
+#: settings.rs
+msgid "{count} file a note shows is missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name."
+msgid_plural "{count} files notes show are missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name."
+msgstr[0] "{count} ملف تعرضه الملاحظات مفقود، لذا ستكون هذه النسخة الاحتياطية ناقصة. لا تُحفظ النسخة الاحتياطية الناقصة إلا باسم جديد، لذا تم الاحتفاظ بالملف الموجود بهذا الاسم. اختر اسمًا آخر."
+msgstr[1] "ملف واحد تعرضه ملاحظة مفقود، لذا ستكون هذه النسخة الاحتياطية ناقصة. لا تُحفظ النسخة الاحتياطية الناقصة إلا باسم جديد، لذا تم الاحتفاظ بالملف الموجود بهذا الاسم. اختر اسمًا آخر."
+msgstr[2] "ملفان تعرضهما الملاحظات مفقودان، لذا ستكون هذه النسخة الاحتياطية ناقصة. لا تُحفظ النسخة الاحتياطية الناقصة إلا باسم جديد، لذا تم الاحتفاظ بالملف الموجود بهذا الاسم. اختر اسمًا آخر."
+msgstr[3] "{count} ملفات تعرضها الملاحظات مفقودة، لذا ستكون هذه النسخة الاحتياطية ناقصة. لا تُحفظ النسخة الاحتياطية الناقصة إلا باسم جديد، لذا تم الاحتفاظ بالملف الموجود بهذا الاسم. اختر اسمًا آخر."
+msgstr[4] "{count} ملفًا تعرضه الملاحظات مفقود، لذا ستكون هذه النسخة الاحتياطية ناقصة. لا تُحفظ النسخة الاحتياطية الناقصة إلا باسم جديد، لذا تم الاحتفاظ بالملف الموجود بهذا الاسم. اختر اسمًا آخر."
+msgstr[5] "{count} ملف تعرضه الملاحظات مفقود، لذا ستكون هذه النسخة الاحتياطية ناقصة. لا تُحفظ النسخة الاحتياطية الناقصة إلا باسم جديد، لذا تم الاحتفاظ بالملف الموجود بهذا الاسم. اختر اسمًا آخر."
+
+#. The reason in "Backup failed: {reason}" in Settings, Your data, when an AI
+#. app such as Claude changed notes or Recent AI changes while the backup
+#. copied them. Starts lower-case, after the colon.
+#: settings.rs
+msgid "an AI app changed your notes while the backup ran, so it stopped and the last backup is kept. Try again."
+msgstr "غيّر تطبيق ذكاء اصطناعي ملاحظاتك أثناء النسخ الاحتياطي، لذا توقف وتم الاحتفاظ بآخر نسخة احتياطية. حاول مرة أخرى."
 
 #. An error in Settings, Your data. {reason} is a lower-case reason, such as
 #. the entry "another backup or restore is already running", or one in English.

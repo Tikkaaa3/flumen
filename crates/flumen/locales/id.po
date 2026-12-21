@@ -73,7 +73,7 @@ msgstr "Selesaikan proses masuk di browser Anda."
 #. A button that closes a dialog or confirm bar without changing anything: in
 #. Settings, the Trash, export, tags, covers, PDFs and calendars. A verb; keep
 #. it short.
-#: calendars/settings.rs editor/cover.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
+#: calendars/settings.rs editor/cover.rs mcp/tools/review.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
 msgid "Cancel"
 msgstr "Batal"
 
@@ -5924,6 +5924,19 @@ msgid "{count} more. Type to find one."
 msgid_plural "{count} more. Type to find one."
 msgstr[0] "{count} lainnya. Ketik untuk mencari."
 
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen can't save. Keep it short.
+#: platform/end_session.rs
+msgid "Flumen can’t save your latest changes. Ending the session now loses them."
+msgstr "Flumen tidak dapat menyimpan perubahan terakhir Anda. Mengakhiri sesi sekarang akan menghilangkannya."
+
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen keeps text still in a field,
+#. such as the companion bar. Keep it short.
+#: platform/end_session.rs
+msgid "Flumen is saving text you were typing. Try again in a moment."
+msgstr "Flumen sedang menyimpan teks yang Anda ketik. Coba lagi sebentar lagi."
+
 #. The title of the system window that picks a folder of Markdown files to open
 #. as notes. A short imperative.
 #: platform/pick.rs
@@ -5955,6 +5968,37 @@ msgstr "Tampilkan bilah pendamping"
 #: platform/tray.rs
 msgid "Flumen (AI apps)"
 msgstr "Flumen (aplikasi AI)"
+
+#. A bar over the page when the person restores a backup while saves are
+#. failing, with Keep trying and Restore and lose changes.
+#: quit_ask.rs
+msgid "Flumen can’t save right now, so restoring loses the changes it hasn’t saved."
+msgstr "Flumen tidak dapat menyimpan saat ini, jadi memulihkan akan menghilangkan perubahan yang belum disimpan."
+
+#. A button on the bar shown when a restore would lose unsaved changes. It
+#. restores the backup anyway. Keep it short.
+#: quit_ask.rs
+msgid "Restore and lose changes"
+msgstr "Pulihkan dan hilangkan perubahan"
+
+#. A bar over the page when the person quits or closes Flumen, or Windows is
+#. shutting down, while saves are failing, with Keep trying and Quit and lose
+#. changes.
+#: quit_ask.rs
+msgid "Flumen can’t save right now, so quitting loses the changes it hasn’t saved."
+msgstr "Flumen tidak dapat menyimpan saat ini, jadi keluar akan menghilangkan perubahan yang belum disimpan."
+
+#. A button on the bar shown when quitting would lose unsaved changes. It
+#. quits anyway. Keep it short.
+#: quit_ask.rs
+msgid "Quit and lose changes"
+msgstr "Keluar dan hilangkan perubahan"
+
+#. A button on the bar shown when quitting or restoring would lose unsaved
+#. changes. It keeps Flumen open and saving. Keep it short.
+#: quit_ask.rs
+msgid "Keep trying"
+msgstr "Terus mencoba"
 
 #. The title of a Windows notification for a task's reminder, and of the test
 #. notification from Settings. Also the whole text when the task has no title.
@@ -6187,11 +6231,25 @@ msgid "{count} image"
 msgid_plural "{count} images"
 msgstr[0] "{count} gambar"
 
+#. Added after "Backed up {count} notes and …" in Settings, Your data, when a
+#. backup left out images or PDFs whose files were already gone. {count} is
+#. a number; the backup still finished.
+#: settings.rs
+msgid "It left out {count} file a note shows, which was already missing from the data folder."
+msgid_plural "It left out {count} files notes show, which were already missing from the data folder."
+msgstr[0] "{count} file yang ditampilkan catatan tidak disertakan karena sudah tidak ada di folder data."
+
 #. An error in Settings, Your data. {reason} is a lower-case reason, such as
 #. the entry "another backup or restore is already running", or one in English.
 #: settings.rs
 msgid "Restore failed: {reason}"
 msgstr "Pemulihan gagal: {reason}"
+
+#. Follows "Restore failed: " in Settings, Backup, so it starts in lower case.
+#. {cancel} is the system's reason the staged restore could not be removed.
+#: settings.rs
+msgid "the last changes could not be saved, and the prepared restore could not be undone: {cancel}"
+msgstr "perubahan terakhir tidak dapat disimpan, dan pemulihan yang disiapkan tidak dapat dibatalkan: {cancel}"
 
 #. A reason put into "Restore failed: {reason}": Flumen couldn't restart, and
 #. then couldn't undo the restore it had set up either. {error} and {cancel}
@@ -6666,6 +6724,22 @@ msgstr "pencadangan atau pemulihan lain sedang berjalan"
 #: settings.rs
 msgid "Flumen stopped saving, so the backup stopped."
 msgstr "Flumen berhenti menyimpan, jadi pencadangan dihentikan."
+
+#. The reason in "Backup failed: {reason}" in Settings, Your data, when images
+#. or PDFs are missing and something is already at the file picked: an
+#. incomplete backup never replaces anything, so that file is kept. {count}
+#. is a number.
+#: settings.rs
+msgid "{count} file a note shows is missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name."
+msgid_plural "{count} files notes show are missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name."
+msgstr[0] "{count} file yang ditampilkan catatan hilang, jadi cadangan ini tidak akan lengkap. Cadangan yang tidak lengkap hanya disimpan dengan nama baru, jadi file yang sudah ada dengan nama itu tetap disimpan. Pilih nama lain."
+
+#. The reason in "Backup failed: {reason}" in Settings, Your data, when an AI
+#. app such as Claude changed notes or Recent AI changes while the backup
+#. copied them. Starts lower-case, after the colon.
+#: settings.rs
+msgid "an AI app changed your notes while the backup ran, so it stopped and the last backup is kept. Try again."
+msgstr "aplikasi AI mengubah catatan Anda saat pencadangan berjalan, jadi pencadangan dihentikan dan cadangan terakhir tetap disimpan. Coba lagi."
 
 #. An error in Settings, Your data. {reason} is a lower-case reason, such as
 #. the entry "another backup or restore is already running", or one in English.

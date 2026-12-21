@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 #[path = "support/block_on.rs"]
 mod block_on;
 

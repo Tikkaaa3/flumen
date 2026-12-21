@@ -1263,7 +1263,9 @@ fn rewrite_inline(raw: &str) -> (String, Found, Vec<Option<WebUrl>>) {
             }
             found.html |= is_html_tag(&raw[i..]);
         }
-        let ch = raw[i..].chars().next().unwrap();
+        let Some(ch) = raw[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -1655,7 +1657,9 @@ fn parse_inline_with(
         }
 
         // Ordinary character.
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         if ch == '\n' || ch == '\r' || ch == '\t' {
             out.push(' ');
         } else if !ch.is_control() {

@@ -342,3 +342,41 @@ fn a_stroke_id_another_note_holds_stays_with_each_note() {
     );
     assert_eq!(na, 1, "and note a keeps its own");
 }
+
+/// Opening a PDF note reads its file, and the view records the page count
+/// and the pages' text before it asks for the note's document. Those rows
+/// name the note while still waiting for the autosave window, so the load
+/// once broke the writer's "nothing pending for a space it loads" assert
+/// (M27's panic on opening a PDF note). The load commits them first.
+#[test]
+fn opening_a_pdf_note_loads_after_its_page_count_and_text_are_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("flumen.db");
+    let (writer, mut library) = open(&db);
+    let id = library
+        .add_pdf(seen(r"C:\Papers\Opened.pdf", 7), false, t(1100))
+        .id();
+    writer.flush(Duration::from_secs(5)).unwrap();
+    drop((writer, library));
+
+    // A later session: the note's document isn't in memory yet.
+    let (writer, mut library) = open(&db);
+    assert!(library.document(id).is_none());
+    let mut reread = seen(r"C:\Papers\Opened.pdf", 7);
+    reread.pages = 13;
+    assert!(library.pdf_seen(id, reread));
+    library.index_pdf_text(id, vec!["first page".into(), "second page".into()]);
+    let document = writer
+        .load_document_within(id, Layout::Pdf, Duration::from_secs(2))
+        .expect("the load answers")
+        .expect("the PDF note's marks load");
+    assert_eq!(document.layout(), Layout::Pdf);
+    // The writer holds the file while it runs, so the rows are read once
+    // it has gone.
+    drop((writer, library));
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM pdf_page WHERE space = ?1", id),
+        2
+    );
+    assert_eq!(count(&db, "SELECT pages FROM pdf WHERE space = ?1", id), 13);
+}

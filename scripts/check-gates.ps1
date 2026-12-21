@@ -44,7 +44,8 @@ $cases = @(
     @{ what = 'the MCP bridge'; files = 'crates/flumen-mcp/src/main.rs'; all = $true }
     @{ what = 'a translation catalog'; files = 'crates/flumen/locales/pl.po'; all = $true }
     @{ what = 'a migration'; files = 'crates/flumen-store/migrations/0044_cover.sql'; all = $true }
-    @{ what = 'backup code'; files = 'crates/flumen-store/src/backup.rs'; with = @('check', 'check-backup', 'check-kills') }
+    @{ what = 'backup code'; files = 'crates/flumen-store/src/backup.rs'; with = @('check', 'check-backup', 'check-kills', 'check-save-fail') }
+    @{ what = 'the quit question'; files = 'crates/flumen/src/quit_ask.rs'; with = @('check', 'check-save-fail') }
     @{ what = 'this check'; files = 'scripts/check-gates.ps1'; only = @('check', 'check-gates') }
 ) + @($embedded | ForEach-Object { @{ what = "embedded $(Split-Path $_ -Leaf)"; files = $_; only = @('check') } })
 $listed = $cases | ForEach-Object -ThrottleLimit 8 -Parallel {

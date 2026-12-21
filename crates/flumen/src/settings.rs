@@ -10,7 +10,6 @@
 
 use crate::i18n::{self, tr, trc, tx};
 use std::path::PathBuf;
-use std::time::Duration;
 
 use flumen_model::{Hotkey, HotkeyKey, Mods, Prefs, ReminderMode};
 use flumen_store::{
@@ -240,17 +239,35 @@ impl SettingsJobs {
                                 "backup spaces={} images={} bytes={} zip={shown}",
                                 summary.spaces, summary.images, summary.bytes
                             );
+                            if summary.left_out() > 0 {
+                                println!(
+                                    "backup-left-out count={} images={} pdfs={}",
+                                    summary.left_out(),
+                                    summary.missing_images,
+                                    summary.missing_pdfs
+                                );
+                            }
+                        }
+                        let mut text = trn!(
+                            "Backed up {count} note and {images} ({size}).",
+                            "Backed up {count} notes and {images} ({size}).",
+                            summary.spaces,
+                            images = trn!("{count} image", "{count} images", summary.images),
+                            size = bytes_text(summary.bytes)
+                        );
+                        // Files already gone are left out rather than failing
+                        // every backup, and the notice says so.
+                        if summary.left_out() > 0 {
+                            text.push(' ');
+                            text.push_str(&trn!(
+                                "It left out {count} file a note shows, which was already missing from the data folder.",
+                                "It left out {count} files notes show, which were already missing from the data folder.",
+                                summary.left_out()
+                            ));
                         }
                         Notice {
-                            text: trn!(
-                                "Backed up {count} note and {images} ({size}).",
-                                "Backed up {count} notes and {images} ({size}).",
-                                summary.spaces,
-                                images = trn!("{count} image", "{count} images", summary.images),
-                                size = bytes_text(summary.bytes)
-                            )
-                            .into(),
-                            problem: false,
+                            text: text.into(),
+                            problem: summary.left_out() > 0,
                             probe: "settings-backup-done",
                         }
                     }
@@ -335,49 +352,100 @@ impl SettingsJobs {
     }
 
     fn confirm_restore(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.mode, Mode::Confirm { .. }) {
+            return;
+        }
+        // While saves fail, restoring loses the changes not saved yet, as
+        // quitting would: the same bar asks first, and going on restores.
+        if crate::quit_ask::asks_restore(Self::restore_anyway(cx), cx) {
+            return;
+        }
+        self.start_restore(false, cx);
+    }
+
+    /// What a Restore and lose changes answer runs.
+    fn restore_anyway(cx: &mut Context<Self>) -> impl FnOnce(&mut App) + 'static {
+        let jobs = cx.entity().downgrade();
+        move |cx: &mut App| {
+            let _ = jobs.update(cx, |jobs, cx| jobs.start_restore(true, cx));
+        }
+    }
+
+    /// Stages the restore, then saves once more and restarts into it. The
+    /// restore keeps this data aside, so its last changes, typing during
+    /// the staging too, must reach the file first: if that save fails or
+    /// doesn't finish, the staged restore is undone, since a crash would
+    /// otherwise finish it at the next launch, and the bar asks. With
+    /// `lose_changes` the person already chose to restore anyway.
+    fn start_restore(&mut self, lose_changes: bool, cx: &mut Context<Self>) {
         let Mode::Confirm { zip, .. } = &self.mode else {
             return;
         };
         let zip = zip.clone();
-        self.mode = Mode::Busy(Busy::Restore);
+        let confirm = std::mem::replace(&mut self.mode, Mode::Busy(Busy::Restore));
         self.notice = None;
-        let writer = self.writer.clone();
         let data_dir = self.data_dir.clone();
-        let task = cx.background_executor().spawn(async move {
-            prepare_restore(&zip, &data_dir)?;
-            // The restore keeps this data aside, so give its last changes
-            // their chance to reach the file before the folder is renamed.
-            let _ = writer.flush(Duration::from_secs(2));
-            if let Err(error) = restart_self() {
-                let reason = match cancel_restore(&data_dir) {
-                    Ok(()) => error.to_string(),
-                    Err(cancel) => {
-                        trf!(
-                            "{error}; could not cancel the prepared restore: {cancel}",
-                            error = error,
-                            cancel = cancel
-                        )
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |jobs, cx| {
+            let staging = data_dir.clone();
+            let staged = background
+                .spawn(async move { prepare_restore(&zip, &staging).map(|_| ()) })
+                .await;
+            let result = match staged {
+                Err(error) => Err(restore_reason(&error)),
+                Ok(()) => {
+                    // The same save a quit makes: the bar's text and the
+                    // tabs, then a wait for the file.
+                    let unsaved = cx.update(crate::quit_ask::last_save_fails);
+                    let target = data_dir.clone();
+                    if unsaved && !lose_changes {
+                        let undone = background
+                            .spawn(async move { cancel_restore(&target) })
+                            .await;
+                        match undone {
+                            Ok(()) => {
+                                let _ = jobs.update(cx, |jobs, cx| {
+                                    jobs.mode = confirm;
+                                    let go = Self::restore_anyway(cx);
+                                    crate::quit_ask::show_restore_ask(go, cx);
+                                    cx.notify();
+                                });
+                                return;
+                            }
+                            Err(cancel) => Err(trf!(
+                                "the last changes could not be saved, and the prepared restore could not be undone: {cancel}",
+                                cancel = cancel
+                            )),
+                        }
+                    } else {
+                        background
+                            .spawn(async move {
+                                restart_self().map_err(|error| match cancel_restore(&target) {
+                                    Ok(()) => error.to_string(),
+                                    Err(cancel) => trf!(
+                                        "{error}; could not cancel the prepared restore: {cancel}",
+                                        error = error,
+                                        cancel = cancel
+                                    ),
+                                })
+                            })
+                            .await
                     }
-                };
-                return Err(RestoreError::Io { reason });
-            }
-            Ok::<(), RestoreError>(())
-        });
-        cx.spawn(async move |jobs, cx| match task.await {
-            Ok(()) => {
-                cx.update(|cx| cx.quit());
-            }
-            Err(error) => {
-                let reason = restore_reason(&error);
-                let _ = jobs.update(cx, |jobs, cx| {
-                    jobs.mode = Mode::Idle;
-                    jobs.notice = Some(Notice {
-                        text: trf!("Restore failed: {reason}", reason = reason).into(),
-                        problem: true,
-                        probe: "settings-restore-error",
+                }
+            };
+            match result {
+                Ok(()) => cx.update(|cx| cx.quit()),
+                Err(reason) => {
+                    let _ = jobs.update(cx, |jobs, cx| {
+                        jobs.mode = Mode::Idle;
+                        jobs.notice = Some(Notice {
+                            text: trf!("Restore failed: {reason}", reason = reason).into(),
+                            problem: true,
+                            probe: "settings-restore-error",
+                        });
+                        cx.notify();
                     });
-                    cx.notify();
-                });
+                }
             }
         })
         .detach();
@@ -1946,6 +2014,15 @@ fn backup_failed(error: &BackupError, cx: &App) -> Notice {
         BackupError::Busy => tr("another backup or restore is already running").into(),
         BackupError::Failed { reason } | BackupError::Io { reason } => reason.clone(),
         BackupError::Stopped => tr("Flumen stopped saving, so the backup stopped.").into(),
+        BackupError::WouldReplace { missing } => trn!(
+            "{count} file a note shows is missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name.",
+            "{count} files notes show are missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name.",
+            *missing
+        ),
+        BackupError::AiChangesMoved => {
+            tr("an AI app changed your notes while the backup ran, so it stopped and the last backup is kept. Try again.")
+                .into()
+        }
     };
     if probing(cx) {
         println!("backup-refused reason={reason}");

@@ -252,6 +252,5 @@ impl SpacesPage {
         for hash in purged.freed_pdfs {
             crate::pdf::remove_copy_file(hash, self.library.clone(), cx);
         }
-        self.clean_unused_images(cx);
     }
 }

@@ -993,7 +993,9 @@ fn change_from_json(value: &Value) -> Option<Change> {
             })
             .collect(),
         after: text("after")?,
-        pin: text("pin"),
+        // A pin is only ever a file name `pin_versions` gave: anything else,
+        // from a damaged or restored list, is no pin, never a path to read.
+        pin: text("pin").filter(|name| flumen_store::is_pin_file_name(name)),
         made: value["made"].as_bool().unwrap_or(false),
         was_trashed: value["was_trashed"].as_bool().unwrap_or(false),
         confirmed: value["confirmed"].as_bool().unwrap_or(false),
@@ -1008,6 +1010,47 @@ fn change_from_json(value: &Value) -> Option<Change> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pin_in_a_loaded_list_is_only_ever_a_pin_file_name() {
+        let dir = std::env::temp_dir().join(format!("flumen-changes-pins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let note = "0193f0a4-7c11-7d2e-9f00-0123456789ab";
+        let good = format!("{note}-0123456789abcdef.version");
+        let pins = [
+            good.as_str(),
+            "../../outside.version",
+            r"..\outside.version",
+            r"C:\Windows\win.ini",
+            "CON.version",
+            "urn:uuid:0193f0a4-7c11-7d2e-9f00-0123456789ab-0123456789abcdef.version",
+            "0193f0a4-7c11-7d2e-9f00-0123456789ab-0123456789ABCDEF.version",
+        ];
+        let changes: Vec<Value> = pins
+            .iter()
+            .enumerate()
+            .map(|(n, pin)| {
+                json!({
+                    "id": n + 1, "at": 1, "app": "claude", "note": note, "path": "Notes/A",
+                    "what": "edited", "summary": "s", "lines": [], "after": "h", "pin": pin,
+                })
+            })
+            .collect();
+        std::fs::write(dir.join(FILE), json!({ "changes": changes }).to_string()).unwrap();
+        let loaded = Changes::load(&dir);
+        assert_eq!(
+            loaded.list().count(),
+            pins.len(),
+            "every change still loads"
+        );
+        let kept: Vec<Option<&str>> = (1..=pins.len() as u64)
+            .map(|id| loaded.get(id).unwrap().pin.as_deref())
+            .collect();
+        assert_eq!(kept[0], Some(good.as_str()));
+        assert!(kept[1..].iter().all(Option::is_none), "{kept:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn now(ms: i64) -> Timestamp {
         Timestamp::from_millis(ms)

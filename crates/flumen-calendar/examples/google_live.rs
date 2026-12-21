@@ -6,6 +6,9 @@
 //! named "Flumen test"; the account's own calendars are only counted, and no
 //! title of theirs is printed.
 
+// A check tool, like a test: a step that fails stops it with its message.
+#![allow(clippy::unwrap_used)]
+
 use std::time::Duration;
 
 use flumen_calendar::google::sync::{SyncInput, SyncOutcome, apply, sync};

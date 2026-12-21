@@ -1535,8 +1535,7 @@ fn format_marks(text: &str, marks: &Marks, slice: Range<u32>, line_start: bool) 
 
     for (ix, (range, set)) in runs.iter().enumerate() {
         if let Some(first_missing) = stack.iter().position(|m| !set.contains(*m)) {
-            while stack.len() > first_missing {
-                let popped = stack.pop().unwrap();
+            for popped in stack.drain(first_missing..).rev() {
                 out.push_str(mark_delim(popped));
             }
         }

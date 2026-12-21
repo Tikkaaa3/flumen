@@ -68,7 +68,9 @@ async fn blocks_of<H: Host>(
 /// hold a folder of its own (`Notes/Log`).
 fn split_page(call: &Call, base: &str, name: &str) -> (String, String) {
     let path = call.destination(base, name);
-    let (folder, title) = path.rsplit_once('/').unwrap();
+    let (folder, title) = path
+        .rsplit_once('/')
+        .expect("a destination always holds a folder");
     (folder.into(), title.into())
 }
 
@@ -109,7 +111,10 @@ pub(super) async fn note<H: Host>(host: &mut H, call: &Call, args: &Value) -> Re
     });
     let title = formatted.as_deref().or(title);
     if daily && let Quick::Folder(folder) = &places.quick {
-        let path = format!("{folder}/{}", title.unwrap());
+        let path = format!(
+            "{folder}/{}",
+            title.expect("a daily note always has a formatted title")
+        );
         if let Some(id) = host.lib(|lib| find_log(lib, scope, &path))? {
             if !tags.is_empty() {
                 return Err("daily note exists: set tags with organize".into());

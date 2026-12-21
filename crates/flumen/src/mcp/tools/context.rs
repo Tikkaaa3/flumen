@@ -107,7 +107,7 @@ pub(super) async fn context<H: Host>(host: &mut H, call: &Call, args: &Value) ->
             }
         }
         if let Value::Object(fields) = &mut out {
-            if let Some(w)=&call.workspace{let mut details=w.details();for key in ["pages","project_pages","templates"]{details.as_object_mut().unwrap().remove(key);}fields.insert("workspace".into(),details);}
+            if let Some(w)=&call.workspace{let mut details=w.details();for key in ["pages","project_pages","templates"]{details.as_object_mut().expect("workspace details are an object").remove(key);}fields.insert("workspace".into(),details);}
             fields.extend(context_places(lib, call, project_folder, &places));
         }
         if let Some(model) = &call.model {

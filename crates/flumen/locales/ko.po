@@ -73,7 +73,7 @@ msgstr "브라우저에서 로그인을 완료하세요."
 #. A button that closes a dialog or confirm bar without changing anything: in
 #. Settings, the Trash, export, tags, covers, PDFs and calendars. A verb; keep
 #. it short.
-#: calendars/settings.rs editor/cover.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
+#: calendars/settings.rs editor/cover.rs mcp/tools/review.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
 msgid "Cancel"
 msgstr "취소"
 
@@ -5924,6 +5924,19 @@ msgid "{count} more. Type to find one."
 msgid_plural "{count} more. Type to find one."
 msgstr[0] "{count}개 더 있습니다. 입력해 찾으세요."
 
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen can't save. Keep it short.
+#: platform/end_session.rs
+msgid "Flumen can’t save your latest changes. Ending the session now loses them."
+msgstr "Flumen이 최근 변경 내용을 저장할 수 없습니다. 지금 세션을 끝내면 잃게 됩니다."
+
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen keeps text still in a field,
+#. such as the companion bar. Keep it short.
+#: platform/end_session.rs
+msgid "Flumen is saving text you were typing. Try again in a moment."
+msgstr "Flumen이 입력하던 텍스트를 저장하고 있습니다. 잠시 후 다시 시도하세요."
+
 #. The title of the system window that picks a folder of Markdown files to open
 #. as notes. A short imperative.
 #: platform/pick.rs
@@ -5955,6 +5968,37 @@ msgstr "미니 바 표시"
 #: platform/tray.rs
 msgid "Flumen (AI apps)"
 msgstr "Flumen(AI 앱)"
+
+#. A bar over the page when the person restores a backup while saves are
+#. failing, with Keep trying and Restore and lose changes.
+#: quit_ask.rs
+msgid "Flumen can’t save right now, so restoring loses the changes it hasn’t saved."
+msgstr "Flumen이 지금 저장할 수 없어, 복원하면 저장되지 않은 변경 내용을 잃게 됩니다."
+
+#. A button on the bar shown when a restore would lose unsaved changes. It
+#. restores the backup anyway. Keep it short.
+#: quit_ask.rs
+msgid "Restore and lose changes"
+msgstr "복원하고 변경 내용 버리기"
+
+#. A bar over the page when the person quits or closes Flumen, or Windows is
+#. shutting down, while saves are failing, with Keep trying and Quit and lose
+#. changes.
+#: quit_ask.rs
+msgid "Flumen can’t save right now, so quitting loses the changes it hasn’t saved."
+msgstr "Flumen이 지금 저장할 수 없어, 종료하면 저장되지 않은 변경 내용을 잃게 됩니다."
+
+#. A button on the bar shown when quitting would lose unsaved changes. It
+#. quits anyway. Keep it short.
+#: quit_ask.rs
+msgid "Quit and lose changes"
+msgstr "종료하고 변경 내용 버리기"
+
+#. A button on the bar shown when quitting or restoring would lose unsaved
+#. changes. It keeps Flumen open and saving. Keep it short.
+#: quit_ask.rs
+msgid "Keep trying"
+msgstr "계속 시도"
 
 #. The title of a Windows notification for a task's reminder, and of the test
 #. notification from Settings. Also the whole text when the task has no title.
@@ -6187,11 +6231,25 @@ msgid "{count} image"
 msgid_plural "{count} images"
 msgstr[0] "이미지 {count}개"
 
+#. Added after "Backed up {count} notes and …" in Settings, Your data, when a
+#. backup left out images or PDFs whose files were already gone. {count} is
+#. a number; the backup still finished.
+#: settings.rs
+msgid "It left out {count} file a note shows, which was already missing from the data folder."
+msgid_plural "It left out {count} files notes show, which were already missing from the data folder."
+msgstr[0] "데이터 폴더에 이미 없던, 노트에 표시되는 파일 {count}개는 포함하지 않았습니다."
+
 #. An error in Settings, Your data. {reason} is a lower-case reason, such as
 #. the entry "another backup or restore is already running", or one in English.
 #: settings.rs
 msgid "Restore failed: {reason}"
 msgstr "복원 실패: {reason}"
+
+#. Follows "Restore failed: " in Settings, Backup, so it starts in lower case.
+#. {cancel} is the system's reason the staged restore could not be removed.
+#: settings.rs
+msgid "the last changes could not be saved, and the prepared restore could not be undone: {cancel}"
+msgstr "최근 변경 내용을 저장할 수 없었고, 준비한 복원도 취소할 수 없었습니다: {cancel}"
 
 #. A reason put into "Restore failed: {reason}": Flumen couldn't restart, and
 #. then couldn't undo the restore it had set up either. {error} and {cancel}
@@ -6666,6 +6724,22 @@ msgstr "다른 백업 또는 복원이 이미 실행 중임"
 #: settings.rs
 msgid "Flumen stopped saving, so the backup stopped."
 msgstr "Flumen의 저장이 중지되어 백업도 중지되었습니다."
+
+#. The reason in "Backup failed: {reason}" in Settings, Your data, when images
+#. or PDFs are missing and something is already at the file picked: an
+#. incomplete backup never replaces anything, so that file is kept. {count}
+#. is a number.
+#: settings.rs
+msgid "{count} file a note shows is missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name."
+msgid_plural "{count} files notes show are missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name."
+msgstr[0] "노트에 표시되는 파일 {count}개가 없어 이 백업은 불완전합니다. 불완전한 백업은 새 이름으로만 저장되므로 그 이름의 기존 파일은 그대로 두었습니다. 다른 이름을 선택하세요."
+
+#. The reason in "Backup failed: {reason}" in Settings, Your data, when an AI
+#. app such as Claude changed notes or Recent AI changes while the backup
+#. copied them. Starts lower-case, after the colon.
+#: settings.rs
+msgid "an AI app changed your notes while the backup ran, so it stopped and the last backup is kept. Try again."
+msgstr "백업 중에 AI 앱이 노트를 변경해서 백업을 멈추고 마지막 백업을 그대로 두었습니다. 다시 시도하세요."
 
 #. An error in Settings, Your data. {reason} is a lower-case reason, such as
 #. the entry "another backup or restore is already running", or one in English.

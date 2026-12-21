@@ -85,7 +85,7 @@ pub(super) fn setting(raw: &str, lang: &str) -> Result<String, String> {
                     if z != '0' {
                         zero = z;
                     }
-                    return char::from_digit(n, 10).unwrap();
+                    return char::from_digit(n, 10).expect("n is below 10");
                 }
             }
             c

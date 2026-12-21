@@ -990,11 +990,9 @@ impl DocumentEditor {
         let Some(frame) = self.frame.clone() else {
             return (picked, None);
         };
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let Some(doc) = self.library.read(cx).shown(self.space) else {
+            return (picked, None);
+        };
         let rects: Vec<PageRect> = picked
             .shapes()
             .iter()
@@ -2131,11 +2129,10 @@ impl DocumentEditor {
                             .filter(|column| rect.holds(column.touch()))
                             .map(|column| column.id)
                             .collect();
-                        let doc = self
-                            .library
-                            .read(cx)
-                            .shown(self.space)
-                            .expect("the editor's document stays loaded");
+                        let Some(doc) = self.library.read(cx).shown(self.space) else {
+                            self.set_pointer(Pointer::Idle);
+                            return;
+                        };
                         let strokes = OnScreen::new(doc, &frame, &self.view, &mut self.inks)
                             .held_by(rect)
                             .into_iter()
@@ -2355,11 +2352,9 @@ impl DocumentEditor {
             }
             self.set_pointer(Pointer::Idle);
         }
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let Some(doc) = self.library.read(cx).shown(self.space) else {
+            return;
+        };
         if let Some(draw) = &mut self.draw {
             let mut screen = OnScreen::new(doc, &frame, &self.view, &mut self.inks);
             draw.gesture
@@ -2379,11 +2374,9 @@ impl DocumentEditor {
         let Some(&first) = ring.first() else {
             return;
         };
-        let doc = self
-            .library
-            .read(cx)
-            .shown(self.space)
-            .expect("the editor's document stays loaded");
+        let Some(doc) = self.library.read(cx).shown(self.space) else {
+            return;
+        };
         let strokes: BTreeSet<StrokeId> = OnScreen::new(doc, frame, &self.view, &mut self.inks)
             .in_loop(ring)
             .into_iter()

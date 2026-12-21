@@ -75,7 +75,7 @@ msgstr "Conclua o login no seu navegador."
 #. A button that closes a dialog or confirm bar without changing anything: in
 #. Settings, the Trash, export, tags, covers, PDFs and calendars. A verb; keep
 #. it short.
-#: calendars/settings.rs editor/cover.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
+#: calendars/settings.rs editor/cover.rs mcp/tools/review.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
 msgid "Cancel"
 msgstr "Cancelar"
 
@@ -6004,6 +6004,19 @@ msgstr[0] "Mais {count}. Digite para encontrar um."
 msgstr[1] "Mais {count}. Digite para encontrar um."
 msgstr[2] "Mais {count}. Digite para encontrar um."
 
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen can't save. Keep it short.
+#: platform/end_session.rs
+msgid "Flumen can’t save your latest changes. Ending the session now loses them."
+msgstr "O Flumen não consegue salvar suas últimas alterações. Encerrar a sessão agora faz perdê-las."
+
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen keeps text still in a field,
+#. such as the companion bar. Keep it short.
+#: platform/end_session.rs
+msgid "Flumen is saving text you were typing. Try again in a moment."
+msgstr "O Flumen está salvando o texto que você digitava. Tente de novo em instantes."
+
 #. The title of the system window that picks a folder of Markdown files to open
 #. as notes. A short imperative.
 #: platform/pick.rs
@@ -6035,6 +6048,37 @@ msgstr "Mostrar minibarra"
 #: platform/tray.rs
 msgid "Flumen (AI apps)"
 msgstr "Flumen (apps de IA)"
+
+#. A bar over the page when the person restores a backup while saves are
+#. failing, with Keep trying and Restore and lose changes.
+#: quit_ask.rs
+msgid "Flumen can’t save right now, so restoring loses the changes it hasn’t saved."
+msgstr "O Flumen não consegue salvar agora, então restaurar perde as alterações que ainda não foram salvas."
+
+#. A button on the bar shown when a restore would lose unsaved changes. It
+#. restores the backup anyway. Keep it short.
+#: quit_ask.rs
+msgid "Restore and lose changes"
+msgstr "Restaurar e perder alterações"
+
+#. A bar over the page when the person quits or closes Flumen, or Windows is
+#. shutting down, while saves are failing, with Keep trying and Quit and lose
+#. changes.
+#: quit_ask.rs
+msgid "Flumen can’t save right now, so quitting loses the changes it hasn’t saved."
+msgstr "O Flumen não consegue salvar agora, então sair perde as alterações que ainda não foram salvas."
+
+#. A button on the bar shown when quitting would lose unsaved changes. It
+#. quits anyway. Keep it short.
+#: quit_ask.rs
+msgid "Quit and lose changes"
+msgstr "Sair e perder alterações"
+
+#. A button on the bar shown when quitting or restoring would lose unsaved
+#. changes. It keeps Flumen open and saving. Keep it short.
+#: quit_ask.rs
+msgid "Keep trying"
+msgstr "Continuar tentando"
 
 #. The title of a Windows notification for a task's reminder, and of the test
 #. notification from Settings. Also the whole text when the task has no title.
@@ -6271,11 +6315,27 @@ msgstr[0] "{count} imagem"
 msgstr[1] "{count} imagens"
 msgstr[2] "{count} imagens"
 
+#. Added after "Backed up {count} notes and …" in Settings, Your data, when a
+#. backup left out images or PDFs whose files were already gone. {count} is
+#. a number; the backup still finished.
+#: settings.rs
+msgid "It left out {count} file a note shows, which was already missing from the data folder."
+msgid_plural "It left out {count} files notes show, which were already missing from the data folder."
+msgstr[0] "Ficou de fora {count} arquivo exibido por uma nota, que já não estava na pasta de dados."
+msgstr[1] "Ficaram de fora {count} arquivos exibidos pelas notas, que já não estavam na pasta de dados."
+msgstr[2] "Ficaram de fora {count} arquivos exibidos pelas notas, que já não estavam na pasta de dados."
+
 #. An error in Settings, Your data. {reason} is a lower-case reason, such as
 #. the entry "another backup or restore is already running", or one in English.
 #: settings.rs
 msgid "Restore failed: {reason}"
 msgstr "A restauração falhou: {reason}"
+
+#. Follows "Restore failed: " in Settings, Backup, so it starts in lower case.
+#. {cancel} is the system's reason the staged restore could not be removed.
+#: settings.rs
+msgid "the last changes could not be saved, and the prepared restore could not be undone: {cancel}"
+msgstr "não foi possível salvar as últimas alterações nem desfazer a restauração preparada: {cancel}"
 
 #. A reason put into "Restore failed: {reason}": Flumen couldn't restart, and
 #. then couldn't undo the restore it had set up either. {error} and {cancel}
@@ -6756,6 +6816,24 @@ msgstr "outro backup ou restauração já está em andamento"
 #: settings.rs
 msgid "Flumen stopped saving, so the backup stopped."
 msgstr "O Flumen parou de salvar, então o backup parou."
+
+#. The reason in "Backup failed: {reason}" in Settings, Your data, when images
+#. or PDFs are missing and something is already at the file picked: an
+#. incomplete backup never replaces anything, so that file is kept. {count}
+#. is a number.
+#: settings.rs
+msgid "{count} file a note shows is missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name."
+msgid_plural "{count} files notes show are missing, so this backup would be incomplete. An incomplete backup is only saved under a new name, so the file already at that name is kept. Choose another name."
+msgstr[0] "Está faltando {count} arquivo exibido por uma nota, então este backup ficaria incompleto. Um backup incompleto só é salvo com um nome novo, então o arquivo que já tem esse nome foi mantido. Escolha outro nome."
+msgstr[1] "Estão faltando {count} arquivos exibidos pelas notas, então este backup ficaria incompleto. Um backup incompleto só é salvo com um nome novo, então o arquivo que já tem esse nome foi mantido. Escolha outro nome."
+msgstr[2] "Estão faltando {count} arquivos exibidos pelas notas, então este backup ficaria incompleto. Um backup incompleto só é salvo com um nome novo, então o arquivo que já tem esse nome foi mantido. Escolha outro nome."
+
+#. The reason in "Backup failed: {reason}" in Settings, Your data, when an AI
+#. app such as Claude changed notes or Recent AI changes while the backup
+#. copied them. Starts lower-case, after the colon.
+#: settings.rs
+msgid "an AI app changed your notes while the backup ran, so it stopped and the last backup is kept. Try again."
+msgstr "um app de IA mudou suas notas enquanto o backup era feito, então ele parou e o último backup foi mantido. Tente de novo."
 
 #. An error in Settings, Your data. {reason} is a lower-case reason, such as
 #. the entry "another backup or restore is already running", or one in English.

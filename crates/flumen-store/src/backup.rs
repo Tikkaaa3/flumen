@@ -29,6 +29,16 @@ const IMAGES_PREFIX: &str = "images/";
 const PDFS_PREFIX: &str = "pdfs/";
 /// The small settings files of the data folder, under `settings/<name>`.
 const SETTINGS_PREFIX: &str = "settings/";
+/// The images a backup left out because their files were already gone when
+/// it was made, one hash a line. Only a backup that left one out has it.
+const MISSING_IMAGES_NAME: &str = "missing-images.txt";
+/// The kept PDF copies a backup left out the same way, one hash a line.
+const MISSING_PDFS_NAME: &str = "missing-pdfs.txt";
+/// The pinned versions of Recent AI changes (`crate::PINNED_DIR`), a file
+/// each, and the list that names them. They go with the notes: a restore
+/// brings back what AI apps changed and the versions to go back to.
+const PINS_PREFIX: &str = "pinned-versions/";
+const AI_CHANGES_NAME: &str = "ai-changes.json";
 /// The settings files a backup keeps and a restore brings back: how the app
 /// looks, the pens, the companion bar, the open tabs and notes bar, and the
 /// keys AI apps gave diagram items. Each belongs to the notes or to the
@@ -55,6 +65,23 @@ pub struct BackupSummary {
     pub spaces: usize,
     pub images: usize,
     pub bytes: u64,
+    /// Images the notes name whose files weren't in the data folder: the
+    /// backup leaves them out instead of failing, and names and counts them
+    /// in the archive.
+    pub missing_images: usize,
+    /// Kept PDF copies left out the same way.
+    pub missing_pdfs: usize,
+    /// Pinned versions the list of Recent AI changes names whose files were
+    /// already gone, while the list stayed the same: its Undo can't read
+    /// them in the live folder either.
+    pub missing_pins: usize,
+}
+
+impl BackupSummary {
+    /// Every file the backup left out: images, PDF copies, and pins.
+    pub fn left_out(&self) -> usize {
+        self.missing_images + self.missing_pdfs + self.missing_pins
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -68,6 +95,18 @@ pub enum BackupError {
         reason: String,
     },
     Stopped,
+    /// `missing` files the notes name are gone, so the backup would be
+    /// incomplete, and something is already at the chosen path, or its
+    /// state can't be read: an incomplete backup only ever takes a new
+    /// name, so whatever is there is kept byte for byte.
+    WouldReplace {
+        missing: usize,
+    },
+    /// The list of Recent AI changes changed while the notes were copied,
+    /// or before a pin it names was read, as an AI app's edit does. The
+    /// backup would hold notes, a list, or pins from different moments, so
+    /// it stops and the old one stays; a second try usually works.
+    AiChangesMoved,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,6 +115,12 @@ pub struct RestoreInfo {
     pub created_at: Timestamp,
     pub spaces: usize,
     pub images: usize,
+    /// Images the backup's notes name that it left out because their files
+    /// were already missing when it was made.
+    pub missing_images: usize,
+    /// Kept PDF copies it left out the same way. `None` for a backup made
+    /// before they were counted, which may have left some out unnamed.
+    pub missing_pdfs: Option<usize>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -115,15 +160,127 @@ pub(crate) struct DbCopy {
 /// share the data folder and a chosen zip, so they must not overlap.
 static JOB: Mutex<Option<&'static str>> = Mutex::new(None);
 
-/// Makes the next database copy fail just after it creates its destination,
-/// so a test can prove the temporary file is cleaned up.
 #[cfg(test)]
-static FAIL_COPY_AFTER_CREATE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+pub(crate) mod inject {
+    //! Faults a test arms for one path: a backup's zip or the database it
+    //! copies, or a restore's data folder. Only an operation on that path
+    //! takes it, once, so tests on other paths running at the same time
+    //! never fire or use it up, and dropping the guard disarms whatever is
+    //! left.
 
-#[cfg(test)]
-pub(crate) fn fail_next_database_copy_after_create() {
-    FAIL_COPY_AFTER_CREATE.store(true, Ordering::SeqCst);
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) enum Fault {
+        /// The database copy fails once its file is made, armed for the
+        /// live database's path.
+        Copy,
+        /// The rename that puts the new zip in place fails.
+        Replace,
+        /// Reading an image into the zip fails partway.
+        ImageRead,
+        /// Something makes a file at the zip's path just before the new zip
+        /// is put there, after the backup checked it was free.
+        Taken,
+        /// A restore's swap stops at this step, as a kill there would.
+        Swap(u8),
+        /// An AI app's edit lands after the backup read the list of Recent
+        /// AI changes and before it copied the notes. Armed with an action.
+        AiEditBeforeCopy,
+        /// An AI app's edit lands after the copy and before the backup
+        /// reads the pins. Armed with an action.
+        AiEditBeforePins,
+        /// An AI app's edit lands after the backup read the pins and before
+        /// it writes the zip. Armed with an action.
+        AiEditBeforeZip,
+    }
+
+    type Action = Box<dyn FnOnce() + Send>;
+    type Entry = (PathBuf, Fault, Option<Action>);
+
+    static ARMED: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+
+    fn armed() -> std::sync::MutexGuard<'static, Vec<Entry>> {
+        ARMED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[must_use]
+    pub(crate) struct Armed {
+        path: PathBuf,
+        fault: Fault,
+    }
+
+    impl Armed {
+        /// Whether the fault is still waiting to fire.
+        pub(crate) fn pending(&self) -> bool {
+            armed()
+                .iter()
+                .any(|(path, fault, _)| *path == self.path && *fault == self.fault)
+        }
+    }
+
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            let mut armed = armed();
+            if let Some(ix) = armed
+                .iter()
+                .position(|(path, fault, _)| *path == self.path && *fault == self.fault)
+            {
+                armed.remove(ix);
+            }
+        }
+    }
+
+    /// Arms `fault` for operations on `path` only.
+    pub(crate) fn arm(path: &Path, fault: Fault) -> Armed {
+        armed().push((path.to_path_buf(), fault, None));
+        Armed {
+            path: path.to_path_buf(),
+            fault,
+        }
+    }
+
+    /// Arms `fault` for `path` with what happens when it fires, such as
+    /// another writer's edit landing at that moment.
+    pub(crate) fn arm_with(
+        path: &Path,
+        fault: Fault,
+        action: impl FnOnce() + Send + 'static,
+    ) -> Armed {
+        armed().push((path.to_path_buf(), fault, Some(Box::new(action))));
+        Armed {
+            path: path.to_path_buf(),
+            fault,
+        }
+    }
+
+    /// Whether `fault` is armed for `path`; it fires once, running its
+    /// action if it has one.
+    pub(crate) fn take(path: &Path, fault: Fault) -> bool {
+        let action = {
+            let mut armed = armed();
+            match armed.iter().position(|(p, f, _)| p == path && *f == fault) {
+                Some(ix) => armed.remove(ix).2,
+                None => return false,
+            }
+        };
+        if let Some(action) = action {
+            action();
+        }
+        true
+    }
+}
+
+/// A swap step a test stops at, as a kill there would.
+fn swap_stop(_data_dir: &Path, _step: u8) -> io::Result<()> {
+    #[cfg(test)]
+    if inject::take(_data_dir, inject::Fault::Swap(_step)) {
+        return Err(io::Error::other("the restore stopped in a test"));
+    }
+    Ok(())
 }
 
 /// Holds `JOB` until dropped.
@@ -164,7 +321,10 @@ pub(crate) fn copy_database(conn: &Connection, dest: &Path) -> Result<DbCopy, Ba
     }
     let mut dst = Connection::open(dest).map_err(sql_backup_error)?;
     #[cfg(test)]
-    if FAIL_COPY_AFTER_CREATE.swap(false, Ordering::SeqCst) {
+    if inject::take(
+        Path::new(conn.path().unwrap_or_default()),
+        inject::Fault::Copy,
+    ) {
         return Err(BackupError::Failed {
             reason: "the database copy failed in a test".into(),
         });
@@ -311,12 +471,82 @@ pub(crate) fn write_backup_zip(
     data_dir: &Path,
     zip_path: &Path,
     created_at: Timestamp,
+    ai_list: Option<Vec<u8>>,
 ) -> Result<BackupSummary, BackupError> {
     let _temp_guard = TempFileGuard(temp_db.clone());
     if let Some(parent) = zip_path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).map_err(io_backup_error)?;
+    }
+    // Only an image whose file is truly absent (deleted by hand, or named by
+    // text pasted from another data folder) is left out, named in the
+    // archive and counted. One that is there but can't be read (no access,
+    // a drive error, a folder in its place) fails the backup, so the last
+    // one stays.
+    // The pinned versions the list read before the copy names, read whole
+    // now, with the images they show, as history keeps its own. Held in
+    // memory, an AI edit from here on can't take one out of the backup.
+    #[cfg(test)]
+    let _ = inject::take(zip_path, inject::Fault::AiEditBeforePins);
+    let pins = backup_pins(data_dir, ai_list.as_deref())?;
+    #[cfg(test)]
+    let _ = inject::take(zip_path, inject::Fault::AiEditBeforeZip);
+    let mut wanted: BTreeSet<String> = copy.images.iter().cloned().collect();
+    for (_, bytes) in &pins.held {
+        wanted.extend(
+            crate::versions::pin_images(bytes).ok_or_else(|| BackupError::Io {
+                reason: "a pinned version of Recent AI changes is damaged".into(),
+            })?,
+        );
+    }
+    let images_dir = data_dir.join("images");
+    let mut images: Vec<&String> = Vec::new();
+    let mut missing: Vec<&String> = Vec::new();
+    for hash in &wanted {
+        let img_path = images_dir.join(hash);
+        match fs::metadata(&img_path) {
+            Ok(meta) if meta.is_file() => images.push(hash),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(hash),
+            Ok(_) => {
+                return Err(BackupError::Io {
+                    reason: format!("{}: not a file", img_path.display()),
+                });
+            }
+            Err(e) => {
+                return Err(BackupError::Io {
+                    reason: format!("{}: {e}", img_path.display()),
+                });
+            }
+        }
+    }
+    let pdfs_dir = data_dir.join("pdfs");
+    let mut pdfs_left_out: Vec<&String> = Vec::new();
+    for hash in &copy.pdfs {
+        let pdf_path = pdfs_dir.join(hash);
+        match fs::metadata(&pdf_path) {
+            Ok(meta) if meta.is_file() => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => pdfs_left_out.push(hash),
+            Ok(_) => {
+                return Err(BackupError::Io {
+                    reason: format!("{}: not a file", pdf_path.display()),
+                });
+            }
+            Err(e) => {
+                return Err(BackupError::Io {
+                    reason: format!("{}: {e}", pdf_path.display()),
+                });
+            }
+        }
+    }
+    let left_out = missing.len() + pdfs_left_out.len() + pins.missing;
+    // A backup that leaves files out never takes the place of anything: not
+    // a complete backup, not an older incomplete one, not a file this can't
+    // read or tell apart. It goes only to a name that is free, and a path
+    // whose state can't be read counts as taken. The final step checks
+    // again, without replacing, so a file made meanwhile is kept too.
+    if left_out > 0 {
+        destination_free(zip_path, left_out)?;
     }
     let part = unique_part_path(zip_path);
     let _ = fs::remove_file(&part);
@@ -325,14 +555,27 @@ pub(crate) fn write_backup_zip(
         let mut zip = ZipWriter::new(file);
 
         let manifest = format!(
-            "{{ \"app\": \"flumen\", \"format\": 1, \"schema\": {}, \"created_at\": {}, \"spaces\": {}, \"images\": {} }}\n",
+            "{{ \"app\": \"flumen\", \"format\": 1, \"schema\": {}, \"created_at\": {}, \"spaces\": {}, \"images\": {}, \"missing_images\": {}, \"missing_pdfs\": {}, \"missing_pins\": {} }}\n",
             copy.schema,
             created_at.as_millis(),
             copy.spaces,
-            copy.images.len()
+            images.len(),
+            missing.len(),
+            pdfs_left_out.len(),
+            pins.missing
         );
         zip.write_entry(MANIFEST_NAME, manifest.as_bytes(), ZipMethod::Stored)
             .map_err(io_backup_error)?;
+        for (name, hashes) in [
+            (MISSING_IMAGES_NAME, &missing),
+            (MISSING_PDFS_NAME, &pdfs_left_out),
+        ] {
+            if !hashes.is_empty() {
+                let list: String = hashes.iter().map(|hash| format!("{hash}\n")).collect();
+                zip.write_entry(name, list.as_bytes(), ZipMethod::Stored)
+                    .map_err(io_backup_error)?;
+            }
+        }
 
         let mut db_file = File::open(&temp_db).map_err(io_backup_error)?;
         let db_len = db_file.metadata().map_err(io_backup_error)?.len();
@@ -340,9 +583,14 @@ pub(crate) fn write_backup_zip(
             .map_err(io_backup_error)?;
         drop(db_file);
 
-        let images_dir = data_dir.join("images");
-        for hash in &copy.images {
+        for hash in &images {
             let img_path = images_dir.join(hash);
+            #[cfg(test)]
+            if inject::take(zip_path, inject::Fault::ImageRead) {
+                return Err(BackupError::Io {
+                    reason: format!("{}: a read failed in a test", img_path.display()),
+                });
+            }
             let mut img_file = File::open(&img_path).map_err(|e| BackupError::Io {
                 reason: format!("{}: {e}", img_path.display()),
             })?;
@@ -364,12 +612,16 @@ pub(crate) fn write_backup_zip(
 
         // A kept copy deleted from the folder by hand is left out rather than
         // failing every backup: its note shows the file as missing either way.
+        // One that is there but can't be read fails the backup.
         let pdfs_dir = data_dir.join("pdfs");
         for hash in &copy.pdfs {
             let pdf_path = pdfs_dir.join(hash);
-            let Ok(mut pdf_file) = File::open(&pdf_path) else {
+            if pdfs_left_out.contains(&hash) {
                 continue;
-            };
+            }
+            let mut pdf_file = File::open(&pdf_path).map_err(|e| BackupError::Io {
+                reason: format!("{}: {e}", pdf_path.display()),
+            })?;
             let pdf_len = pdf_file
                 .metadata()
                 .map_err(|e| BackupError::Io {
@@ -383,6 +635,17 @@ pub(crate) fn write_backup_zip(
                 Some(pdf_len),
             )
             .map_err(io_backup_error)?;
+        }
+
+        // The pins as read above, and the list as read before the copy:
+        // never a later list than the notes it describes.
+        for (name, bytes) in &pins.held {
+            zip.write_entry(&format!("{PINS_PREFIX}{name}"), bytes, ZipMethod::Deflated)
+                .map_err(io_backup_error)?;
+        }
+        if let Some(bytes) = &ai_list {
+            zip.write_entry(AI_CHANGES_NAME, bytes, ZipMethod::Deflated)
+                .map_err(io_backup_error)?;
         }
 
         // A settings file the person never changed doesn't exist yet, and
@@ -416,12 +679,33 @@ pub(crate) fn write_backup_zip(
         file.sync_all().map_err(io_backup_error)?;
         let len = file.metadata().map_err(io_backup_error)?.len();
         drop(file);
-        // Windows' rename refuses an existing target, so a chosen name that
-        // already holds a backup is replaced only once the new one is whole.
-        if zip_path.exists() {
-            fs::remove_file(zip_path).map_err(io_backup_error)?;
+        #[cfg(test)]
+        if inject::take(zip_path, inject::Fault::Replace) {
+            return Err(BackupError::Io {
+                reason: "the replacing rename failed in a test".into(),
+            });
         }
-        fs::rename(&part, zip_path).map_err(io_backup_error)?;
+        #[cfg(test)]
+        if inject::take(zip_path, inject::Fault::Taken) {
+            fs::write(zip_path, b"made while the backup ran").map_err(io_backup_error)?;
+        }
+        if left_out > 0 {
+            // Only to a free name, in one step that fails if anything got
+            // there since the check.
+            match rename_no_replace(&part, zip_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(BackupError::WouldReplace { missing: left_out });
+                }
+                Err(e) => return Err(io_backup_error(e)),
+            }
+        } else {
+            // `rename` replaces a backup already at the chosen name in one
+            // step (MoveFileExW with MOVEFILE_REPLACE_EXISTING), so the old
+            // one stays whole until the new one, synced, takes its place.
+            // Nothing removes it first.
+            rename_with_retry(&part, zip_path).map_err(io_backup_error)?;
+        }
         Ok(len)
     })();
     if result.is_err() {
@@ -430,9 +714,168 @@ pub(crate) fn write_backup_zip(
     let bytes = result?;
     Ok(BackupSummary {
         spaces: copy.spaces,
-        images: copy.images.len(),
+        images: images.len(),
         bytes,
+        missing_images: missing.len(),
+        missing_pdfs: pdfs_left_out.len(),
+        missing_pins: pins.missing,
     })
+}
+
+/// The list of Recent AI changes as it is on disk now, `None` when there
+/// is none yet. One that can't be read fails the backup rather than leave
+/// it out unsaid.
+pub(crate) fn read_ai_list(data_dir: &Path) -> Result<Option<Vec<u8>>, BackupError> {
+    match fs::read(data_dir.join(AI_CHANGES_NAME)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_backup_error(e)),
+    }
+}
+
+/// The pinned versions a backup holds, read whole.
+struct BackupPins {
+    held: Vec<(String, Vec<u8>)>,
+    /// Pins the list names whose files were already gone.
+    missing: usize,
+}
+
+/// The pins `list` names, the list of Recent AI changes read before the
+/// notes were copied. A pin it names that is gone while the list on disk
+/// is still `list` was gone before the backup began, and is counted as
+/// left out; gone after a change to the list, the backup stops. A list
+/// that isn't one, which the app keeps aside with every pin, takes every
+/// pin; no list takes none. A name that isn't a pin's is no pin.
+fn backup_pins(data_dir: &Path, list: Option<&[u8]>) -> Result<BackupPins, BackupError> {
+    let dir = data_dir.join(crate::PINNED_DIR);
+    let names: Vec<String> = match list.map(pin_names) {
+        None => Vec::new(),
+        Some(Some(names)) => names,
+        Some(None) => pinned_versions(data_dir)
+            .map_err(io_backup_error)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+    };
+    let mut pins = BackupPins {
+        held: Vec::new(),
+        missing: 0,
+    };
+    for name in names {
+        let path = dir.join(&name);
+        match fs::read(&path) {
+            Ok(bytes) => pins.held.push((name, bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if read_ai_list(data_dir)?.as_deref() != list {
+                    return Err(BackupError::AiChangesMoved);
+                }
+                pins.missing += 1;
+            }
+            Err(e) => {
+                return Err(BackupError::Io {
+                    reason: format!("{}: {e}", path.display()),
+                });
+            }
+        }
+    }
+    Ok(pins)
+}
+
+/// The pin file names a list of Recent AI changes holds, each once, or
+/// `None` when it isn't such a list.
+fn pin_names(list: &[u8]) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_slice(list).ok()?;
+    let changes = value.get("changes")?.as_array()?;
+    let names: BTreeSet<String> = changes
+        .iter()
+        .filter_map(|change| change.get("pin")?.as_str())
+        .filter(|name| crate::is_pin_file_name(name))
+        .map(str::to_owned)
+        .collect();
+    Some(names.into_iter().collect())
+}
+
+/// The pinned version files in the data folder, by name. Other files there
+/// are not pins and stay out.
+fn pinned_versions(data_dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    let entries = match fs::read_dir(data_dir.join(crate::PINNED_DIR)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut pins = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if is_pin_name(&name) && entry.file_type()?.is_file() {
+            pins.push((name, entry.path()));
+        }
+    }
+    pins.sort();
+    Ok(pins)
+}
+
+fn is_pin_name(name: &str) -> bool {
+    is_safe_single_name(name) && crate::is_pin_file_name(name)
+}
+
+/// Fails unless nothing is at `zip`: an incomplete backup takes only a free
+/// name. A path whose state can't be read counts as taken.
+fn destination_free(zip: &Path, missing: usize) -> Result<(), BackupError> {
+    match fs::symlink_metadata(zip) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(BackupError::WouldReplace { missing }),
+        Err(e) => Err(BackupError::Io {
+            reason: format!("{}: {e}", zip.display()),
+        }),
+    }
+}
+
+/// Renames `from` to `to` only if nothing is at `to`, in one step: an
+/// `AlreadyExists` error otherwise, and `to` is untouched.
+#[cfg(windows)]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    let wide = |path: &Path| -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let (from, to) = (wide(from), wide(to));
+    let mut attempts = 0;
+    loop {
+        // SAFETY: both are NUL-terminated wide strings that outlive the
+        // call. Without MOVEFILE_REPLACE_EXISTING it never replaces `to`.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        // ERROR_FILE_EXISTS and ERROR_ALREADY_EXISTS.
+        if matches!(err.raw_os_error(), Some(80 | 183)) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, err));
+        }
+        if err.kind() == io::ErrorKind::PermissionDenied && attempts < 100 {
+            attempts += 1;
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        return Err(err);
+    }
+}
+
+/// As above, by a hard link that fails if `to` exists, then dropping `from`.
+#[cfg(not(windows))]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)?;
+    fs::remove_file(from)
 }
 
 /// Validates the archive's entry names and manifest without extracting, so the
@@ -454,6 +897,12 @@ pub fn prepare_restore(zip: &Path, data_dir: &Path) -> Result<RestoreInfo, Resto
     let mut archive = ZipReader::open(file)?;
     validate_entry_names(&archive)?;
     let info = read_and_validate_manifest(&mut archive)?;
+    let left_out = read_missing_list(&mut archive, MISSING_IMAGES_NAME, info.missing_images)?;
+    let left_out_pdfs = read_missing_list(
+        &mut archive,
+        MISSING_PDFS_NAME,
+        info.missing_pdfs.unwrap_or(0),
+    )?;
 
     let (parent, dir_name) = split_data_dir(data_dir)?;
     fs::create_dir_all(&parent).map_err(io_restore_error)?;
@@ -465,13 +914,45 @@ pub fn prepare_restore(zip: &Path, data_dir: &Path) -> Result<RestoreInfo, Resto
 
     let extracted = (|| -> Result<(), RestoreError> {
         let mut extracted_images = BTreeSet::new();
+        let mut extracted_pdfs = BTreeSet::new();
         let names: Vec<String> = archive.entries.keys().cloned().collect();
         for name in &names {
             if name == MANIFEST_NAME
+                || name == MISSING_IMAGES_NAME
+                || name == MISSING_PDFS_NAME
                 || name == IMAGES_PREFIX
                 || name == PDFS_PREFIX
+                || name == PINS_PREFIX
                 || name == SETTINGS_PREFIX
             {
+                continue;
+            }
+            if let Some(pin) = name.strip_prefix(PINS_PREFIX) {
+                let dir = staging_dir.join(crate::PINNED_DIR);
+                fs::create_dir_all(&dir).map_err(io_restore_error)?;
+                let mut file = File::create(dir.join(pin)).map_err(io_restore_error)?;
+                archive
+                    .read_entry_to(name, &mut file)
+                    .map_err(stream_restore_error)?;
+                file.sync_all().map_err(io_restore_error)?;
+                continue;
+            }
+            if name == AI_CHANGES_NAME {
+                let declared = archive
+                    .entries
+                    .get(name)
+                    .map_or(0, |entry| entry.uncompressed_size);
+                if declared > MAX_SETTINGS_ENTRY {
+                    return Err(RestoreError::InvalidArchive {
+                        reason: format!("entry {name} declares {declared} bytes"),
+                    });
+                }
+                let mut file =
+                    File::create(staging_dir.join(AI_CHANGES_NAME)).map_err(io_restore_error)?;
+                archive
+                    .read_entry_to(name, &mut file)
+                    .map_err(stream_restore_error)?;
+                file.sync_all().map_err(io_restore_error)?;
                 continue;
             }
             if let Some(settings) = name.strip_prefix(SETTINGS_PREFIX) {
@@ -549,10 +1030,23 @@ pub fn prepare_restore(zip: &Path, data_dir: &Path) -> Result<RestoreInfo, Resto
                         entry: name.clone(),
                     });
                 }
+                extracted_pdfs.insert(hash_str.to_owned());
             }
         }
 
-        validate_staged_database(&staging_dir.join(DB_NAME), info.schema, &extracted_images)?;
+        validate_staged_database(
+            &staging_dir.join(DB_NAME),
+            info.schema,
+            &extracted_images,
+            &left_out,
+        )?;
+        // A backup that counts the PDF copies it left out must hold every
+        // other one its notes keep. One made before they were counted may
+        // have left some out unnamed, so its notes show those as missing.
+        if info.missing_pdfs.is_some() {
+            check_staged_pdfs(&staging_dir.join(DB_NAME), &extracted_pdfs, &left_out_pdfs)?;
+        }
+        check_staged_database_opens(&staging_dir)?;
         Ok(())
     })();
 
@@ -680,18 +1174,25 @@ pub fn finish_pending_restore(data_dir: &Path) -> io::Result<Option<PathBuf>> {
         }
         let backup_dir = parent.join(format!("{dir_name}-before-restore-{stamp}"));
         carry_settings(data_dir, &staging_dir);
+        swap_stop(data_dir, 3)?;
         rename_with_retry(data_dir, &backup_dir)?;
+        swap_stop(data_dir, 1)?;
         rename_with_retry(&staging_dir, data_dir)?;
+        swap_stop(data_dir, 2)?;
         remove_pending_marker(&backup_dir);
         return Ok(Some(backup_dir));
     }
 
     // Case 2: Killed between step 1 and step 2 (`data_dir` was renamed to
     // `<name>-before-restore-<stamp>`, which still holds `restore-pending`).
-    if !data_dir.exists()
+    // A data folder without its database is still in that gap: something
+    // may have made the folder again since, and opening it would show an
+    // empty library in place of either one.
+    if !is_staging_complete(data_dir)
         && let Some((backup_dir, staging_name)) = find_interrupted_backup(&parent, &dir_name)
     {
         let staging_dir = parent.join(&staging_name);
+        move_stray_data_dir(&parent, &dir_name, data_dir)?;
         if is_safe_single_name(&staging_name) && is_staging_complete(&staging_dir) {
             carry_settings(&backup_dir, &staging_dir);
             rename_with_retry(&staging_dir, data_dir)?;
@@ -727,6 +1228,127 @@ pub fn restart_self() -> io::Result<()> {
         .args(std::env::args_os().skip(1))
         .spawn()?;
     Ok(())
+}
+
+/// Clears the way for a swap rename into `data_dir` when a folder without a
+/// database stands there: an empty one is removed, and anything else is
+/// moved aside as `<name>-stray-<stamp>` so nothing in it is lost.
+fn move_stray_data_dir(parent: &Path, dir_name: &str, data_dir: &Path) -> io::Result<()> {
+    if !data_dir.exists() || fs::remove_dir(data_dir).is_ok() {
+        return Ok(());
+    }
+    let stamp = unique_stamp(parent, dir_name);
+    let mut aside = parent.join(format!("{dir_name}-stray-{stamp}"));
+    let mut n = 2;
+    while aside.exists() {
+        aside = parent.join(format!("{dir_name}-stray-{stamp}-{n}"));
+        n += 1;
+    }
+    rename_with_retry(data_dir, &aside)
+}
+
+/// The images a backup names as left out, which must be exactly as many as
+/// its manifest counts, each a valid hash. A backup that left none out has
+/// no list.
+/// The hashes list `name` holds, which must be exactly as many as the
+/// manifest counts, and absent when it counts none.
+fn read_missing_list(
+    archive: &mut ZipReader<File>,
+    name: &str,
+    counted: usize,
+) -> Result<BTreeSet<String>, RestoreError> {
+    if counted == 0 {
+        if archive.entries.contains_key(name) {
+            return Err(RestoreError::InvalidManifest {
+                reason: format!("{name} is there but the manifest counts none"),
+            });
+        }
+        return Ok(BTreeSet::new());
+    }
+    if !archive.entries.contains_key(name) {
+        return Err(RestoreError::InvalidManifest {
+            reason: format!("{name} is missing"),
+        });
+    }
+    let bytes = archive.read_entry(name)?;
+    let text = String::from_utf8(bytes).map_err(|_| RestoreError::InvalidManifest {
+        reason: format!("{name} is not text"),
+    })?;
+    let mut hashes = BTreeSet::new();
+    for line in text.lines().filter(|line| !line.is_empty()) {
+        if ImageHash::parse(line).is_none() || !hashes.insert(line.to_owned()) {
+            return Err(RestoreError::InvalidManifest {
+                reason: format!("{name} holds a bad line"),
+            });
+        }
+    }
+    if hashes.len() != counted {
+        return Err(RestoreError::InvalidManifest {
+            reason: format!(
+                "{name} names {} files, the manifest {counted}",
+                hashes.len()
+            ),
+        });
+    }
+    Ok(hashes)
+}
+
+/// Every PDF copy the staged notes keep is in the backup, or named as left
+/// out when it was made.
+fn check_staged_pdfs(
+    db_path: &Path,
+    extracted: &BTreeSet<String>,
+    left_out: &BTreeSet<String>,
+) -> Result<(), RestoreError> {
+    let conn =
+        Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| {
+            RestoreError::CorruptDatabase {
+                reason: e.to_string(),
+            }
+        })?;
+    let kept = kept_pdfs_vec(&conn).map_err(|e| RestoreError::CorruptDatabase {
+        reason: e.to_string(),
+    })?;
+    match kept
+        .into_iter()
+        .find(|hash| !extracted.contains(hash) && !left_out.contains(hash))
+    {
+        Some(hash) => Err(RestoreError::CorruptDatabase {
+            reason: format!("missing PDF file in backup: {hash}"),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Opens a copy of the staged database the way a launch does (migrate, then
+/// load the notes and the note left open), so a backup this Flumen can't
+/// start from is refused while the live notes are still in place. The copy
+/// sits in its own folder inside staging, which is removed afterwards.
+fn check_staged_database_opens(staging_dir: &Path) -> Result<(), RestoreError> {
+    let check_dir = staging_dir.join(".restore-check");
+    let _ = fs::remove_dir_all(&check_dir);
+    fs::create_dir(&check_dir).map_err(io_restore_error)?;
+    let result = (|| {
+        let copy = check_dir.join(DB_NAME);
+        fs::copy(staging_dir.join(DB_NAME), &copy).map_err(io_restore_error)?;
+        crate::open::open_and_load(&copy)
+            .map(drop)
+            .map_err(|error| match error {
+                crate::OpenError::TooNew { found, supported } => {
+                    RestoreError::TooNew { found, supported }
+                }
+                crate::OpenError::Corrupt { reason } | crate::OpenError::Io { reason } => {
+                    RestoreError::CorruptDatabase {
+                        reason: format!("this Flumen can't open the backup's notes ({reason})"),
+                    }
+                }
+                crate::OpenError::InUse => RestoreError::Io {
+                    reason: "the backup's notes are in use".into(),
+                },
+            })
+    })();
+    let _ = fs::remove_dir_all(&check_dir);
+    result
 }
 
 /// Copies into the restored folder the settings files it should keep from
@@ -874,6 +1496,18 @@ fn validate_entry_names(archive: &ZipReader<File>) -> Result<(), RestoreError> {
         }
         if name == MANIFEST_NAME {
             has_manifest = true;
+        } else if name == MISSING_IMAGES_NAME
+            || name == MISSING_PDFS_NAME
+            || name == AI_CHANGES_NAME
+            || name == PINS_PREFIX
+        {
+            continue;
+        } else if let Some(pin) = name.strip_prefix(PINS_PREFIX) {
+            if !is_pin_name(pin) {
+                return Err(RestoreError::InvalidArchive {
+                    reason: format!("unexpected entry in archive: {name}"),
+                });
+            }
         } else if name == DB_NAME {
             has_db = true;
         } else if name == LEGACY_DB_NAME {
@@ -1024,12 +1658,30 @@ fn read_and_validate_manifest(archive: &mut ZipReader<File>) -> Result<RestoreIn
         .ok_or_else(|| RestoreError::InvalidManifest {
             reason: "manifest.json images is missing".into(),
         })?;
+    let count = |key: &str| -> Result<Option<usize>, RestoreError> {
+        fields
+            .get(key)
+            .map(|value| {
+                value
+                    .as_i64()
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or_else(|| RestoreError::InvalidManifest {
+                        reason: format!("manifest.json {key} is invalid"),
+                    })
+            })
+            .transpose()
+    };
+    // Older backups never left an image out, so they have no count.
+    let missing_images = count("missing_images")?.unwrap_or(0);
+    let missing_pdfs = count("missing_pdfs")?;
 
     Ok(RestoreInfo {
         schema,
         created_at: Timestamp::from_millis(created_at),
         spaces,
         images,
+        missing_images,
+        missing_pdfs,
     })
 }
 
@@ -1037,6 +1689,7 @@ fn validate_staged_database(
     db_path: &Path,
     manifest_schema: u32,
     extracted_images: &BTreeSet<String>,
+    left_out_images: &BTreeSet<String>,
 ) -> Result<(), RestoreError> {
     let mut header = [0u8; 16];
     let mut f = File::open(db_path).map_err(io_restore_error)?;
@@ -1124,8 +1777,10 @@ fn validate_staged_database(
         let needed = used_images_vec(&conn).map_err(|e| RestoreError::CorruptDatabase {
             reason: e.to_string(),
         })?;
+        // Only the images the backup names as left out when it was made may
+        // be absent; any other is a damaged backup.
         for hash in needed {
-            if !extracted_images.contains(&hash) {
+            if !extracted_images.contains(&hash) && !left_out_images.contains(&hash) {
                 return Err(RestoreError::CorruptDatabase {
                     reason: format!("missing image file in backup: {hash}"),
                 });
@@ -1760,9 +2415,8 @@ impl<R: Read + Seek> ZipReader<R> {
 
         let mut eocd_pos = None;
         for i in (0..=search_len - 22).rev() {
-            if u32::from_le_bytes(tail[i..i + 4].try_into().unwrap()) == END_OF_CENTRAL_DIR_SIG {
-                let comment_len =
-                    u16::from_le_bytes(tail[i + 20..i + 22].try_into().unwrap()) as usize;
+            if le32(&tail, i) == END_OF_CENTRAL_DIR_SIG {
+                let comment_len = le16(&tail, i + 20) as usize;
                 if i + 22 + comment_len == search_len {
                     eocd_pos = Some(i);
                     break;
@@ -1773,10 +2427,9 @@ impl<R: Read + Seek> ZipReader<R> {
             reason: "end of central directory not found".into(),
         })?;
         let eocd_offset = file_len - search_len as u64 + i as u64;
-        let mut total_entries =
-            u64::from(u16::from_le_bytes(tail[i + 10..i + 12].try_into().unwrap()));
-        let mut cd_size = u64::from(u32::from_le_bytes(tail[i + 12..i + 16].try_into().unwrap()));
-        let mut cd_offset = u64::from(u32::from_le_bytes(tail[i + 16..i + 20].try_into().unwrap()));
+        let mut total_entries = u64::from(le16(&tail, i + 10));
+        let mut cd_size = u64::from(le32(&tail, i + 12));
+        let mut cd_offset = u64::from(le32(&tail, i + 16));
         // A saturated classic field means the real count and central directory
         // position are in the Zip64 end record the locator points at, which
         // sits right before the classic end record.
@@ -1788,10 +2441,8 @@ impl<R: Read + Seek> ZipReader<R> {
                 .map_err(io_restore_error)?;
             let mut locator = [0u8; 20];
             reader.read_exact(&mut locator).map_err(io_restore_error)?;
-            if u32::from_le_bytes(locator[0..4].try_into().unwrap())
-                == ZIP64_END_OF_CENTRAL_DIR_LOCATOR_SIG
-            {
-                let record_offset = u64::from_le_bytes(locator[8..16].try_into().unwrap());
+            if le32(&locator, 0) == ZIP64_END_OF_CENTRAL_DIR_LOCATOR_SIG {
+                let record_offset = le64(&locator, 8);
                 reader
                     .seek(SeekFrom::Start(record_offset))
                     .map_err(io_restore_error)?;
@@ -1801,16 +2452,14 @@ impl<R: Read + Seek> ZipReader<R> {
                     .map_err(|_| RestoreError::InvalidArchive {
                         reason: "truncated zip64 end of central directory".into(),
                     })?;
-                if u32::from_le_bytes(record[0..4].try_into().unwrap())
-                    != ZIP64_END_OF_CENTRAL_DIR_SIG
-                {
+                if le32(&record, 0) != ZIP64_END_OF_CENTRAL_DIR_SIG {
                     return Err(RestoreError::InvalidArchive {
                         reason: "invalid zip64 end of central directory signature".into(),
                     });
                 }
-                total_entries = u64::from_le_bytes(record[32..40].try_into().unwrap());
-                cd_size = u64::from_le_bytes(record[40..48].try_into().unwrap());
-                cd_offset = u64::from_le_bytes(record[48..56].try_into().unwrap());
+                total_entries = le64(&record, 32);
+                cd_size = le64(&record, 40);
+                cd_offset = le64(&record, 48);
             }
         }
         let total_entries =
@@ -1840,26 +2489,20 @@ impl<R: Read + Seek> ZipReader<R> {
                     reason: "truncated central directory header".into(),
                 });
             }
-            let sig = u32::from_le_bytes(cd_bytes[pos..pos + 4].try_into().unwrap());
+            let sig = le32(&cd_bytes, pos);
             if sig != CENTRAL_DIR_HEADER_SIG {
                 return Err(RestoreError::InvalidArchive {
                     reason: "invalid central directory signature".into(),
                 });
             }
-            let method = u16::from_le_bytes(cd_bytes[pos + 10..pos + 12].try_into().unwrap());
-            let crc32 = u32::from_le_bytes(cd_bytes[pos + 16..pos + 20].try_into().unwrap());
-            let mut compressed_size =
-                u32::from_le_bytes(cd_bytes[pos + 20..pos + 24].try_into().unwrap()) as u64;
-            let mut uncompressed_size =
-                u32::from_le_bytes(cd_bytes[pos + 24..pos + 28].try_into().unwrap()) as u64;
-            let name_len =
-                u16::from_le_bytes(cd_bytes[pos + 28..pos + 30].try_into().unwrap()) as usize;
-            let extra_len =
-                u16::from_le_bytes(cd_bytes[pos + 30..pos + 32].try_into().unwrap()) as usize;
-            let comment_len =
-                u16::from_le_bytes(cd_bytes[pos + 32..pos + 34].try_into().unwrap()) as usize;
-            let mut local_header_offset =
-                u32::from_le_bytes(cd_bytes[pos + 42..pos + 46].try_into().unwrap()) as u64;
+            let method = le16(&cd_bytes, pos + 10);
+            let crc32 = le32(&cd_bytes, pos + 16);
+            let mut compressed_size = le32(&cd_bytes, pos + 20) as u64;
+            let mut uncompressed_size = le32(&cd_bytes, pos + 24) as u64;
+            let name_len = le16(&cd_bytes, pos + 28) as usize;
+            let extra_len = le16(&cd_bytes, pos + 30) as usize;
+            let comment_len = le16(&cd_bytes, pos + 32) as usize;
+            let mut local_header_offset = le32(&cd_bytes, pos + 42) as u64;
 
             let name_end = pos + 46 + name_len;
             let extra_end = name_end + extra_len;
@@ -1969,13 +2612,13 @@ impl<R: Read + Seek> ZipReader<R> {
         self.reader
             .read_exact(&mut local)
             .map_err(|_| invalid_entry(format!("truncated local header for {name}")))?;
-        if u32::from_le_bytes(local[0..4].try_into().unwrap()) != LOCAL_FILE_HEADER_SIG {
+        if le32(&local, 0) != LOCAL_FILE_HEADER_SIG {
             return Err(invalid_entry(format!(
                 "invalid local header signature for {name}"
             )));
         }
-        let local_name_len = u64::from(u16::from_le_bytes(local[26..28].try_into().unwrap()));
-        let local_extra_len = u64::from(u16::from_le_bytes(local[28..30].try_into().unwrap()));
+        let local_name_len = u64::from(le16(&local, 26));
+        let local_extra_len = u64::from(le16(&local, 28));
         let data_start = header_end
             .checked_add(local_name_len)
             .and_then(|start| start.checked_add(local_extra_len))
@@ -2075,8 +2718,8 @@ fn parse_zip64_extra(
     offset: &mut u64,
 ) {
     while extra.len() >= 4 {
-        let id = u16::from_le_bytes(extra[0..2].try_into().unwrap());
-        let len = u16::from_le_bytes(extra[2..4].try_into().unwrap()) as usize;
+        let id = le16(extra, 0);
+        let len = le16(extra, 2) as usize;
         extra = &extra[4..];
         if extra.len() < len {
             break;
@@ -2085,19 +2728,39 @@ fn parse_zip64_extra(
         extra = &extra[len..];
         if id == 0x0001 {
             if *uncompressed == 0xFFFF_FFFF && field.len() >= 8 {
-                *uncompressed = u64::from_le_bytes(field[0..8].try_into().unwrap());
+                *uncompressed = le64(field, 0);
                 field = &field[8..];
             }
             if *compressed == 0xFFFF_FFFF && field.len() >= 8 {
-                *compressed = u64::from_le_bytes(field[0..8].try_into().unwrap());
+                *compressed = le64(field, 0);
                 field = &field[8..];
             }
             if *offset == 0xFFFF_FFFF && field.len() >= 8 {
-                *offset = u64::from_le_bytes(field[0..8].try_into().unwrap());
+                *offset = le64(field, 0);
             }
         }
     }
 }
+
+/// The little-endian numbers in a zip header, `at` bytes in. Each caller
+/// checks first that the bytes are there, as the format's fixed sizes let it.
+fn le16(bytes: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([bytes[at], bytes[at + 1]])
+}
+
+fn le32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn le64(bytes: &[u8], at: usize) -> u64 {
+    let mut le = [0u8; 8];
+    le.copy_from_slice(&bytes[at..at + 8]);
+    u64::from_le_bytes(le)
+}
+
+#[cfg(test)]
+#[path = "backup_failure_tests.rs"]
+mod failure_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2463,6 +3126,8 @@ mod tests {
                 created_at: t(7_000),
                 spaces: 3,
                 images: 3,
+                missing_images: 0,
+                missing_pdfs: Some(0),
             }
         );
 
@@ -2701,11 +3366,12 @@ mod tests {
                 .collect()
         };
         let before = temp_dbs();
-        fail_next_database_copy_after_create();
+        let fault = inject::arm(&src_dir.join("flumen.db"), inject::Fault::Copy);
         let error = writer
             .backup(&src_dir, &zip_path, Timestamp::from_millis(9_000))
             .unwrap_err();
         assert!(matches!(error, BackupError::Failed { .. }), "{error:?}");
+        assert!(!fault.pending(), "the fault fired");
         assert_eq!(
             temp_dbs(),
             before,

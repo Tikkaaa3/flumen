@@ -1775,6 +1775,7 @@ fn an_old_schema_backup_restores_and_upgrades() {
             &data_dir,
             &zip_path,
             Timestamp::from_millis(9000),
+            None,
         )
         .unwrap_or_else(|e| panic!("v{v}: writing the old backup failed: {e:?}"));
 

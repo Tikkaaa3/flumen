@@ -407,7 +407,7 @@ impl DocumentEditor {
         let document = library
             .read(cx)
             .shown(self.space)
-            .expect("the editor's document stays loaded");
+            .unwrap_or_else(|| super::gone::document(self.note_layout()));
         let mut placing = self.placing(document, &reshape);
         placing.shape(&mut self.layouts, unshaped, None, window);
         let frame = Rc::new(placing.place(&self.cards));
@@ -422,6 +422,7 @@ impl DocumentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Rc<Frame> {
+        let layout = self.note_layout();
         let canvas = self
             .canvas
             .as_mut()
@@ -441,7 +442,7 @@ impl DocumentEditor {
         let document = library
             .read(cx)
             .shown(self.space)
-            .expect("the editor's document stays loaded");
+            .unwrap_or_else(|| super::gone::document(layout));
         self.cards.sync(document, self.selection);
         let faces = self.cards.generation();
         let held = held(self.selection);
