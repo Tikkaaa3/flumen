@@ -118,9 +118,11 @@ $steps = @(
     Wait 'note-name'
     # 1. The 12-page PDF, linked, as a drop from Explorer opens it.
     @{ pdf = 'open'; path = $paper }; Wait 'pdf-ready'; Pause 300
-    # 2. Scroll, zoom in twice, and fit to width.
+    # 2. Scroll, zoom in twice, and Fit width in the Zoom dialog.
     @{ scroll = 'pdf-view'; notches = 12 }; Pause 300
-    Key 'ctrl-='; Pause 150; Key 'ctrl-='; Pause 300; Click 'pdf-fit'; Pause 300
+    # The bar slid away while scrolling down; a little scrolling up shows it.
+    Key 'ctrl-='; Pause 150; Key 'ctrl-='; Pause 300
+    @{ scroll = 'pdf-view'; notches = -1 }; Wait 'zoom-percent'; Click 'zoom-percent'; Wait 'zoom-fit'; Click 'zoom-fit'; Pause 300
     # 3. The first page's heading selected with the mouse and copied.
     Key 'ctrl-home'; Pause 400
     @{ pdf = 'drag'; page = 0; from = @(70, 75); to = @(205, 75) }; Key 'ctrl-c'; Pause 200

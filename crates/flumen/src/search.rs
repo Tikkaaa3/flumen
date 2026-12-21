@@ -1354,14 +1354,9 @@ impl Render for SearchOverlay {
             .flex_col()
             .min_h_0()
             .child(mode_status(commands))
-            .child(
-                div()
-                    .relative()
-                    .h(px(0.))
-                    .when_some(answered, |line, chars| {
-                        line.child(probe("search-answer", chars))
-                    }),
-            )
+            .when_some(answered, |body, chars| {
+                body.child(probe("search-answer", chars))
+            })
             .when(recent, |panel| {
                 panel.child(context_menu::menu_caption(tr("Recent"), &theme))
             })

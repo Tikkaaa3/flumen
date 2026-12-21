@@ -748,7 +748,7 @@ impl TextField {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        if let Some(text) = crate::replay::read_clipboard(cx).and_then(|item| item.text()) {
             let text = pasted(&text, self.max_rows.is_some());
             self.replace_text_in_range(None, &text, window, cx);
         }
@@ -756,9 +756,10 @@ impl TextField {
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+            crate::replay::write_clipboard(
+                ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()),
+                cx,
+            );
         }
     }
 

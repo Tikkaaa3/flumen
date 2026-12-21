@@ -18,6 +18,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
+. "$PSScriptRoot\notes-bar.ps1"
 
 cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
@@ -72,6 +73,7 @@ function Save-Replay([string]$name, [object[]]$steps) {
     $timed = @($timed) + @{ at = $t + 300; quit = $true }
     $path = Join-Path $Data "$name.json"
     [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
+    Save-NoteRows $path $timed
     $path
 }
 
@@ -99,7 +101,9 @@ function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
     if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
-    Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+    $lines = @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+    Assert-NoteRows $replay $lines
+    Read-Report $lines
 }
 
 function Click([string]$probe, [int]$nth = 0) { @{ click = $probe; nth = $nth; clicks = 1 } }
@@ -126,31 +130,34 @@ if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 
 $steps = @(
     # Two tabs from before the session.
-    Wait 'space-row' 2; Click 'space-row' 0; Wait 'note-name'; Click 'space-row' 2; Pause 400
+    Note-Row wait 'Seeded Space 1' 2; Note-Row click 'Seeded Space 3' 0; Wait 'note-name'; Note-Row click 'Seeded Space 1' 2; Pause 400
 
     # Two tasks, 10 minutes worked on the first, and a note linked to it.
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-add'
     Add 'Alpha'; Add 'Beta'; Wait 'task-check' 1
-    Estimate 0 '25m'; Estimate 1 '15m'
+    Estimate 0 '25m'; Estimate 1 '20m'
     Click 'task-title' 0; Wait 'task-focus'; Click 'task-focus'; Wait 'focus-stop'
     Advance '10m'; Click 'focus-stop'; Wait 'focus-start'
     Key 'ctrl-4'; Wait 'task-row' 0; Wait 'task-title' 0; @{ click = 'task-title'; nth = 0; clicks = 1; button = 'right' }; Wait 'task-menu-link'; Click 'task-menu-link'
     Wait 'picker-field'; Text 'space 1'; Key 'enter'; Key 'escape'; Pause 300
 
-    # 1. Countdown starts from the time left on the two picked tasks. The
-    # first is still picked from the session that worked on it.
-    Key 'ctrl-3'; Wait 'focus-gear'; Click 'focus-mode' 2; Pause 200
-    Click 'focus-task'; Wait 'task-picker-field'; Text 'beta'; Key 'enter'; Pause 200; Key 'escape'; Pause 500
+    # 1. Countdown starts from the time left on the picked task. The first is
+    # still picked from the session that worked on it; choosing the second
+    # takes its place, and the first is chosen again.
+    Key 'ctrl-3'; Wait 'focus-gear'; Click 'focus-mode' 2; Pause 500
+    Click 'focus-task'; Wait 'task-picker-field'; Text 'beta'; Key 'enter'; Wait 'focus-start'; Pause 500
+    Click 'focus-task'; Wait 'task-picker-field'; Text 'alpha'; Key 'enter'; Wait 'focus-start'; Pause 500
 
     # 2. The time can still change before Start.
     Click 'focus-time-more'; Pause 300; Click 'focus-time-less'; Pause 300
 
-    # 3. Start hides the other tabs and shows the session's note.
-    Click 'focus-start'; Wait 'session-timer'; Pause 500
+    # 3. Start hides the other tabs. The picked task's note joins the session
+    # and the Focus page stays.
+    Click 'focus-start'; Wait 'focus-stop'; Pause 500
 
-    # 4. The notes bar offers Add to this session, which opens the note. The
-    # Focus page folded the bar, so Notes on the rail opens it.
-    Click 'rail' 1; Wait 'space-row' 1; Click 'space-row' 1; Wait 'session-blocked'; Pause 300
+    # 4. Notes on the rail shows the session's note. The notes bar offers Add
+    # to this session, which opens the note.
+    Click 'rail' 1; Wait 'session-timer'; Pause 300; Note-Row wait 'Seeded Space 2' 1; Note-Row click 'Seeded Space 2' 1; Wait 'session-blocked'; Pause 300
     Click 'session-add'; Pause 500
 
     # 5. The search refuses another note too.
@@ -168,15 +175,19 @@ $steps = @(
 )
 $run = Invoke-Flumen $dir (Save-Replay 'main' $steps)
 
-$counted = @($run.Faces | Where-Object { $_.State -eq 'idle' -and $_.Shown -eq '30:00' })
-Check ($counted.Count -ge 1) "Countdown starts at 30:00 from 25 and 15 minutes with 10 worked ($(@($run.Faces | Where-Object State -eq 'idle' | ForEach-Object Shown | Select-Object -Unique) -join ', '))"
-Check (@($run.Faces | Where-Object { $_.State -eq 'idle' -and $_.Shown -eq '31:00' }).Count -ge 1) 'the time can still be changed before Start'
+$counted = @($run.Faces | Where-Object { $_.State -eq 'idle' -and $_.Shown -eq '15:00' })
+Check ($counted.Count -ge 2) "Countdown starts at 15:00 from 25 minutes with 10 worked, each time the task is picked ($(@($run.Faces | Where-Object State -eq 'idle' | ForEach-Object Shown | Select-Object -Unique) -join ', '))"
+Check (@($run.Faces | Where-Object { $_.State -eq 'idle' -and $_.Shown -eq '20:00' }).Count -ge 1) 'choosing another task takes the first one''s place and counts from its own time'
+Check (@($run.Faces | Where-Object { $_.State -eq 'idle' -and $_.Shown -eq '16:00' }).Count -ge 1) 'the time can still be changed before Start'
 $started = @($run.Timer | Where-Object { $_.State -eq 'running' -and $_.Mode -eq 'countdown' })[0]
-Check ($started -and $started.Shown -eq '30:00') "the countdown runs from 30:00 ($($started.Shown))"
-Check ($started -and $started.Picks -contains 'Seeded Space 1') "the note linked to a picked task joins the session ($($started.Picks -join ', '))"
+Check ($started -and $started.Shown -eq '15:00') "the countdown runs from 15:00 ($($started.Shown))"
+Check ($started -and $started.Picks -contains 'Seeded Space 1') "the note linked to the picked task joins the session ($($started.Picks -join ', '))"
 
 $first = @($run.Sessions | Where-Object Run -eq 'restricted')[0]
 Check ($first -and $first.Hidden.Count -ge 2) "Start hides the earlier tabs ($($first.Hidden -join ', '))"
+$ix = [array]::IndexOf(@($run.Tabs | ForEach-Object { $_.Tabs.Count }), 2)
+$stayed = @($run.Tabs[$ix..($run.Tabs.Count - 1)] | Where-Object { $_.Tabs.Count -eq 1 })[0]
+Check ($stayed -and $stayed.View -eq 'focus') "a picked task's note joins without leaving the Focus page ($($stayed.View))"
 $shown = @($run.Tabs | Where-Object { $_.View -eq 'note' -and $_.Tabs.Count -eq 1 -and $_.Tabs[0] -eq 'Seeded Space 1' })
 Check ($shown.Count -ge 1) 'the session shows only its note, in a tab'
 
@@ -210,7 +221,7 @@ $again = Invoke-Flumen $dir (Save-Replay 'again' $steps) -Extra @('--clock-offse
 Check ($again.Sessions[0].Run -eq 'restricted' -and ($again.Sessions[0].Hidden -join ',') -ceq ($earlier -join ',')) "after a restart the session is on and the earlier tabs are still hidden ($($again.Sessions[0].Hidden -join ', '))"
 Check (@($again.Sessions | Where-Object Blocked).Count -ge 1) 'after a restart other notes are still refused'
 $finished = @($again.Timer | Where-Object State -eq 'finished')
-Check ($finished.Count -ge 1 -and $finished[0].Shown -eq '00:00' -and $finished[0].Title -ceq "Time's up $([char]0xb7) Flumen") "the countdown reaches zero and waits ($($finished[0].Title))"
+Check ($finished.Count -ge 1 -and $finished[0].Shown -eq '00:00' -and $finished[0].Title -ceq "Time$([char]0x2019)s up $([char]0xb7) Flumen") "the countdown reaches zero and waits ($($finished[0].Title))"
 Check ($again.Sounds -eq 1) "the chime sounds once ($($again.Sounds))"
 $waiting = @($again.Sessions | Where-Object { $_.Run -eq 'restricted' -and $_.Blocked })
 Check ($waiting.Count -ge 2) 'the tabs stay restricted while it waits to be ended'
@@ -224,7 +235,7 @@ $dump = @(& "$examples\dump.exe" $dir 2>$null)
 if ($LASTEXITCODE -ne 0) { throw 'dump failed' }
 $sessions = @($dump | Where-Object { $_ -like 'session *' })
 "sessions:"; $sessions | ForEach-Object { "  $_" }
-Check (@($sessions | Where-Object { $_ -match '^session countdown completed 1800000ms tasks \["Alpha" 900000ms "Beta" 900000ms\] links \[' }).Count -eq 1) 'the 30-minute session adds 15 minutes to each task'
+Check (@($sessions | Where-Object { $_ -match '^session countdown completed 900000ms task "Alpha" links \[' }).Count -eq 1) 'the 15-minute session adds its time to the picked task'
 Check (@($sessions | Where-Object { $_ -match '^session pomodoro stopped \d+ms task "Alpha" links \[\]$' }).Count -eq 1) 'the earlier one-task session keeps its time'
 $db = & "$examples\check_db.exe" $dir
 Check ($db -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($db)"
@@ -234,7 +245,7 @@ $plainDir = Join-Path $Data 'plain'
 $seeded = & "$examples\seed.exe" $plainDir 3
 if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 $steps = @(
-    Wait 'space-row' 2; Key 'ctrl-4'; Wait 'tasks-add'; Add 'Gamma'; Pause 200
+    Note-Row wait 'Seeded Space 1' 2; Key 'ctrl-4'; Wait 'tasks-add'; Add 'Gamma'; Pause 200
     Key 'ctrl-3'; Wait 'focus-gear'; Pause 200
     Click 'focus-task'; Wait 'task-picker-field'; Text 'gamma'; Key 'enter'; Pause 200; Key 'escape'; Pause 300
     Click 'focus-mode' 0; Pause 300
@@ -248,6 +259,22 @@ Check (@($plain.Sessions | Where-Object { $_.Hidden.Count -gt 0 -or $_.Blocked }
 Check (@($plain.Tabs | Where-Object { $_.Tabs -contains 'Seeded Space 3' }).Count -ge 1) 'another note opens during it'
 $noMode = @($plain.Timer | Where-Object { $_.State -eq 'running' })[0]
 Check ($noMode -and $noMode.Mode -eq 'stopwatch' -and $noMode.Shown -eq '00:00') "with no mode picked the session counts up ($($noMode.Mode) $($noMode.Shown))"
+
+# 13. A note picked on the Focus page opens as the session starts.
+$pickedDir = Join-Path $Data 'picked'
+$seeded = & "$examples\seed.exe" $pickedDir 3
+if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
+$steps = @(
+    Note-Row wait 'Seeded Space 1' 2; Note-Row click 'Seeded Space 3' 0; Wait 'note-name'; Pause 300
+    Key 'ctrl-3'; Wait 'focus-spaces'; Click 'focus-spaces'; Wait 'picker-field'; Text 'space 1'; Key 'enter'
+    Wait 'focus-space-clear' 0; Pause 300
+    Click 'focus-start'; Wait 'session-timer'; Pause 500
+)
+$picked = Invoke-Flumen $pickedDir (Save-Replay 'picked' $steps)
+$first = @($picked.Sessions | Where-Object Run -eq 'restricted')[0]
+Check ($first -and $first.Hidden.Count -ge 1) "a session on a picked note hides the other tabs ($($first.Hidden -join ', '))"
+$last = $picked.Tabs[-1]
+Check ($last.View -eq 'note' -and $last.Tabs.Count -eq 1 -and $last.Tabs[0] -eq 'Seeded Space 1') "Start opens the picked note, in its only tab ($($last.View): $($last.Tabs -join ', '))"
 
 if ($script:failures -gt 0) { "check-sessions failed: $script:failures of $($script:passes + $script:failures) checks"; exit 1 }
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue

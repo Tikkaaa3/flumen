@@ -165,19 +165,19 @@ if ($intake) {
 
     $expected = @(
         'p [] "hello"'
-        "image $(Short $png) 1920x1080 own=642 [] `"`""
+        "image $(Short $png) 1920x1080 own=720 [] `"`""
         "image $($bmpHash.Substring(0, [Math]::Min(12, $bmpHash.Length))) 640x480 own=640 [] `"`""
-        "image $(Short $jpg) 4000x3000 own=642 [] `"`""
+        "image $(Short $jpg) 4000x3000 own=720 [] `"`""
         "image $(Short $gif) 320x240 own=320 [] `"`""
         'p [] " world"'
         "image $(Short $gif) 320x240 own=320 [] `"`""
-        "image $(Short $jpg) 4000x3000 own=642 [] `"`""
-        "image $(Short $tall) 300x1200 own=229 [] `"`""
+        "image $(Short $jpg) 4000x3000 own=720 [] `"`""
+        "image $(Short $tall) 300x1200 own=243 [] `"`""
         'p [] ""'
     )
     $dump = Get-Dump
     $lines = @(Space-Lines $dump 'Shots')
-    Check (($lines -join "`n") -ceq ($expected -join "`n")) "a paste splits the line it lands in, each add lands at the caret, a drop lands at the drop point, widths fit the 642 by 917 text area of a named note, and undo took the last add back ($($lines.Count) blocks)"
+    Check (($lines -join "`n") -ceq ($expected -join "`n")) "a paste splits the line it lands in, each add lands at the caret, a drop lands at the drop point, widths fit the 720 by 971 text area of a note page, and undo took the last add back ($($lines.Count) blocks)"
     if (($lines -join "`n") -cne ($expected -join "`n")) { Compare-Object $expected $lines -SyncWindow 0 | ForEach-Object { "  $($_.SideIndicator) $($_.InputObject)" } }
 
     $pieces = @($run | Where-Object { $_ -cmatch '^image-piece ' })

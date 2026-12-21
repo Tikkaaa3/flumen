@@ -14,6 +14,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
+. "$PSScriptRoot\notes-bar.ps1"
 
 cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
@@ -74,6 +75,7 @@ function Save-Replay([string]$name, [object[]]$steps) {
     $timed = @($timed) + @{ at = $t + 300; quit = $true }
     $path = Join-Path $Data "$name.json"
     [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
+    Save-NoteRows $path $timed
     $path
 }
 
@@ -100,7 +102,9 @@ function Invoke-Flumen([string]$dir, [string]$replay) {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
     if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
-    Read-Report @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+    $lines = @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+    Assert-NoteRows $replay $lines
+    Read-Report $lines
 }
 
 function Get-Dump([string]$dir) {
@@ -129,7 +133,7 @@ if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 
 $steps = @(
     # A line joined to a task, for the refusal further on.
-    Wait 'space-row' 2; Click 'space-row' 2; Wait 'note-name'
+    Note-Row wait 'Seeded Space 1' 2; Note-Row click 'Seeded Space 1' 2; Wait 'note-name'
     Text '[] Buy bread'; Key 'ctrl-shift-enter'; Pause 200
 
     # Two tasks due today and one with no date.
@@ -141,7 +145,7 @@ $steps = @(
     # 1. An estimate, refused when it isn't a time, then kept.
     Menu 1; Wait 'task-menu-estimate'; Click 'task-menu-estimate'; Wait 'estimate-field'
     Text 'soon'; Key 'enter'; Wait 'estimate-note' 1
-    Key 'ctrl-a'; Text '40m'; Key 'enter'; Wait 'task-estimate' 1
+    Click 'estimate-field'; Key 'ctrl-a'; Text '40m'; Key 'enter'; Wait 'task-estimate' 1
 
     # 2. Ten minutes of focus on it show beside the estimate.
     Click 'task-title' 1; Wait 'task-focus'; Click 'task-focus'; Wait 'focus-stop'
@@ -152,7 +156,9 @@ $steps = @(
     Menu 1; Wait 'task-menu-repeat'; Click 'task-menu-repeat'; Wait 'repeat-preset' 0
     Click 'repeat-preset' 0; Pause 200
 
-    # 4. A check moves the date and lists the completion in Done.
+    # 4. A check moves the date and lists the completion in Done. The task's
+    # sheet is closed first, as the line with Undo is under it (see below).
+    Click 'inspector-close'; Pause 300
     Click 'task-check' 1; Wait 'tasks-undo'; Wait 'completion-check' 0; Pause 200
 
     # 5. Undo takes both back, and a double-click checks it once more.
@@ -164,21 +170,22 @@ $steps = @(
     All-View
 
     # 7. Skip moves the date and records nothing.
-    Menu 1; Wait 'task-menu-skip'; Click 'task-menu-skip'; Pause 300
+    Menu 1; Wait 'task-menu-repeat'; Click 'task-menu-repeat'; Wait 'task-menu-skip'; Click 'task-menu-skip'; Pause 300
 
     # 8. A custom repeat: every 3 days, from when I finish.
     Menu 1; Wait 'task-menu-repeat'; Click 'task-menu-repeat'; Wait 'repeat-custom'
     Click 'repeat-custom'; Wait 'repeat-unit' 0; Click 'repeat-unit' 0
-    Click 'repeat-every-more'; Click 'repeat-every-more'; Click 'repeat-from' 1; Click 'repeat-save'; Pause 300
+    Click 'repeat-every-more'; Click 'repeat-every-more'; Click 'repeat-from' 1; @{ scroll = 'repeat-preset'; nth = 1; notches = 5 }; Wait 'repeat-save'; Click 'repeat-save'; Pause 300
 
     # 9. End repeat keeps the task and its date.
     Menu 2; Wait 'task-menu-repeat'; Click 'task-menu-repeat'; Wait 'repeat-preset' 3
     Click 'repeat-preset' 3; Pause 300
-    Menu 2; Wait 'task-menu-end'; Click 'task-menu-end'; Pause 300
+    Wait 'task-menu-end'; Click 'task-menu-end'; Pause 300
 
-    # 10. The repeat is refused on a joined line and on a task with no date.
-    Menu 0; Wait 'task-menu-repeat-off'; Pause 200; Key 'escape'; Pause 200
-    Menu 3; Wait 'task-menu-repeat-off'; Pause 200; Key 'escape'; Pause 200
+    # 10. The repeat is refused on a joined line. On a task with no date it
+    # sets the first one.
+    Menu 0; Wait 'task-menu-repeat'; Click 'task-menu-repeat'; Wait 'task-menu-repeat-off'; Pause 200; Key 'escape'; Pause 200
+    Menu 3; Wait 'task-menu-repeat'; Click 'task-menu-repeat'; Wait 'repeat-preset' 0; Click 'repeat-preset' 0; Pause 300
 )
 $run = Invoke-Flumen $dir (Save-Replay 'main' $steps)
 
@@ -225,8 +232,35 @@ Check ($rent -and -not $rent.Repeat -and $rent.Due -eq (Day 0)) "End repeat keep
 
 $line = Find { $_.Refused -match 'uncheck itself' }
 Check ([bool]$line) "a task joined to a line says why it can't repeat ($($line.Refused))"
-$noDate = Find { $_.Refused -match 'due date' }
-Check ([bool]$noDate) "a task with no date says to set one first ($($noDate.Refused))"
+$undated = Find { $row = Row $_ 'Someday'; $row -and $row.Due -eq '-' -and -not $row.Repeat }
+$dated = Row $last 'Someday'
+Check ($undated -and $dated.Repeat -eq 'Every day' -and $dated.Due -eq (Day 0)) "a schedule picked on a task with no date sets its first one ($($dated.Repeat), due $($dated.Due))"
+
+# A refused estimate leaves the keys in its field, so it can be typed again
+# without the mouse.
+$refusedDir = Join-Path $Data 'refused'
+$seeded = & "$examples\seed.exe" $refusedDir 1
+if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
+$refused = Invoke-Flumen $refusedDir (Save-Replay 'refused' @(
+        Wait 'tree-note' 0; Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-add'; Add $water; Wait 'task-check' 0
+        Menu 0; Wait 'task-menu-estimate'; Click 'task-menu-estimate'; Wait 'estimate-field'
+        Text 'soon'; Key 'enter'; Wait 'estimate-note' 1
+        Key 'ctrl-a'; Text '40m'; Key 'enter'; Pause 500))
+Check ((Row $refused[-1] $water).Estimate -eq '0 of 40 min') "a refused estimate can be typed again at once, without a click ($((Row $refused[-1] $water).Estimate))"
+
+# Undo can be pressed while a task's sheet is open, as it is after its repeat
+# was changed there.
+$sheetDir = Join-Path $Data 'sheet'
+$seeded = & "$examples\seed.exe" $sheetDir 1
+if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
+$undo = try {
+    $sheet = Invoke-Flumen $sheetDir (Save-Replay 'sheet' @(
+            Wait 'tree-note' 0; Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-add'; Add $water; Wait 'task-check' 0
+            Click 'task-title' 0; Wait 'inspector-close'; Pause 300
+            Click 'task-check' 0; Wait 'tasks-undo'; Pause 200; Click 'tasks-undo'; Pause 500))
+    if ((Row $sheet[-1] $water).Done -eq $false) { 'undone' } else { 'the task is still done' }
+} catch { $_.Exception.Message -replace '(?s)^.*?: ' }
+Check ($undo -ceq 'undone') "Undo works beside an open task sheet ($undo)"
 
 # A restart shows the same tasks, completions, and sessions.
 $before = Get-Dump $dir

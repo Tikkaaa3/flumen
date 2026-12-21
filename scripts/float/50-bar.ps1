@@ -5,8 +5,8 @@
 # at the end of a picked note; and code with its spacing. Then the `/`
 # menu, Backspace on an empty type, and every size a multiple of 4.
 #
-# The paste puts the lecture lines on the clipboard first, as check-paging
-# does, and gives the clipboard back after.
+# The paste puts the lecture lines on the replay's own clipboard first, so
+# the real one is never touched.
 
 $primaryMon = [FlumenWin]::Monitors() | Where-Object Primary
 function BarWaitIcon { @{ wait = 'float-icon'; window = 'icon' } }
@@ -56,15 +56,9 @@ $lecture = @(
     'Normal adult resting heart rate? ?? 60 to 100 beats a minute',
     'First drug for anaphylaxis? ?? Intramuscular adrenaline',
     'What does the vagus nerve do to heart rate? ?? Slows it') -join "`r`n"
-$steps += (BarOpen) + @((BarKey 'ctrl-v'), (BarWait 'float-cards'), @{ pause = 300 }, (BarKey 'enter'), (BarWait 'float-saved'),
+$steps += (BarOpen) + @(@{ clipboard = $lecture }, (BarKey 'ctrl-v'), (BarWait 'float-cards'), @{ pause = 300 }, (BarKey 'enter'), (BarWait 'float-saved'),
     (BarClick 'float-confirm-open'), (BarGone), @{ wait = 'space-review' }, @{ click = 'space-review' }, @{ wait = 'review-card' }, @{ pause = 400 }, @{ quit = $true })
-$userClipboard = Get-Clipboard -Raw -ErrorAction SilentlyContinue
-try {
-    Set-Clipboard -Value $lecture
-    $report = Complete-Float (Start-Float $cards 'cards' $steps) 60000
-} finally {
-    if ($userClipboard) { Set-Clipboard -Value $userClipboard }
-}
+$report = Complete-Float (Start-Float $cards 'cards' $steps) 60000
 $notes = Read-Blocks (Get-Dump $cards)
 $anatomy = @($notes['Anatomy'])
 $typed = @($anatomy | Where-Object { $_ -like 'card question *' })
@@ -85,14 +79,8 @@ Check ($confirmed.Count -ge 2) "each run of cards ended in the confirmation ($($
 # A click away from a paste with lines that aren't cards was never a
 # "make cards" press: the whole paste is kept as a note, exactly as pasted.
 $mixed = New-Data 'bar-mixed'
-$steps = @((BarWaitIcon)) + (BarOpen) + @((BarKey 'ctrl-v'), (BarWait 'float-cards'), @{ pause = 300 }, @{ os = 'click-away' }, (BarGone), @{ pause = 300 }, @{ quit = $true })
-$userClipboard = Get-Clipboard -Raw -ErrorAction SilentlyContinue
-try {
-    Set-Clipboard -Value $lecture
-    $report = Complete-Float (Start-Float $mixed 'mixed' $steps)
-} finally {
-    if ($userClipboard) { Set-Clipboard -Value $userClipboard }
-}
+$steps = @((BarWaitIcon)) + (BarOpen) + @(@{ clipboard = $lecture }, (BarKey 'ctrl-v'), (BarWait 'float-cards'), @{ pause = 300 }, @{ os = 'click-away' }, (BarGone), @{ pause = 300 }, @{ quit = $true })
+$report = Complete-Float (Start-Float $mixed 'mixed' $steps)
 $notes = Read-Blocks (Get-Dump $mixed)
 $kept = @($notes.Values | ForEach-Object { $_ })
 $lines = @($lecture -split "`r`n")

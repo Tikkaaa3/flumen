@@ -3634,7 +3634,7 @@ impl DocumentEditor {
             && !range.is_empty()
         {
             let text = doc.text_in(range);
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            crate::replay::write_clipboard(ClipboardItem::new_string(text), cx);
         }
     }
 
@@ -3661,7 +3661,7 @@ impl DocumentEditor {
             return;
         }
         self.begin_input();
-        if let Some(item) = cx.read_from_clipboard() {
+        if let Some(item) = crate::replay::read_clipboard(cx) {
             self.paste_item(&item, window, cx);
         }
     }

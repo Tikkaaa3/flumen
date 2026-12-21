@@ -120,10 +120,10 @@ $dir = Join-Path $Data 'space'
 if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 
 # Where the seed put its three boxes, in the view's pixels. Each is a card,
-# whose frame reaches 16 units past its text at the sides and 12 above and
+# whose frame reaches 16 units past its text at the sides and 20 above and
 # below, and its handles sit around that frame.
 $first = @(Invoke-Flumen 'look' @())[-1]
-$padX = 16; $padY = 12
+$padX = 16; $padY = 20
 $view = { param($b) [pscustomobject]@{
         Left = ($b.X - $padX - $first.X) * $first.Zoom; Top = ($b.Y - $padY - $first.Y) * $first.Zoom
         Right = ($b.X + $b.W + $padX - $first.X) * $first.Zoom; Bottom = ($b.Y + $b.H + $padY - $first.Y) * $first.Zoom

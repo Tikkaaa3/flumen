@@ -13,7 +13,7 @@
 #
 # AccessKit reports focus only while its window is active. The check never
 # takes the foreground: it posts WM_ACTIVATE to the app's own window, the
-# message Windows sends when it activates it. The launch passes
+# message Windows sends when it activates it, at launch and at each stop. The launch passes
 # --no-activate and --no-companion like the other checks.
 param(
     [string]$Exe = 'target\release\flumen.exe',
@@ -205,6 +205,9 @@ try {
         # The step has run; its frame and the tree update follow it. The
         # hold counts from when it ran, which can be before this read.
         $holdEnds = $ran + $checks.Hold
+        # Windows deactivates the app whenever someone uses another window,
+        # and AccessKit then reports no focus, so each stop activates it again.
+        [void][A11yWin]::PostMessage($hwnd, $WM_ACTIVATE, [IntPtr]$WA_ACTIVE, [IntPtr]::Zero)
         do {
             $tree = @(Get-Tree $window)
             $focused = $tree | Where-Object { 'focused' -in $_.States } | Select-Object -First 1

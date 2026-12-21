@@ -173,8 +173,11 @@ Check $sameHeld "while the button was down the disc kept its window, $($before -
 $disc = $report.Icons | Select-Object -Last 1
 Check ($after -and $after.Rect[3] -eq $side -and $afterShape -and $afterShape[3] -ge $side -and $afterShape[2] -ge $after.Rect[2] -and $disc -and $disc.Rect[2] -eq $side -and $disc.Rect[3] -eq $side) "after the drag the disc is $side px tall, its shape covers its whole window, and it is still $side by $side ($(if ($after) { $after.Rect -join ',' }); shape $($afterShape -join ','); disc $(if ($disc) { $disc.Rect -join ',' }))"
 
-# The label goes when the pointer leaves the disc, here for the main
-# window, which sends the disc no leave of its own.
+# The disc lights while the pointer is on it and dims once it leaves, here
+# for the main window, which sends the disc no leave of its own. Since M19e
+# the light is all hover shows: the label that said what a click does is
+# gone, so the window stays the disc's 40 px.
+function Get-Lit($report) { @($report.Lines | ForEach-Object { if ($_ -match '^float-icon-lit lit=(true|false) unix-ms=(\d+)$') { [pscustomobject]@{ Lit = $Matches[1] -eq 'true'; At = [long]$Matches[2] } } }) }
 function Get-Widths($report) { @($report.Lines | ForEach-Object { if ($_ -match '^float-icon-width width=(\d+) unix-ms=(\d+)$') { [pscustomobject]@{ W = [int]$Matches[1]; At = [long]$Matches[2] } } }) }
 function Step-At($report, [int]$n) { @($report.Lines | ForEach-Object { if ($_ -match "^replay step=$n \S+ unix-ms=(\d+)$") { [long]$Matches[1] } })[0] }
 $leave = New-Data 'label-leave'
@@ -182,10 +185,15 @@ $steps = @((WaitIcon), @{ os = 'drag-icon'; by = @(-400, -150) }, @{ pause = 600
     @{ hover = 'note-name' }, @{ pause = 700 }, @{ quit = $true })
 $report = Complete-Float (Start-Float $leave 'label-leave' $steps)
 $widths = Get-Widths $report
+$lit = Get-Lit $report
+$on = Step-At $report 2
 $left = Step-At $report 3
-$shown = @($widths | Where-Object { $_.W -gt 40 -and $_.At -lt $left })
-$last = $widths | Select-Object -Last 1
-Check ((Clean $report) -and $shown.Count -ge 1 -and $last -and $last.W -eq 40 -and $last.At -ge $left) "the label showed while the pointer was on the disc and went once it left ($(@($widths | ForEach-Object W) -join ' -> '))"
+$dimBefore = @($lit | Where-Object { $_.At -lt $on }) | Select-Object -Last 1
+$litOn = @($lit | Where-Object { $_.Lit -and $_.At -ge $on -and $_.At -lt $left })
+$last = $lit | Select-Object -Last 1
+$shown = @($lit | ForEach-Object { "$(if ($_.Lit) { 'lit' } else { 'dim' }) +$($_.At - $on)" }) -join ' -> '
+Check ((Clean $report) -and $on -and $left -and $dimBefore -and -not $dimBefore.Lit -and $litOn.Count -ge 1 -and $last -and -not $last.Lit -and $last.At -ge $left) "the disc was dim, lit while the pointer was on it, and dim again once it left ($shown ms from the hover; left at +$($left - $on))"
+Check (@($widths | Where-Object { $_.W -ne 40 }).Count -eq 0) "hovering an idle disc showed no label: its window stayed 40 px wide ($(@($widths | ForEach-Object W) -join ' -> '))"
 
 # A second click on the disc while the bar is open closes it as a click
 # away does, keeping what was typed, though Windows tells the bar it lost

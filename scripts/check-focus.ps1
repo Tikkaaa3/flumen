@@ -132,9 +132,13 @@ function Read-Report([string[]]$lines) {
         Toasts = $toasts.ToArray()
         Linked = $linked.ToArray()
         Layout = @($lines | Where-Object { $_ -match '^focus-layout ' } | ForEach-Object {
-                if ($_ -match '^focus-layout page=(\d+)x(\d+) card=(\d+)x(\d+) line-top=(-?\d+) line-bottom=(-?\d+) unix-ms=(\d+)$') {
-                    [pscustomobject]@{ PageW = [int]$Matches[1]; PageH = [int]$Matches[2]; CardW = [int]$Matches[3]; CardH = [int]$Matches[4]
-                        LineTop = [int]$Matches[5]; LineBottom = [int]$Matches[6]; Time = [long]$Matches[7]; Line = $_ }
+                $n = '(-?\d+\.\d+)'
+                if ($_ -match "^focus-layout page=${n}x$n card=${n}x$n line-top=$n line-bottom=$n scale=$n unix-ms=(\d+)$") {
+                    $c = [Globalization.CultureInfo]::InvariantCulture
+                    [pscustomobject]@{ PageW = [double]::Parse($Matches[1], $c); PageH = [double]::Parse($Matches[2], $c)
+                        CardW = [double]::Parse($Matches[3], $c); CardH = [double]::Parse($Matches[4], $c)
+                        LineTop = [double]::Parse($Matches[5], $c); LineBottom = [double]::Parse($Matches[6], $c)
+                        Scale = [double]::Parse($Matches[7], $c); Time = [long]$Matches[8]; Line = $_ }
                 } })
         Steps = @($lines | Where-Object { $_ -like 'replay step=*' })
         StepTimes = $times
@@ -428,10 +432,15 @@ $before = @($run.Layout | Where-Object { $_.LineTop -gt 0 }) | Select-Object -La
 $after = @($run.Layout | Where-Object { $_.Time -ge (Step-Start $run $steps 'scroll') -and $_.Time -lt (Step-Start $run $steps 'away') }) | Select-Object -First 1
 # The card is measured inside its border, 16 px in from each side (a pixel
 # either way for rounding) and 12 px down from the page's top; the line
-# under its 1 px rule, so 53 of its 54 px.
-$fills = $before -and [math]::Abs($before.PageH - 752) -le 2 -and $before.LineBottom -eq $before.PageH -and
-    ($before.LineBottom - $before.LineTop) -eq 53 -and [math]::Abs($before.CardW - ($before.PageW - 32 - 2)) -le 1 -and $before.CardH -eq ($before.PageH - 54 - 12 - 1)
-Check $fills "the card fills a 1280 x 800 window's Focus page, above a 54 px History line that ends at the page's foot ($(if ($before) { $before.Line } else { 'no layout line' }))"
+# under its 1 px rule, so 43 of its 44 px. Layout puts edges on device
+# pixels, so each length is within one device pixel, 1/scale, of the whole
+# pixels asked for: exact at 100%, under 0.8 at 125%.
+$devicePx = if ($before -and $before.Scale -gt 0) { 1 / $before.Scale } else { 0 }
+function Within-DevicePx([double]$got, [double]$want) { [math]::Abs($got - $want) -lt $devicePx - 0.005 }
+$fills = $before -and [math]::Abs($before.PageH - 755) -le 2 -and (Within-DevicePx $before.LineBottom $before.PageH) -and
+    (Within-DevicePx ($before.LineBottom - $before.LineTop) 43) -and [math]::Abs($before.CardW - ($before.PageW - 32 - 2)) -le 1 -and
+    (Within-DevicePx $before.CardH ($before.PageH - 44 - 12 - 2))
+Check $fills "the card fills a 1280 x 800 window's Focus page, above a 44 px History line that ends at the page's foot ($(if ($before) { $before.Line } else { 'no layout line' }))"
 Check (-not $after) "a click on the History line opens the history page in place of the card, whose first row then paints and takes the pointer ($(if ($after) { $after.Line } else { 'no layout while it shows' }))"
 $shown = @($run.Faces | ForEach-Object { $_.Shown } | Where-Object { $_ -match '^\d\d:00$' } | Select-Object -Unique)
 Check (($shown -join ',') -eq '25:00,30:00,20:00') "the gear lengthens focus to 30 min, Settings' Focus timer reads that and shortens it to 20, and the Focus page shows each ($($shown -join ', '))"

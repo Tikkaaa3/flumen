@@ -153,8 +153,9 @@ $steps = @(
     Click 'bar-text-tool'; Drag @(80, 210) @(80, 210); Text 'A typed note'; Pause 200
     # Escape leaves the note, and again closes the text row.
     Key 'escape'; Key 'escape'; Pause 300
-    # 4. The dot on the tab and the row.
-    Wait 'tab-behind' 1; Wait 'row-behind'; Wait 'pdf-behind'
+    # 4. The dot on the tab and the bar, and Save to file in the row's menu.
+    Wait 'tab-behind' 1; Wait 'pdf-behind'
+    Wait 'tree-note' 0; @{ click = 'tree-note'; nth = 0; button = 'right' }; Wait 'row-menu-save'; Key 'escape'; Pause 200
 )
 $run = Invoke-Flumen $dir (Save-Replay 'draw' $steps)
 Check (Ran $run $steps) "the drawing replay ran all its steps and quit ($(@(Lines $run 'replay step=*').Count) step lines)"
@@ -167,7 +168,7 @@ Check ((Field $view 'notes') -eq '1') 'the text tool types a note on the page'
 # second. Each stroke paints in its editor's next frame, before the next press.
 $landed = Lines $run 'ink-landed *'
 Check ($landed.Count -eq 3 -and @($landed | Where-Object { $_ -match ' frames=1 ms=[\d.]+ late=no$' }).Count -eq 3) "on a PDF every stroke, the first one included, paints in the frame after pen-up ($($landed -join '; '))"
-Check ((Field $view 'behind') -eq 'true') 'the tab, the row, and the bar show the dot'
+Check ((Field $view 'behind') -eq 'true') 'the tab and the bar show the dot, and the row''s menu offers Save to file'
 Check ((Hash $paper) -eq $original) 'until Save, the file on disk is byte for byte unchanged'
 $drawn = Count-Marks $view
 
@@ -227,7 +228,7 @@ Check ((Lines $run 'pdf-foreign-deleted *').Count -eq 1 -and (Field $view 'dropp
 Check ((Lines $run 'pdf-copy-saved *').Count -eq 1 -and (Test-Path $copy)) 'Save a copy writes an annotated copy elsewhere'
 $copied = Render $copy (Join-Path $Data 'copy')
 $after = Count-Marks $view
-Check (@($copied | Where-Object { $_ -like '* flumen=true' }).Count -eq $after -and @($copied | Where-Object { $_ -like 'annot page=1 * focus=false' }).Count -eq 0 -and @($copied | Where-Object { $_ -like '* focus=false' }).Count -eq 2 -and (Hash $paper) -eq $savedHash) "the copy holds the marks as they are now and not the deleted annotation, and the file itself is unchanged ($($copied -join ', '))"
+Check (@($copied | Where-Object { $_ -like '* flumen=true' }).Count -eq $after -and @($copied | Where-Object { $_ -like 'annot page=1 * flumen=false' }).Count -eq 0 -and @($copied | Where-Object { $_ -like '* flumen=false' }).Count -eq 2 -and (Hash $paper) -eq $savedHash) "the copy holds the marks as they are now and not the deleted annotation, and the file itself is unchanged ($($copied -join ', '))"
 
 # 7. A restart finds the same marks, still behind the file.
 $steps = @( Wait 'pdf-ready'; Pause 600 )

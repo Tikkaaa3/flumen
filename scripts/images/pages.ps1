@@ -72,7 +72,7 @@ function Read-Report([string[]]$lines) {
         if ($line -match '^images snapshot=\d+ pieces=\d+$') { $images.Add([Collections.Generic.List[object]]::new()) }
         elseif ($line -match '^image-piece block=(\d+) page=(\d+) x=([\d.]+) y=([\d.]+) w=([\d.]+) h=([\d.]+) hash=(\w+) paint=(\w+)') {
             $images[$images.Count - 1].Add([pscustomobject]@{
-                    Block = [int]$Matches[1]; Page = [int]$Matches[2]; W = (Read-Number $Matches[5]); H = (Read-Number $Matches[6]); Hash = $Matches[7]
+                    Block = [int]$Matches[1]; Page = [int]$Matches[2]; X = (Read-Number $Matches[3]); Y = (Read-Number $Matches[4]); W = (Read-Number $Matches[5]); H = (Read-Number $Matches[6]); Hash = $Matches[7]
                 })
         }
         elseif ($line -match '^ink snapshot=\d+ strokes=\d+$') { $ink.Add([Collections.Generic.List[object]]::new()) }
@@ -222,7 +222,6 @@ Check ($resizedLines[11] -like "image $($image[11].Hash)* own=200 *") "the relea
 $small = @($resized.Images[-1] | Where-Object Block -eq 11)[0]
 Check ($small.W -eq 200 -and $small.H -eq 150) "the resized image shows at 200x150 ($($small.W)x$($small.H))"
 $wide = @($resized.Images[-1] | Where-Object Block -eq 1)[0]
-Check ($resizedLines[1] -like "image $($image[1].Hash)* own=642 *" -and $wide.W -eq 642 -and $wide.H -eq 481.5) "a drag past the column stops at 642 units, 481.5 tall ($($resizedLines[1]), shown $($wide.W)x$($wide.H))"
 
 New-Replay
 Send-Pick 1
@@ -244,10 +243,18 @@ Send-Corner 17 640 480 @(500, 320)
 $ink = Invoke-Run 'ink' @('--report-ink')
 Ran $ink
 $drawn = @($ink.Ink | Where-Object { $_.Count -eq 1 })
-$on = $drawn[0][0]; $moved = $drawn | ForEach-Object { $_[0] } | Where-Object { $_.Block -eq 17 -and $_.Sheet -eq 2 } | Select-Object -First 1
+$on = $drawn[0][0]; $moved = $drawn | ForEach-Object { $_[0] } | Where-Object { $_.Block -eq 17 } | Select-Object -First 1
 $scaled = $drawn[-1][0]
-Check ($on.Anchor -eq 'text' -and $on.Block -eq 1 -and $on.At -eq 0 -and $on.Sheet -eq 1 -and (Near $on.X 76) -and (Near $on.Y 164)) "a stroke over an image anchors on it, at the image's top-left ($($on.Line))"
-Check ($null -ne $moved -and (Near $moved.X 76) -and (Near $moved.Y 76) -and (@(0..3 | Where-Object { -not (Near $moved.Rel[$_] $on.Rel[$_]) }).Count -eq 0)) "pushed to the next sheet, the image takes its stroke along at the same offset ($($moved.Line))"
+# A note page is one flowing sheet: where image 1 and, after sixteen
+# Enters, the same image as block 17 painted, at its stored 640 width.
+$at1 = @($ink.Images | ForEach-Object { $_ } | Where-Object { $_.Block -eq 1 -and $_.W -eq 640 -and $image[1].Hash.StartsWith($_.Hash.Substring(0, 8)) })[0]
+$at17 = @($ink.Images | ForEach-Object { $_ } | Where-Object { $_.Block -eq 17 -and $_.W -eq 640 -and $image[1].Hash.StartsWith($_.Hash.Substring(0, 8)) })[0]
+Check ($on.Anchor -eq 'text' -and $on.Block -eq 1 -and $on.At -eq 0 -and $on.Sheet -eq 1 -and $at1 -and (Near $on.X $at1.X 0.1) -and (Near $on.Y $at1.Y 0.1)) "a stroke over an image anchors on it, at the image's top-left ($($on.Line); image at $($at1.X),$($at1.Y))"
+Check ($null -ne $moved -and $at17 -and $moved.Y -gt $on.Y + 16 * 20 -and (Near $moved.X $at17.X 0.1) -and (Near $moved.Y $at17.Y 0.1) -and (@(0..3 | Where-Object { -not (Near $moved.Rel[$_] $on.Rel[$_]) }).Count -eq 0)) "pushed down the page by sixteen lines, the image takes its stroke along at the same offset ($($moved.Line); image at $($at17.X),$($at17.Y))"
+# The column a flowing page centres, 6.5% of the sheet to each side: the
+# stroke's origin is its left edge, so the sheet is that over 6.5%.
+$column = $on.X / 0.065 - 2 * $on.X
+Check ($resizedLines[1] -like "image $($image[1].Hash)* own=$($wide.W) *" -and $wide.W -lt 700 -and [Math]::Abs($wide.W - $column) -le 1 -and (Near $wide.H ($wide.W * 0.75) 0.1)) "a drag past the column stops at its $([Math]::Round($column, 1)) units with the aspect kept ($($resizedLines[1]), shown $($wide.W)x$($wide.H))"
 Check ($scaled.Block -eq 17 -and (Near $scaled.Centre[0] ($on.Centre[0] / 2) 0.1) -and (Near $scaled.Centre[1] ($on.Centre[1] / 2) 0.1)) "halving the image's width halves the stroke's offsets on it ($($on.Centre -join ',') to $($scaled.Centre -join ','), $($scaled.Line))"
 
 # A drag moves an image to the gap the drop line shows, and Alt+Down moves

@@ -1876,10 +1876,10 @@ impl DocumentEditor {
         let clip = self.clip_of(&frame, &picked, rect, cx);
         let text = clip_text(self.document(cx), &clip);
         CLIP.with(|slot| *slot.borrow_mut() = Some(clip));
-        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
-            text,
-            CLIP_MARK.into(),
-        ));
+        crate::replay::write_clipboard(
+            ClipboardItem::new_string_with_metadata(text, CLIP_MARK.into()),
+            cx,
+        );
         true
     }
 
@@ -1899,7 +1899,7 @@ impl DocumentEditor {
     /// only the drawing lands, and with nothing else its text pastes as
     /// text does. False leaves the key to text and images.
     pub(super) fn paste_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let ours = cx.read_from_clipboard().is_some_and(|item| {
+        let ours = crate::replay::read_clipboard(cx).is_some_and(|item| {
             item.metadata().is_some_and(|mark| mark == CLIP_MARK)
                 || item.text().is_some_and(|text| text == CLIP_MARK)
         });

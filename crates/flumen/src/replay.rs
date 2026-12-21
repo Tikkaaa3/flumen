@@ -109,6 +109,9 @@
 //! steps left passes, and any other step left fails, so a replay that
 //! closes the app ends `close`, then `gone main`.
 //!
+//! `{"clipboard": <text>}` puts the text on the replay's own clipboard, which
+//! a paste then reads, so a check never touches the real one.
+//!
 //! `{"answer": <path>}` answers the next backup, restore, or export picker
 //! with that path, or with `{"fails": "<error>"}`, and presses nothing, so a
 //! key step can press the button.
@@ -260,6 +263,8 @@ enum Event {
     /// nothing, so a key or a click can press the button; an export's
     /// background as `Export` takes it.
     Answer(PathAnswer, Option<CanvasBackground>),
+    /// Puts the text on the replay's own clipboard.
+    Clipboard(String),
     Blur,
     /// The probe, how many presses, and the button.
     Click(ProbeAt, usize, MouseButton),
@@ -327,6 +332,7 @@ impl Event {
             Event::Drop(_) => "dropped",
             Event::Export(..) => "export",
             Event::Answer(..) => "answer",
+            Event::Clipboard(_) => "clipboard",
             Event::Blur => "blur",
             Event::Click(..) | Event::ModClick(..) => "click",
             Event::Hover(..) => "hover",
@@ -361,7 +367,7 @@ impl Event {
             | Event::Action(_)
             | Event::Restore(_)
             | Event::Blur => &["window"],
-            Event::Drop(_) => &[],
+            Event::Drop(_) | Event::Clipboard(_) => &[],
             Event::Backup(..) => &["window", "nowait"],
             Event::Export(..) | Event::Answer(..) => &["background"],
             Event::Click(..) => &["nth", "clicks", "button", "window"],
@@ -468,6 +474,8 @@ fn parse_step(step: &Value) -> Result<Step, String> {
         Event::Export(parse_answer(path, "export")?, parse_backdrop(step)?)
     } else if let Some(path) = step.get("answer") {
         Event::Answer(parse_answer(path, "answer")?, parse_backdrop(step)?)
+    } else if let Some(text) = step.get("clipboard") {
+        Event::Clipboard(text.as_str().ok_or("clipboard must be text")?.to_owned())
     } else if step.get("blur").is_some() {
         Event::Blur
     } else if step.get("click").is_some() && step.get("mods").is_some() {
@@ -712,6 +720,8 @@ pub struct Probes {
     /// How many frames each window has begun, so a wait can tell a frame
     /// drawn after it began from the one before.
     frames: HashMap<WindowId, u64>,
+    /// The replay's own clipboard: what its last copy put there.
+    clipboard: Option<gpui::ClipboardItem>,
 }
 
 struct Painted {
@@ -805,9 +815,29 @@ pub fn copy_text(text: String, cx: &mut App) {
             "clipboard-copy chars={} text={text:?}",
             text.chars().count()
         );
+    }
+    write_clipboard(gpui::ClipboardItem::new_string(text), cx);
+}
+
+/// Puts `item` on the clipboard: every copy in the app goes through here.
+/// While a replay runs it goes on the replay's own clipboard, which
+/// `read_clipboard` reads back, so a check run while someone uses the PC
+/// never takes or leaves what they copied.
+pub fn write_clipboard(item: gpui::ClipboardItem, cx: &mut App) {
+    if probing(cx) {
+        cx.global_mut::<Probes>().clipboard = Some(item);
         return;
     }
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+    cx.write_to_clipboard(item);
+}
+
+/// What a paste reads: the replay's own clipboard while one runs, else the
+/// real one.
+pub fn read_clipboard(cx: &App) -> Option<gpui::ClipboardItem> {
+    match cx.try_global::<Probes>() {
+        Some(probes) => probes.clipboard.clone(),
+        None => cx.read_from_clipboard(),
+    }
 }
 
 /// Registers `hitbox` as probe `name` number `nth` for this frame, for an
@@ -1161,6 +1191,10 @@ async fn one_step(
                 .read_with(cx, |shell, _| shell.library())
                 .map_err(|_| "the main window is not open".to_owned())?;
             cx.update(|cx| crate::open_file::open_paths(vec![path], library, cx));
+            Ok(())
+        }
+        Event::Clipboard(text) => {
+            cx.update(|cx| write_clipboard(gpui::ClipboardItem::new_string(text), cx));
             Ok(())
         }
         Event::Answer(path, backdrop) => shell

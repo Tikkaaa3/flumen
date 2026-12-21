@@ -269,7 +269,8 @@ $twoAlt = 'query=[sapph] shows=[sapph] selected=0 rows=[task:Call Quixote about 
 Check ($wide -and $narrow -and $wide.Rows.Count -gt $narrow.Rows.Count -and ((Show-Search $narrow) -ceq $two -or (Show-Search $narrow) -ceq $twoAlt)) "typing narrows the rows: s lists $($wide.Rows.Count), sapph the titled Space and the task ($(Show-Search $narrow))"
 $picks = @($run.Searches | Where-Object { $_.Shows -eq 'sapph' } | ForEach-Object Selected) -join ','
 # The two hits are followed by Browse files and Open a folder, so the
-# second Down reaches the first of those. ($picks -ceq '0,1,2,1,0,1') "Down moves the selection, Up moves it back, stopping at the first, and hover selects the row under the mouse ($picks)"
+# second Down reaches the first of those.
+Check ($picks -ceq '0,1,2,1,0,1') "Down moves the selection, Up moves it back, stopping at the first, and hover selects the row under the mouse ($picks)"
 $opened = $narrow.Rows[1]
 $closed = @($run.Searches | Where-Object { -not $_.Open })[-1]
 $landed = if ($opened.Kind -eq 'task') { $t = After $run.Tasks $closed.At; $t -and $t.Highlight -ne '-' -and $t.Rows[[int]$t.Highlight] -ceq $opened.Title } else { $s = After $run.Spaces $closed.At; $s -and $s.Space -ceq $opened.Title }

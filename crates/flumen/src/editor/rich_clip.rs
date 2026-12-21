@@ -41,7 +41,7 @@ impl DocumentEditor {
         let mark = format!("{MARK}:{}:{n}", std::process::id());
         let text = fragment.text();
         COPIED.with(|slot| *slot.borrow_mut() = Some((mark.clone(), fragment)));
-        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(text, mark));
+        crate::replay::write_clipboard(ClipboardItem::new_string_with_metadata(text, mark), cx);
         true
     }
 

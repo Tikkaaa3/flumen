@@ -397,9 +397,9 @@ function Run-Lines([string]$dir, [string]$name, [object[]]$steps, [string[]]$Ext
     @($stdout.Result -split "`r?`n" | Where-Object { $_ })
 }
 $over = Join-Path $Data 'over'
-# The Ribbon has only the zoom's percent, which opens the Zoom dialog, where
-# 100% is picked; the Dock's pill zooms in and out.
-$zoomPresses = if ($Toolbar -eq 'ribbon') { @(Click 'zoom-percent'; Wait 'zoom-step' 3; Click 'zoom-step' 3; Pause 200) } else { @(Click 'pane-zoom-in'; Pause 200; Click 'pane-zoom-out'; Pause 200) }
+# The zoom's percent, in the Ribbon or the pane's corner, opens the Zoom
+# dialog: 125% is picked, then 100% again.
+$zoomPresses = foreach ($step in 4, 3) { Click 'zoom-percent'; Wait 'zoom-step' $step; Click 'zoom-step' $step; Pause 200 }
 $spaceSteps = @(
     Click 'notes-new'; Wait 'new-canvas'; Click 'new-canvas'; Wait 'note-name'
     Key 'f2'; Text 'Tools'; Pause 300; Key 'enter'; Pause 300; @{ blur = $true }; Pause 200
@@ -433,7 +433,7 @@ $overPdf = Join-Path $Data 'over.pdf'
 if ($LASTEXITCODE -ne 0) { throw 'make_pdf failed' }
 $pdfSteps = @(
     Wait 'note-name'; @{ pdf = 'open'; path = $overPdf }; Wait 'pdf-ready'; Pause 400
-    Click 'bar-draw'; Pause 200; Click 'bar-rectangle'; Pause 200; $(if ($Toolbar -eq 'ribbon') { Click 'zoom-percent'; Wait 'zoom-step' 3; Click 'zoom-step' 3; Pause 300 } else { Click 'pdf-zoom-in'; Pause 200; Click 'pdf-zoom-out'; Pause 300 })
+    Click 'bar-draw'; Pause 200; Click 'bar-rectangle'; Pause 200; $zoomPresses; Pause 100
     @{ pdf = 'drag'; page = 0; from = @(320, 240); to = @(420, 300) }; Pause 400
 )
 $pdfRun = Run-Lines $over 'over-pdf' $pdfSteps @('--report-pdf')

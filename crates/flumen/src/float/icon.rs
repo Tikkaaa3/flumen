@@ -444,6 +444,7 @@ impl Render for IconView {
             cx,
         );
         let engaged = over || self.hovered || frozen || self.shared.bar_open.get() || up;
+        crate::report::FloatReport::icon_lit(cx, engaged);
         let target_alpha = if engaged {
             1.0
         } else if text.is_some() {

@@ -135,6 +135,48 @@ function Expand-Days([string]$pattern) {
     $pattern
 }
 
+# {cx+n} and {cy+n} in an Expect, After, or Dump stand for the canvas view's
+# centre, plus n, in canvas units: the view's corner plus half its size, as
+# the walk's first canvas snapshot measured them. The size is the laid-out
+# one, on device pixels, so 742 by 635 at 100% and 742.4 by 635.2 at 125%.
+# A placeholder matches a number within 0.005 of its value, the report's
+# two decimals, which also holds for the dump's f32s.
+$placeholder = '\{(cx|cy)([+-]\d+(?:\.\d+)?)?\}'
+function Get-ViewCentre([string[]]$lines) {
+    foreach ($line in $lines) {
+        if ($line -match '^canvas snapshot=\d+ view=(-?[\d.]+),(-?[\d.]+) zoom=\S+ size=([\d.]+),([\d.]+) ') {
+            return [pscustomobject]@{ X = [double]$Matches[1] + [double]$Matches[3] / 2; Y = [double]$Matches[2] + [double]$Matches[4] / 2 }
+        }
+    }
+    $null
+}
+function Get-Offset($m) { if ($m.Groups[2].Success) { [double]::Parse($m.Groups[2].Value, [Globalization.CultureInfo]::InvariantCulture) } else { 0 } }
+function Show-Pattern([string]$pattern, $centre) {
+    if ($null -eq $centre) { return $pattern }
+    [regex]::Replace($pattern, $placeholder, {
+            param($m)
+            $base = if ($m.Groups[1].Value -eq 'cx') { $centre.X } else { $centre.Y }
+            ($base + (Get-Offset $m)).ToString('0.00', [Globalization.CultureInfo]::InvariantCulture)
+        })
+}
+function Test-Line([string]$line, [string]$pattern, $centre) {
+    if ($pattern -notmatch $placeholder) { return $line -match $pattern }
+    if ($null -eq $centre) { return $false }
+    $want = [Collections.Generic.List[double]]::new()
+    $regex = [regex]::Replace($pattern, $placeholder, {
+            param($m)
+            $base = if ($m.Groups[1].Value -eq 'cx') { $centre.X } else { $centre.Y }
+            $want.Add($base + (Get-Offset $m))
+            "(?<at$($want.Count - 1)>-?\d+(?:\.\d+)?)"
+        })
+    $m = [regex]::Match($line, $regex)
+    if (-not $m.Success) { return $false }
+    for ($i = 0; $i -lt $want.Count; $i++) {
+        if ([math]::Abs([double]$m.Groups["at$i"].Value - $want[$i]) -ge 0.005) { return $false }
+    }
+    $true
+}
+
 $painted = [Collections.Generic.HashSet[string]]::new()
 $reachable = 0
 foreach ($w in $walks) {
@@ -182,6 +224,7 @@ foreach ($w in $walks) {
         foreach ($token in $a.Keys) { $replayIx += @(Get-Steps $token | Where-Object { -not $_.Contains('pause') }).Count }
     }
     $dump = if (@($w.Actions | Where-Object { $_.Dump })) { @(& "$examples\dump.exe" $dir 2>$null) } else { @() }
+    $centre = Get-ViewCentre $run.Lines
     foreach ($a in $w.Actions) {
         if (-not $a.Expect -and -not $a.Dump -and @($a.Keys)[-1] -notlike 'wait:*') { throw "$($a.Action) has no Expect or Dump and does not end on a wait" }
         $ran = $stepAt[$wireIx[$a.Action]]
@@ -190,16 +233,19 @@ foreach ($w in $walks) {
             continue
         }
         $from = $ran - 1
-        $afterIx = if ($a.After) { @($timed | Where-Object { $_.Line -match $a.After })[0].Ix } else { $null }
+        # Plain patterns match inline; a function call a line is slow.
+        $afterIx = if ($a.After -match $placeholder) { @($timed | Where-Object { Test-Line $_.Line $a.After $centre })[0].Ix }
+        elseif ($a.After) { @($timed | Where-Object { $_.Line -match $a.After })[0].Ix } else { $null }
         $expect = Expand-Days $a.Expect
+        $measured = $expect -match $placeholder
         $hit = if ($a.Expect) {
             @($timed | Where-Object {
-                    $_.Line -match $expect -and $(if ($a.After) { $null -ne $afterIx -and $_.Ix -gt $afterIx -and ($null -eq $_.At -or $_.At -ge $from) } else { $null -ne $_.At -and $_.At -ge $from })
+                    $(if ($measured) { Test-Line $_.Line $expect $centre } else { $_.Line -match $expect }) -and $(if ($a.After) { $null -ne $afterIx -and $_.Ix -gt $afterIx -and ($null -eq $_.At -or $_.At -ge $from) } else { $null -ne $_.At -and $_.At -ge $from })
                 })
         } else { @($true) }
-        if ($a.Dump -and -not @($dump | Where-Object { $_ -match $a.Dump })) { $hit = @() }
+        if ($a.Dump -and -not @($dump | Where-Object { Test-Line $_ $a.Dump $centre })) { $hit = @() }
         Check ($hit.Count -gt 0) "$($a.Page): $($a.Action) by $(($a.Keys | Where-Object { $_ -notlike 'wait:*' -and $_ -notlike 'pause:*' -and $_ -notlike 'answer:*' }) -join ' ')"
-        if (-not $hit) { "  wanted /$expect/ after $from$(if ($a.After) { " and after /$($a.After)/" })$(if ($a.Dump) { " and /$($a.Dump)/ in the dump" })" }
+        if (-not $hit) { "  wanted /$(Show-Pattern $expect $centre)/ after $from$(if ($a.After) { " and after /$(Show-Pattern $a.After $centre)/" })$(if ($a.Dump) { " and /$(Show-Pattern $a.Dump $centre)/ in the dump" })$(if ($centre) { " (view centre $($centre.X),$($centre.Y))" })" }
         $reachable++
     }
 }

@@ -423,8 +423,9 @@ $later = Invoke-Flumen $work (Save-Replay 'later' @(Key 'ctrl-4'; Wait 'tasks-ad
 Check ((Show-Rows (Last-View $later 'today')) -eq (Show-Rows $clockToday[2]) -and $later.Offset -eq "clock-offset=$offset") "a launch with --clock-offset $offset continues on that timeline ($(Show-Rows (Last-View $later 'today')))"
 
 $covered = Invoke-Failing $work (Save-Replay 'covered' @(
-        Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-due' 1; Click 'task-due' 0; Wait 'date-today'; Click 'task-due' 1))
-Check ($covered.Code -eq 3 -and $covered.Reason -match 'step=\d+ click failed: task-due 1 is covered at its centre') "a click on a probe under the open date menu fails the replay with exit 3 (exit $($covered.Code): $($covered.Reason))"
+        Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-title' 1
+        @{ click = 'task-title'; nth = 0; clicks = 1; button = 'right' }; Wait 'task-menu-due'; Click 'task-title' 1))
+Check ($covered.Code -eq 3 -and $covered.Reason -match 'step=\d+ click failed: task-title 1 is covered at its centre') "a click on a row under another row's open menu fails the replay with exit 3 (exit $($covered.Code): $($covered.Reason))"
 
 # Opening a link, then trashing that Space, shows its chip struck through
 # with Restore.
@@ -498,7 +499,9 @@ $steps = @(
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'task-check' 2
     Click 'task-check' 1; Hover 'tasks-add'; Pause 3300
     (Mark 'chip' (Click 'task-chip' 0)); Wait 'line-mark' 43
-    Click 'space-linked'; Wait 'linked-task' 3; Click 'linked-check' 0; Pause 200
+    # The page's bar slid away as the line scrolled into view; a little
+    # scrolling up brings it back.
+    @{ wheel = -1 }; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-task' 3; Click 'linked-check' 0; Pause 200
     Click 'linked-task' 3; Wait 'tasks-add'; Pause 200
     Key 'ctrl-2'; Wait 'note-name'; Press 1 13; Wait 'line-mark' 1; Key 'shift-down'; Key 'shift-end'; Key 'delete'; Pause 200
     Key 'ctrl-4'; Wait 'tasks-add'; Pause 200

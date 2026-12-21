@@ -1579,15 +1579,19 @@ pub struct FaceSnapshot {
     pub shown: String,
 }
 
-/// The Focus page's layout, in whole logical pixels: its size, its card's,
-/// and where the History line's top and bottom are, down from the page's
-/// top. The card fills the page when the line ends at the page's foot.
+/// The Focus page's layout, in logical pixels as laid out: its size, its
+/// card's, and where the History line's top and bottom are, down from the
+/// page's top, with the window's scale. Layout snaps edges to device pixels,
+/// so off 100% these are fractions, each within one device pixel (1/scale)
+/// of the whole pixel it was asked for. The card fills the page when the
+/// line ends at the page's foot.
 #[derive(Clone, PartialEq, Debug)]
 pub struct FocusLayout {
-    pub page: (i32, i32),
-    pub card: (i32, i32),
-    pub line_top: i32,
-    pub line_bottom: i32,
+    pub page: (f32, f32),
+    pub card: (f32, f32),
+    pub line_top: f32,
+    pub line_bottom: f32,
+    pub scale: f32,
 }
 
 /// The Focus page's history, newest day first.
@@ -2383,8 +2387,9 @@ impl FocusReport {
         }
         for (at, l) in &self.focus_layout {
             lines.push(format!(
-                "focus-layout page={}x{} card={}x{} line-top={} line-bottom={} unix-ms={at}",
-                l.page.0, l.page.1, l.card.0, l.card.1, l.line_top, l.line_bottom
+                "focus-layout page={:.2}x{:.2} card={:.2}x{:.2} line-top={:.2} line-bottom={:.2} \
+                 scale={:.2} unix-ms={at}",
+                l.page.0, l.page.1, l.card.0, l.card.1, l.line_top, l.line_bottom, l.scale
             ));
         }
         for (n, (at, s)) in self.history.iter().enumerate() {
@@ -2508,8 +2513,12 @@ pub struct FloatReport {
     /// What each save from the bar wrote, and where.
     pub saved: Vec<(u128, SavedLine)>,
     /// Each width the disc's window asked for, in logical pixels: wider
-    /// than the disc while the pill or the hover label shows.
+    /// than the disc while the pill shows.
     pub icon_widths: Vec<(u128, u16)>,
+    /// Each change in whether the disc is lit, at full opacity, as it is
+    /// while the pointer is on it, a press or drag holds it, or the bar is
+    /// open; dimmed otherwise.
+    pub icon_lit: Vec<(u128, bool)>,
 }
 
 /// The companion's bar as a frame drew it, in logical pixels, and its
@@ -2644,6 +2653,12 @@ impl FloatReport {
         }
     }
 
+    pub fn icon_lit(cx: &mut App, lit: bool) {
+        if cx.has_global::<FloatReport>() {
+            keep_changed(&mut cx.global_mut::<FloatReport>().icon_lit, lit);
+        }
+    }
+
     pub fn icon_width(cx: &mut App, width: u16) {
         if cx.has_global::<FloatReport>() {
             cx.global_mut::<FloatReport>()
@@ -2754,6 +2769,9 @@ impl FloatReport {
         }
         for (at, width) in &self.icon_widths {
             lines.push(format!("float-icon-width width={width} unix-ms={at}"));
+        }
+        for (at, lit) in &self.icon_lit {
+            lines.push(format!("float-icon-lit lit={lit} unix-ms={at}"));
         }
         for (at, s) in &self.saved {
             lines.push(format!(
@@ -4271,6 +4289,7 @@ mod tests {
                 },
             )],
             icon_widths: vec![],
+            icon_lit: vec![],
             saved: vec![(
                 9100,
                 SavedLine {

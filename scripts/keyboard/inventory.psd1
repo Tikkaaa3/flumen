@@ -14,11 +14,12 @@
             Actions = @(
                 @{ Page = 'Settings'; Action = 'Open the settings'; Pointer = 'rail-gear'
                     Keys = 'wait:note-name', 'ctrl-,', 'wait:settings-keys' }
-                # Settings opens on General: past the six sections and the Look
-                # rows' seven choices are the companion's switch, Show floating
-                # icon, and the shortcut, which records new keys.
+                # Settings opens on General with the keys on its page: past the
+                # Appearance, Accent and Toolbar choices, ten, and Language are
+                # the companion's switch, Show floating icon, and the shortcut,
+                # which records new keys.
                 @{ Page = 'Settings'; Action = 'Record a hotkey'; Pointer = 'settings-hotkey'
-                    Keys = 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'ctrl-alt-k'
+                    Keys = 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'ctrl-alt-k'
                     Expect = '^float-event kind=companion-changed '; Dump = '^companion \w+ icon \w+ hotkey Ctrl\+Alt\+K$' }
                 @{ Page = 'Settings'; Action = 'Turn the companion off'; Pointer = 'settings-companion'
                     Keys = 'shift-tab', 'shift-tab', 'enter'
@@ -31,11 +32,11 @@
             Name = 'tasks'
             Seed = '2'
             Actions = @(
-                # The page's stops: List and Board, the three views, Find
-                # tasks, the add field and Add, then each row's box, name,
-                # linked notes, date and `...`, then the open sheet's close,
-                # title, facts, linked notes, Link note, Start Focus, Save and
-                # Delete.
+                # The page's stops: the three views, Find tasks, List and
+                # Board, the add field and Add, then each row's box, name,
+                # linked notes, date and Plan, then the open sheet's close,
+                # title, facts, linked notes and their Unlink, Link a note,
+                # Start Focus, Save and Delete.
                 @{ Page = 'Tasks'; Action = 'Add a task'; Pointer = 'tasks-add', 'tasks-add-button'
                     Keys = 'wait:note-name', 'ctrl-2', 'ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'type:Call mom', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due=-' }
@@ -60,18 +61,24 @@
                 @{ Page = 'Tasks'; Action = 'Pick a day of last month'; Pointer = 'date-prev'
                     Keys = 'tab', 'enter', 'enter', 'tab', 'tab', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due=\d{4}-\d\d-01 overdue=true ' }
-                # Delete on a row with a date clears it, as the sheet's Clear date does.
+                # Esc would put the sheet back as it opened, so Enter in its
+                # title, back past the month's buttons, the three days and Due,
+                # saves it. Then Delete on the row's date clears it, as the
+                # sheet's Clear date does.
                 @{ Page = 'Tasks'; Action = 'Clear the due date'; Pointer = 'date-clear'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'delete'
+                    Keys = 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'delete'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due=- ' }
                 @{ Page = 'Tasks'; Action = 'Rename a task'; Pointer = 'task-title', 'task-rename'
                     Keys = 'enter', 'f2', 'wait:task-rename', 'ctrl-a', 'type:Call dad', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call dad" ' }
-                # Esc folds the sheet's open date and gives the page the keys;
-                # past the row, the sheet's close, title, Due, Reminder,
-                # Repeat and Estimate is Link note.
+                # Esc closes the sheet and gives the page the keys; past the
+                # row's box, name and date, Plan opens the sheet, and past its
+                # close, title, Due, Reminder, Repeat and Estimate is Link a note.
+                # Esc closes the picker and gives the page the keys. Tab from
+                # there skips the open sheet, so Shift+Tab, past the strip's
+                # Tab actions and the sheet's Delete, reaches its Save.
                 @{ Page = 'Tasks'; Action = 'Link a Space'; Pointer = 'inspector-link-note', 'picker-field', 'picker-item'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:date-tomorrow', 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:picker-field', 'down', 'enter', 'escape'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:inspector-close', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:picker-field', 'down', 'enter', 'escape', 'tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call dad" .* links=1$' }
                 @{ Page = 'Tasks'; Action = 'Open a linked Space'; Pointer = 'task-chip'
                     Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
@@ -81,16 +88,18 @@
                     Keys = 'ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:inspector-delete', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^tasks snapshot=\d+ view=all rows=0 .* undo="Call dad" ' }
                 @{ Page = 'Tasks'; Action = 'Undo the delete'; Pointer = 'tasks-undo'
-                    Keys = 'shift-tab', 'enter'
+                    Keys = 'shift-tab', 'shift-tab', 'enter'
                     Expect = '^tasks snapshot=\d+ view=all rows=1 .* undo=- ' }
                 @{ Page = 'Tasks'; Action = 'Focus on a task'; Pointer = 'task-focus', 'task-row', 'inspector-focus'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:inspector-focus', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:inspector-close', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'wait:inspector-focus', 'enter'
                     Expect = '^timer snapshot=\d+ state=running .* task="Call dad"' }
+                # Checking the task opens the done group; Enter on its heading,
+                # the stop after Add, folds it, and Enter again shows it.
                 @{ Page = 'Tasks'; Action = 'Show the done tasks'; Pointer = 'tasks-done'
-                    Keys = 'ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'space', 'pause:3500', 'escape', 'shift-tab', 'enter'
-                    Expect = '^tasks snapshot=\d+ view=all .* done-group=open:1 ' }
+                    Keys = 'ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'space', 'pause:3500', 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'enter'
+                    Expect = '^tasks snapshot=\d+ view=all .* done-group=open:1 '; After = '^tasks snapshot=\d+ view=all .* done-group=closed:1 ' }
                 @{ Page = 'Tasks'; Action = 'Switch the view'; Pointer = 'tasks-view', 'tasks-mode'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'escape', 'tab', 'enter'
                     Expect = '^tasks snapshot=\d+ view=today ' }
             )
         }
@@ -100,11 +109,11 @@
                 @{ Page = 'Focus'; Action = 'Go to the Focus page'; Pointer = 'rail'
                     Keys = 'ctrl-3', 'wait:focus-start'
                     Expect = '^focus-face snapshot=1 state=idle ' }
-                # The gear opens Timer settings with the keys in the dialog:
-                # Down reaches the first length's number box, Up and Down step
-                # a box, and Tab goes on to the next box and the two switches.
+                # The gear opens the Settings page on Focus timer with the keys
+                # on the page: Tab reaches each length's number box in turn, Up
+                # and Down step a box, and Tab goes on to the two switches.
                 @{ Page = 'Focus'; Action = 'Lengthen the focus interval'; Pointer = 'focus-gear', 'pref-focus-more'
-                    Keys = 'tab', 'enter', 'wait:pref-focus-more', 'down', 'up'
+                    Keys = 'tab', 'enter', 'wait:pref-focus-more', 'tab', 'up'
                     Expect = '^timer snapshot=\d+ state=idle mode=pomodoro phase=- shown=30:00 ' }
                 @{ Page = 'Focus'; Action = 'Lengthen the short break'; Pointer = 'pref-short-more'
                     Keys = 'tab', 'up'
@@ -134,7 +143,7 @@
             Name = 'focus-down'
             Actions = @(
                 @{ Page = 'Focus'; Action = 'Shorten the focus interval'; Pointer = 'pref-focus-less'
-                    Keys = 'ctrl-3', 'wait:focus-start', 'tab', 'enter', 'wait:pref-focus-less', 'down', 'down'
+                    Keys = 'ctrl-3', 'wait:focus-start', 'tab', 'enter', 'wait:pref-focus-less', 'tab', 'down'
                     Expect = '^timer snapshot=\d+ state=idle mode=pomodoro phase=- shown=20:00 ' }
                 @{ Page = 'Focus'; Action = 'Shorten the short break'; Pointer = 'pref-short-less'
                     Keys = 'tab', 'down'
@@ -156,24 +165,24 @@
             Actions = @(
                 # The card's stops: the gear, Quiet view, the three modes,
                 # then while idle One minute less and One minute more beside
-                # the time and Start under it, or while running the main
-                # button, End session, and Reset;
+                # the time and Start under it, or while running End session,
+                # the main button, and Reset;
                 # then the picked tasks' x, Choose task, the picked notes and
                 # their x, and Add note.
                 @{ Page = 'Focus'; Action = 'Start the timer'; Pointer = 'focus-start'
                     Keys = 'wait:note-name', 'ctrl-2', 'ctrl-3', 'wait:focus-start', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^timer snapshot=\d+ state=running ' }
                 @{ Page = 'Focus'; Action = 'Pause the timer'; Pointer = 'focus-pause'
-                    Keys = 'wait:focus-pause', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'wait:focus-pause', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^timer snapshot=\d+ state=paused ' }
                 @{ Page = 'Focus'; Action = 'Resume the timer'; Pointer = 'focus-resume'
-                    Keys = 'wait:focus-resume', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'wait:focus-resume', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^timer snapshot=\d+ state=running ' }
                 @{ Page = 'Focus'; Action = 'Reset the interval'; Pointer = 'focus-reset'
                     Keys = 'wait:focus-pause', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^timer snapshot=\d+ state=idle ' }
                 @{ Page = 'Focus'; Action = 'Stop the timer'; Pointer = 'focus-stop'
-                    Keys = 'wait:focus-start', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:focus-stop', 'advance:2m', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'wait:focus-start', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:focus-stop', 'advance:2m', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^history snapshot=\d+ days=\d+ rows=6 ' }
                 @{ Page = 'Focus'; Action = 'Choose another task'; Pointer = 'focus-task', 'task-picker-field', 'task-picker-item'
                     Keys = 'wait:focus-start', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:task-picker-field', 'down', 'enter'
@@ -189,13 +198,15 @@
                     Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^space-tags snapshot=\d+ space="' }
                 @{ Page = 'Focus'; Action = 'Start the next interval'; Pointer = 'focus-next'
-                    Keys = 'ctrl-3', 'wait:focus-start', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'advance:26m', 'ctrl-3', 'wait:focus-next', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'ctrl-3', 'wait:focus-start', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'advance:26m', 'ctrl-3', 'wait:focus-next', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^timer snapshot=\d+ state=running mode=pomodoro phase=short ' }
                 @{ Page = 'Focus'; Action = 'Open a Space from the history'; Pointer = 'history-chip'
                     # End session first: during it, another note offers Add to this session.
-                    # Back from it is the History line, the page's last stop,
-                    # which opens the history; back from that is its last chip.
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'shift-tab', 'enter', 'wait:history-back', 'shift-tab', 'enter'
+                    # Esc gives the page the keys again, and back from it, past
+                    # the strip's Tab actions, is the History line, the page's
+                    # last stop, which opens the history with the keys on the
+                    # page; back from that, past Tab actions, is its last chip.
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'escape', 'shift-tab', 'shift-tab', 'enter', 'wait:history-back', 'shift-tab', 'shift-tab', 'enter'
                     Expect = '^space-tags snapshot=\d+ space="' }
             )
         }
@@ -260,10 +271,11 @@
                 @{ Page = 'Space'; Action = 'Paste an image'; Pointer = 'bar-image'
                     Keys = 'ctrl-end', 'enter', 'paste-image:shot.png'
                     Dump = '^image ' }
-                # The image goes in at the column's 642, then narrows 50 and widens 10.
+                # The image goes in at the column's 646, a flowing page's in the default
+                # window with the notes bar open, then narrows 50 and widens 10.
                 @{ Page = 'Space'; Action = 'Resize a picked image'; Pointer = @()
                     Keys = 'up', 'alt-shift-left', 'alt-right'
-                    Dump = '^image \w+ \d+x\d+ own=602 \[\] ""$' }
+                    Dump = '^image \w+ \d+x\d+ own=606 \[\] ""$' }
                 @{ Page = 'Space'; Action = 'Make a code block'; Pointer = @()
                     Keys = 'ctrl-end', 'enter', 'type:```', 'type:let x = 1;'
                     Dump = '^code:\w+ \[\] "let x = 1;"$' }
@@ -385,7 +397,7 @@
                     Keys = 'enter', 'wait:row-menu-tags', 'tab', 'tab', 'enter', 'wait:tag-picker-field', 'type:Kbd', 'wait:tag-picker-typed#3', 'enter', 'escape', 'wait:row-more-keys#0'
                     Expect = '^spaces-row ix=0 title="Renamed" .* tags=\["Kbd"\]' }
                 @{ Page = 'Notes bar'; Action = 'Export from a row''s menu'; Pointer = 'row-menu-export'
-                    Keys = 'answer:Renamed.md', 'enter', 'wait:row-menu-export', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'answer:Renamed.md', 'enter', 'wait:row-menu-export', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^spaces-list snapshot=\d+ .* notice="[^"]+' }
                 # The menu's Study, with no cards, is no stop, so Trash is 13 down, past
                 # Add cover.
@@ -401,9 +413,10 @@
             Name = 'backup'
             Seed = '1'
             Actions = @(
-                # Your data is the fifth section down Settings' left side.
+                # Settings opens with the keys on its page, after its sections
+                # down the left side: back from it are Storage, then Your data.
                 @{ Page = 'Settings'; Action = 'Show a section of Settings'; Pointer = 'settings-section'
-                    Keys = 'wait:note-name', 'ctrl-2', 'ctrl-,', 'wait:settings-hotkey', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:settings-backup' }
+                    Keys = 'wait:note-name', 'ctrl-2', 'ctrl-,', 'wait:settings-hotkey', 'shift-tab', 'shift-tab', 'enter', 'wait:settings-backup' }
                 # Past Storage, the section's first control.
                 @{ Page = 'Settings'; Action = 'Back up'; Pointer = 'settings-backup'
                     Keys = 'answer:backup.zip', 'tab', 'tab', 'enter', 'wait:settings-backup-done' }
@@ -435,7 +448,7 @@
                 @{ Page = 'Review'; Action = 'Review again'; Pointer = 'review-restart'
                     Keys = 'enter'
                     Expect = '^review snapshot=\d+ .* state=question .* again=0 ' }
-                @{ Page = 'Review'; Action = 'Close the review'; Pointer = 'review-close'
+                @{ Page = 'Review'; Action = 'Close the review'; Pointer = 'review-close', 'review-done'
                     Keys = 'escape'
                     Expect = '^review snapshot=\d+ .* state=closed ' }
             )
@@ -494,12 +507,12 @@
             Name = 'details'
             Seed = '2'
             Actions = @(
-                # Back from the note's text: the Dock's five tools, the `...`, the
-                # head row's `+`, then the details text before it. Its panel opens
+                # Back from the note's text: the Dock's five tools, the note
+                # menu, then Note details before it. Its panel opens
                 # with the keys in Add a name; a detail is typed as `key: value`;
                 # its value changes by a press, and each `x` removes.
                 @{ Page = 'Space'; Action = 'Open the note''s details'; Pointer = 'note-details', 'note-details-toggle'
-                    Keys = 'wait:note-name', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:note-details-panel'
+                    Keys = 'wait:note-name', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:note-details-panel'
                     Expect = '^space-tags snapshot=\d+ space="Seeded Space \d" .* focus=details-name ' }
                 @{ Page = 'Space'; Action = 'Give the note another name'; Pointer = 'note-details-name-field'
                     Keys = 'type:Holiday', 'enter'
@@ -573,13 +586,13 @@
             Name = 'canvas'
             Args = '--report-canvas'
             Actions = @(
-                # A box made by Enter starts at the view's centre: the view's
-                # corner plus half its 738 by 632 size, less half a row, 196
-                # wide. Esc after typing leaves the box picked, and a second
-                # Esc lets it go.
+                # A box made by Enter starts at the view's centre, {cx} and
+                # {cy}: the view's corner plus half its measured size, less
+                # 13 units, 196 wide. Esc after typing leaves the box picked,
+                # and a second Esc lets it go.
                 @{ Page = 'Canvas'; Action = 'Make a text box at the view''s centre'; Pointer = @()
                     Keys = 'wait:note-name', 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'tab', 'enter', 'wait:new-canvas', 'enter', 'wait:note-name', 'enter', 'type:One', 'escape'
-                    Expect = '^canvas-box seq=0 .* origin=329\.20,263\.00 width=196\.00 '; After = '^canvas snapshot=\d+ .* boxes=0 '; Dump = '^p \[\] "One(More)?"$' }
+                    Expect = '^canvas-box seq=0 .* origin={cx+0},{cy-13} width=196\.00 '; After = '^canvas snapshot=\d+ .* boxes=0 '; Dump = '^p \[\] "One(More)?"$' }
                 @{ Page = 'Canvas'; Action = 'Pan the view'; Pointer = @()
                     Keys = 'escape', 'shift-right', 'down'
                     Expect = '^canvas snapshot=\d+ view=160\.00,0\.00 zoom=1\.000000 '; After = '^canvas snapshot=\d+ view=-40\.00,-40\.00 .* pointer=idle boxes=1 ' }
@@ -589,13 +602,13 @@
                 # Tab and Shift+Tab end on the first box, which the next keys move.
                 @{ Page = 'Canvas'; Action = 'Move a box'; Pointer = @()
                     Keys = 'right', 'shift-down'
-                    Expect = '^canvas-box seq=0 .* origin=339\.20,313\.00 width=196\.00 '; After = '^canvas snapshot=\d+ .* pointer=selected boxes=2 caret=- picked=0 ' }
+                    Expect = '^canvas-box seq=0 .* origin={cx+10},{cy+37} width=196\.00 '; After = '^canvas snapshot=\d+ .* pointer=selected boxes=2 caret=- picked=0 ' }
                 @{ Page = 'Canvas'; Action = 'Resize a box'; Pointer = @()
                     Keys = 'alt-shift-left', 'alt-right'
-                    Expect = '^canvas-box seq=0 .* origin=339\.20,313\.00 width=156\.00 '; After = '^canvas-box seq=0 .* origin=339\.20,313\.00 width=196\.00 ' }
+                    Expect = '^canvas-box seq=0 .* origin={cx+10},{cy+37} width=156\.00 '; After = '^canvas-box seq=0 .* origin={cx+10},{cy+37} width=196\.00 ' }
                 @{ Page = 'Canvas'; Action = 'Undo and redo a move or a resize by keys'; Pointer = @()
                     Keys = 'ctrl-z', 'ctrl-z', 'ctrl-z', 'ctrl-y'
-                    Expect = '^canvas-box seq=0 .* origin=339\.20,263\.00 width=196\.00 '; After = '^canvas-box seq=0 .* width=156\.00 '; Dump = '^box 0 339(\.2\d*)?,313 196$' }
+                    Expect = '^canvas-box seq=0 .* origin={cx+10},{cy-13} width=196\.00 '; After = '^canvas-box seq=0 .* width=156\.00 '; Dump = '^box 0 {cx+10},{cy+37} 196$' }
                 @{ Page = 'Canvas'; Action = 'Zoom the view'; Pointer = @()
                     Keys = 'ctrl--', 'ctrl--', 'pause:800', 'ctrl-0', 'ctrl-='
                     Expect = '^canvas snapshot=\d+ .* zoom=0\.840896 '; After = '^canvas-box seq=0 .* width=156\.00 ' }
@@ -610,13 +623,13 @@
                     Expect = '^canvas snapshot=\d+ view=\S+ zoom=1\.000000 size=\S+ pointer=selected boxes=2 '; After = '^canvas snapshot=\d+ .* pointer=editing boxes=2 caret=0:3-0:3 ' }
                 @{ Page = 'Canvas'; Action = 'Fit everything'; Pointer = @()
                     Keys = 'shift-1', 'pause:1500'
-                    Expect = '^canvas snapshot=\d+ view=(?!68\.00,47\.00 )\S+ zoom=(0\.\d+|1\.000000) size=\S+ pointer=selected boxes=2 '; After = '^canvas snapshot=\d+ view=68\.00,47\.00 zoom=1\.000000 ' }
+                    Expect = '^canvas snapshot=\d+ view=(?!68\.00,43\.00 )\S+ zoom=(0\.\d+|1\.000000) size=\S+ pointer=selected boxes=2 '; After = '^canvas snapshot=\d+ view=68\.00,43\.00 zoom=1\.000000 ' }
                 # Ctrl+L aims a line from the picked box, and N makes a box beside
                 # it joined to it, as the menu a line let go on empty canvas opens
                 # does; `?? ` in it makes it a flashcard.
                 @{ Page = 'Canvas'; Action = 'Make a joined box beside the pick'; Pointer = @()
                     Keys = 'ctrl-l', 'n', 'type:Three', 'escape', 'pause:800'
-                    Expect = '^canvas-wiring connections=1 '; After = '^canvas snapshot=\d+ view=163\.00,42\.00 zoom=1\.000000 ' }
+                    Expect = '^canvas-wiring connections=1 '; After = '^canvas snapshot=\d+ view=163\.00,38\.00 zoom=1\.000000 ' }
                 @{ Page = 'Canvas'; Action = 'Delete a picked box'; Pointer = 'panel-delete'
                     Keys = 'delete', 'pause:400'
                     Expect = '^canvas-wiring connections=0 '; After = '^canvas-wiring connections=1 ' }
@@ -646,6 +659,10 @@
             Reason = 'The walks pass them in the row menu and the header; check-repeats.ps1 presses Estimate and Repeat, and the icon opens Filter tasks, whose field and Save filter the list.' }
         @{ Page = 'Focus'; Action = 'Show the history under the card'; Pointer = 'focus-history'
             Reason = 'A tab stop the walks pass, and the keys scroll the page to a session they reach; check-focus.ps1 presses it.' }
+        @{ Page = 'Settings'; Action = 'Choose the language'; Pointer = 'settings-language'
+            Reason = 'A tab stop on General the home and backup walks pass; its effect is the words the app shows, which no report shows.' }
+        @{ Page = 'Search'; Action = 'Browse files from the search field''s end'; Pointer = 'search-browse'
+            Reason = 'Ctrl+O and the list''s last row, Browse files, open the same open dialog; check-search.ps1 walks the rows to it by the arrows.' }
         @{ Page = 'Settings'; Action = 'Choose the appearance'; Pointer = 'settings-appearance'
             Reason = 'Tab stops on General the walks pass; their effect is the theme, which no report shows. M20 adds them to the walks.' }
         @{ Page = 'Notes bar'; Action = 'Dismiss a notice'; Pointer = 'notice-dismiss'
@@ -727,6 +744,8 @@
     )
     # Probes that mark a place or a state, which no pointer acts on.
     Shown = @(
+        # The dot on Focus in the rail while a session runs.
+        'rail-running',
         'settings-closed', 'settings-busy', 'history-row', 'focus-card', 'row-more-keys', 'spaces-list-keys', 'notes-bar', 'note-name', 'row-linked', 'tab-name',
         'spaces-tab-selected', 'row-title', 'spaces-empty', 'filter-notice', 'filter-chips', 'tag-picker-typed', 'filter-hint', 'manage-tags',
         'row-menu-count', 'note-menu-count', 'note-menu-count-selected',

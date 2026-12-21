@@ -17,10 +17,10 @@
 # M19a adds a run in a 1280 x 800 window on fresh data: the notes bar
 # starts folded, F2, a click on the heading, and the `...` menu's Rename
 # each turn the name into the field, the floating toolbar and the pill
-# show, a note page's first line starts about 244 px down in a pane of
-# about 1223 x 701 (the 57 px rail and 48 px title bar of the design, and the
+# show, a note page's first line starts about 229 px down in a pane of
+# about 1227 x 755 (the 52 px rail and 44 px title bar of the design, and the
 # page's 51 px bar of controls above the text), and Notes, Scratch, and Focus open and fold the bar.
-# M19b adds to it: the note page zooms by Ctrl+=, the pill, and Ctrl+-,
+# M19b adds to it: the note page zooms by Ctrl+=, its dialog, and Ctrl+-,
 # Split three times keeps its zoom and scroll, and with one tab the right
 # pane lists recent notes, where New note page opens one.
 # Then Split goes on and off 21 times over a 20-page note page and a PDF:
@@ -136,6 +136,19 @@ if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
 
 # The list shows the newest first: Seeded Space 5 to 1. Space 3 is a note
 # space, and the others are note pages.
+# 0. In the window's first size five tabs are wider than the strip, which
+# scrolls to the tab that was just opened.
+$narrowDir = Join-Path $Data 'narrow'
+& "$examples\seed.exe" $narrowDir 5 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
+$narrow = try {
+    $null = Invoke-Flumen $narrowDir (Save-Replay 'narrow' @(
+            foreach ($ix in 0..4) { Wait 'tree-note' $ix; Click 'tree-note' $ix; Wait 'note-name'; Pause 150 }
+            Wait 'tab' 4))
+    'it shows'
+} catch { $_.Exception.Message -replace '(?s)^.*?\.json: ' }
+Check ($narrow -ceq 'it shows') "the strip scrolls to a tab as it opens past its end ($narrow)"
+
 $names = 5..1 | ForEach-Object { "Seeded Space $_" }
 $Space = @{}; foreach ($k in 1..5) { $Space[$k] = "Seeded Space $k" }
 function Drag([string]$probe, [int]$nth, [string]$to, [int]$toNth = 0, [double]$dx = 0) { @{ drag = $probe; nth = $nth; to = $to; to_nth = $toNth; dx = $dx } }
@@ -178,7 +191,7 @@ $steps = @(
     # pane's middle.
     Key 'ctrl-='; Pause 300; Drag 'pane-divider' 0 'pane' 1; Pause 600
 )
-$run = Invoke-Flumen $dir (Save-Replay 'tabs' $steps) @('--report-pages')
+$run = Invoke-Flumen $dir (Save-Replay 'tabs' $steps) @('--window-size', '1280x800', '--report-pages')
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines$(if ($run.Lines) { '; ' + (@($run.Lines | Where-Object { $_ -like 'replay step=*failed*' }) -join ' ') }))"
 $t = $run.Tabs
 function Pane-Names($s) { $active = $s.Tabs[$s.Active]; if ($s.Keys -eq 'right') { @($s.Side, $active) } else { @($active, $s.Side) } }
@@ -269,9 +282,9 @@ $roomSteps = @(
     # The `...` menu's Rename.
     Click 'note-more'; Wait 'note-menu-rename'; Click 'note-menu-rename'; Wait 'note-rename'
     Text 'Trip to Lisbon'; Key 'enter'; Wait 'note-heading'; Pause 200
-    # M19b: the note page zooms by its keys and the pill, scrolls, and then
+    # M19b: the note page zooms by its keys and the Zoom dialog, scrolls, and then
     # Split three times leaves it at that zoom and scroll, only narrower.
-    Key 'ctrl-='; Pause 200; Click 'pane-zoom-in'; Pause 200; Key 'ctrl--'; Pause 200
+    Key 'ctrl-='; Pause 200; Click 'zoom-percent'; Wait 'zoom-step' 4; Click 'zoom-step' 4; Pause 200; Key 'ctrl--'; Pause 200
     @{ wheel = 5 }; Pause 400
     Key 'ctrl-\'; Pause 300; Key 'ctrl-\'; Pause 300; Key 'ctrl-\'; Wait 'recent-notes'; Pause 300
     # With one tab, the right pane lists recent notes, and New note page
@@ -292,27 +305,29 @@ $missing = @(@('note-heading', 'note-rename', 'note-more', 'bar-select', 'pane-u
 Check ($missing.Count -eq 0) "the heading, the rename field, the menu, the floating toolbar, the pill, and the title bar's tab and split all showed (missing: $($missing -join ', '))"
 # Once the note is named its heading takes room on the first sheet, and
 # before Ctrl+2 opens the bar the pane is the whole content area.
-$layout = @($roomRun.Lines | Where-Object { $_ -match '^pages-layout first-line=24\d pane=1223x' } | Select-Object -First 1)
+$layout = @($roomRun.Lines | Where-Object { $_ -match '^pages-layout first-line=2[23]\d pane=1227x' } | Select-Object -First 1)
 $unnamed = @($roomRun.Lines | Where-Object { $_ -like 'pages-layout *' } | Select-Object -First 1)
-$withBar = @($roomRun.Lines | Where-Object { $_ -like 'pages-layout *' } | Where-Object { $_ -match 'pane=9(7[6-9]|80)x' })
+$withBar = @($roomRun.Lines | Where-Object { $_ -like 'pages-layout *' } | Where-Object { $_ -match 'pane=98[0-4]x' })
 $ok = $false
 if ($layout -and $layout[0] -match '^pages-layout first-line=(\d+) pane=(\d+)x(\d+) zoom=([\d.]+) ') {
-    $ok = [math]::Abs([int]$Matches[1] - 244) -le 6 -and [math]::Abs([int]$Matches[2] - 1223) -le 4 -and [math]::Abs([int]$Matches[3] - 701) -le 4
+    $ok = [math]::Abs([int]$Matches[1] - 229) -le 6 -and [math]::Abs([int]$Matches[2] - 1227) -le 4 -and [math]::Abs([int]$Matches[3] - 755) -le 4
 }
-Check $ok "a named note page's first line starts about 244 px down in a pane of about 1223 x 701 under its bar ($layout; first frame: $unnamed)"
-Check ($withBar.Count -ge 1) "the notes bar, open, is 245 px wide and leaves the note 978 px ($($withBar | Select-Object -First 1))"
+Check $ok "a named note page's first line starts about 229 px down in a pane of about 1227 x 755 under its bar ($layout; first frame: $unnamed)"
+Check ($withBar.Count -ge 1) "the notes bar, open, is 245 px wide and leaves the note 982 px ($($withBar | Select-Object -First 1))"
 $opened = [array]::IndexOf(@($rt | ForEach-Object Bar), 'open')
 $folds = if ($opened -ge 0) { @($rt[$opened..($rt.Count - 1)] | Where-Object Bar -eq 'closed').Count } else { 0 }
 Check ($opened -gt 0 -and $folds -gt 0 -and $rt[-1].Bar -eq 'closed' -and $rt[-1].View -eq 'focus') "Ctrl+2 opens the bar, and Scratch and Focus fold it away ($(@($rt | ForEach-Object { "$($_.View):$($_.Bar)" }) -join ' '))"
 # M19b: a note page's own zoom, and Split three times on it.
 $roomLayouts = @($roomRun.Lines | Where-Object { $_ -match '^pages-layout first-line=-?\d+ pane=\d+x\d+ zoom=[\d.]+ ' })
-$at125 = @($roomLayouts | Where-Object { $_ -match 'pane=1223x\d+ zoom=1\.250 ' })
-$full = @($roomLayouts | Where-Object { $_ -match 'pane=1223x\d+ zoom=1\.100 ' } | Select-Object -Last 1)
-$half = @($roomLayouts | Where-Object { $_ -match 'pane=61[12]x' } | Select-Object -First 1)
-Check ($at125.Count -ge 1 -and $full.Count -eq 1) "a note page zooms by Ctrl+=, the pill's zoom in, and Ctrl+- ($($at125 | Select-Object -First 1); $full)"
+$at125 = @($roomLayouts | Where-Object { $_ -match 'pane=1227x\d+ zoom=1\.250 ' })
+$full = @($roomLayouts | Where-Object { $_ -match 'pane=1227x\d+ zoom=1\.100 ' } | Select-Object -Last 1)
+$half = @($roomLayouts | Where-Object { $_ -match 'pane=61[34]x' } | Select-Object -First 1)
+Check ($at125.Count -ge 1 -and $full.Count -eq 1) "a note page zooms by Ctrl+=, the Zoom dialog's 125%, and Ctrl+- ($($at125 | Select-Object -First 1); $full)"
 $line = { param($l) if ($l -match 'first-line=(-?\d+) pane=(\d+)x\d+ zoom=([\d.]+) ') { [pscustomobject]@{ Y = [int]$Matches[1]; W = [int]$Matches[2]; Zoom = $Matches[3] } } }
 $f, $h = (& $line $full[0]), (& $line $half[0])
-Check ($f -and $h -and $f.Y -lt 0 -and $h.Y -eq $f.Y -and $h.Zoom -eq $f.Zoom) "split, the note keeps its zoom and scroll, only narrower: first line at $($f.Y) and $($f.Zoom) in $($f.W) px, then at $($h.Y) and $($h.Zoom) in $($h.W) px"
+$wides = @($roomLayouts | Where-Object { $_ -match 'pane=1227x\d+ zoom=1\.100 ' } | ForEach-Object { (& $line $_).Y } | Select-Object -Last 2)
+Check ($f -and $h -and $h.Y -lt 0 -and $h.Y -le $wides[0] -and $h.Zoom -eq $f.Zoom) "split, the note keeps its zoom, only narrower: first line at $($wides[0]) and $($f.Zoom) in $($f.W) px, then at $($h.Y) and $($h.Zoom) in $($h.W) px"
+Check ($wides.Count -eq 2 -and $wides[0] -eq $wides[1]) "Split on and off again leaves the note scrolled where it was: first line at $($wides -join ', then at ')"
 $roomStates = [Collections.Generic.List[string]]::new()
 foreach ($s in $rt) { if ($s.View -ne 'focus') { $st = "$($s.Tabs -join '|') A=$($s.Tabs[$s.Active]) S=$($s.Side) K=$($s.Keys)"; if ($roomStates.Count -eq 0 -or $roomStates[-1] -cne $st) { $roomStates.Add($st) } } }
 $alone = "Trip to Lisbon A=Trip to Lisbon S= K=left"
@@ -423,7 +438,7 @@ $fitSteps = @(
     Wait 'note-name'; Pause 600
     Key 'ctrl-\'; Wait 'recent-notes'; Pause 400; Key 'ctrl-\'; Pause 400
     @{ wheel = 5 }; Pause 500
-    Key 'ctrl-\'; Wait 'recent-notes'; Pause 400
+    Key 'ctrl-\'; Wait 'recent-notes'; Pause 400; Key 'ctrl-\'; Pause 400; Key 'ctrl-\'; Wait 'recent-notes'; Pause 400
     Key 'ctrl-='; Pause 300; Key 'ctrl-0'; Pause 300
     Key 'ctrl-\'; Pause 400
 )
@@ -432,15 +447,20 @@ Check (Ran $fitRun $fitSteps) "the split zoom replay ran all its steps and quit 
 $fl = @($fitRun.Lines | ForEach-Object { if ($_ -match '^pages-layout first-line=(-?\d+) pane=(\d+)x\d+ zoom=([\d.]+) own=([\d.]+) fit=(yes|no)$') { [pscustomobject]@{ Y = [int]$Matches[1]; W = [int]$Matches[2]; Zoom = [double]$Matches[3]; Own = [double]$Matches[4]; Fit = $Matches[5] -eq 'yes'; Line = $_ } } })
 function Next-At([int]$from, [scriptblock]$test) { for ($k = $from; $k -lt $fl.Count; $k++) { if (& $test $fl[$k]) { return $k } }; -1 }
 Check ($fl.Count -ge 4 -and @($fl | Where-Object { $_.Fit -or $_.Zoom -ne $_.Own }).Count -eq 0) "a note page never shows at fit width, only at its own zoom ($(@($fl | Where-Object { $_.Fit -or $_.Zoom -ne $_.Own } | Select-Object -First 2 | ForEach-Object Line) -join '; '))"
-$i1 = Next-At 0 { param($l) $l.W -lt 1223 -and $l.Zoom -eq 1 }
-$i2 = if ($i1 -ge 0) { Next-At $i1 { param($l) $l.W -eq 1223 -and $l.Y -lt 0 } } else { -1 }
-$i3 = if ($i2 -ge 0) { Next-At $i2 { param($l) $l.W -lt 1223 } } else { -1 }
-$i4 = if ($i3 -ge 0) { Next-At $i3 { param($l) $l.W -lt 1223 -and $l.Zoom -ne 1 } } else { -1 }
-$i5 = if ($i4 -ge 0) { Next-At $i4 { param($l) $l.W -lt 1223 -and $l.Zoom -eq 1 } } else { -1 }
+$i1 = Next-At 0 { param($l) $l.W -lt 1227 -and $l.Zoom -eq 1 }
+$i2 = if ($i1 -ge 0) { Next-At $i1 { param($l) $l.W -eq 1227 -and $l.Y -lt 0 } } else { -1 }
+$i3 = if ($i2 -ge 0) { Next-At $i2 { param($l) $l.W -lt 1227 } } else { -1 }
+$back = if ($i3 -ge 0) { Next-At $i3 { param($l) $l.W -eq 1227 } } else { -1 }
+$i4 = if ($i3 -ge 0) { Next-At $i3 { param($l) $l.W -lt 1227 -and $l.Zoom -ne 1 } } else { -1 }
+$i5 = if ($i4 -ge 0) { Next-At $i4 { param($l) $l.W -lt 1227 -and $l.Zoom -eq 1 } } else { -1 }
 if ($i1 -gt 0 -and $i5 -gt 0) {
     $a = $fl[$i1 - 1]; $b = $fl[$i1]; $c = $fl[$i2]; $d = $fl[$i3]; $e = $fl[$i4]; $f = $fl[$i5]; $g = $fl[-1]
-    Check ($a.W -eq 1223 -and $a.Zoom -eq 1 -and $b.Zoom -eq 1 -and $b.Y -eq $a.Y -and $g.W -eq 1223 -and $g.Zoom -eq 1) "split, a note page keeps 100% in the narrow pane and reflows, and a wide pane shows it at 100% again ($($a.Line); $($b.Line); last $($g.Line))"
-    Check ($c.Y -lt 0 -and $d.Y -eq $c.Y) "split keeps the same part of the note at the pane's top: scrolled, the first line stays at $($c.Y), now $($d.Y)"
+    Check ($a.W -eq 1227 -and $a.Zoom -eq 1 -and $b.Zoom -eq 1 -and $b.Y -eq $a.Y -and $g.W -eq 1227 -and $g.Zoom -eq 1) "split, a note page keeps 100% in the narrow pane and reflows, and a wide pane shows it at 100% again ($($a.Line); $($b.Line); last $($g.Line))"
+    # The lines above the top one wrap more in the narrow pane, so the first
+    # line moves up by what they grew, by less than they were scrolled, and
+    # it is back where it was once the pane is wide again.
+    $was = $fl[$i1].Y
+    Check ($c.Y -lt 0 -and $d.Y -le $c.Y -and $c.Y - $d.Y -lt $was - $c.Y -and $back -gt 0 -and $fl[$back].Y -eq $c.Y) "split keeps the same part of the note at the pane's top: scrolled, the first line is at $($c.Y), at $($d.Y) in the narrow pane, and at $(if ($back -gt 0) { $fl[$back].Y }) again in the wide one"
     Check ($e.Zoom -eq 1.1 -and $e.Own -eq 1.1) "Ctrl+= in the narrow pane steps from 100% ($($e.Line))"
     Check ($f.Own -eq 1 -and $f.Zoom -eq 1) "Ctrl+0 goes back to 100% ($($f.Line))"
 } else {

@@ -15,56 +15,64 @@
         @{ Name = 'Start'; Keys = @()
             Has = 'Tab "Pages"', 'TabItem "Scratch (Ctrl+1)" unselected', 'TabItem "Notes (Ctrl+2)" selected',
             'TabItem "Focus (Ctrl+3)" unselected', 'TabItem "Tasks (Ctrl+4)" unselected', 'Button "Settings" collapsed',
-            'ListItem "Seeded Space 1, Note page"', 'TabItem "Seeded Space 2" selected',
+            'TreeItem "Seeded Space 1, Note page" unselected collapsed', 'TabItem "Seeded Space 2" selected',
             'Button "Note menu" collapsed'
             Focus = 'Edit "Page"' }
-        @{ Name = 'Tasks'; Keys = @('ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'type:Call mom', 'enter', 'escape')
+        # Today, Upcoming, All, Find tasks, List, and Board, then the field.
+        @{ Name = 'Tasks'; Keys = @('ctrl-4', 'wait:tasks-add', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'type:Call mom', 'enter', 'escape')
             Has = 'Group "Tasks"', 'TabItem "Today" unselected', 'TabItem "Upcoming" unselected', 'TabItem "All" selected',
-            'Button "Find a task (Ctrl+K)"', 'Edit "Add a task"', 'CheckBox "Call mom" off', 'ListItem "Call mom"',
-            'Button "Focus on this task"', 'Button "More for this task"' }
+            'Button "Find tasks"', 'Edit "Add a task and press Enter"', 'CheckBox "Call mom" off', 'ListItem "Call mom"',
+            'Button "Plan Call mom"' }
         @{ Name = 'Tasks, Tab to the tabs'; Keys = @('tab')
             Focus = 'TabItem "Today" unselected' }
-        @{ Name = 'Tasks, check a task'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'space')
+        # From Today: Upcoming, All, Find tasks, List, Board, the field, Add,
+        # and the row's box.
+        @{ Name = 'Tasks, check a task'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'space')
             Focus = 'CheckBox "Call mom" on' }
-        # Since M19c a row shows Focus on this task and its menu, which holds
-        # what the row's other buttons did.
-        @{ Name = 'Tasks, row menu'; Keys = @('space', 'tab', 'tab', 'tab', 'enter', 'wait:task-menu-due')
-            Has = 'Menu "Task actions"', 'MenuItem "Due date"', 'MenuItem "Link a note"', 'MenuItem "Estimate"',
-            'MenuItem "Delete the task"' }
-        @{ Name = 'Tasks, due date menu'; Keys = @('down', 'enter', 'wait:date-tomorrow')
-            Has = 'Menu "Due date"', 'MenuItem "Today"', 'MenuItem "Tomorrow"', 'MenuItem "Next Monday"',
-            'Button "Last month"', 'Button "Next month"', 'MenuItem "Clear"' }
-        @{ Name = 'Tasks, due date menu item'; Keys = @('down')
-            Focus = 'MenuItem "Today"' }
+        @{ Name = 'Tasks, plan a task'; Keys = @('space', 'tab', 'tab', 'tab', 'enter', 'wait:inspector-close')
+            Has = 'Group "Task details"', 'Button "Close task details"', 'Edit "Task title" value=Call mom',
+            'Button "Due date: No date" collapsed', 'Button "Start Focus"', 'Button "Save"', 'Button "Delete"'
+            Focus = 'Button "Plan Call mom"' }
+        @{ Name = 'Tasks, due date menu'; Keys = @('tab', 'tab', 'tab', 'enter', 'wait:date-tomorrow')
+            Has = 'Button "Today"', 'Button "Tomorrow"', 'Button "Next Mon"',
+            'Button "Last month"', 'Button "Next month"', 'Button "1 December"'
+            Focus = 'Button "Due date: No date" expanded' }
+        @{ Name = 'Tasks, due date menu item'; Keys = @('tab')
+            Focus = 'Button "Today"' }
         @{ Name = 'Focus'; Keys = @('escape', 'ctrl-3', 'wait:focus-start')
-            Has = 'TabItem "Focus (Ctrl+3)" selected', 'Button "Timer settings" collapsed', 'TabItem "Pomodoro" selected',
-            'TabItem "Stopwatch" unselected', 'TabItem "Countdown" unselected', 'Button "Start"', 'Button "Choose a task"',
+            Has = 'TabItem "Focus (Ctrl+3)" selected', 'Button "Timer settings"', 'TabItem "Pomodoro" selected',
+            'TabItem "Stopwatch" unselected', 'TabItem "Countdown" unselected', 'Button "Start"', 'Button "Choose task"',
             'Button "Add a note" collapsed' }
         @{ Name = 'Focus, timer settings'; Keys = @('tab', 'enter', 'wait:pref-focus-more')
-            Has = 'Button "Timer settings" expanded', 'Window "Timer settings"', 'Button "Decrease Focus"', 'Button "Increase Focus"',
-            'Button "Sound when an interval ends" on', 'Button "Notification when an interval ends" off'
-            Focus = 'Window "Timer settings"' }
-        @{ Name = 'Focus, a stepper'; Keys = @('down')
-            Focus = 'Button "Decrease Focus"' }
+            Has = 'Button "Settings" expanded', 'TabItem "Focus timer" selected', 'Spinner "Focus"', 'Button "Decrease Focus"',
+            'Button "Increase Focus"', 'Button "Sound when an interval ends" on', 'Button "Notification when an interval ends" off'
+            Focus = 'Group "Settings"' }
+        @{ Name = 'Focus, a stepper'; Keys = @('tab')
+            Focus = 'Spinner "Focus"' }
         # Since M19c Settings is a page, opening on General, with its
         # sections down its left side.
         @{ Name = 'Settings'; Keys = @('escape', 'ctrl-,', 'wait:settings-keys')
             Has = 'Button "Settings" expanded', 'Tab "Settings sections"', 'TabItem "General" selected', 'TabItem "Focus timer" unselected',
-            'TabItem "Calendars" unselected', 'TabItem "Backup" unselected', 'TabItem "Storage" unselected',
+            'TabItem "Calendars" unselected', 'TabItem "Your data" unselected', 'TabItem "Storage" unselected',
             'Button "Floating companion" on', 'Button "Shortcut, Ctrl+Alt+N"'
             Focus = 'Group "Settings"' }
-        @{ Name = 'Settings, Tab'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab')
+        @{ Name = 'Settings, Tab'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab')
             Focus = 'Button "Floating companion" on' }
         @{ Name = 'Settings, the companion off'; Keys = @('enter')
             Has = 'Button "Shortcut, Ctrl+Alt+N" disabled'
             Focus = 'Button "Floating companion" off' }
-        @{ Name = 'Settings, Backup'; Keys = @('shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:settings-backup')
-            Has = 'TabItem "Backup" selected', 'Button "Back up now…"', 'Button "Restore from backup…"'
-            Focus = 'TabItem "Backup" selected' }
-        @{ Name = 'A note'; Keys = @('escape', 'wait:settings-closed', 'ctrl-2', 'wait:note-name')
+        @{ Name = 'Settings, Backup'; Keys = @('shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:settings-backup')
+            Has = 'TabItem "Your data" selected', 'Button "Back up now…"', 'Button "Restore…"', 'Button "Export Markdown…"'
+            Focus = 'TabItem "Your data" selected' }
+        # Escape closes Settings from its section list too, where Tab and
+        # the arrows leave the focus. While it does not, Ctrl+, closes it for
+        # the next stop; once it does, drop that key.
+        @{ Name = 'Settings, Escape from its sections'; Keys = @('escape')
+            Has = 'Button "Settings" collapsed' }
+        @{ Name = 'A note'; Keys = @('ctrl-,', 'wait:settings-closed', 'ctrl-2', 'wait:note-name')
             Has = 'Tab "Tabs"', 'TabItem "Seeded Space 2" selected',
-            'Button "Note menu" collapsed', 'Button "Add tag" collapsed', 'Button "Select" on',
-            'Button "Note details: Created *" collapsed',
+            'Button "Note menu" collapsed', 'Button "Add tag" collapsed', 'Button "Select · Esc" on',
+            'Button "Note details" collapsed',
             'Button "Text"', 'Button "Draw · Ctrl+D"', 'Button "Undo · Ctrl+Z"'
             Focus = 'Edit "Page"' }
         # Since M19a the name lives in the tab and, while renamed, in this field.
@@ -73,30 +81,47 @@
         @{ Name = 'A note, typed'; Keys = @('escape', 'type:Hello there')
             Focus = 'Edit "Page" value=Hello there' }
         @{ Name = 'A note, a card'; Keys = @('enter', 'type:?? Two plus two?', 'enter', 'type:Four', 'wait:space-review')
-            Has = 'Button "Study 1 card"' }
-        @{ Name = 'Review'; Keys = @('shift-tab', 'shift-tab', 'enter', 'wait:review-card')
-            Has = 'Button "Close"'
+            Has = 'Button "Study · 1 new"', 'Button "Study due cards"' }
+        @{ Name = 'Review'; Keys = @('shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:review-card')
+            Has = 'Button "End review"', 'Button "Show answer"'
             Focus = 'Window "Review"'; Description = 'Two plus two?' }
         @{ Name = 'Review, the answer'; Keys = @('space', 'wait:review-got-it')
-            Has = 'Button "Again"', 'Button "Got it"'
+            Has = 'Button "Again"', 'Button "Hard"', 'Button "Good"', 'Button "Easy"'
             Focus = 'Window "Review"'; Description = "Two plus two?`nAnswer: Four" }
         @{ Name = 'Notes bar'; Keys = @('escape', 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys')
-            Has = 'ListItem "Seeded Space 1, Note page"', 'Button "Search notes"', 'Button "Sort notes"',
-            'Button "Filter notes"', 'Button "New note"'
+            Has = 'TreeItem "Seeded Space 1, Note page"', 'Edit "Search notes or #tag"', 'Button "Sort notes"',
+            'Button "Filter & saved filters"', 'Button "New note"'
             Focus = 'Group "Notes"' }
-        @{ Name = 'Notes bar, Tab to a row'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab')
-            Focus = 'ListItem "Seeded Space 2, Note page"' }
-        @{ Name = 'Notes bar, an export'; Keys = @('tab', 'shift-f10', 'wait:row-menu-export', 'answer:export.md', 'down', 'down', 'down', 'enter', 'wait:notice-dismiss')
+        @{ Name = 'Notes bar, Tab to a row'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab')
+            Focus = 'TreeItem "Seeded Space 2, Note page"' }
+        @{ Name = 'Notes bar, an export'; Keys = @('tab', 'shift-f10', 'wait:row-menu-export', 'answer:export.md', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', 'wait:notice-dismiss')
             Has = 'Button "Dismiss the export notice"' }
         @{ Name = 'Search'; Keys = @('ctrl-k', 'wait:search-field', 'type:Seeded', 'wait:search-answer#6')
             Has = 'List "Results"', 'ListItem "Seeded Space 1" selected', 'ListItem "Seeded Space 2" unselected'
-            Focus = 'Edit "Search Spaces and tasks" value=Seeded' }
+            Focus = 'Edit "Type to search" value=Seeded' }
         @{ Name = 'Search, arrow down'; Keys = @('down')
             Has = 'ListItem "Seeded Space 1" unselected', 'ListItem "Seeded Space 2" selected' }
         # M31f: while the caret is in a table its handles are buttons a
         # screen reader finds, each named with what it does.
-        @{ Name = 'A table'; Keys = @('escape', 'ctrl-2', 'wait:note-name', 'ctrl-end', 'enter', 'type:|a|b|', 'enter', 'wait:table-add-col')
+        # Ctrl+2 hiding the notes bar while the focus is in it hands the focus
+        # to the page, so the keys are never left with nowhere to go.
+        @{ Name = 'Notes bar, hidden by its key'; Keys = @('escape', 'ctrl-2', 'wait:note-name')
+            Focus = 'Edit "Page"' }
+        # The bar back by its key, and Enter on the note's row gives the page
+        # the keys.
+        @{ Name = 'A table'; Keys = @('ctrl-2', 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:note-name', 'ctrl-end', 'enter', 'enter', 'type:|a|b|', 'enter', 'wait:table-add-col')
             Has = 'Button "Add a column · Ctrl+Alt+Right"', 'Button "Add a row · Ctrl+Alt+Down"', 'Button "Pick the whole table · Shift+F10"',
             'Button "Pick column 1, or drag to move it · Shift+F10"', 'Button "Pick row 2, or drag to move it · Shift+F10"' }
+        # A task's sheet, opened by Plan, links a note from its picker; Esc
+        # closes the picker and gives the page the keys.
+        @{ Name = 'Tasks, a note linked from the sheet'; Keys = @('ctrl-4', 'wait:tasks-add', 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:inspector-close', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:picker-field', 'enter', 'escape')
+            Has = 'Group "Task details"', 'Hyperlink "Seeded Space 2"', 'Button "Unlink note"'
+            Focus = 'Group "Tasks"' }
+        @{ Name = 'Tasks, Tab to the row''s Plan'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab')
+            Focus = 'Button "Plan Call mom"' }
+        # Tab from the row's Plan goes on into the open sheet, as it does
+        # when Plan has just opened it, so its Save is in reach.
+        @{ Name = 'Tasks, Tab into the open sheet'; Keys = @('tab')
+            Focus = 'Button "Close task details"' }
     )
 }

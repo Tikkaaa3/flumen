@@ -2718,7 +2718,7 @@ impl Render for FocusPage {
                 let placed = self.placed.clone();
                 page.child(
                     canvas(
-                        move |bounds, _, cx| {
+                        move |bounds, window, cx| {
                             let Placed {
                                 card: Some(card),
                                 line: Some(line),
@@ -2726,15 +2726,16 @@ impl Render for FocusPage {
                             else {
                                 return;
                             };
-                            let whole = |v: Pixels| f32::from(v).round() as i32;
+                            let at = |v: Pixels| f32::from(v);
                             let top = bounds.origin.y;
                             FocusReport::observe_focus_layout(
                                 cx,
                                 FocusLayout {
-                                    page: (whole(bounds.size.width), whole(bounds.size.height)),
-                                    card: (whole(card.size.width), whole(card.size.height)),
-                                    line_top: whole(line.origin.y - top),
-                                    line_bottom: whole(line.origin.y + line.size.height - top),
+                                    page: (at(bounds.size.width), at(bounds.size.height)),
+                                    card: (at(card.size.width), at(card.size.height)),
+                                    line_top: at(line.origin.y - top),
+                                    line_bottom: at(line.origin.y + line.size.height - top),
+                                    scale: window.scale_factor(),
                                 },
                             );
                         },

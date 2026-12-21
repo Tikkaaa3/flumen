@@ -1285,7 +1285,7 @@ impl PdfView {
             return;
         }
         PdfReport::copied(cx, &text);
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        crate::replay::write_clipboard(ClipboardItem::new_string(text), cx);
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {

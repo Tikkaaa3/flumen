@@ -1,9 +1,11 @@
 # Proves exporting a Space as Markdown from its row menu: a seeded Pages
 # Space and Canvas Space, each with text, checklists, a card, a code block, an
 # image, and ink, are exported to a folder. The checks read the two .md files,
-# every picture they link, the app's notices, and the replay's times: a click
-# on the row's star runs while the canvas export is still writing, so the app
-# stayed responsive.
+# every picture they link, the app's notices, and the replay's times. Each
+# export waits for its notice before the next menu opens, since opening a
+# row's menu clears the notice line. A launch of its own then exports the
+# Canvas again and clicks Star in the row's menu while that export is still
+# writing, so the app stayed responsive.
 #   pwsh -File scripts/check-export.ps1
 # It sends no input through Windows and never takes the foreground. The launch
 # passes --no-activate and --no-companion and drives the window with --replay,
@@ -17,6 +19,7 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Set-Location (Split-Path $PSScriptRoot -Parent)
+. "$PSScriptRoot\notes-bar.ps1"
 
 cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
@@ -37,6 +40,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 10, [int]$quit
     $timed = @($timed) + @{ at = $t - $gap + $quitAfter; quit = $true }
     $path = Join-Path $Data "$name.json"
     [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
+    Save-NoteRows $path $timed
     $path
 }
 function Invoke-Flumen([string]$dir, [string]$replay) {
@@ -62,7 +66,9 @@ function Invoke-Flumen([string]$dir, [string]$replay) {
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     }
     if ($p.ExitCode -ne 0 -or $stderr.Result.Trim()) { throw "flumen exited $($p.ExitCode) after ${replay}: $($stderr.Result)" }
-    @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+    $lines = @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+    Assert-NoteRows $replay $lines
+    $lines
 }
 function Get-Dump([string]$dir) {
     $dump = & "$examples\dump.exe" $dir 2>$null
@@ -73,6 +79,8 @@ function Key([string]$key) { @{ key = $key } }
 function Text([string]$text) { @{ text = $text } }
 function Click([string]$probe, [int]$nth = 0) { @{ click = $probe; nth = $nth } }
 function Wait([string]$probe, [int]$nth = 0) { @{ wait = $probe; nth = $nth } }
+# Stars a note from its row's menu.
+function Star([string]$title, [int]$nth) { (Note-Row click $title $nth @{ button = 'right' }), (Wait 'row-menu-star'), (Click 'row-menu-star') }
 function Export-Step([string]$path) { @{ export = $path } }
 function Read-Steps([string[]]$lines) {
     $steps = [Collections.Generic.List[object]]::new()
@@ -181,17 +189,17 @@ $existingHash = (Get-FileHash -Algorithm SHA256 $existingMd).Hash
 $before = Get-Dump $dir
 
 $steps = @(
-    (Wait 'space-row' 1)
+    (Note-Row wait 'Exported Canvas' 1)
     (Click 'row-more' 0)
     (Wait 'row-menu-export')
     (Export-Step $pagesMd)
-    (Click 'row-star' 0)
     (Wait 'filter-notice')
     (Click 'notice-dismiss')
+    (Star 'Exported Pages' 0)
+    (Wait 'row-more' 1)
     (Click 'row-more' 1)
     (Wait 'row-menu-export')
     (Export-Step $canvasMd)
-    (Click 'row-star' 1)
     (Wait 'filter-notice')
     (Click 'notice-dismiss')
     (Click 'row-more' 0)
@@ -219,32 +227,21 @@ Check ($exports.Count -eq 3) "each of the three Export actions finished on the b
 Check ($exports.Count -ge 2 -and $exports[0].Ok -and $exports[1].Ok -and $exports[0].Path -ceq $pagesMd -and $exports[1].Path -ceq $canvasMd) "the Pages and Canvas exports succeeded to the picked paths"
 Check ($exports.Count -ge 3 -and -not $exports[2].Ok -and -not (Test-Path $badMd)) "an export whose folder is a file fails, and writes no file"
 
-$exportIx = @(0..($steps.Count - 1) | Where-Object { $steps[$_].ContainsKey('export') })
-if ($exportIx.Count -eq 4) {
-    $canvasIx = $exportIx[1]
-    $start = $read[$canvasIx].At
-    $next = $read[$canvasIx + 1]
-    $canvas = $exports[1]
-    Check ($next.Kind -eq 'click' -and $start -le $next.At -and $next.At -lt $canvas.At) "the star click ran between the Canvas export's step and its finish, so the app stayed responsive ($($next.At - $start) ms into a $($canvas.Ms) ms export)"
-} else {
-    Check $false 'the export steps are in the replay'
-}
 
 $pagesNotice = "Exported to $pagesMd"
 $canvasNotice = "Exported to $canvasMd"
 Check (@($lists | Where-Object { $_.Notice -ceq $pagesNotice }).Count -ge 1) "the list says where the Pages export went"
 Check (@($lists | Where-Object { $_.Notice -ceq $canvasNotice }).Count -ge 1) "the list says where the Canvas export went"
-Check (@($lists | Where-Object { $_.Notice -like "Couldn't export*" }).Count -ge 1) "the list says the failed export couldn't run"
+Check (@($lists | Where-Object { $_.Notice -like "Couldn$([char]0x2019)t export*" }).Count -ge 1) "the list says the failed export couldn't run"
 $refusal = 'Existing Plan.md already exists. Pick it in the dialog to replace it.'
 Check (@($lists | Where-Object { $_.Notice -ceq $refusal }).Count -ge 1) "the list refuses a picked path whose .md it did not confirm ($refusal)"
 Check ((Test-Path -LiteralPath $existingMd) -and ((Get-FileHash -Algorithm SHA256 $existingMd).Hash -ceq $existingHash) -and ([IO.File]::ReadAllText($existingMd, $utf8) -ceq $existingText)) 'the existing .md is byte-for-byte unchanged'
 Check (-not (Test-Path -LiteralPath $existingFiles)) 'the refused export created no files folder beside it'
 Check (@($exports | Where-Object { $_.Path -ceq "$noExt.md" }).Count -eq 0) 'no export ran for the path without an extension'
 $starred = @($lists | Where-Object {
-        @($_.Rows | Where-Object { $_.Title -ceq 'Exported Pages' -and $_.Star }).Count -eq 1 -and
-        @($_.Rows | Where-Object { $_.Title -ceq 'Exported Canvas' -and $_.Star }).Count -eq 1
+        @($_.Rows | Where-Object { $_.Title -ceq 'Exported Pages' -and $_.Star }).Count -eq 1
     })
-Check ($starred.Count -ge 1) "both clicks on a row's star landed while the exports ran"
+Check ($starred.Count -ge 1) "Star in the Pages row's menu landed after its export"
 
 $stored = @(Get-ChildItem (Join-Path $dir 'images') -File | Select-Object -First 1)
 Check ($stored.Count -eq 1) "the seed stored one image ($($stored.Count))"
@@ -257,7 +254,7 @@ $pagesLinks = @(Links $pages)
 $pagesDrawings = @($pagesLinks | Where-Object { $_ -like '*drawing-*.png' })
 $pagesImages = @($pagesLinks | Where-Object { $_ -like '*image-*.png' })
 Check ($pages.Contains('The quick brown fox jumps over the lazy dog.') -and $pages.Contains('- [ ] Buy milk') -and $pages.Contains('- [x] Ship the build')) 'the Pages .md holds its text and both checklist states'
-Check ($pages.Contains("**Q:** What is two plus two?`n**A:** Four")) 'the Pages .md holds its card'
+Check ($pages.Contains("**Q:** What is two plus two?`n**A:** Four")) "the Pages .md holds its card ($([regex]::Match($pages, '(?s)\*\*Q:.{0,80}').Value -replace "`n", '\n'))"
 Check ($pages.Contains('```rust') -and $pages.Contains('println!("exported");')) 'the Pages .md holds its Rust code block'
 Check ($pagesLinks.Count -eq 4 -and $pagesDrawings.Count -eq 3 -and $pagesImages.Count -eq 1) "the Pages .md links three drawings and one image ($($pagesLinks -join ', '))"
 Check ($pagesDrawings.Count -eq 3 -and ($pagesDrawings -join ',') -ceq 'Exported Pages files/drawing-1.png,Exported Pages files/drawing-2.png,Exported Pages files/drawing-3.png') "the Pages drawings are named in order next to the file ($($pagesDrawings -join ', '))"
@@ -298,6 +295,55 @@ Check ($canvasPng -and $canvasPng.Size -ceq $canvasPx) "the Canvas drawing decod
 Check ($canvasPng -and $canvasPng.Ink -gt 0) "the Canvas drawing shows stroke ink left of its image, before px $imagePx ($($canvasPng.Ink) sampled ink pixels)"
 Check ($canvasImages.Count -eq 1 -and $stored.Count -eq 1 -and (Same-File (Asset-Path $canvasMd $canvasImages[0]) $storedPath)) 'the Canvas image is a byte-for-byte copy of the stored image'
 
+# Star while an export runs, in a launch of its own: the Canvas is exported
+# again and the row's menu opens at once. Its notice is waited for after the
+# click; the menu's opening clears a notice already shown, so a wait that
+# times out means the export finished before the menu opened, and the click
+# could not have landed during it.
+$concurrentMd = Join-Path $out 'Exported Canvas again.md'
+$steps = @(
+    (Note-Row wait 'Exported Canvas' 1)
+    (Click 'row-more' 1)
+    (Wait 'row-menu-export')
+    (Export-Step $concurrentMd)
+    (Star 'Exported Canvas' 1)
+    (Wait 'filter-notice')
+)
+$concurrentIx = 3
+$run = $null
+try {
+    $run = Invoke-Flumen $dir (Save-Replay 'export-star' $steps)
+} catch {
+    Check $false "the export-and-star replay ran to its end ($($_.Exception.Message))"
+}
+if ($run) {
+    $read = Read-Steps $run
+    $exports = Read-Exports $run
+    $lists = Read-Lists $run
+    Check ($read.Count -eq @($steps).Count + 1) "the export-and-star replay ran all its steps and quit ($($read.Count) step lines)"
+    $again = @($exports | Where-Object { $_.Path -ceq $concurrentMd })
+    $click = if ($read.Count -gt $concurrentIx + 3) { $read[$concurrentIx + 3] }
+    if ($again.Count -eq 1 -and $again[0].Ok -and $click) {
+        $start = $read[$concurrentIx].At
+        $offsets = @($read[($concurrentIx + 1)..($concurrentIx + 3)] | ForEach-Object { "$($_.Kind) +$($_.At - $start)" }) -join ', '
+        Check ($click.Kind -eq 'click' -and $start -le $click.At -and $click.At -lt $again[0].At) "the star click ran between the Canvas export's step and its finish, so the app stayed responsive ($($click.At - $start) ms into a $($again[0].Ms) ms export, finished at +$($again[0].At - $start); $offsets ms)"
+    } else {
+        Check $false "the second Canvas export finished to its path and the star click ran ($($again.Count) exports)"
+    }
+    Check (@($lists | Where-Object { $_.Notice -ceq "Exported to $concurrentMd" }).Count -ge 1) 'the list says where the export beside the star went'
+    $starredCanvas = @($lists | Where-Object { @($_.Rows | Where-Object { $_.Title -ceq 'Exported Canvas' -and $_.Star }).Count -eq 1 })
+    Check ($starredCanvas.Count -ge 1) "Star in the Canvas row's menu landed while its export ran"
+    $concurrent = if (Test-Path -LiteralPath $concurrentMd) { [IO.File]::ReadAllText($concurrentMd) } else { '' }
+    $concurrentLinks = @(Links $concurrent)
+    $want = $canvas.Replace('Exported Canvas files/', 'Exported Canvas again files/')
+    Check ($canvas -and $concurrent -ceq $want) 'the export beside the star wrote the same Canvas .md, its links in its own files folder'
+    $same = @(for ($i = 0; $i -lt $canvasLinks.Count; $i++) {
+            if ($i -lt $concurrentLinks.Count -and (Test-Path -LiteralPath (Asset-Path $concurrentMd $concurrentLinks[$i])) -and
+                (Same-File (Asset-Path $canvasMd $canvasLinks[$i]) (Asset-Path $concurrentMd $concurrentLinks[$i]))) { $i }
+        })
+    Check ($concurrentLinks.Count -eq $canvasLinks.Count -and $same.Count -eq $canvasLinks.Count -and $canvasLinks.Count -eq 2) "every file it links is a byte-for-byte copy of the first Canvas export's ($($same.Count) of $($canvasLinks.Count))"
+}
+
 $after = Get-Dump $dir
 Check (($before -join "`n") -ceq ($after -join "`n")) "exporting wrote nothing in the data folder ($($before.Count) and $($after.Count) dump lines)"
 
@@ -322,7 +368,7 @@ New-Item -ItemType Directory -Force $againFiles | Out-Null
 [IO.File]::WriteAllText((Join-Path $againFiles 'drawing-7.png'), 'from an earlier export', $utf8)
 $dialogError = 'no save dialog for the test'
 $steps = @(
-    (Wait 'space-row' 1)
+    (Note-Row wait 'Exported Canvas' 1)
     (Click 'row-more' 0)
     (Wait 'row-menu-export')
     (Export-Step $againMd)
@@ -343,7 +389,7 @@ $steps = @(
     (Wait 'filter-notice')
     (Key 'tab')
     (Click 'notice-dismiss')
-    (Wait 'space-row' 1)
+    (Note-Row wait 'Exported Canvas' 1)
     (Click 'row-more' 0)
     (Wait 'row-menu-export')
     @{ export = @{ fails = $dialogError } }
@@ -379,14 +425,14 @@ if ($leftIx.Count -eq 1 -and $dismissIx.Count -eq 1 -and $read.Count -gt $dismis
     Check $false 'the leave, return, and dismiss steps ran'
     Check $false 'the notice went once it was dismissed'
 }
-Check (@($lists | Where-Object { $_.Notice -ceq "Couldn't open the save dialog: $dialogError" }).Count -ge 1) 'a save dialog that fails to open says so on the export line'
+Check (@($lists | Where-Object { $_.Notice -ceq "Couldn$([char]0x2019)t open the save dialog: $dialogError" }).Count -ge 1) 'a save dialog that fails to open says so on the export line'
 Check ($exports.Count -eq 3) 'the failed dialog started no export'
 
 $keptMdHash = if (Test-Path -LiteralPath $keptMd) { (Get-FileHash -Algorithm SHA256 -LiteralPath $keptMd).Hash } else { '' }
 $keptState = Files-State $keptFiles
 Get-ChildItem (Join-Path $tidyDir 'images') -File | Remove-Item
 $steps = @(
-    (Wait 'space-row' 1)
+    (Note-Row wait 'Exported Canvas' 1)
     (Click 'row-more' 0)
     (Wait 'row-menu-export')
     (Export-Step $keptMd)

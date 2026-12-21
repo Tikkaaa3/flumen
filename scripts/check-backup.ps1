@@ -19,6 +19,7 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Set-Location (Split-Path $PSScriptRoot -Parent)
+. "$PSScriptRoot\notes-bar.ps1"
 
 cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
@@ -38,6 +39,7 @@ function Save-Replay([string]$name, [object[]]$steps, [switch]$NoQuit, [int]$gap
     if (-not $NoQuit) { $timed = @($timed) + @{ at = $t - $gap + $quitAfter; quit = $true } }
     $path = Join-Path $Data "$name.json"
     [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
+    Save-NoteRows $path $timed
     $path
 }
 
@@ -108,7 +110,9 @@ function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @(), [s
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
         Stop-ChildFlumen $p.Id
     }
-    @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+    $lines = @($stdout.Result -split "`r?`n" | Where-Object { $_ })
+    Assert-NoteRows $replay $lines
+    $lines
 }
 
 function Get-Dump([string]$dir) {
@@ -143,7 +147,21 @@ function Expand-Zip([string]$zip, [string]$out) {
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $out)
 }
 
-function Data-Lines($lines) { @($lines | Where-Object { $_ -notmatch '^view ' }) }
+# A dump's lines without its views, and without the empty scratch note the app
+# opens when there is no tab to come back to. Each launch here makes one and
+# drops it as it quits, so a backup made while the app runs, and a folder the
+# app was stopped on, hold it. Only one may be there, and only with no text: a
+# second one, or one with a line in it, stays in and fails the comparison.
+function Data-Lines($lines) {
+    $lines = @($lines | Where-Object { $_ -notmatch '^view ' })
+    for ($i = 0; $i + 1 -lt $lines.Count; $i++) {
+        $ends = $i + 2 -ge $lines.Count -or $lines[$i + 2] -cmatch '^(space|task|session|card|completion) '
+        if ($lines[$i] -ceq 'space "Untitled"' -and $lines[$i + 1] -ceq 'p [] ""' -and $ends) {
+            return @($lines | Select-Object -SkipIndex $i, ($i + 1))
+        }
+    }
+    $lines
+}
 function Task-Lines($lines) { @($lines | Where-Object { $_ -cmatch '^task ' }) }
 function Session-Lines($lines) { @($lines | Where-Object { $_ -cmatch '^session ' }) }
 function Space-Heads($lines) { @($lines | Where-Object { $_ -cmatch '^space ' }) }
@@ -152,14 +170,17 @@ function Sorted([object[]]$items) { (@($items | Sort-Object) -join "`n") }
 function Dump-Titles($lines, [string]$head) {
     Sorted @($lines | Where-Object { $_ -cmatch "^$head $quoted" -and $Matches[1] -cne '"Inbox"' } | ForEach-Object { $Matches[1] })
 }
+# The notes the app lists for a dump's folder: its own, and the empty scratch
+# note the launch opens.
+function Listed-Titles($lines) { Sorted @(@((Dump-Titles $lines 'space') -split "`n") + '"Untitled"') }
 # The titles of the rows in the last snapshot of one --report-focus list,
-# if it was drawn at or after $since.
-function Shown-Titles($lines, [string]$list, [string]$row, [long]$since = 0) {
+# if it was drawn at or after $since. $like is what must follow the title.
+function Shown-Titles($lines, [string]$list, [string]$row, [long]$since = 0, [string]$like = '') {
     $titles = @()
     $keep = $false
     foreach ($line in $lines) {
         if ($line -cmatch "^$list snapshot=.* unix-ms=(\d+)$") { $titles = @(); $keep = [long]$Matches[1] -ge $since }
-        elseif ($keep -and $line -cmatch "^$row ix=\d+ .*?title=$quoted") { $titles += $Matches[1] }
+        elseif ($keep -and $line -cmatch "^$row ix=\d+ .*?title=$quoted$like") { $titles += $Matches[1] }
     }
     Sorted $titles
 }
@@ -215,7 +236,8 @@ $missing = @($images | Where-Object { $entries -notcontains "images/$_" })
 $zipImages = @($entries | Where-Object { $_ -like 'images/*' })
 Check (($entries -contains 'manifest.json') -and ($entries -contains 'flumen.db') -and $missing.Count -eq 0 -and $zipImages.Count -eq $images.Count) "the zip holds manifest.json, flumen.db, and every image ($($entries.Count) entries, $($zipImages.Count) images)"
 $manifest = Get-ZipText $zip 'manifest.json' | ConvertFrom-Json
-$active = @(Space-Heads $beforeDump | Where-Object { $_ -notmatch '^space "Inbox"' }).Count
+# The scratch note the app opened for the launch is in the count.
+$active = @(Space-Heads $beforeDump | Where-Object { $_ -notmatch '^space "Inbox"' }).Count + 1
 Check ($manifest.app -eq 'flumen' -and [int]$manifest.format -eq 1 -and [int]$manifest.spaces -eq $active -and [int]$manifest.images -eq $images.Count) "the manifest names Flumen and the backup's counts ($($manifest.spaces) Spaces, $($manifest.images) images)"
 
 $zipDir = Join-Path $Data 'zip-check'
@@ -244,7 +266,9 @@ $steps = @(
     @{ wait = 'settings-restore-confirm' }
     @{ click = 'settings-restore-cancel' }
     @{ wait = 'settings-restore' }
-    @{ wait = 'space-row' }
+    @{ key = 'escape' }
+    @{ wait = 'settings-closed' }
+    @{ wait = 'tree-note' }
 )
 $run = Invoke-Flumen $dir (Save-Replay 'cancel' $steps) -Extra '--report-focus'
 Check (@($run | Where-Object { $_ -like 'replay step=*' }).Count -eq @($steps).Count + 1) "the cancel replay opened the confirm, cancelled it, kept running, and quit"
@@ -259,7 +283,7 @@ $cancelLine = @($run | Where-Object { $_ -cmatch '^replay step=2 click unix-ms=\
 $cancelAt = if ($cancelLine.Count -eq 1 -and $cancelLine[0] -cmatch '(\d+)$') { [long]$Matches[1] } else { [long]::MaxValue }
 # The notes bar shows the whole time, so the last list it drew is what it lists.
 $shown = Shown-Titles $run 'spaces-list' 'spaces-row'
-Check ($shown -and $shown -ceq (Dump-Titles $changedDump 'space')) "after Cancel the app still lists the current Spaces, not the backup's ($($shown -replace "`n", ', '))"
+Check ($shown -and $shown -ceq (Listed-Titles $changedDump)) "after Cancel the app still lists the current Spaces, not the backup's ($($shown -replace "`n", ', '))"
 
 # Restore through Settings, confirm the dialog, and let the app restart.
 $steps = @(
@@ -299,7 +323,7 @@ Check ($keptDb -like 'integrity=ok*' -and $keptDb -notlike '*missing-images=*') 
 # must show the backup's Spaces, tasks, and images.
 $again = Join-Path $Data 'after restore.zip'
 $steps = @(
-    @{ wait = 'space-row' }
+    @{ wait = 'tree-note' }
     @{ key = 'ctrl-4' }
     @{ wait = 'task-row' }
     @{ backup = $again }
@@ -308,10 +332,13 @@ $steps = @(
 $run = Invoke-Flumen $dir (Save-Replay 'reopen' $steps) -Extra '--report-focus'
 Check (@($run | Where-Object { $_ -like 'replay step=*' }).Count -eq @($steps).Count + 1) "the app opened on the restored folder, ran its steps, and quit"
 $shown = Shown-Titles $run 'spaces-list' 'spaces-row'
-Check ($shown -and $shown -ceq (Dump-Titles $beforeDump 'space')) "the reopened app lists the backup's Spaces ($($shown -replace "`n", ', '))"
-$shown = Shown-Titles $run 'tasks' 'task-row'
+Check ($shown -and $shown -ceq (Listed-Titles $beforeDump)) "the reopened app lists the backup's Spaces ($($shown -replace "`n", ', '))"
+$shown = Shown-Titles $run 'tasks' 'task-row' -like ' done=false '
 $expected = Dump-Titles $beforeDump 'task open'
 Check ($shown -and $shown -ceq $expected) "the reopened app lists the backup's open tasks ($(@($shown -split "`n").Count) rows, $(@($expected -split "`n").Count) expected)"
+$shown = Shown-Titles $run 'tasks' 'task-row' -like ' done=true '
+$expected = Dump-Titles $beforeDump 'task done'
+Check ($shown -and $shown -ceq $expected) "and its finished tasks in Done ($(@($shown -split "`n").Count) rows)"
 $line = @($run | Where-Object { $_ -cmatch '^backup spaces=\d+ images=\d+ ' })
 Check ($line.Count -eq 1 -and $line[0] -cmatch "^backup spaces=$backupSpaces images=$($images.Count) ") "the reopened app backs up the backup's Space and image counts ($($line -replace ' zip=.*', ''))"
 
@@ -346,8 +373,8 @@ $steps = @(
 $run = Invoke-Flumen $dir (Save-Replay 'dialogs' $steps)
 Check (@($run | Where-Object { $_ -like 'replay step=*' }).Count -eq @($steps).Count + 1) "the dialog replay ran its steps and quit"
 $failedDialogs = @($run | Where-Object { $_ -like 'dialog-failed *' })
-Check ($failedDialogs.Count -eq 2 -and $failedDialogs[0] -ceq 'dialog-failed text="Couldn''t open the save dialog: no save dialog for the test"') "Back up now says its save dialog failed to open ($(if ($failedDialogs.Count) { $failedDialogs[0] }))"
-Check ($failedDialogs.Count -eq 2 -and $failedDialogs[1] -ceq 'dialog-failed text="Couldn''t open the file dialog: no open dialog for the test"') "Restore from backup says its open dialog failed to open ($(if ($failedDialogs.Count -ge 2) { $failedDialogs[1] }))"
+Check ($failedDialogs.Count -eq 2 -and $failedDialogs[0] -ceq "dialog-failed text=`"Couldn$([char]0x2019)t open the save dialog: no save dialog for the test`"") "Back up now says its save dialog failed to open ($(if ($failedDialogs.Count) { $failedDialogs[0] }))"
+Check ($failedDialogs.Count -eq 2 -and $failedDialogs[1] -ceq "dialog-failed text=`"Couldn$([char]0x2019)t open the file dialog: no open dialog for the test`"") "Restore from backup says its open dialog failed to open ($(if ($failedDialogs.Count -ge 2) { $failedDialogs[1] }))"
 Check (@($run | Where-Object { $_ -like 'backup spaces=*' -or $_ -like 'restore-info *' -or $_ -like 'restore-refused *' }).Count -eq 0) 'neither failed dialog started a backup or a restore'
 
 if ($script:failures -gt 0) {

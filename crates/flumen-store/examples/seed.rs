@@ -2548,9 +2548,32 @@ fn seed_export_pages<P: Persist>(
         if current != kind {
             edit(library, &|range| Edit::SetKind { range, kind });
         }
+        // A new card already holds its answer line, and the end is in it, so
+        // the question goes at the card's start.
+        let answer = match text.split_once('\n') {
+            Some((question, answer)) if kind == BlockKind::Card => {
+                let start = flumen_model::Point {
+                    block: end.block,
+                    offset: 0,
+                };
+                let document = library.document(space).unwrap();
+                let range = document.range(start, start).unwrap();
+                let insert = Edit::Insert {
+                    range,
+                    text: question.to_owned(),
+                    marks: MarkSet::EMPTY,
+                    by: InsertBy::Paste,
+                };
+                library
+                    .edit(space, Selection::caret(start).into(), insert, now)
+                    .expect("the question goes in");
+                answer
+            }
+            _ => text,
+        };
         edit(library, &|range| Edit::Insert {
             range,
-            text: text.to_owned(),
+            text: answer.to_owned(),
             marks: MarkSet::EMPTY,
             by: InsertBy::Paste,
         });

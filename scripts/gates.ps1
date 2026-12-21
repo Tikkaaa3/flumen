@@ -18,20 +18,27 @@ param(
     # and nine at once failed two timing checks that pass alone,
     # check-focus's second (1071 ms, rule 990 to 1060) and check-canvas's
     # fill-in (19 of 20 views).
-    [int]$Parallel = 6
+    [int]$Parallel = 6,
+    # For check-gates.ps1: the files to treat as changed, repo-relative, in
+    # place of git's, and a folder whose gates.psd1 and scripts stand in for
+    # the standing gates.
+    [string[]]$Changed,
+    [string]$TestGates
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-# Paths that need no gate. check.ps1 reads no Markdown: no crate pulls a
-# .md file in with include_str!, so rustdoc tests never see one.
+# Paths that need no gate: documentation no crate reads.
 $needNothing = @('docs/**', '**/*.md')
+# Markdown the app embeds with include_str! (mcp/skill.rs), which the build
+# and the skill's tests in check.ps1 read. $needNothing never skips it.
+$embedded = @('crates/flumen/skill/**')
 
 # Paths that every gate depends on: the model, the store and its examples
 # the checks seed and dump with, the replay runner and the reports every
 # check reads, the shell, the app's startup, and the shared helpers.
-$everyGate = @(
+$everyGate = @('scripts/notes-bar.ps1',
     'Cargo.toml', 'Cargo.lock', 'crates/*/Cargo.toml', 'rust-toolchain*',
     'crates/flumen-model/**', 'crates/flumen-store/src/**', 'crates/flumen-store/migrations/**',
     'crates/flumen-store/examples/**', 'crates/flumen-store/fixtures/**',
@@ -61,8 +68,10 @@ $pdf = @('crates/flumen/src/pdf/**', 'crates/flumen/build.rs', 'crates/flumen/ex
 # list it themselves, never through $everyGate.
 $gates = @(
     @{ Name = 'check'; Run = 'first'; Args = @()
-        Paths = @('crates/*/tests/**', '**/*_tests.rs', 'crates/flumen-model/src/timer/tests.rs',
-            'crates/flumen-model/src/library/fixture.rs', 'spikes/**', 'scripts/check.ps1', '.gitignore', '.gitattributes') }
+        Paths = @($embedded, 'crates/*/tests/**', '**/*_tests.rs', 'crates/flumen-model/src/timer/tests.rs',
+            'crates/flumen-model/src/library/fixture.rs', 'spikes/**', 'scripts/check.ps1', 'scripts/check-gates.ps1', '.gitignore', '.gitattributes') }
+    @{ Name = 'check-gates'; Run = 'beside'; Args = @()
+        Paths = @('scripts/check-gates.ps1', 'crates/flumen/src/mcp/skill.rs') }
     @{ Name = 'check-crash'; Run = 'beside'; Args = @()
         Paths = @('crates/flumen-store/tests/crash.rs', 'crates/flumen-store/tests/support/**', 'scripts/check-crash.ps1') }
     @{ Name = 'check-ink'; Run = 'beside'; Args = @()
@@ -161,6 +170,11 @@ $gates = @(
     $paths = if ($_.Run -in 'beside', 'alone') { $everyGate + $own } else { $own }
     [pscustomobject]@{ Name = $_.Name; Run = $_.Run; Long = [bool]$_.Long; Args = $_.Args; Own = $own; Paths = $paths; Script = "scripts\$($_.Name).ps1" }
 }
+if ($TestGates) {
+    $gates = @((Import-PowerShellDataFile (Join-Path $TestGates 'gates.psd1')).Gates | ForEach-Object {
+            [pscustomobject]@{ Name = $_.Name; Run = $_.Run; Long = $false; Args = @($_.Args | Where-Object { $_ }); Own = @($_.Paths); Paths = @($_.Paths); Script = Join-Path $TestGates "$($_.Name).ps1" }
+        })
+}
 $checkOnly = ($gates | Where-Object Name -eq 'check').Own
 
 function Test-Glob([string]$path, [string]$glob) {
@@ -194,9 +208,10 @@ if ($All) {
         $why[$g.Name] = '-Only'
     }
 } else {
-    $changed = Get-ChangedFiles
+    # pwsh -File passes `-Changed a,b` as one string.
+    $changed = if ($Changed) { @($Changed -split ',') } else { Get-ChangedFiles }
     foreach ($file in $changed) {
-        if (Find-Glob $file $needNothing) { continue }
+        if ((Find-Glob $file $needNothing) -and -not (Find-Glob $file $embedded)) { continue }
         if (-not $why.Contains('check')) { $why['check'] = $file }
         $hit = $false
         $testOnly = [bool](Find-Glob $file $checkOnly)
@@ -238,18 +253,38 @@ $env:NO_COLOR = '1'
 $running = [Collections.Generic.List[object]]::new()
 $results = [Collections.Generic.List[object]]::new()
 
+# Whether a gate's script declares a -Data parameter, read from the script's
+# own param block, so a comment, a string or a long header can't mislead it.
+function Test-TakesData([string]$script) {
+    $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path, [ref]$null, [ref]$errors)
+    if ($errors) { throw "$script does not parse: $($errors[0].Message)" }
+    [bool]($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Data' })
+}
+
 # The gates that take -Data get a folder of this run's own. Their default
 # is one fixed folder under %TEMP%, which two checkouts running the same
 # gate at once would share.
 $takesData = @{}
-foreach ($g in $gates) { $takesData[$g.Name] = (Get-Content $g.Script -TotalCount 60) -match '^\s*\[string\]\$Data' }
+foreach ($g in $selected) { $takesData[$g.Name] = Test-TakesData $g.Script }
 $env:FLUMEN_FLOAT_SHOTS = Join-Path $logs 'float-shots'
+
+# One command line from separate arguments. Start-Process joins an array
+# with spaces and quotes nothing, so a path with a space would reach the
+# gate as two arguments. Each one is quoted as the C runtime and .NET split
+# a command line: backslashes double only before a quote or the closing one.
+function Join-Arguments([string[]]$list) {
+    @($list | ForEach-Object {
+            if ($_ -and $_ -notmatch '[\s"]') { $_ }
+            else { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+        }) -join ' '
+}
 
 function Start-Gate($gate, [string]$suffix) {
     $log = Join-Path $logs "$($gate.Name)$suffix.log"
     $data = if ($takesData[$gate.Name]) { @('-Data', (Join-Path $logs "data-$($gate.Name)$suffix")) } else { @() }
     $p = Start-Process $pwsh -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err" `
-        -ArgumentList (@('-NoProfile', '-File', $gate.Script) + $gate.Args + $data)
+        -ArgumentList (Join-Arguments (@('-NoProfile', '-File', $gate.Script) + $gate.Args + $data))
     $run = [pscustomobject]@{ Gate = $gate; Process = $p; Log = $log; Clock = [Diagnostics.Stopwatch]::StartNew(); Beside = $false }
     $script:running.Add($run)
     if ($script:running.Count -gt 1) { foreach ($r in $script:running) { $r.Beside = $true } }

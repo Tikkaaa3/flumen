@@ -173,7 +173,7 @@ impl DocumentEditor {
                         e.paste(&Paste, w, cx)
                     })
                     .bound(boxed::<Paste>, PAGE)
-                    .enabled(cx.read_from_clipboard().is_some()),
+                    .enabled(crate::replay::read_clipboard(cx).is_some()),
                     MenuRow::new(
                         "menu-select-all",
                         tx("Select all"),
@@ -260,7 +260,7 @@ impl DocumentEditor {
                         e.paste(&Paste, w, cx)
                     })
                     .bound(boxed::<Paste>, PICKED_BOX)
-                    .enabled(cx.read_from_clipboard().is_some()),
+                    .enabled(crate::replay::read_clipboard(cx).is_some()),
                     MenuRow::new("menu-duplicate", tx("Duplicate"), |e: &mut Self, w, cx| {
                         e.duplicate_pick(w, cx);
                     })
@@ -312,7 +312,7 @@ impl DocumentEditor {
                     e.paste(&Paste, w, cx)
                 })
                 .bound(boxed::<Paste>, PICKED_BOX)
-                .enabled(cx.read_from_clipboard().is_some()),
+                .enabled(crate::replay::read_clipboard(cx).is_some()),
                 MenuRow::new(
                     "menu-link-card",
                     tx("Link card\u{2026}"),

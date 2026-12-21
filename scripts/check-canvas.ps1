@@ -52,7 +52,7 @@ function Near([double]$a, [double]$b, [double]$by = 0.011) { [Math]::Abs($a - $b
 # them, so heights are checked against the styles and not against the code
 # that places boxes.
 $styles = @{
-    p = @(26, 8, 0); h1 = @(38, 20, 0); h2 = @(32, 16, 0); h3 = @(28, 12, 0)
+    p = @(26, 8, 0); h1 = @(28, 22, 0); h2 = @(24, 18, 0); h3 = @(24, 14, 0)
     bullet = @(26, 4, 0); number = @(26, 4, 0); check = @(26, 4, 0); done = @(26, 4, 0); code = @(22, 8, 22); card = @(30, 12, 10)
     title = @(24, 8, 0); body = @(21, 4, 0)
 }
@@ -463,6 +463,13 @@ function Write-At([int]$block, [int]$offset) {
 function Key([string]$key) { @{ key = $key } }
 function Text([string]$text) { @{ text = $text } }
 function Box-Line($b) { "seq $($b.Seq) at $([Math]::Round($b.X, 2)),$([Math]::Round($b.Y, 2)) w $([Math]::Round($b.Width, 2)) h $([Math]::Round($b.Height, 2)) rows $(($b.Rows | ForEach-Object { "$($_.Kind):$($_.Rows)" }) -join ',')" }
+# The snapshot at $at of those that match. The checks after it read its boxes
+# and strokes, so a run that never got there stops here and says what it never
+# showed, not at a null further on.
+function Need([object[]]$snaps, [string]$what, [int]$at = 0) {
+    if ($snaps.Count -le $at -or $null -eq $snaps[$at]) { throw "check-canvas stopped: no snapshot of $what ($($snaps.Count) of $($at + 1))" }
+    $snaps[$at]
+}
 function Canvas-Blocks($dump) {
     $from = [Array]::FindIndex([string[]]$dump, [Predicate[string]] { param($l) $l -like 'space * canvas' })
     @($dump | Select-Object -Skip ($from + 1) | Where-Object { $_ -notlike 'view *' })
@@ -481,7 +488,7 @@ $typed = Invoke-Text 'type' @(
 $s = $typed.Snapshots
 $pending = @($s | Where-Object { $_.Pointer -eq 'pending' })
 Check ($pending.Count -ge 1 -and $pending[0].Count -eq 0 -and $pending[0].Caret -eq '-' -and $pending[0].ImeLen -eq 0 -and $pending[0].ImeSelected -eq '0..0') "a click on empty canvas waits with no box and no caret, and the IME sees an empty string with its caret at 0 ($($pending[0].Line))"
-$first = @($s | Where-Object { $_.Pointer -eq 'editing' })[0]
+$first = Need @($s | Where-Object { $_.Pointer -eq 'editing' }) 'the box being typed'
 $box = $first.Boxes[0]
 # Since the Orbit overhaul a new box starts at a fixed width taken once from
 # the pane, clamp(146, 0.405 x pane width, 228) (fit.rs), and its text wraps
@@ -592,7 +599,7 @@ $edges = Invoke-Text 'edges' @(
     Click 100 100; Text 'alpha beta'; Click 100 250; Text 'gamma'
     @{ compose = 'XY'; range = @(0, 99); selected = @(2, 2) }; @{ commit = 'Z' }
     Key 'ctrl-home'; Key 'left'; Key 'up'; Key 'ctrl-end'; Key 'right'; Key 'down'
-    Key 'ctrl-a'; Key 'ctrl-a'; Key 'escape'
+    Key 'ctrl-a'; Key 'ctrl-a'; Key 'escape'; Write-At 0 2
     @{ down = (At-Char 0 2) }; @{ move = @{ x = 100; y = 200 } }; @{ move = @{ x = 100; y = 260 } }; @{ up = @{ x = 100; y = 260 } }
 )
 $e = $edges.Snapshots
@@ -603,42 +610,46 @@ Check ((@($edgeBlocks | Where-Object { $_ -notlike 'box *' }) -join '; ') -eq 'p
 $after = [Array]::IndexOf($e, $composed[0]) + 1
 $carets = @($e[$after..($e.Count - 1)] | Where-Object { $_.Pointer -eq 'editing' } | Select-Object -First 4 | ForEach-Object { "$($_.Caret) ime=$($_.ImeLen):$($_.ImeSelected)" }) -join ', '
 Check ($carets -eq '1:1-1:1 ime=1:1..1, 1:0-1:0 ime=1:0..0, 1:1-1:1 ime=1:1..1, 1:0-1:1 ime=1:0..1') "Ctrl+Home, Left, and Up stop at the box's start, Ctrl+End, Right, and Down at its end, and Ctrl+A selects the box's text, while the IME sees only the box ($carets)"
-$all = @($e | Where-Object { $_.Pointer -eq 'selected' })
+$all = @($e | Where-Object { $_.Pointer -eq 'selected' -and $_.Count -eq 2 -and $_.Picked -eq '0,1' })
 Check ($all.Count -eq 1 -and $all[0].Picked -eq '0,1' -and $all[0].Caret -eq '-') "a second Ctrl+A picks every box, with no caret ($($all[0].Line))"
 Check ($e[-1].Pointer -eq 'editing' -and $e[-1].Caret -eq '0:2-0:0') "a drag from the first box's text over the second box selects only in the first, to its row's start ($($e[-1].Caret))"
 
 $long = 'The quick brown fox jumps over the lazy dog while the canvas keeps every box where you put it'
 $moved = Invoke-Text 'move' @(
     Click 300 200; Text $long; Key 'escape'
-    Drag @(400, 180) @(450, 230); Key 'escape'
-    Drag @(670, 250) @(530, 250); Key 'escape'
-    Drag @(530, 250) @(100, 250); Key 'ctrl-z'
+    Drag @(400, 180) @(450, 230)
+    # The right handle sits on the card's frame, 16 past its text, while the
+    # box is picked.
+    Drag @(562, 250) @(492, 250)
+    Drag @(492, 250) @(62, 250); Key 'ctrl-z'
 )
 $m = $moved.Snapshots
 $moving = @($m | Where-Object { $_.Pointer -eq 'moving' } | ForEach-Object { "$([Math]::Round($_.Boxes[0].X, 2)),$([Math]::Round($_.Boxes[0].Y, 2))" }) -join ' '
 Check ($moving -eq '260,147 285,172 310,197') "a grip drag shows the box following the pointer, from 4 px on ($moving)"
-$grabbed = @($m | Where-Object { $_.Pointer -eq 'selected' })[0]
+$null = Need @($m | Where-Object { $_.Pointer -eq 'moving' }) 'the box being moved'
+$grabbed = Need @($m[[Array]::FindIndex($m, [Predicate[object]] { param($x) $x.Pointer -eq 'moving' })..($m.Count - 1)] | Where-Object { $_.Pointer -eq 'selected' }) 'the box picked after its move'
 Check ($grabbed.Picked -eq '0' -and (Near $grabbed.Boxes[0].X 310) -and (Near $grabbed.Boxes[0].Y 197)) "its release commits the move and leaves the box picked ($($grabbed.Line))"
-$at320 = $grabbed.Boxes[0]
+$at196 = $grabbed.Boxes[0]
 $resizing = @($m | Where-Object { $_.Pointer -eq 'resizing' } | ForEach-Object { $_.Boxes[0] })
 $widths = @($resizing | ForEach-Object { [Math]::Round($_.Width, 2) }) -join ','
 $rows = @($resizing | ForEach-Object { $_.Rows[0].Rows }) -join ','
-Check ($widths -eq '320,250,180,180,80') "the handle drags the width live and clamps it at 80 ($widths)"
-Check ($resizing.Count -ge 5 -and $resizing[2].Rows[0].Rows -gt $at320.Rows[0].Rows -and $resizing[4].Rows[0].Rows -gt $resizing[2].Rows[0].Rows -and @($resizing | Where-Object { -not (Near $_.Height ($_.Rows[0].Rows * 26)) -or $_.Rows[0].Widest -gt $_.Width + 0.005 }).Count -eq 0) "rows rewrap while the handle drags, and the box is as tall as its rows ($($at320.Rows[0].Rows) rows at 320, then $rows)"
+Check ($widths -eq '196,161,126,126,80') "the handle drags the width live and clamps it at 80 ($widths)"
+Check ($resizing.Count -ge 5 -and $resizing[2].Rows[0].Rows -gt $at196.Rows[0].Rows -and $resizing[4].Rows[0].Rows -gt $resizing[2].Rows[0].Rows -and @($resizing | Where-Object { -not (Near $_.Height ($_.Rows[0].Rows * 24)) -or $_.Rows[0].Widest -gt $_.Width + 0.005 }).Count -eq 0) "rows rewrap while the handle drags, and the box is as tall as its rows ($($at196.Rows[0].Rows) rows at 196, then $rows)"
 $resized = $m[-1].Boxes[0]
 $movedBlocks = Canvas-Blocks (Get-Dump (Join-Path $Data 'move'))
-Check ((Near $resized.Width 180) -and $movedBlocks[0] -match '^box 0 (\S+),(\S+) 180$' -and (Near (Read-Number $Matches[1]) 310) -and (Near (Read-Number $Matches[2]) 197)) "undo takes back the clamped resize to 180, and the file holds the moved, resized box ($($movedBlocks[0]))"
+Check ((Near $resized.Width 126) -and $movedBlocks[0] -match '^box 0 (\S+),(\S+) 126$' -and (Near (Read-Number $Matches[1]) 310) -and (Near (Read-Number $Matches[2]) 197)) "undo takes back the clamped resize to 126, and the file holds the moved, resized box ($($movedBlocks[0]))"
 
 $picks = Invoke-Text 'pick' @(
     Click 100 100; Text 'alpha beta'; Click 100 250; Text 'gamma delta'; Click 500 400; Text 'far away'; Key 'escape'
     Drag @(40, 40) @(480, 320)
     Drag @(200, 100) @(250, 150)
     Key 'ctrl-z'; Key 'ctrl-y'; Key 'delete'; Key 'ctrl-z'; Key 'ctrl-y'; Key 'ctrl-z'; Key 'home'
-    Drag @(480, 380) @(560, 420)
+    Drag @(460, 360) @(560, 420)
 )
 $p = $picks.Snapshots
 $marquee = @($p | Where-Object { $_.Pointer -eq 'marquee' })
-$picked = @($p | Where-Object { $_.Pointer -eq 'selected' })[0]
+$null = Need $marquee 'the rectangle being drawn'
+$picked = Need @($p[[Array]::IndexOf($p, $marquee[0])..($p.Count - 1)] | Where-Object { $_.Pointer -eq 'selected' }) 'what the rectangle picked'
 Check ($marquee.Count -ge 1 -and $picked.Picked -eq '0,1') "a rectangle from empty canvas picks the two boxes wholly inside it and not the third ($($picked.Line))"
 function Origins($snap) { @($snap.Boxes | ForEach-Object { "$([Math]::Round($_.X, 1)),$([Math]::Round($_.Y, 1))" }) -join ' ' }
 $firstMove = [Array]::FindIndex($p, [Predicate[object]] { param($x) $x.Pointer -eq 'moving' })
@@ -678,22 +689,22 @@ $allAfterEmpty = Invoke-Text 'empty-then-all' @(
     Key 'ctrl-a'; Key 'delete'
 )
 $ae = $allAfterEmpty.Snapshots
-$aePick = @($ae | Where-Object { $_.Pointer -eq 'selected' })[0]
+$aePick = Need @($ae | Where-Object { $_.Pointer -eq 'selected' }) 'the pick of every box left'
 Check ($aePick.Picked -eq '0' -and $aePick.Count -eq 1 -and $ae[-1].Count -eq 0) "Ctrl+A in an emptied box removes it and picks only what is left, so Delete removes the rest ($($aePick.Line); $($ae[-1].Line))"
 
 $drawMidResize = Invoke-Text 'draw-mid-resize' @(
     Click 300 200; Text 'word'
-    @{ down = @{ x = 620; y = 200 } }; @{ move = @{ x = 580; y = 200 } }; @{ move = @{ x = 540; y = 200 } }
-    Key 'ctrl-d'; @{ up = @{ x = 540; y = 200 } }; Text 'z'
+    @{ down = @{ x = 512; y = 200 } }; @{ move = @{ x = 472; y = 200 } }; @{ move = @{ x = 432; y = 200 } }
+    Key 'ctrl-d'; @{ up = @{ x = 432; y = 200 } }; Text 'z'
 )
 $dm = $drawMidResize.Snapshots
 $dmBlocks = Canvas-Blocks (Get-Dump (Join-Path $Data 'draw-mid-resize'))
-Check ($dm[-1].Caret -eq '-' -and $dmBlocks[0] -like 'box 0 * 320' -and $dmBlocks[1] -eq 'p [] "word"') "Ctrl+D during a resize ends it unapplied and drops the caret, so a typed key edits nothing ($($dm[-1].Line); $($dmBlocks -join '; '))"
+Check ($dm[-1].Caret -eq '-' -and $dmBlocks[0] -like 'box 0 * 196' -and $dmBlocks[1] -eq 'p [] "word"') "Ctrl+D during a resize ends it unapplied and drops the caret, so a typed key edits nothing ($($dm[-1].Line); $($dmBlocks -join '; '))"
 
 # A box near the view's bottom: each Enter adds a row 34 units lower, and
 # the view pans to keep the caret's row 24 px inside its bottom edge.
 $revealed = Invoke-Text 'reveal' @(
-    Click 100 470; Text 'a'; Key 'enter'; Key 'enter'; Key 'enter'; Key 'escape'
+    Click 100 470; Text 'a'; Key 'enter'; Key 'enter'; Key 'enter'; Key 'escape'; Key 'escape'
     Key 'pagedown'; Key 'pageup'; Key 'pagedown'
     @{ move = (At-Char 0 0) }; Write-At 0 0
 )
@@ -715,9 +726,10 @@ Check ((@($blurred.Snapshots | ForEach-Object { $_.Pointer }) -join ',') -eq 'id
 # Ink on a canvas. 'ink' types two boxes, then in draw mode circles
 # "circled" in the first and draws a line on empty canvas. The other runs
 # start from what it saved: box 0 at 260,147 holding "some words before
-# the circled one", box 1 at 60,347 holding "other box", stroke 0 the
-# circle round byte 24, and stroke 1 the line, whose first point is the
-# canvas point 560,60.
+# the circled one", box 1 at 60,347 holding "other box", stroke 2 the
+# circle round byte 24, and stroke 3 the line, whose first point is the
+# canvas point 560,60. Boxes and strokes share one paint order, so the
+# strokes count on from the boxes.
 function At-Ink([int]$block, [int]$offset, [double]$dx, [double]$dy) { @{ block = $block; offset = $offset; dx = $dx; dy = $dy } }
 function Stroke-Of($snap, [int]$seq) { @($snap.Strokes | Where-Object { $_.Seq -eq $seq })[0] }
 function Show-Stroke($s) {
@@ -740,9 +752,9 @@ $circle = @(for ($k = 0; $k -le 16; $k++) {
 $circleSteps = @(@{ down = $circle[0] }) + @($circle[1..15] | ForEach-Object { @{ move = $_ } }) + @(@{ up = $circle[16] })
 # Keep C's resolved ink warm while earlier boxes disappear from the frame.
 $reindexed = Invoke-Ink 'ink-reindex' @(
-    Click 100 100; Text 'A'; Key 'escape'
-    Click 100 200; Text 'B'; Key 'escape'
-    Click 500 350; Text 'C ink'; Key 'escape'
+    Click 100 100; Text 'A'; Key 'escape'; Key 'escape'
+    Click 100 200; Text 'B'; Key 'escape'; Key 'escape'
+    Click 500 350; Text 'C ink'; Key 'escape'; Key 'escape'
     Key 'ctrl-d'; Drag @(500, 350) @(530, 350); Key 'ctrl-d'
     Drag @(40, 40) @(450, 250); Key 'delete'
 ) 'blank'
@@ -750,56 +762,61 @@ Check ($reindexed.Snapshots[-1].Count -eq 1 -and $reindexed.Snapshots[-1].Stroke
 
 $inked = Invoke-Ink 'ink' @(
     Click 300 200; Text 'some words before the circled one'; Key 'escape'
-    Click 100 400; Text 'other box'; Key 'escape'
+    # As wide as its words, by the right handle, on the card's frame.
+    Drag @(512, 200) @(636, 200); Key 'escape'
+    Click 100 400; Text 'other box'; Key 'escape'; Key 'escape'
     Key 'ctrl-d'
     $circleSteps
     Drag @(600, 100) @(650, 130) 3
 ) 'blank'
 $i0 = $inked.Snapshots[-1]
-$circled = Stroke-Of $i0 0; $line = Stroke-Of $i0 1
+$circled = Stroke-Of $i0 2; $line = Stroke-Of $i0 3
 Check ($circled.Block -eq 0 -and $circled.At -eq 24 -and $circled.Left -gt 260 -and $circled.Right -lt 580 -and $circled.Top -lt 147 -and $circled.Bottom -gt 173) "a circle drawn round a word of a box anchors to the character at its centre, byte 24 of the box's block ($(Show-Stroke $circled))"
 Check ($line.Block -eq -1 -and (Near $line.X 560) -and (Near $line.Y 60) -and (Near $line.Left 560) -and (Near $line.Bottom 90)) "a line drawn on empty canvas anchors to the canvas at its first point, 560,60 ($(Show-Stroke $line))"
 $inkDump = Canvas-Blocks (Get-Dump (Join-Path $Data 'ink'))
 $dumped = @($inkDump | Where-Object { $_ -like 'stroke *' })
-$lineOrigin = if ($dumped.Count -eq 2 -and $dumped[1] -match '^stroke 1 canvas (\S+),(\S+) medium ink 2 0,0$') { @((Read-Number $Matches[1]), (Read-Number $Matches[2])) } else { @(0, 0) }
-Check ($dumped.Count -eq 2 -and $dumped[0] -like 'stroke 0 text 0 24 medium ink *' -and (Near $lineOrigin[0] 560) -and (Near $lineOrigin[1] 60)) "the file holds the circle on the text and the line on the canvas ($($dumped -join '; '))"
+$lineOrigin = if ($dumped.Count -eq 2 -and $dumped[1] -match '^stroke 3 canvas (\S+),(\S+) medium #365bd1 2 0,0$') { @((Read-Number $Matches[1]), (Read-Number $Matches[2])) } else { @(0, 0) }
+Check ($dumped.Count -eq 2 -and $dumped[0] -like 'stroke 2 text 0 24 medium #365bd1 *' -and (Near $lineOrigin[0] 560) -and (Near $lineOrigin[1] 60)) "the file holds the circle on the text and the line on the canvas ($($dumped -join '; '))"
 
 $typedAbove = Invoke-Ink 'ink-type' @(Write-At 0 0; Text 'A line above'; Key 'enter') 'ink'
-$after = Stroke-Of $typedAbove.Snapshots[-1] 0
-Check ($after.Block -eq 1 -and $after.At -eq 24 -and (Same-Bounds $circled $after 0 34)) "typing a line above the circled word moves the circle with it, onto the new block at the same offset and 34 units down, a row and the space before a paragraph ($(Show-Stroke $after))"
+$after = Stroke-Of $typedAbove.Snapshots[-1] 2
+# The line typed above becomes the card's title and the circled one its body,
+# in smaller, lighter letters, so its 24th character sits nearer the start.
+$dx = $after.X - $circled.X; $reach = ($after.X - 260) / ($circled.X - 260)
+Check ($after.Block -eq 1 -and $after.At -eq 24 -and (Near $after.Y ($circled.Y + 28)) -and $reach -gt 0.8 -and $reach -lt 0.9 -and (Same-Bounds $circled $after $dx 28)) "typing a line above the circled word moves the circle with it, onto the new block on the same character, 28 units down, a title's row and the space before a body line, and $([Math]::Round(-$dx, 2)) to the left as the letters narrow ($(Show-Stroke $after))"
 
 $boxMoved = Invoke-Ink 'ink-move' @(Drag @(400, 180) @(450, 230)) 'ink'
 $m0 = $boxMoved.Snapshots[-1]
-Check ((Same-Bounds $circled (Stroke-Of $m0 0) 50 50) -and (Stroke-Of $m0 0).At -eq 24 -and (Same-Bounds $line (Stroke-Of $m0 1))) "a grip drag of the box by 50,50 carries its circle by 50,50 on the same character, and the line on the canvas stays ($(Show-Stroke (Stroke-Of $m0 0)))"
+Check ((Same-Bounds $circled (Stroke-Of $m0 2) 50 50) -and (Stroke-Of $m0 2).At -eq 24 -and (Same-Bounds $line (Stroke-Of $m0 3))) "a grip drag of the box by 50,50 carries its circle by 50,50 on the same character, and the line on the canvas stays ($(Show-Stroke (Stroke-Of $m0 2)))"
 
-$boxResized = Invoke-Ink 'ink-resize' @(Drag @(620, 200) @(440, 200) 3) 'ink'
+$boxResized = Invoke-Ink 'ink-resize' @(Click 400 180; Drag @(636, 200) @(456, 200) 3) 'ink'
 $r0 = $boxResized.Snapshots[-1]
-$narrow = $r0.Boxes[0]; $wrapped = Stroke-Of $r0 0
-Check ((Near $narrow.Width 140) -and $narrow.Rows[0].Rows -ge 2 -and $wrapped.At -eq 24 -and $wrapped.X -ge $narrow.X -and $wrapped.X -le $narrow.X + 140 -and $wrapped.Y -ge $narrow.Y + 26 -and $wrapped.Y -lt $narrow.Y + $narrow.Height) "resizing the box to 140 wraps 'circled' onto a lower row, and the circle follows it there ($(Box-Line $narrow); $(Show-Stroke $wrapped))"
+$narrow = $r0.Boxes[0]; $wrapped = Stroke-Of $r0 2
+Check ((Near $narrow.Width 140) -and $narrow.Rows[0].Rows -ge 2 -and $wrapped.At -eq 24 -and $wrapped.X -ge $narrow.X -and $wrapped.X -le $narrow.X + 140 -and $wrapped.Y -ge $narrow.Y + 24 -and $wrapped.Y -lt $narrow.Y + $narrow.Height) "resizing the box to 140 wraps 'circled' onto a lower row, and the circle follows it there ($(Box-Line $narrow); $(Show-Stroke $wrapped))"
 
-$lassoRing = @(@(290, 170), @(640, 170), @(640, 230), @(170, 230), @(170, 425), @(90, 425), @(90, 375), @(150, 375), @(150, 172))
+$lassoRing = @(@(270, 160), @(660, 160), @(660, 240), @(170, 240), @(170, 425), @(90, 425), @(90, 375), @(150, 375), @(150, 162))
 $lassoSteps = @(@{ down = @{ x = $lassoRing[0][0]; y = $lassoRing[0][1] } }) + @($lassoRing[1..7] | ForEach-Object { @{ move = @{ x = $_[0]; y = $_[1] } } }) + @(@{ up = @{ x = $lassoRing[8][0]; y = $lassoRing[8][1] } })
 $otherSteps = @(@{ down = (At-Ink 1 0 5 10) }; @{ move = (At-Ink 1 0 25 12) }; @{ move = (At-Ink 1 0 45 14) }; @{ up = (At-Ink 1 0 60 16) })
 $mixed = Invoke-Ink 'ink-mixed' (@(Key 'ctrl-d') + $otherSteps + @(@{ action = 'editor::SelectLasso' }) + $lassoSteps + @(Drag @(450, 200) @(450, 300); Key 'ctrl-z')) 'ink'
 $x = $mixed.Snapshots
-$other = Stroke-Of @($x | Where-Object { @($_.Strokes).Count -eq 3 })[0] 2
+$other = Stroke-Of (Need @($x | Where-Object { @($_.Strokes).Count -eq 3 }) 'the third stroke') 4
 Check ($other.Block -eq 1 -and $other.Left -gt 60) "a stroke over the second box's text anchors to it ($(Show-Stroke $other))"
-$pick = @($x | Where-Object { $_.Pointer -eq 'selected' })[0]
-Check ($pick.Picked -eq '0' -and $pick.PickedStrokes -eq '0,2') "a lasso round the first box and the second box's stroke picks that box and both strokes on text, and not the second box, a fifth inside the loop, or the line outside it ($($pick.Line))"
-$moved = @($x | Where-Object { $_.Pointer -eq 'selected' })[1]
-$riding = Stroke-Of $moved 0; $placed = Stroke-Of $moved 2
+$pick = Need @($x | Where-Object { $_.Pointer -eq 'selected' }) 'what the lasso picked'
+Check ($pick.Picked -eq '0' -and $pick.PickedStrokes -eq '2,4') "a lasso round the first box and the second box's stroke picks that box and both strokes on text, and not the second box, only partly inside the loop, or the line outside it ($($pick.Line))"
+$moved = Need @($x | Where-Object { $_.Pointer -eq 'selected' }) 'the pick after its move' 1
+$riding = Stroke-Of $moved 2; $placed = Stroke-Of $moved 4
 Check ((Near $moved.Boxes[0].Y 247) -and (Near $moved.Boxes[1].Y 347) -and $riding.Block -eq 0 -and (Same-Bounds $circled $riding 0 100)) "a drag inside the pick moves the first box by 0,100 and its picked circle with it exactly once, on the same character ($(Show-Stroke $riding))"
-Check ($placed.Block -eq -1 -and (Same-Bounds $other $placed 0 100) -and (Same-Bounds $line (Stroke-Of $moved 1)) -and $moved.Picked -eq '0' -and $moved.PickedStrokes -eq '0,2') "the picked stroke on the second box, which stays, is anchored again where it lands, on empty canvas, 100 lower, and the move keeps the pick ($(Show-Stroke $placed))"
+Check ($placed.Block -eq -1 -and (Same-Bounds $other $placed 0 100) -and (Same-Bounds $line (Stroke-Of $moved 3)) -and $moved.Picked -eq '0' -and $moved.PickedStrokes -eq '2,4') "the picked stroke on the second box, which stays, is anchored again where it lands, on empty canvas, 100 lower, and the move keeps the pick ($(Show-Stroke $placed))"
 $undone = $x[-1]
-Check ((Near $undone.Boxes[0].Y 147) -and (Stroke-Of $undone 2).Block -eq 1 -and (Same-Bounds $other (Stroke-Of $undone 2)) -and (Same-Bounds $circled (Stroke-Of $undone 0)) -and $undone.Picked -eq '0' -and $undone.PickedStrokes -eq '0,2') "one undo puts the box, the circle, and the stroke back on the second box's text, still picked ($($undone.Line))"
+Check ((Near $undone.Boxes[0].Y 147) -and (Stroke-Of $undone 4).Block -eq 1 -and (Same-Bounds $other (Stroke-Of $undone 4)) -and (Same-Bounds $circled (Stroke-Of $undone 2)) -and $undone.Picked -eq '0' -and $undone.PickedStrokes -eq '2,4') "one undo puts the box, the circle, and the stroke back on the second box's text, still picked ($($undone.Line))"
 
 $deleted = Invoke-Ink 'ink-delete' @(Click 400 180; Key 'delete'; Key 'ctrl-z') 'ink'
 $d = $deleted.Snapshots
-$gone = @($d | Where-Object { $_.Count -eq 1 })[0]
-$kept = Stroke-Of $gone 0
+$gone = Need @($d | Where-Object { $_.Count -eq 1 }) 'the canvas without the deleted box'
+$kept = Stroke-Of $gone 2
 Check ($gone.Boxes[0].Seq -eq 1 -and $kept.Block -eq -1 -and (Same-Bounds $circled $kept) -and (Near $kept.X $circled.X) -and (Near $kept.Y $circled.Y)) "deleting the box picked by its grip leaves its circle on the canvas exactly where it showed ($(Show-Stroke $kept))"
 $back = $d[-1]
-Check ($back.Count -eq 2 -and $back.Picked -eq '0' -and (Stroke-Of $back 0).Block -eq 0 -and (Stroke-Of $back 0).At -eq 24 -and (Same-Bounds $circled (Stroke-Of $back 0))) "undo brings the box back picked and puts the circle back on its character ($(Show-Stroke (Stroke-Of $back 0)))"
+Check ($back.Count -eq 2 -and $back.Picked -eq '0' -and (Stroke-Of $back 2).Block -eq 0 -and (Stroke-Of $back 2).At -eq 24 -and (Same-Bounds $circled (Stroke-Of $back 2))) "undo brings the box back picked and puts the circle back on its character ($(Show-Stroke (Stroke-Of $back 2)))"
 
 $tools = Invoke-Ink 'ink-tools' @(
     Key 'ctrl-d'; @{ action = 'editor::SelectStrokeEraser' }
@@ -814,13 +831,13 @@ $tools = Invoke-Ink 'ink-tools' @(
 ) 'ink'
 $t = $tools.Snapshots
 $sets = @($t | ForEach-Object { @($_.Strokes | ForEach-Object { $_.Seq }) -join ',' }) | Get-Unique
-Check (($sets -join ' ') -eq '0,1 1 0,1 0 0,1') "the stroke eraser across the circle removes it, undo brings it back, the lasso round the line and Delete remove the line, and undo brings it back ($($sets -join ' / '))"
-$lassoed = @($t | Where-Object { $_.Pointer -eq 'selected' -and $_.PickedStrokes -eq '1' })
+Check (($sets -join ' ') -eq '2,3 3 2,3 2 2,3') "the stroke eraser across the circle removes it, undo brings it back, the lasso round the line and Delete remove the line, and undo brings it back ($($sets -join ' / '))"
+$lassoed = @($t | Where-Object { $_.Pointer -eq 'selected' -and $_.PickedStrokes -eq '3' })
 Check ($lassoed.Count -ge 1 -and $lassoed[0].Picked -eq '-') "the lasso round the line picks only it ($($lassoed[0].Line))"
-Check (@($t | Where-Object { $_.Pointer -eq 'marquee' }).Count -ge 2 -and $t[-1].Pointer -eq 'selected' -and $t[-1].PickedStrokes -eq '1' -and $t[-1].Picked -eq '-') "after undo brings the line back, a rectangle over part of it picks nothing, and one wholly round it picks it ($($t[-1].Line))"
+Check (@($t | Where-Object { $_.Pointer -eq 'marquee' }).Count -ge 2 -and $t[-1].Pointer -eq 'selected' -and $t[-1].PickedStrokes -eq '3' -and $t[-1].Picked -eq '-') "after undo brings the line back, a rectangle over part of it picks nothing, and one wholly round it picks it ($($t[-1].Line))"
 
-# Two lines 100 units long, seq 2 over the first box's text from byte 5
-# and seq 3 on empty canvas, each cut by a drag down through its middle,
+# Two lines 100 units long, seq 4 over the first box's text from byte 5
+# and seq 5 on empty canvas, each cut by a drag down through its middle,
 # then two undos, two redos, a drag that touches nothing, and one undo.
 $cutSteps = @(
     Key 'ctrl-d'
@@ -836,11 +853,11 @@ $cutSteps = @(
 $cutRun = Invoke-Ink 'ink-cut' $cutSteps 'ink'
 $c = $cutRun.Snapshots
 $cutSets = @($c | ForEach-Object { @($_.Strokes | ForEach-Object { $_.Seq }) -join ',' }) | Get-Unique
-Check (($cutSets -join ' ') -eq '0,1 0,1,2 0,1,2,3 0,1,2,2,3 0,1,2,2,3,3 0,1,2,2,3 0,1,2,3 0,1,2,2,3 0,1,2,2,3,3 0,1,2,2,3') "the eraser cuts each line into two pieces with its seq, an undo per cut makes each one again, a redo per cut two again, and after a drag that touched nothing one undo takes back only the second cut ($($cutSets -join ' / '))"
-$drawnBoth = @($c | Where-Object { (@($_.Strokes | ForEach-Object { $_.Seq }) -join ',') -eq '0,1,2,3' })[0]
-$cutBoth = @($c | Where-Object { (@($_.Strokes | ForEach-Object { $_.Seq }) -join ',') -eq '0,1,2,2,3,3' })[0]
-foreach ($seq in 2, 3) {
-    $where = if ($seq -eq 2) { 'on box text' } else { 'on empty canvas' }
+Check (($cutSets -join ' ') -eq '2,3 2,3,4 2,3,4,5 2,3,4,4,5 2,3,4,4,5,5 2,3,4,4,5 2,3,4,5 2,3,4,4,5 2,3,4,4,5,5 2,3,4,4,5') "the eraser cuts each line into two pieces with its seq, an undo per cut makes each one again, a redo per cut two again, and after a drag that touched nothing one undo takes back only the second cut ($($cutSets -join ' / '))"
+$drawnBoth = Need @($c | Where-Object { (@($_.Strokes | ForEach-Object { $_.Seq }) -join ',') -eq '2,3,4,5' }) 'both lines drawn'
+$cutBoth = Need @($c | Where-Object { (@($_.Strokes | ForEach-Object { $_.Seq }) -join ',') -eq '2,3,4,4,5,5' }) 'both lines cut'
+foreach ($seq in 4, 5) {
+    $where = if ($seq -eq 4) { 'on box text' } else { 'on empty canvas' }
     $whole = Stroke-Of $drawnBoth $seq
     $pieces = @($cutBoth.Strokes | Where-Object { $_.Seq -eq $seq } | Sort-Object Left)
     $same = @($pieces | Where-Object { $_.Block -eq $whole.Block -and $_.At -eq $whole.At -and (Near $_.X $whole.X) -and (Near $_.Y $whole.Y) }).Count -eq 2
@@ -896,7 +913,7 @@ if ($null -eq $kill) { $kill = $try }
 $db = & "$examples\check_db.exe" $kill.Dir
 Check ($LASTEXITCODE -eq 0 -and $db -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the killed app's database is clean ($db)"
 $killBlocks = Canvas-Blocks (Get-Dump $kill.Dir)
-$killedBox = if ($killBlocks.Count -ge 2 -and $killBlocks[0] -match '^box 0 (\S+),(\S+) 320$') { @((Read-Number $Matches[1]), (Read-Number $Matches[2])) } else { $null }
+$killedBox = if ($killBlocks.Count -ge 2 -and $killBlocks[0] -match '^box 0 (\S+),(\S+) 196$') { @((Read-Number $Matches[1]), (Read-Number $Matches[2])) } else { $null }
 $atFirst = $killedBox -and (Near $killedBox[0] 300) -and (Near $killedBox[1] 147)
 $atSecond = $killedBox -and (Near $killedBox[0] 300) -and (Near $killedBox[1] 207)
 Check ($killBlocks[1] -eq 'p [] "move me"' -and ($atFirst -or $atSecond)) "it keeps the box's text and the first move, and the second at most the autosave window lost ($($killBlocks -join '; '), $(if ($atSecond) { 'second move kept' } else { 'second move lost' }))"

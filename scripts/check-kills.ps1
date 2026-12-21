@@ -114,13 +114,17 @@ function Save-Replay([string]$path, [object[]]$steps, [int]$gap = 50) {
     @($timed).Count
 }
 
+# Makes a note from the notes bar's + menu and names it.
+function New-Note([string]$kind, [string]$name) {
+    (Click 'notes-new'), (Wait $kind), (Click $kind), (Wait 'note-name'), (Key 'f2'), (Text $name), (Key 'enter')
+}
+
 # The replay keeps typing, drawing, promoting lines, ticking tasks, making,
-# renaming, and trashing Spaces on both layouts, and capturing on Home for
+# renaming, and trashing notes on both layouts, and writing scratch notes for
 # about 6 seconds, past the longest delay a run may use.
 $steps = @(
-    (Key 'ctrl-2'), (Key 'ctrl-2'), (Wait 'new-pages')
-    (Click 'new-pages'), (Wait 'space-trash')
-    (Text 'Kill test pages'), (Key 'enter')
+    (Wait 'notes-new')
+    (New-Note 'new-pages' 'Kill test pages')
     (Text '[] Kill task one'), (Key 'enter'), (Key 'backspace')
     (Text 'A paragraph typed while the harness watches for a clean kill.'), (Key 'enter')
     (Text 'Second paragraph with more words to save.'), (Key 'enter')
@@ -135,10 +139,10 @@ $steps = @(
     (Key 'ctrl-4'), (Wait 'tasks-add')
     (Click 'tasks-add'), (Text 'Kill typed task'), (Key 'enter'), (Wait 'task-row' 1)
     (Click 'task-check' 0)
-    (Key 'ctrl-1'), (Wait 'home-capture')
+    (Key 'ctrl-1'), (Wait 'note-name')
     (Text 'Capture during the kill test.'), (Key 'enter')
-    (Key 'ctrl-2'), (Key 'ctrl-2'), (Wait 'new-pages')
-    (Click 'new-canvas'), (Wait 'space-trash'), (Text 'Kill test canvas'), (Key 'enter')
+    (Key 'ctrl-2'), (Wait 'notes-new')
+    (New-Note 'new-canvas' 'Kill test canvas')
     @{ down = (View 300 200) }, @{ up = (View 300 200) }
     (Text 'Words in a canvas box.'), (Key 'enter'), (Text 'A second line in the box.')
     (Key 'ctrl-d')
@@ -146,16 +150,16 @@ $steps = @(
     (Key 'escape')
     @{ down = (View 500 500) }, @{ up = (View 500 500) }
     (Text 'Another box of words.'), (Key 'enter'), (Text 'with a second line.')
-    (Key 'ctrl-2'), (Wait 'space-row' 0)
-    (RightClick 'space-row' 0), (Wait 'row-menu-rename'), (Click 'row-menu-rename'), (Wait 'note-rename')
-    (Text 'Renamed Canvas'), (Key 'enter'), (Wait 'row-title' 0)
-    (RightClick 'space-row' 0), (Wait 'row-menu-trash'), (Click 'row-menu-trash'), (Wait 'spaces-list-keys')
-    (Click 'new-pages'), (Wait 'space-trash'), (Text 'Kill pages two'), (Key 'enter')
+    # The newest note is the bar's first row, so row 0 is the canvas.
+    (RightClick 'tree-note' 0), (Wait 'row-menu-rename'), (Click 'row-menu-rename'), (Wait 'row-rename-field' 0)
+    (Text 'Renamed Canvas'), (Key 'enter')
+    (RightClick 'tree-note' 0), (Wait 'row-menu-trash'), (Click 'row-menu-trash'), (Wait 'tree-note')
+    (New-Note 'new-pages' 'Kill pages two')
     (Text '[] Toggle me'), (Key 'enter'), (Key 'backspace'), (Text 'Typing in the replacement Space while saves run.')
     @{ down = (Block 0 0 -17) }, @{ up = (Block 0 0 -17) }
     (Key 'ctrl-4'), (Wait 'tasks-add'), (Click 'tasks-add'), (Text 'Another typed kill task'), (Key 'enter'), (Wait 'task-row' 0)
     (Click 'task-check' 0), (Click 'tasks-view' 2), (Wait 'tasks-done'), (Click 'tasks-view' 0), (Wait 'tasks-add')
-    (Key 'ctrl-1'), (Wait 'home-capture'), (Text 'A draft line that autosaves.'), (Key 'shift-enter'), (Text 'Second draft line.')
+    (Key 'ctrl-1'), (Wait 'note-name'), (Text 'A draft line that autosaves.'), (Key 'shift-enter'), (Text 'Second draft line.')
 )
 $stepCount = Save-Replay $replayPath $steps
 
@@ -318,6 +322,27 @@ $ran = @($run.Out -split "`r?`n" | Where-Object { $_ -like 'replay step=*' }).Co
 if ($ran -ne $stepCount) { throw "the replay smoke run printed $ran of $stepCount step lines" }
 $problem = Get-DbProblem $smoke
 if ($problem) { throw "the replay smoke run left a bad database: $problem" }
+# The runs below count kills while this replay edits, which means nothing
+# unless the edits it makes are the ones that reach the disk.
+$smokeDump = Get-DumpLines $smoke
+if ($null -eq $smokeDump) { throw 'dump failed on the replay smoke run' }
+$wanted = @(
+    'space "Kill test pages"'
+    'done [] "Kill task one"'
+    'p [] "Second paragraph with more words to save."'
+    'space "Kill pages two"'
+    'p [] "Typing in the replacement Space while saves run."'
+    'p [] "Capture during the kill test."'
+    'p [] "Second draft line."'
+)
+$lost = @($wanted | Where-Object { $smokeDump -cnotcontains $_ -or $templateDump -ccontains $_ })
+if ($lost) { throw "the replay smoke run saved no $($lost -join ', ')" }
+foreach ($title in 'Kill typed task', 'Another typed kill task') {
+    if (-not @($smokeDump | Where-Object { $_ -cmatch "^task (open|done) `"$title`" " })) { throw "the replay smoke run saved no task $title" }
+}
+$newStrokes = @($smokeDump | Where-Object { $_ -clike 'stroke *' }).Count - @($templateDump | Where-Object { $_ -clike 'stroke *' }).Count
+if ($newStrokes -ne 1) { throw "the replay smoke run left $newStrokes new strokes on notes out of the Trash, not 1" }
+if (@($smokeDump | Where-Object { $_ -cmatch '^space "(Kill test|Renamed) Canvas"' })) { throw 'the replay smoke run did not trash the canvas it renamed' }
 Remove-Item -Recurse -Force $smoke
 
 $smoke = Join-Path $Data 'smoke-restore'

@@ -160,11 +160,11 @@ impl Host for EditorHost<'_, '_> {
     }
 
     fn copy(&mut self, text: String) {
-        self.cx.write_to_clipboard(ClipboardItem::new_string(text));
+        crate::replay::write_clipboard(ClipboardItem::new_string(text), self.cx);
     }
 
     fn clipboard(&mut self) -> Option<String> {
-        self.cx.read_from_clipboard().and_then(|item| item.text())
+        crate::replay::read_clipboard(self.cx).and_then(|item| item.text())
     }
 
     fn pass(&mut self, key: Key) {

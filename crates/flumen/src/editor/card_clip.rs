@@ -61,7 +61,7 @@ impl DocumentEditor {
         });
         let mark = format!("{MARK}:{}:{n}", std::process::id());
         COPIED.with(|slot| *slot.borrow_mut() = Some((mark.clone(), copied)));
-        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(text, mark));
+        crate::replay::write_clipboard(ClipboardItem::new_string_with_metadata(text, mark), cx);
         true
     }
 
@@ -111,7 +111,7 @@ impl DocumentEditor {
     /// they land as blocks of their own at the caret, on a note space as a
     /// new box, picked. False leaves the key to the rest.
     pub(super) fn paste_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(item) = cx.read_from_clipboard() else {
+        let Some(item) = crate::replay::read_clipboard(cx) else {
             return false;
         };
         let Some(mark) = item.metadata().filter(|mark| mark.starts_with(MARK)) else {
