@@ -3,7 +3,7 @@
 //! calendars it shows.
 
 use crate::i18n::{tr, tx};
-use flumen_model::CalendarId;
+use flumen_model::{CalendarId, WebUrl};
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, Role, Stateful, Subscription, Toggled, Window,
     div, prelude::*, px,
@@ -19,6 +19,9 @@ use crate::settings::{button, detail_text, group, nested, setting_row, tinted_bu
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;
+
+/// What Flumen does with an account's data, in full.
+const PRIVACY_POLICY: &str = "https://flumennote.app/privacy/";
 
 pub struct CalendarSettings {
     calendars: Entity<Calendars>,
@@ -254,6 +257,29 @@ impl Render for CalendarSettings {
             )
             .into_any_element()
         };
+        if can {
+            // Google asks that this stands where the person signs in.
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .px(px(16.))
+                    .py(px(10.))
+                    .child(div().flex_1().min_w_0().child(detail_text(
+                        tr("Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google."),
+                        &theme,
+                    )))
+                    .child(
+                        button("google-privacy", tr("Privacy policy"), &theme)
+                            .flex_none()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|_, _, _, cx| open_privacy_policy(cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
         if !can {
             rows.push(account(
                 vec![note(
@@ -353,12 +379,13 @@ impl Render for CalendarSettings {
                     "google-calendar ix={ix} name={:?} shown={on}",
                     calendar.name
                 ));
+                let shows = switch(("google-calendar", ix), calendar.name.clone(), on, &theme)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.calendars.update(cx, |c, cx| c.set_shown(id, !on, cx));
+                    }));
                 rows.push(nested(
-                    switch(("google-calendar", ix), calendar.name.clone(), on, &theme)
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.calendars.update(cx, |c, cx| c.set_shown(id, !on, cx));
-                        })),
+                    div().px(px(16.)).py(px(4.)).child(shows),
                     false,
                     ix + 1 < count,
                     &theme,
@@ -366,17 +393,19 @@ impl Render for CalendarSettings {
             }
             if let Some(name) = task_name {
                 rows.push(
-                    note(
-                        trf!(
-                            "Tasks with a date go to the calendar \u{201c}{name}\u{201d}.",
-                            name = name
-                        ),
-                        None,
-                        &theme,
-                    )
-                    .into_any_element(),
+                    div()
+                        .px(px(16.))
+                        .py(px(10.))
+                        .child(note(
+                            trf!(
+                                "Tasks with a date go to the calendar \u{201c}{name}\u{201d}.",
+                                name = name
+                            ),
+                            None,
+                            &theme,
+                        ))
+                        .into_any_element(),
                 );
-                rows.push(div().h(px(6.)).into_any_element());
             }
         }
         report.push(format!(
@@ -450,6 +479,20 @@ impl Render for CalendarSettings {
             .flex_col()
             .children(all)
             .children(dialog)
+    }
+}
+
+/// Opens the privacy policy in the browser. A replay prints it instead.
+fn open_privacy_policy(cx: &App) {
+    if crate::replay::probing(cx) {
+        println!("link-open url={PRIVACY_POLICY}");
+        return;
+    }
+    let opened = WebUrl::parse(PRIVACY_POLICY)
+        .ok_or_else(|| "not a web address".to_owned())
+        .and_then(|url| platform::open_link(&url));
+    if let Err(error) = opened {
+        eprintln!("flumen: opening the privacy policy failed: {error}");
     }
 }
 

@@ -60,6 +60,19 @@ msgstr "Додати посилання .ics"
 msgid "Google account"
 msgstr "Обліковий запис Google"
 
+#. In Settings' Calendars section, above the Google sign-in. What Flumen does
+#. with the person's Google Calendar. "its own calendar" is the separate calendar
+#. Flumen makes in the person's Google account.
+#: calendars/settings.rs
+msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google."
+msgstr "Flumen показує події Google поруч із завданнями й додає завдання з датою до власного календаря. Ваші дані Google передаються лише між цим комп’ютером і Google."
+
+#. A button in Settings' Calendars section, beside the text about Google data. It
+#. opens Flumen's privacy policy in the web browser. Keep it short.
+#: calendars/settings.rs
+msgid "Privacy policy"
+msgstr "Політика конфіденційності"
+
 #. Shown in Settings' Calendars section when this copy of Flumen was built
 #. without the Google sign-in.
 #: calendars/settings.rs

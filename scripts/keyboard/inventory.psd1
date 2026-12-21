@@ -756,7 +756,7 @@
         # The calendars, which check-calendars.ps1 drives.
         'calendar-event', 'focus-next-event', 'calendar-row', 'calendar-refresh', 'calendar-remove', 'calendar-problem',
         'calendar-link', 'calendar-add', 'calendar-refused', 'google-sign-in', 'google-cancel', 'google-sync',
-        'google-sign-out', 'google-calendar', 'google-problem',
+        'google-sign-out', 'google-privacy', 'google-calendar', 'google-problem',
         'storage-summary', 'storage-copy', 'pdf-view', 'pdf-ready', 'pdf-missing', 'pdf-message', 'pdf-confirm', 'pdf-notice',
         'pdf-find-count', 'pdf-app-notice', 'pdf-app-notice-details',
         # The details panel, which the walk opens by its line.
