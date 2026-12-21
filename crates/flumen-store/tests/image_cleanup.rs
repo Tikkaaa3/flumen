@@ -3,7 +3,7 @@
 //!
 //! The app cleans them once at launch, before any undo history exists. A
 //! cleanup later in a session, as emptying the Trash once ran, removes the
-//! file of an image block Undo can still bring back (M32 review M1).
+//! file of an image block Undo can still bring back.
 
 #[path = "support/block_on.rs"]
 mod block_on;

@@ -1,4 +1,4 @@
-//! M31b, the agent interface: what is asked, what is given back, and the
+//! The agent interface: what is asked, what is given back, and the
 //! one-call jobs, through the same handler the pipe calls.
 
 use serde_json::{Value, json};

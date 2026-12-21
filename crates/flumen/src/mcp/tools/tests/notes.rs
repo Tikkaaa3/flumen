@@ -1451,7 +1451,8 @@ fn change_by_part_of_a_block_keeps_its_other_words_and_shows_what_it_replaced() 
         &[],
     );
     let note = log.to_string();
-    // Round 3's call: part of the line as find, only the new words as
+    // A call an AI app made in testing: part of the line as find, only the
+    // new words as
     // markdown. It would have left `- (Claude Code)`.
     let err = bench.err(
         "edit_page",

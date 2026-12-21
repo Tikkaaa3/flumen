@@ -188,7 +188,7 @@ pub(crate) fn plan(conn: &Connection) -> rusqlite::Result<()> {
     plan_draft(conn, inbox_updated)
 }
 
-/// The capture box's unsent text, which 2.0 never shows, becomes a scratch
+/// The capture box's unsent text, which Flumen never shows, becomes a scratch
 /// note of its own: a paragraph per line that isn't blank, as a capture of
 /// it would have been.
 fn plan_draft(conn: &Connection, at: i64) -> rusqlite::Result<()> {
@@ -281,8 +281,8 @@ fn free_id(conn: &Connection, wanted: &[u8; 16]) -> rusqlite::Result<Vec<u8>> {
     Err(rusqlite::Error::InvalidQuery)
 }
 
-/// A note's name from its first text, as 2.0 names a note after its first
-/// line when migration 41 shipped.
+/// A note's name from its first text, as the app named a note after its
+/// first line when migration 41 shipped.
 pub(crate) fn title_of(text: &str) -> Option<String> {
     let line = text
         .split(['\n', '\r', '\u{2028}', '\u{2029}'])

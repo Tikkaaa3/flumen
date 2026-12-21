@@ -347,7 +347,7 @@ fn a_stroke_id_another_note_holds_stays_with_each_note() {
 /// and the pages' text before it asks for the note's document. Those rows
 /// name the note while still waiting for the autosave window, so the load
 /// once broke the writer's "nothing pending for a space it loads" assert
-/// (M27's panic on opening a PDF note). The load commits them first.
+/// (a panic on opening a PDF note, once). The load commits them first.
 #[test]
 fn opening_a_pdf_note_loads_after_its_page_count_and_text_are_recorded() {
     let dir = tempfile::tempdir().unwrap();

@@ -997,7 +997,7 @@ pub fn publish_app(
             if let Err(err) = remove_mcp_entries(client) {
                 report.problem(kind, err);
             }
-            // A connection code a Flumen before 2.0 wrote goes.
+            // A connection code an older Flumen wrote goes.
             if let Some(path) = &client.files.code_env
                 && let Err(err) = super::clients::remove_code_env(path)
             {
@@ -1055,7 +1055,7 @@ pub fn home_matches(settings: &McpSettings, home: Option<&Path>) -> bool {
 }
 
 /// Whether this Flumen may write into the apps: Connect set them up from
-/// this same program, or from none it recorded (before M32). A dev build
+/// this same program, or from none it recorded (an older build). A dev build
 /// on the installed build's data folder leaves the installed build's
 /// paths in the apps until the user connects or updates them there.
 pub fn exe_matches(settings: &McpSettings, exe: &Path) -> bool {
@@ -1623,7 +1623,7 @@ mod tests {
         ] {
             assert!(body.contains(job), "{job}: {body}");
         }
-        // M31b fix round 1: one command per shell call, the Log job says
+        // Found in testing: one command per shell call, the Log job says
         // when, and each topic comes with its read.
         assert!(
             body.contains("the `flumen` command, one per shell call"),

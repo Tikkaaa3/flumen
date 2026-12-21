@@ -1,4 +1,4 @@
-//! Sharing with AI apps in the notes bar (M31): **Share with AI** on a
+//! Sharing with AI apps in the notes bar: **Share with AI** on a
 //! folder's menu, the one small AI mark on shared folders and on the notes
 //! AI apps can see, and the question a move asks before it makes a private
 //! note visible to them.

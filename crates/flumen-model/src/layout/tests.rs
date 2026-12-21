@@ -1101,9 +1101,10 @@ fn a_hub_with_as_many_lines_as_are_checked_stays_quick() {
     assert!(faults(&req, &out).overlaps.is_empty());
 }
 
-// Round 2 of M31's testers: an architecture three agents drew from the
-// same words, sized as the tools measured it. The line from the API to the
-// search index passes two layers, and ran through the auth service's box.
+// A diagram AI apps drew in testing: an architecture three agents drew
+// from the same words, sized as the tools measured it. The line from the
+// API to the search index passes two layers, and ran through the auth
+// service's box.
 
 /// The lines, each with how wide its label showed.
 const ORBIT_EDGES: [(&str, &str, f32); 14] = [
@@ -1402,7 +1403,7 @@ fn obstacles_are_kept_clear_of_like_pinned_boxes_and_given_no_place() {
 
 #[test]
 fn boxes_piled_below_a_far_pinned_box_never_overlap() {
-    // Found in M32: far out, a gap smaller than a step of f32 rounds away,
+    // Found in testing: far out, a gap smaller than a step of f32 rounds away,
     // so a push left a box touching the one it was pushed past, and the
     // push used up its steps on it instead of passing the next one.
     let mut nodes = vec![LayoutNode::new("a", 100., 40.)];
@@ -1430,7 +1431,7 @@ fn boxes_piled_below_a_far_pinned_box_never_overlap() {
 
 #[test]
 fn a_box_beside_a_pinned_box_comes_back_exactly_where_it_was_placed() {
-    // Found in M32: placed through its unit's corner, it came back about
+    // Found in testing: placed through its unit's corner, it came back about
     // 1e-5 off.
     for beside in [
         Beside::RightOf,

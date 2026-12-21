@@ -1,7 +1,7 @@
 # The smoke check of tabs and the two panes, in the running app, on the
 # main path: five notes opened from the list into tabs, a tab moved by
 # Ctrl+Shift+Page Up, closed by its x and by Ctrl+W and both brought back
-# by Ctrl+Shift+T, and the new tab page by Ctrl+T. M19b's Split then goes
+# by Ctrl+Shift+T, and the new tab page by Ctrl+T. Split then goes
 # on, off, and on by Ctrl+\, a click and F6 move the keys between the
 # panes, and every drag of the demo's Dragging tabs board runs through the
 # replay's drag step: a tab onto the right pane, the left pane's tab onto
@@ -14,13 +14,13 @@
 # measured run switches between two open 20-page note pages by Ctrl+Tab
 # and prints how long each switch took to draw; build mode prints it and
 # checks no time.
-# M19a adds a run in a 1280 x 800 window on fresh data: the notes bar
+# A second run, in a 1280 x 800 window on fresh data: the notes bar
 # starts folded, F2, a click on the heading, and the `...` menu's Rename
 # each turn the name into the field, the floating toolbar and the pill
 # show, a note page's first line starts about 229 px down in a pane of
 # about 1227 x 755 (the 52 px rail and 44 px title bar of the design, and the
 # page's 51 px bar of controls above the text), and Notes, Scratch, and Focus open and fold the bar.
-# M19b adds to it: the note page zooms by Ctrl+=, its dialog, and Ctrl+-,
+# It also checks that the note page zooms by Ctrl+=, its dialog, and Ctrl+-,
 # Split three times keeps its zoom and scroll, and with one tab the right
 # pane lists recent notes, where New note page opens one.
 # Then Split goes on and off 21 times over a 20-page note page and a PDF:
@@ -92,7 +92,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
 
 function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Fresh) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     if (-not $Fresh) { New-Item -ItemType Directory -Force $dir | Out-Null
@@ -269,7 +269,7 @@ $shown = { param($all) @($all | Sort-Object Width | ForEach-Object { "$($_.Zoom)
 Check ($zoomsBefore.Count -eq 2 -and ($zoomsAfter -join " ") -ceq ($zoomsBefore -join " ")) "each pane's note comes back at its own zoom (before: $($zoomsBefore -join ' '); after: $($zoomsAfter -join ' '))"
 Check ($back.Count -eq 2 -and @($wide + $back | Where-Object { -not (Fits $_) }).Count -eq 0) "each pane shows its note at its own zoom, or narrower than the sheet at fit width (before: $(& $shown $wide); after: $(& $shown $back))"
 
-# 10. M19a, room to work: a fresh 1280 x 800 window on a note page.
+# 10. Room to work: a fresh 1280 x 800 window on a note page.
 $room = Join-Path $Data 'room'
 & "$examples\seed.exe" $room --document 3 | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
@@ -282,7 +282,7 @@ $roomSteps = @(
     # The `...` menu's Rename.
     Click 'note-more'; Wait 'note-menu-rename'; Click 'note-menu-rename'; Wait 'note-rename'
     Text 'Trip to Lisbon'; Key 'enter'; Wait 'note-heading'; Pause 200
-    # M19b: the note page zooms by its keys and the Zoom dialog, scrolls, and then
+    # The note page zooms by its keys and the Zoom dialog, scrolls, and then
     # Split three times leaves it at that zoom and scroll, only narrower.
     Key 'ctrl-='; Pause 200; Click 'zoom-percent'; Wait 'zoom-step' 4; Click 'zoom-step' 4; Pause 200; Key 'ctrl--'; Pause 200
     @{ wheel = 5 }; Pause 400
@@ -317,7 +317,7 @@ Check ($withBar.Count -ge 1) "the notes bar, open, is 245 px wide and leaves the
 $opened = [array]::IndexOf(@($rt | ForEach-Object Bar), 'open')
 $folds = if ($opened -ge 0) { @($rt[$opened..($rt.Count - 1)] | Where-Object Bar -eq 'closed').Count } else { 0 }
 Check ($opened -gt 0 -and $folds -gt 0 -and $rt[-1].Bar -eq 'closed' -and $rt[-1].View -eq 'focus') "Ctrl+2 opens the bar, and Scratch and Focus fold it away ($(@($rt | ForEach-Object { "$($_.View):$($_.Bar)" }) -join ' '))"
-# M19b: a note page's own zoom, and Split three times on it.
+# A note page's own zoom, and Split three times on it.
 $roomLayouts = @($roomRun.Lines | Where-Object { $_ -match '^pages-layout first-line=-?\d+ pane=\d+x\d+ zoom=[\d.]+ ' })
 $at125 = @($roomLayouts | Where-Object { $_ -match 'pane=1227x\d+ zoom=1\.250 ' })
 $full = @($roomLayouts | Where-Object { $_ -match 'pane=1227x\d+ zoom=1\.100 ' } | Select-Object -Last 1)

@@ -1,5 +1,5 @@
 //! What the pointer does on a canvas in text mode: one state machine, as
-//! M3's `Gesture` is in draw mode. A click on empty canvas waits for typing
+//! `Gesture` is in draw mode. A click on empty canvas waits for typing
 //! to start a box there, a click in a box's text edits it, a drag on empty
 //! canvas picks the boxes it covers, the grip or a selection drags them,
 //! and the handle on a box's right edge drags its width. Leaving a box

@@ -130,8 +130,8 @@ usual word of your language for that thing.
 | AI apps | feature name | Other programs on the PC that use AI, such as Claude Code or Cursor, which Flumen lets read and change the notes the person shares. Also the Settings section where they are turned on and connected ("Settings, AI apps"). |
 | AI folder | feature name | The folder named AI where AI apps keep the notes they make: their layout (Index), Preferences, Skills, projects, topics and quick notes. The notes bar's AI row shows it. The folder's name stays AI. |
 | sharing tag, shared notes | feature name | The sharing tag (`#ai` unless changed) shares a note with AI apps wherever it is; the notes that carry it, or sit in a shared folder, are the shared notes. |
-| capture, quick capture | feature name | Quick capture writes a quick note from anywhere, even outside Flumen, into the Inbox. A capture is one such quick note. |
-| Inbox | feature name | The list of captures (quick notes) waiting to be moved into a note or made a task. |
+| capture, quick capture | feature name | Quick capture saves a quick note, a task, a checklist, a list, code, or cards from anywhere, even outside Flumen, through the companion's bar. A capture is one such quick note. |
+| Inbox | feature name | Where Focus 1.0, the app's first build, kept captures waiting to be moved into a note or made a task. Flumen keeps it only for old data, and a few of its strings remain. |
 | companion | feature name | The small floating bar that stays on screen outside the main window, for quick capture and the timer. |
 | task | ordinary word | A to-do item, with an optional due date, repeat, reminder and estimate. |
 | due, due date | ordinary word | For a task: the day it should be done. For a flashcard: ready to be reviewed again. |

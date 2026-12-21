@@ -650,7 +650,7 @@ mod tests {
             ..Snapshot::default()
         };
         match version {
-            // A file with no Space of its own opens on Home, which 2.0 reads as the tabs.
+            // A file with no Space of its own opens on Home, which now reads as the tabs.
             0 => Snapshot {
                 spaces: vec![inbox(0)],
                 ui: UiState::new(Page::Spaces, None),

@@ -645,9 +645,9 @@ pub struct SettingsPage {
     jobs: Entity<SettingsJobs>,
     recorder: Recorder,
     section: Section,
-    /// The Calendars section, M18's own block.
+    /// The Calendars section's own block.
     calendars: Option<Entity<CalendarSettings>>,
-    /// The AI apps section, M24's own block.
+    /// The AI apps section's own block.
     local_ai: Option<Entity<LocalAiSettings>>,
     _keys: Subscription,
     /// Around the page, so `Ctrl+,` can give it the keys and `Tab` goes on
@@ -2087,7 +2087,7 @@ fn language_row_id(choice: i18n::Choice) -> &'static str {
     IDS[index]
 }
 
-// ---- Storage (M17a) -------------------------------------------------------
+// ---- Storage ---------------------------------------------------------------
 
 /// What Settings' Storage section shows: what the data folder's images and
 /// kept PDFs take, measured off the main thread as the popover opens.

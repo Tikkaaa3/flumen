@@ -1,5 +1,5 @@
 //! Caret motion. Horizontal moves read only the document. Vertical moves
-//! read rows in flow order, so they cross M2b page breaks unchanged. Neither
+//! read rows in flow order, so they cross page breaks unchanged. Neither
 //! leaves the text box it starts in.
 
 use std::ops::Range;

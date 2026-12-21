@@ -190,8 +190,8 @@ pub struct McpSettings {
     /// apps only under this folder, so a data folder copied to another
     /// user, or one whose `mcp.json` was written by hand, writes nothing.
     pub connected_home: Option<String>,
-    /// The one pass that tags every note already in a shared folder ran
-    /// (M31c), so it never runs again.
+    /// The one pass that tags every note already in a shared folder ran,
+    /// so it never runs again.
     pub shared_notes_tagged: bool,
     /// The Flumen program Connect set the apps up from. Another Flumen on
     /// the same data folder (a dev build beside the installed one) leaves
@@ -224,7 +224,7 @@ const KNOWN_KEYS: [&str; 13] = [
 ];
 
 /// Keys older versions wrote that this Flumen reads past and drops: the
-/// connection codes and the apps taken as connected from before M31.
+/// connection codes and the apps taken as connected.
 const RETIRED_KEYS: [&str; 2] = ["codes", "adopted"];
 
 impl Default for McpSettings {

@@ -757,7 +757,7 @@ mod tests {
             Lines::All,
         );
         assert_eq!(places.topics, "Notes");
-        // An `Archive` line from an Index setup wrote before M31c changes
+        // An `Archive` line from an Index an older setup wrote changes
         // nothing.
         assert_eq!(places.quick, Quick::Folder("Inbox/Quick".into()));
         assert_eq!(

@@ -1,4 +1,4 @@
-# Proves Pages behaves as it did before M4's canvas editor.
+# Proves Pages behaves as it did before the canvas editor came.
 #   pwsh -File scripts/compare-pages.ps1 [-Baseline <commit>]
 # It builds -Baseline in a separate worktree with its own target directory,
 # seeds the same 20-page document with 200 strokes through each build's own
@@ -9,17 +9,17 @@
 # outputs and the two dumps must be identical once the parts that differ by
 # nature are left out: the replay's wall-clock lines, block ids, which each
 # seed draws at random, the ink-paint and ink-landed lines, which count
-# frames and which builds before M19's fixes don't print, and the
-# clock-offset line, which builds before M5 don't print. The head build's
-# layout differs from the baseline's: since M19a its 36 px title bar holds
+# frames and which older builds don't print, and the
+# clock-offset line, which the earliest builds don't print. The head build's
+# layout differs from the baseline's: its 36 px title bar holds
 # the tabs, the toolbar floats over the note, and no band sits over or under
 # the sheets. Its window opens at the size that gives its sheets the
 # baseline's area, 806 by 504 px, with the notes bar open, as a tabs file
 # says, so the sheets sit right of the 52 px rail and the 232 px bar, near
-# where they sat before M19a. Where the document sits in the window changes
+# where they sat in the baseline. Where the document sits in the window changes
 # how a stroke's points round from screen to page units: with the bar
-# folded one point of the loop is stored as 30 rather than 29.999985. A named note's first sheet leaves 26 px for its heading since M19a,
-# which 1.0 never did, so the head build seeds the note --unnamed: its name
+# folded one point of the loop is stored as 30 rather than 29.999985. A named note's first sheet leaves 26 px for its heading,
+# which Focus 1.0 never did, so the head build seeds the note --unnamed: its name
 # follows its first line and its sheet has no such room. That changes the
 # dump's one `space` line, the note's name, which is mapped back to the
 # baseline's "20 pages" and compared like every other line.

@@ -1,4 +1,4 @@
-# Proves M5's vertical slice in the running app, from an empty folder:
+# Proves the first vertical slice in the running app, from an empty folder:
 # create a Pages Space, type a checklist line and a paragraph, draw a
 # stroke, track the checklist line, open Tasks, add a task, link it to the
 # Space with the picker, start a Pomodoro on it from its row's Focus button,
@@ -102,7 +102,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
 
 function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     & { New-Item -ItemType Directory -Force $dir | Out-Null

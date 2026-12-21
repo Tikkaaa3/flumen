@@ -363,7 +363,7 @@ $view = (Read-DumpCanvas (Get-Dump $closed)).View
 Check ($view -and $view.X -eq -40 -and $view.Y -eq 116) "closing the window 150 ms after a pan saves the view at once ($($view.X),$($view.Y))"
 
 & "$examples\seed.exe" (Join-Path $Data 'empty') 3 | Out-Null
-# Letters a tool takes with no caret (a, r, d, o, l, n, k: M30 and M31e)
+# Letters a tool takes with no caret (a, r, d, o, l, n, k)
 # pick that tool, so these are letters no tool takes.
 $empty = Invoke-Flumen (Join-Path $Data 'empty') (Save-Replay 'empty' @(@{ text = 'wuz' }, @{ key = 'enter' }, @{ hold = 'space' }, @{ release = 'space' }))
 $emptyDump = Get-Dump (Join-Path $Data 'empty')
@@ -383,8 +383,8 @@ Check ($dense.Snapshots.Count -eq 1 -and $dense.Snapshots[0].Count -eq 0 -and (R
 # --report-latency's canvas-fill counts the views that settled and those
 # that filled in. The seed's strokes are 12-point rings about 26 units
 # across, so their 66-vertex full paths pass the 60,000-vertex budget at
-# about 900 in view, which 5,000 strokes reach out at 25%. Since M19a the
-# canvas has more of the window, so this launch opens at 788 x 553: the
+# about 900 in view, which 5,000 strokes reach out at 25%. The canvas
+# has more of the window now, so this launch opens at 788 x 553: the
 # 696 x 477 view the check was written for, about 2,000 strokes in view at
 # 25%. In the default window's 948 x 604 view 3,450 are, the step of dot
 # size that brings the paths under the budget takes every ring, and every
@@ -455,7 +455,7 @@ function Drag([double[]]$from, [double[]]$to, [int]$moves = 2) {
 }
 function At-Char([int]$block, [int]$offset) { @{ block = $block; offset = $offset; dx = 0; dy = 13 } }
 # A click on a box picks it, and a double-click writes in it with the caret
-# where it landed (M31e).
+# where it landed.
 function Write-At([int]$block, [int]$offset) {
     @{ down = (At-Char $block $offset) }; @{ up = (At-Char $block $offset) }
     @{ down = (At-Char $block $offset); clicks = 2 }; @{ up = (At-Char $block $offset) }

@@ -1285,9 +1285,9 @@ fn a_box_added_to_a_note_with_many_lines_changes_no_line_that_stays() {
     }
 }
 
-// Round 2 of M31's testers: three agents drew the same architecture from
-// the user's words, and in every direction the line from the HTTP API to
-// the search index ran through the auth service's box.
+// Diagrams that AI apps drew in testing: three agents drew the same
+// architecture from the user's words, and in every direction the line
+// from the HTTP API to the search index ran through the auth service's box.
 
 /// The Orbit architecture as the tester's agent drew it by command: twelve
 /// boxes and fourteen labelled lines, no places.
@@ -1595,7 +1595,7 @@ fn an_update_keeps_what_it_leaves_out_of_a_link_card() {
     assert!(err.contains("url and title are for link cards"), "{err}");
 }
 
-// M32: the layout on a big note space, around frames, kept placements,
+// The layout on a big note space, around frames, kept placements,
 // and boxes as wide as their text.
 
 /// A note space of `count` boxes placed by hand in rows with room between

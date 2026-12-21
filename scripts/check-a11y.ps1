@@ -163,7 +163,7 @@ $replay = Join-Path $Data 'a11y.json'
 [IO.File]::WriteAllText($replay, (ConvertTo-Json -InputObject @($timed) -Depth 6 -Compress), $utf8)
 
 $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-# The notes bar starts folded since M19a. These walks reach it from where
+# The notes bar starts folded. These walks reach it from where
 # it was open, so each launch starts as someone who left it open, keeping
 # the saved tabs.
 $barFile = Join-Path $dir 'tabs.json'

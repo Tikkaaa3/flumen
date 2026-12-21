@@ -1,9 +1,9 @@
-# One quick measured run for M17a, on a quiet PC.
+# One quick measured run of PDFs, on a quiet PC.
 #   pwsh -File scripts/measure-pdfs.ps1
 # 1. Opens a generated 300-page PDF and prints its opening time, from the
 #    open to the first page painted, then scrolls through it with the wheel
 #    and prints the worst frame's own work in the PDF pane (render and
-#    paint) against M0's frame rule of 16 ms.
+#    paint) against the frame rule of 16 ms.
 # 2. Links 20 generated PDFs and prints what the data folder grew by: only
 #    flumen.db may grow, since a linked PDF is a database row and never a
 #    copy.

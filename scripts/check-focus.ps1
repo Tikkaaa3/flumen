@@ -199,7 +199,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
 
 function Start-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     & { New-Item -ItemType Directory -Force $dir | Out-Null
@@ -406,7 +406,7 @@ $h = $run.History[-1]
 Check ($h.Days.Count -eq 1 -and $h.Days[0].Heading -eq 'Today' -and $h.Days[0].Total -eq '7 min' -and $h.Days[0].TotalMs -eq 420000 -and $h.Rows.Count -eq 7) "the history shows the 7 sessions under Today with a total of 7 min ($($h.Line))"
 Check ((Get-Db $cycle) -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($(Get-Db $cycle))"
 
-# M19c: in a 1280 x 800 window the timer's card fills the Focus page, with
+# In a 1280 x 800 window the timer's card fills the Focus page, with
 # History one line at its foot and nothing of the sessions in sight until
 # the page scrolls, which a click on the line does. Then the gear and
 # Settings' Focus timer change the same values: the gear lengthens focus to

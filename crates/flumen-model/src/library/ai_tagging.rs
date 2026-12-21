@@ -1,4 +1,4 @@
-//! The AI tag and shared folders (M31c): the tag alone lets an AI app see a
+//! The AI tag and shared folders: the tag alone lets an AI app see a
 //! note, and a folder shared with AI apps is a way to put the tag on every
 //! note in it.
 //!
@@ -136,7 +136,8 @@ impl<P: Persist> Library<P> {
     }
 
     /// Puts the AI tag on every note in a shared folder, trashed ones too,
-    /// once on the first start after M31c. How many notes took it.
+    /// once, on the first start of a build that has this pass. How many
+    /// notes took it.
     pub fn tag_shared_notes(&mut self, now: Timestamp) -> usize {
         self.start_ai_tagging();
         let notes: Vec<SpaceId> = self

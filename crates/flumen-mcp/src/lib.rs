@@ -142,9 +142,8 @@ enum Parsed {
 impl Config {
     /// Reads the arguments after `--mcp`. `data_dir` is Flumen's own default
     /// folder, and `flumen_exe` the program to start in the tray when Flumen
-    /// is closed. `--project <tag>`, which configs written before M31 carry,
-    /// and `--connection <code>`, which configs written before 2.0 carry,
-    /// are read and ignored.
+    /// is closed. `--project <tag>` and `--connection <code>`, which configs
+    /// that older builds wrote carry, are read and ignored.
     fn from_args(
         args: Vec<OsString>,
         data_dir: Option<PathBuf>,

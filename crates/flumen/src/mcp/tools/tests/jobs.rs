@@ -629,7 +629,8 @@ fn listed_ids(err: &str) -> Vec<String> {
 fn tick_refuses_its_own_step_as_a_new_one_and_ticks_a_twin_by_its_block_id() {
     let mut bench = in_focus();
     let roadmap = bench.world.roadmap.to_string();
-    // Round 3's call: the step itself as add_after made a copy of it.
+    // A call an AI app made in testing: the step itself as add_after made a
+    // copy of it.
     for field in ["add_after", "add_before"] {
         let same = bench.err("tick", json!({ "step": "M2 Sync", field: "- [ ] m2 sync" }));
         assert!(

@@ -191,8 +191,8 @@ function Find-Gap([string]$shot) {
     throw "no gap between sheets in $shot"
 }
 
-# The page indicator, small in the bottom-right corner since M19a took the
-# status strip away: the corner right of the sheet, over the desk, so only
+# The page indicator, small in the bottom-right corner since the status
+# strip went away: the corner right of the sheet, over the desk, so only
 # the label changes there as the view scrolls. Then the sheet's left part
 # above it, which moves.
 function Find-Strip([string]$shot, [double]$scale) {

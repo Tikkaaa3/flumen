@@ -6961,7 +6961,7 @@ mod tests {
         );
     }
 
-    /// M19a: the first sheet sits 12 below the pane's top, and its text
+    /// The first sheet sits 12 below the pane's top, and its text
     /// leaves room above it for the note's name, so at 100% the first line
     /// is 114 below the pane, 150 down a window under the 36 px title bar.
     /// The name's row ends `HEAD_GAP` above the text. Later sheets keep

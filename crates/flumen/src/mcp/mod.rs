@@ -180,12 +180,12 @@ pub struct McpBridge {
 /// copies, so typing in Preferences writes once.
 const PUBLISH_DELAY: Duration = Duration::from_secs(3);
 
-/// How long the first start after M31c waits for the one-time pass's tags
+/// How long the first start with the one-time pass waits for its tags
 /// to reach the disk before it records the pass.
 const TAG_PASS_FLUSH: Duration = Duration::from_secs(5);
 
 /// Gives the library the AI tag from `settings`, and on the first start
-/// after M31c tags every note already in a shared folder, once. The pass
+/// that has the pass tags every note already in a shared folder, once. The pass
 /// is recorded in `mcp.json`, so a tag the user takes off later stays off.
 fn tag_shared_notes_once(
     library: &Entity<AppLibrary>,
@@ -886,7 +886,7 @@ pub fn mcp_jobs(data_dir: &std::path::Path) -> String {
     skill::one_call_jobs(&flavor, settings.notes_access.can_read())
 }
 
-/// The file in the data folder where Flumen before 2.0 kept AI apps'
+/// The file in the data folder where an older Flumen kept AI apps'
 /// changes to Preferences and Skills for the user's review. Nothing in it
 /// needs keeping: the notes hold their text already.
 const HELD_FILE: &str = "ai-held.json";
@@ -960,7 +960,7 @@ mod tag_pass_tests {
         }
     }
 
-    /// A library as one from before M31c looks to a pass for `agents`: a
+    /// A library as an older build left it, for a pass for `agents`: a
     /// shared folder whose note doesn't carry `#agents`.
     fn before_m31c() -> (Lib, SpaceId) {
         let mut lib: Lib = Library::open(

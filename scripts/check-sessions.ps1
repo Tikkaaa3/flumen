@@ -80,7 +80,7 @@ function Save-Replay([string]$name, [object[]]$steps) {
 # Launches with a replay that ends in quit and returns the parsed report.
 function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     & { New-Item -ItemType Directory -Force $dir | Out-Null

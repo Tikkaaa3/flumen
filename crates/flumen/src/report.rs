@@ -19,7 +19,7 @@ pub struct Report {
     /// The background pass that shaped every block of the first document.
     pub measured: Option<Measured>,
     /// Per edit, from the input reaching the editor to the start of the
-    /// frame after the one that drew it, as M0 measured.
+    /// frame after the one that drew it, as the first measurements did.
     pub latencies: Vec<Duration>,
     /// Per editor frame, the time its prepaint and paint took.
     pub frames: Vec<Duration>,

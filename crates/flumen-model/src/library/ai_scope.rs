@@ -1,4 +1,4 @@
-//! What AI apps may see (M31): shared folders, the visibility rule, the
+//! What AI apps may see: shared folders, the visibility rule, the
 //! trimmed folder tree, notes and folders by path, `Index` notes, and the
 //! context an agent reads at the start of a task.
 //!
@@ -221,7 +221,7 @@ struct Sight {
 }
 
 /// How the AI verbs of `ai.rs` decide which notes they may touch: by the
-/// allowlist tag alone, as the tools before M31 do, or by a scope.
+/// allowlist tag alone, as the older tools do, or by a scope.
 #[derive(Clone, Copy)]
 pub(super) enum AiGate<'a> {
     Tag(&'a str),

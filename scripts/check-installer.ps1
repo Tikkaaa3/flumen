@@ -5,7 +5,7 @@
 # Open with entry, and the data as it was. Then a silent per-user install
 # into a temp folder, with pdfium.dll and its notices beside the exe and
 # Flumen in Explorer's Open with list for .pdf (never the default), a launch of the installed exe on empty data that
-# opens on Home and hides to the tray with its icon off, then the same
+# opens on a new scratch note and hides to the tray with its icon off, then the same
 # setup again over that running Flumen, which must quit it and replace the
 # exe without a reboot. Then a silent uninstall while a Flumen runs hidden
 # the same way. The uninstall must quit it, remove the files, the Start

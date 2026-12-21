@@ -1,4 +1,4 @@
-//! M31 in the file: versions that name the AI app whose change they hold,
+//! AI apps in the file: versions that name the AI app whose change they hold,
 //! a burst of one app's edits kept as one version, shared folders saved,
 //! and a database from before migration 39 upgraded with nothing lost.
 

@@ -1,4 +1,4 @@
-//! List depth, links, and quotes: the edits M30c adds to pages and boxes.
+//! List depth, links, and quotes: their edits on pages and in boxes.
 
 use super::fixture::*;
 use super::*;

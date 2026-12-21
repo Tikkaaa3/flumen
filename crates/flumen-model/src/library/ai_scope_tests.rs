@@ -1,4 +1,4 @@
-//! What AI apps see (M31): the visibility rule, the trimmed tree, paths,
+//! What AI apps see: the visibility rule, the trimmed tree, paths,
 //! agent folders, `Index` notes, and the context. Every private folder and
 //! note here has "secret" or "hidden" in its name, so a check can tell that
 //! none comes out.

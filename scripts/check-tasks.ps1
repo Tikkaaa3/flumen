@@ -170,7 +170,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
 
 function Start-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     & { New-Item -ItemType Directory -Force $dir | Out-Null
@@ -355,7 +355,7 @@ Check (($tasks -join "`n") -ceq (@(
             "task deleted `"Plan trip`" due $(Day $lastMonth1) line - links []") -join "`n")) 'the file holds every change'
 Check ((Get-Db $work) -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($(Get-Db $work))"
 
-# M19c: a task added, checked, and unchecked in each view lands where
+# A task added, checked, and unchecked in each view lands where
 # Appendix A says. Typed in Today it is due today and listed under Today,
 # in Upcoming due tomorrow under Tomorrow, and in All undated. Checked, it
 # keeps its place while the pointer is on it, then goes into the view's own

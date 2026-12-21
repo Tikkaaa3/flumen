@@ -200,7 +200,7 @@ pub struct AppFiles {
     /// The app's global instructions, for the command way in.
     pub instructions: Option<Instructions>,
     /// The settings file whose `env` the app gives the commands it runs
-    /// (Claude Code's `settings.json`), where a Flumen before 2.0 put a
+    /// (Claude Code's `settings.json`), where an older Flumen put a
     /// connection code: Connect takes it out again, and writes nothing
     /// there.
     pub code_env: Option<PathBuf>,
@@ -218,7 +218,7 @@ pub enum ClientStatus {
     /// Set up, with every file Flumen writes in place.
     Connected,
     /// Set up, but a file is missing or out of date: an MCP config that
-    /// runs another `flumen.exe` or carries no `--app` (as before M31), a
+    /// runs another `flumen.exe` or carries no `--app` (as older ones do), a
     /// way in Settings no longer picks, or a file the user removed.
     NeedsUpdate,
     /// A config file can't be parsed safely; Flumen refuses to overwrite it.
@@ -586,7 +586,7 @@ fn status_of(
     let legacy = super::publish::has_legacy(kind, files);
     let Some(way) = connected else {
         // Flumen is in its MCP config, but Connect hasn't set the app up
-        // since M31: an update gives it its way in.
+        // the current way: an update gives it its way in.
         return match has_mcp_entry || legacy {
             true => ClientStatus::NeedsUpdate,
             false => ClientStatus::NotConnected,
@@ -748,7 +748,7 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
         ClientKind::Pi => {
             found(Surface::Cli, dirs.on_path("pi"));
             // Pi has no MCP of its own; this is the file an MCP extension
-            // read, which Connect wrote before M31 and now only removes.
+            // read, which Connect once wrote and now only removes.
             AppFiles {
                 mcp_configs: vec![home(&[".pi", "agent", "mcp.json"])?],
                 skills_dir: home(&[".pi", "agent", "skills"]),
@@ -1781,11 +1781,11 @@ fn remove_toml_file(path: &Path, key: &str) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// The connection code a Flumen before 2.0 wrote (`settings.json` ->
+// The connection code an older Flumen wrote (`settings.json` ->
 // `env.FLUMEN_CONNECTION`), which Connect takes out again
 // ---------------------------------------------------------------------------
 
-/// The variable a Flumen before 2.0 gave an app's commands their
+/// The variable an older Flumen gave an app's commands their
 /// connection code in.
 const CODE_ENV: &str = "FLUMEN_CONNECTION";
 
@@ -2354,7 +2354,7 @@ mod tests {
         );
         assert!(found.iter().all(|c| c.status == ClientStatus::NotConnected));
 
-        // An MCP entry from before M31, without `--app`, asks for an update.
+        // An older MCP entry, without `--app`, asks for an update.
         touch(
             &home.join(".claude.json"),
             r#"{"mcpServers":{"flumen":{"command":"C:\\Flumen\\flumen.exe","args":["--mcp","--project","x"]}}}"#,

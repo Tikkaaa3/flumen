@@ -490,7 +490,7 @@
                 @{ Page = 'Search'; Action = 'Keep the keys in the search on Tab'; Pointer = @()
                     Keys = 'ctrl-k', 'wait:search-field', 'tab', 'type:See', 'shift-tab', 'type:d'
                     Expect = '^search snapshot=\d+ open=true query="Seed" ' }
-                # M31g: one finder. `>` first lists the commands, Backspace on
+                # One finder. `>` first lists the commands, Backspace on
                 # the bare `>` goes back to the notes, and Ctrl+P opens it with
                 # the `>` typed; the commands are the palette's.
                 @{ Page = 'Search'; Action = 'Switch the finder to commands'; Pointer = @()
@@ -753,19 +753,19 @@
         'vscroll', 'vscroll-thumb',
         'search-answer', 'search-empty', 'float-hint', 'check-line', 'linked-session', 'space-tag',
         'settings-backup-done', 'picker-more', 'settings-keys', 'pane-keyed', 'tab-shown', 'tab-drop-line', 'drop-lit', 'recent-notes', 'focus-task-chip', 'session-blocked',
-        # M18's calendars. check-keyboard catches up with them in M19.
+        # The calendars, which check-calendars.ps1 drives.
         'calendar-event', 'focus-next-event', 'calendar-row', 'calendar-refresh', 'calendar-remove', 'calendar-problem',
         'calendar-link', 'calendar-add', 'calendar-refused', 'google-sign-in', 'google-cancel', 'google-sync',
         'google-sign-out', 'google-calendar', 'google-problem',
         'storage-summary', 'storage-copy', 'pdf-view', 'pdf-ready', 'pdf-missing', 'pdf-message', 'pdf-confirm', 'pdf-notice',
         'pdf-find-count', 'pdf-app-notice', 'pdf-app-notice-details',
-        # M31e: the details panel, which the walk opens by its line.
+        # The details panel, which the walk opens by its line.
         'note-details-panel',
-        # M31f: a table's outline, which a replay hovers to show its handles.
+        # A table's outline, which a replay hovers to show its handles.
         'table-band',
-        # M31g: the keys sheet's rows, and its line when nothing matches.
+        # The keys sheet's rows, and its line when nothing matches.
         'keys-sheet-row', 'keys-sheet-empty',
-        # M31g: the finder's commands, which the palette was.
+        # The finder's commands, which the palette was.
         'palette', 'palette-field', 'palette-row',
         # The Find, Commands and Keyboard shortcuts dialogs, a note's ... in
         # Find, and Commands' Search notes; Settings' Look selects, the
@@ -780,7 +780,7 @@
         # days, and the quiet focus line.
         'note-details-dialog', 'tags-dialog', 'timer-settings', 'task-picker', 'space-picker',
         'tree-note', 'tree-head', 'tree-folder', 'note-heading-tag', 'note-heading-tags', 'inspector-title', 'focus-history-day', 'quiet-focus',
-        # Round 4: a row's name field while it is renamed in place, and the
+        # A row's name field while it is renamed in place, and the
         # card that asks before a folder is deleted.
         'row-rename-field', 'delete-ask'
 

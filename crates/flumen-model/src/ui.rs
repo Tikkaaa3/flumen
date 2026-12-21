@@ -1,7 +1,7 @@
 use crate::id::SpaceId;
 
 /// What the content area shows: a note in a tab, or the Focus or Tasks page.
-/// Home and the Spaces page are gone in 2.0; `Spaces` is now the tabs.
+/// Focus 1.0's Home and Spaces page are gone; `Spaces` is now the tabs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Spaces,

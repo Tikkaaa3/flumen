@@ -132,7 +132,7 @@ fn an_idle_note_a_closed_writer_and_a_first_change_each_keep_a_version() {
     assert_eq!(versions(&writer, note).len(), 2);
     drop(writer);
 
-    // A change made outside history, as before M30f: the first change of
+    // A change made outside history, as before note history: the first change of
     // the next session keeps what the file held first.
     let conn = Connection::open(&path).unwrap();
     conn.execute("DELETE FROM note_version", []).unwrap();

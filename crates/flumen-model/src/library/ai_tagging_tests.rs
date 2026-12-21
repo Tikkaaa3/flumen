@@ -1,4 +1,4 @@
-//! The AI tag and shared folders (M31c): sharing tags, moves in tag, moves
+//! The AI tag and shared folders: sharing tags, moves in tag, moves
 //! out untag, unsharing untags, the Trash keeps tags, and the one-time
 //! pass.
 
@@ -56,7 +56,7 @@ fn only_the_tag_lets_an_agent_see_a_note_in_the_trash_too() {
     let loose = note(&mut lib, None);
     tag_by_hand(&mut lib, loose, TAG);
     // A shared flag alone, with no tag, shows nothing: the note was put in
-    // by a store from before M31c.
+    // by a store from before shared folders tagged their notes.
     lib.folders
         .get_mut(&shared)
         .unwrap()
@@ -278,7 +278,7 @@ fn the_pass_tags_every_note_already_in_a_shared_folder_and_then_none() {
     let b = note(&mut lib, None);
     let gone = note(&mut lib, None);
     let other = note(&mut lib, Some(plain));
-    // A store from before M31c: shared folders whose notes carry no tag.
+    // An older store: shared folders whose notes carry no tag.
     lib.folders
         .get_mut(&shared)
         .unwrap()

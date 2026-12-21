@@ -1,4 +1,4 @@
-//! Vim mode (M31d): with the setting on, note pages and their code blocks
+//! Vim mode: with the setting on, note pages and their code blocks
 //! take Vim's keys. Normal, Insert, Visual, and Visual block; motions,
 //! operators, counts, text objects, `.`, registers, macros, marks, `/` and
 //! `?` with patterns, and a small `:` command line. Titles, search, rename

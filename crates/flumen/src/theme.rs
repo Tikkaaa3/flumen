@@ -909,7 +909,7 @@ impl Theme {
         (rgb(fill).into(), rgb(text).into())
     }
 
-    /// A tag chip's vivid accent dot/border colour, matching Flumen 2.0's
+    /// A tag chip's vivid accent dot/border colour, matching Flumen's
     /// node map, left spines, and saved-filter dots in both palettes.
     pub fn tag_dot(&self, color: TagColor) -> Hsla {
         let (light, dark) = match color {

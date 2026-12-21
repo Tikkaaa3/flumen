@@ -114,7 +114,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
 
 function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     & { New-Item -ItemType Directory -Force $dir | Out-Null
@@ -159,7 +159,7 @@ function Drag([double[]]$from, [double[]]$to, [int]$moves = 3) {
 }
 function Box-Of($snap, [int]$seq) { @($snap.Boxes | Where-Object { $_.Seq -eq $seq })[0] }
 # The note's nth stroke, in the order they were drawn. A stroke's seq counts
-# on from the boxes' (M31e), so the first stroke on the 8-image board is 8.
+# on from the boxes', so the first stroke on the 8-image board is 8.
 function Stroke-Of($snap, [int]$nth) { @($snap.Strokes | Sort-Object Seq)[$nth] }
 function Show-Box($b) { if ($null -eq $b) { 'none' } else { "seq $($b.Seq) at $([Math]::Round($b.X, 2)),$([Math]::Round($b.Y, 2)) $([Math]::Round($b.Width, 2))x$([Math]::Round($b.Height, 2)) rows $($b.Rows)" } }
 function Show-Stroke($s) {
@@ -280,7 +280,7 @@ Check ((Stroke-Of $back 0).Block -eq $s0.Block -and (Same-Bounds $scaled (Stroke
 Check ((Near (Box-Of $end 0).X 40) -and (Box-Of $end 0).Width -eq 640 -and (Same-Bounds $s0 (Stroke-Of $end 0))) "undoing the resize and the move puts the image and its stroke back as drawn ($(Show-Box (Box-Of $end 0)); $(Show-Stroke (Stroke-Of $end 0)))"
 
 $group = Invoke-Board 'group' @(
-    # Esc after typing leaves the box picked (M31e), and Ctrl+D with a pick
+    # Esc after typing leaves the box picked, and Ctrl+D with a pick
     # copies it, so a second Esc drops the pick first.
     Click 300 620; Text 'beside'; Key 'escape'; Key 'escape'
     Key 'ctrl-d'
@@ -292,7 +292,7 @@ $group = Invoke-Board 'group' @(
     Key 'ctrl-z'
 )
 $g = $group.Snapshots
-# Esc after typing leaves the box picked (M31e), so the marquee's pick is
+# Esc after typing leaves the box picked, so the marquee's pick is
 # the first that holds strokes.
 $gp = @($g | Where-Object { $_.Pointer -eq 'selected' -and $_.PickedStrokes -ne '-' })[0]
 $text = @($gp.Boxes | Where-Object { $_.Rows -like 'p:*' })[0]
@@ -308,7 +308,7 @@ $far = Invoke-Board 'far' @(
     @{ pause = 1500 }
     Click 100 80
     # Down, not right: 10 px right brings its right edge within snap reach
-    # of image 1's left (M31e snapping), which it then meets.
+    # of image 1's left (snapping), which it then meets.
     Drag @(100, 80) @(100, 90)
 )
 $f = $far.Snapshots

@@ -74,7 +74,7 @@ function Wait-Restored([string]$dir, [int]$timeoutMs) {
 
 function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Restart) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     & { New-Item -ItemType Directory -Force $dir | Out-Null

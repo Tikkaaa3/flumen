@@ -1139,7 +1139,7 @@ mod tests {
         assert!(check_template("<!-- only command -->\n{{cmd}} help\n<!-- end -->").is_ok());
     }
 
-    /// What each file may take as served (M31b): `SKILL.md` and each
+    /// What each file may take as served: `SKILL.md` and each
     /// rulebook 5,000 characters, the setup rulebook 3,000, with the
     /// command as Connect writes it when it is on `PATH`, `flumen`. A full
     /// path, when it isn't, adds its length to every call; that size is

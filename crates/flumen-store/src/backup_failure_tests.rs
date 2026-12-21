@@ -1,4 +1,4 @@
-//! Backups and restores under failure (M32.2): a backup that left files out
+//! Backups and restores under failure: a backup that left files out
 //! only ever takes a free name, a whole one replaces the old backup in one
 //! step or not at all, a restore never replaces the
 //! live notes with a library this Flumen can't open, and a restore stopped

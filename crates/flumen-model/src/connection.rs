@@ -1,4 +1,4 @@
-//! A line on a note: an M12 connection between two boxes, or a line or an
+//! A line on a note: a connection between two boxes, or a line or an
 //! arrow drawn with the draw tools. Each end sits on a box, on a shape, or
 //! free, with its own arrowhead, so an arrow dropped on a box is the same
 //! record as a connection made from a box's handle.

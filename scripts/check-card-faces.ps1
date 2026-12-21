@@ -78,7 +78,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
 
 function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     & { New-Item -ItemType Directory -Force $dir | Out-Null
@@ -258,7 +258,7 @@ Check ($board[1] -ceq 'card [] "Canvas question\nCanvas answer more"') "Enter wr
 # twice, and a click away. The empty line Enter made stays in the note, but
 # once the caret leaves it the box is the card again: its outline is the
 # card's frame, its bottom is the card's, and its bottom connection handle
-# sits 19 px below the card (as on every side since M31e moved the handles
+# sits 19 px below the card (as on every side, since the handles sit
 # past the corner handles' reach), on the question face and after a flip.
 $diagramDir = Join-Path $Data 'diagram'
 $diagram = @(
@@ -302,7 +302,7 @@ $box = Get-Box $run
 Check (Has $run.Faces[-1] '^block=0 page=1 rows=0\.\.3 side=question ') "the card shows its question ($($run.Faces[-1] -join ' / '))"
 Test-Hug $box 'question'
 Check (@($box.Bottoms | Where-Object { $_ -gt $box.Card[3] + 20 }).Count -ge 1) 'while the caret was on the empty line the box held it'
-# A click on a note space acts when it lets go (M31e), so the flip needs
+# A click on a note space acts when it lets go, so the flip needs
 # the release as well as the press.
 $flip = @(Pause 800; @{ move = @{ x = 230; y = 190 } }; Pause 300; TapView 260 190; @{ up = @{ x = 260; y = 190 } }; Pause 500)
 $run = Invoke-Flumen $diagramDir (Save-Replay 'diagram-flip' $flip)

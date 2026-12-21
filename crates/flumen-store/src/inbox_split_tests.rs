@@ -42,7 +42,7 @@ fn count(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |row| row.get(0)).unwrap()
 }
 
-/// A file at version `v` as 1.0 or an early 2.0 build left it, holding:
+/// A file at version `v` as Focus 1.0 or a later build left it, holding:
 /// a note with a capture moved there before, and an Inbox with a one-line
 /// capture, a two-line capture whose second line is a tracked task, a
 /// capture with ink on its text and an image under it with ink of its own,
@@ -104,7 +104,7 @@ fn seed(conn: &Connection, v: usize, draft: &str) {
     )
     .unwrap();
     if v >= 40 {
-        // A 2.0 file has scratch notes already, and so the tag.
+        // A file from after Focus 1.0 has scratch notes already, and so the tag.
         conn.execute(
             "INSERT INTO tag (id, name, created_at) VALUES (?1, 'scratch', 10)",
             params![id(0x70, 1)],

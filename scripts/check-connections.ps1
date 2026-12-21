@@ -85,7 +85,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120) {
 function Invoke-Flumen([string]$name, [object[]]$steps) {
     $replay = Save-Replay $name $steps
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     & { New-Item -ItemType Directory -Force $dir | Out-Null
@@ -158,7 +158,7 @@ function Test-Attached($snap, [string]$what) {
                 'top' { @((($l + $r) / 2), $t) } 'bottom' { @((($l + $r) / 2), $b) }
                 'left' { @($l, (($t + $b) / 2)) } default { @($r, (($t + $b) / 2)) } } }
         $s = & $point $from $l.FromSide $l.FromHead; $e = & $point $to $l.ToSide $l.ToHead
-        # Lines that meet one side of a box are spread along it (M30), so
+        # Lines that meet one side of a box are spread along it, so
         # an end that shares its side may sit anywhere along that side.
         $shared = { param($box, $side)
             @($snap.Lines | ForEach-Object { if ($_.From -eq $box.Seq -and $_.FromSide -eq $side) { 1 }; if ($_.To -eq $box.Seq -and $_.ToSide -eq $side) { 1 } }).Count -gt 1 }
@@ -256,7 +256,7 @@ $grip = @($a.MidX, ($a.Top + 6))
 $edge = @($b.Right, $b.MidY)
 $steps = @(
     (Key 'escape'); (Move-To $grip[0] $grip[1]); (Down $grip[0] $grip[1]); (Move-To ($grip[0] + 20) ($grip[1] + 30)); (Up ($grip[0] + 30) ($grip[1] + 45))
-    # A box shows its edge handles only once it is picked (M31e), so a click
+    # A box shows its edge handles only once it is picked, so a click
     # picks the other box first.
     (Move-To $b.MidX $b.MidY); (Down $b.MidX $b.MidY); (Up $b.MidX $b.MidY)
     (Move-To $edge[0] $edge[1]); (Down $edge[0] $edge[1]); (Move-To ($edge[0] - 30) $edge[1]); (Up ($edge[0] - 60) $edge[1])

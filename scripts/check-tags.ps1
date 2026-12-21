@@ -6,7 +6,7 @@
 # rename that merges two, a colour picked from its swatches, and delete
 # after a confirm whose keys start on Cancel; the Trash keeping a note's
 # tags and star; and a restart that shows the same tags, colours, stars,
-# and order. The open note's star and tag row of 1.0 are gone in 2.0: a
+# and order. Focus 1.0's star and tag row on the open note are gone: a
 # note's tags are set from its row's menu or its page's menu.
 #   pwsh -File scripts/check-tags.ps1
 # It sends no input through Windows and never takes the foreground. Every
@@ -85,7 +85,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 150, [int]$qui
 }
 function Invoke-Flumen([string]$dir, [string]$replay) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     & { New-Item -ItemType Directory -Force $dir | Out-Null

@@ -133,7 +133,7 @@ function Invoke-Run([string]$name, [string[]]$Extra = @()) {
     $replay = Join-Path $Data "$name.json"
     [IO.File]::WriteAllText($replay, (ConvertTo-Json -InputObject $script:steps.ToArray() -Depth 6 -Compress), $utf8)
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     & { New-Item -ItemType Directory -Force $dir | Out-Null

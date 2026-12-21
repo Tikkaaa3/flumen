@@ -174,8 +174,8 @@ $disc = $report.Icons | Select-Object -Last 1
 Check ($after -and $after.Rect[3] -eq $side -and $afterShape -and $afterShape[3] -ge $side -and $afterShape[2] -ge $after.Rect[2] -and $disc -and $disc.Rect[2] -eq $side -and $disc.Rect[3] -eq $side) "after the drag the disc is $side px tall, its shape covers its whole window, and it is still $side by $side ($(if ($after) { $after.Rect -join ',' }); shape $($afterShape -join ','); disc $(if ($disc) { $disc.Rect -join ',' }))"
 
 # The disc lights while the pointer is on it and dims once it leaves, here
-# for the main window, which sends the disc no leave of its own. Since M19e
-# the light is all hover shows: the label that said what a click does is
+# for the main window, which sends the disc no leave of its own. The light
+# is all hover shows: the label that said what a click does is
 # gone, so the window stays the disc's 40 px.
 function Get-Lit($report) { @($report.Lines | ForEach-Object { if ($_ -match '^float-icon-lit lit=(true|false) unix-ms=(\d+)$') { [pscustomobject]@{ Lit = $Matches[1] -eq 'true'; At = [long]$Matches[2] } } }) }
 function Get-Widths($report) { @($report.Lines | ForEach-Object { if ($_ -match '^float-icon-width width=(\d+) unix-ms=(\d+)$') { [pscustomobject]@{ W = [int]$Matches[1]; At = [long]$Matches[2] } } }) }

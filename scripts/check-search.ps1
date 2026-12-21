@@ -151,7 +151,7 @@ function Save-Replay([string]$name, [object[]]$steps, [int]$gap = 120, [int]$qui
 
 function Start-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @(), [switch]$Companion) {
     $psi = [Diagnostics.ProcessStartInfo]::new($exePath)
-    # The notes bar starts folded since M19a. These replays click its rows, so
+    # The notes bar starts folded. These replays click its rows, so
     # each launch starts as someone who left it open, keeping the saved tabs.
     $barFile = Join-Path $dir 'tabs.json'
     & { New-Item -ItemType Directory -Force $dir | Out-Null
@@ -205,7 +205,7 @@ function Ran($run, [object[]]$steps) { $run.Steps.Count -eq @($steps | Where-Obj
 # Opens the search and types `$text` a character at a time, each answer
 # given time to show before the next character.
 function Search([string]$text) { (Key 'ctrl-k'); (Wait 'search-field'); foreach ($c in $text.ToCharArray()) { (Text "$c"); (Pause 150) } }
-# Home is gone in 2.0: a run starts on the note it opens on.
+# There is no Home page: a run starts on the note it opens on.
 function ToHome { (Wait 'rail') }
 # Tags the open note from its menu, whose picker stands at its row in the
 # notes bar. The picker's tag-picker-typed probe paints with how many

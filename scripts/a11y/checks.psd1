@@ -49,7 +49,7 @@
             Focus = 'Group "Settings"' }
         @{ Name = 'Focus, a stepper'; Keys = @('tab')
             Focus = 'Spinner "Focus"' }
-        # Since M19c Settings is a page, opening on General, with its
+        # Settings is a page, opening on General, with its
         # sections down its left side.
         @{ Name = 'Settings'; Keys = @('escape', 'ctrl-,', 'wait:settings-keys')
             Has = 'Button "Settings" expanded', 'Tab "Settings sections"', 'TabItem "General" selected', 'TabItem "Focus timer" unselected',
@@ -75,7 +75,7 @@
             'Button "Note details" collapsed',
             'Button "Text"', 'Button "Draw · Ctrl+D"', 'Button "Undo · Ctrl+Z"'
             Focus = 'Edit "Page"' }
-        # Since M19a the name lives in the tab and, while renamed, in this field.
+        # The name lives in the tab and, while renamed, in this field.
         @{ Name = 'A note, renamed'; Keys = @('f2', 'wait:note-rename')
             Focus = 'Edit "Note name" value=Seeded Space 2' }
         @{ Name = 'A note, typed'; Keys = @('escape', 'type:Hello there')
@@ -101,7 +101,7 @@
             Focus = 'Edit "Type to search" value=Seeded' }
         @{ Name = 'Search, arrow down'; Keys = @('down')
             Has = 'ListItem "Seeded Space 1" unselected', 'ListItem "Seeded Space 2" selected' }
-        # M31f: while the caret is in a table its handles are buttons a
+        # While the caret is in a table its handles are buttons a
         # screen reader finds, each named with what it does.
         # Ctrl+2 hiding the notes bar while the focus is in it hands the focus
         # to the page, so the keys are never left with nowhere to go.

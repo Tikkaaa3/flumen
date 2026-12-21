@@ -371,7 +371,7 @@ pub fn tool_definitions(settings: &McpSettings) -> Vec<Value> {
 
 /// The most characters the MCP tool list may take, and the share of it the
 /// two diagram tools may take; the other tools share the rest, so neither
-/// part grows into the other's room. 12,000 in M31b; 13,100 since AI apps
+/// part grows into the other's room. 12,000 at first; 13,100 since AI apps
 /// reach reminders, deleting tasks, card colours, the `board` tool, stars,
 /// page covers, and the timer's settings.
 #[cfg(test)]

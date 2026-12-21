@@ -1,6 +1,6 @@
 //! A Focus 1.0 data folder and a 1.0 backup, both made by 1.0's own store
-//! (scripts/v1-data), open in 2.0 with every Inbox capture as a scratch
-//! note, and a 2.0 folder made from them backs up and restores whole.
+//! (scripts/v1-data), open in Flumen with every Inbox capture as a scratch
+//! note, and a Flumen folder made from them backs up and restores whole.
 
 #![allow(clippy::unwrap_used)]
 
@@ -61,7 +61,7 @@ fn load(writer: &Writer, space: SpaceId) -> Document {
     block_on(writer.load_document(space, Layout::Pages)).unwrap()
 }
 
-/// What a 2.0 file made from the 1.0 one must hold.
+/// What a Flumen file made from the Focus 1.0 one must hold.
 fn check(writer: &Writer, snapshot: &Snapshot, data_dir: &Path, when: &str) {
     let scratch = snapshot
         .tags
@@ -213,7 +213,7 @@ fn a_1_0_data_folder_opens_with_every_capture_as_a_note_and_backs_up_whole() {
         "the launch's cleanup keeps the moved image"
     );
 
-    // A 2.0 backup of the upgraded folder restores whole.
+    // A Flumen backup of the upgraded folder restores whole.
     let zip = temp.path().join("v42.zip");
     writer
         .backup(&dir, &zip, Timestamp::from_millis(T0 + 900_000))

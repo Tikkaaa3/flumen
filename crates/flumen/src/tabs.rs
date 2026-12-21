@@ -283,7 +283,8 @@ pub struct Workspace {
     pdfs: HashMap<SpaceId, Entity<PdfView>>,
     loading: HashSet<SpaceId>,
     failed: HashMap<SpaceId, String>,
-    /// What an editor's capture menu hands on; no editor shows one in 2.0.
+    /// What an editor's capture menu hands on; only an open Inbox shows one,
+    /// and nothing opens it now.
     moves: Entity<LoadQueue<MoveCapture>>,
     /// Each open note's zoom, which goes with the note into any pane and is
     /// kept in the tabs file. A note space's view the library keeps too.

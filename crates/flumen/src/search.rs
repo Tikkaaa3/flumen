@@ -649,8 +649,8 @@ impl SearchOverlay {
                 let mut rows = called;
                 rows.extend(hits.iter().filter_map(|hit| match hit {
                     Hit::Space { space, at, snippet } => {
-                        // The Inbox's text stays in the file until M19 moves it
-                        // into scratch notes, and no search shows it.
+                        // The Inbox is kept for old data, and no search
+                        // shows it.
                         let space = library
                             .space(*space)
                             .filter(|space| space.is_active() && !space.is_inbox())?;
