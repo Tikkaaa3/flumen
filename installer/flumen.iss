@@ -38,6 +38,19 @@
 AppId={#AppId}
 AppName={#AppName}
 AppVersion={#AppVersion}
+AppPublisher=Tikkaaa3
+AppPublisherURL=https://flumennote.app
+AppSupportURL=https://github.com/Tikkaaa3/flumen/issues
+AppUpdatesURL=https://github.com/Tikkaaa3/flumen/releases
+AppCopyright=Copyright 2026 Tikkaaa3
+VersionInfoVersion={#AppVersion}
+VersionInfoCompany=Tikkaaa3
+VersionInfoCopyright=Copyright 2026 Tikkaaa3
+VersionInfoDescription={#AppName} Setup
+VersionInfoProductName={#AppName}
+; The terms for official builds, on a page the user accepts before installing.
+; A /SILENT or /VERYSILENT install accepts them without the page.
+LicenseFile={#SourcePath}..\LICENSE-BINARY.txt
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\{#AppName}
 ; An installed Focus sits in Programs\Focus; Flumen goes to its own folder.
@@ -70,6 +83,11 @@ Source: "{#SourcePath}..\target\pdfium\bin\pdfium.dll"; DestDir: "{app}"; Flags:
 Source: "{#SourcePath}notices\pdfium\*"; DestDir: "{app}\notices\pdfium"; Flags: ignoreversion
 ; The cursors are drawn from Phosphor's icons.
 Source: "{#SourcePath}notices\phosphor.txt"; DestDir: "{app}\notices"; Flags: ignoreversion
+; The terms for official builds, the skill templates' MIT licence, and the
+; notices of the Rust libraries, which scripts\third-party-notices.ps1 writes.
+Source: "{#SourcePath}..\LICENSE-BINARY.txt"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "{#SourcePath}..\crates\flumen\skill\LICENSE"; DestDir: "{app}\notices"; DestName: "skill-templates-MIT.txt"; Flags: ignoreversion
+Source: "{#SourcePath}..\target\THIRD-PARTY-NOTICES.html"; DestDir: "{app}\notices"; Flags: ignoreversion
 
 [Registry]
 ; What an installed Focus registered for Open with. Its uninstaller takes these out

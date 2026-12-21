@@ -98,7 +98,7 @@ foreach ($dir in 'installer\notices', 'target\release', 'target\pdfium\bin', 'cr
     New-Item -ItemType Directory -Force (Join-Path $legacyRoot $dir) | Out-Null
 }
 $legacyIss = Join-Path $legacyRoot 'installer\focus.iss'
-[IO.File]::WriteAllText($legacyIss, ((& git show '03b0b27:installer/focus.iss') -join "`r`n"), $utf8)
+[IO.File]::WriteAllText($legacyIss, ((& git show '6d583473:installer/focus.iss') -join "`r`n"), $utf8)
 if ($LASTEXITCODE -ne 0) { throw 'git show of the Focus installer failed' }
 Copy-Item 'target\release\flumen.exe' (Join-Path $legacyRoot 'target\release\focus.exe')
 Copy-Item 'target\release\flumen-cli.exe' (Join-Path $legacyRoot 'target\release\focus-cli.exe')
@@ -178,7 +178,9 @@ try {
     Check ((Select-String -Path "$Data\install.log" -SimpleMatch "Removing the earlier install in $legacyApp" -Quiet)) "setup found Focus in its own folder and uninstalled it (see install.log)"
     Check (Test-Path (Join-Path $dataDir 'flumen.db')) 'the upgrade keeps the data folder'
     $files = @(Get-ChildItem $app -Name | Sort-Object)
-    Check (($files -join ',') -eq 'bin,flumen.exe,notices,pdfium.dll,unins000.dat,unins000.exe') "the install folder holds the exe, the command's folder, PDFium, its notices, and the uninstaller ($($files -join ','))"
+    Check (($files -join ',') -eq 'bin,flumen.exe,LICENSE.txt,notices,pdfium.dll,unins000.dat,unins000.exe') "the install folder holds the exe, the command's folder, the licence, PDFium, the notices, and the uninstaller ($($files -join ','))"
+    Check ((Get-FileHash "$app\LICENSE.txt").Hash -eq (Get-FileHash 'LICENSE-BINARY.txt').Hash) 'the installed LICENSE.txt is LICENSE-BINARY.txt'
+    Check ((Test-Path "$app\notices\THIRD-PARTY-NOTICES.html") -and (Test-Path "$app\notices\skill-templates-MIT.txt") -and (Test-Path "$app\notices\phosphor.txt")) "the Rust libraries' notices, the skill templates' licence and Phosphor's notice are installed"
     Check ((@(Get-ChildItem "$app\bin" -Name) -join ',') -eq 'flumen.exe') 'bin holds only the flumen command'
     Check ((Get-UserPath) -eq $pathBefore) 'setup leaves the user PATH as it was'
     Check ((Get-FileHash "$app\pdfium.dll").Hash -eq (Get-FileHash 'target\pdfium\bin\pdfium.dll').Hash) 'the installed pdfium.dll is the pinned one'
@@ -195,6 +197,7 @@ try {
     Check ($target -eq $exe) "the shortcut opens the installed exe ($target)"
     $entry = Get-ItemProperty $entryKey -ErrorAction SilentlyContinue
     Check ($entry -and $entry.DisplayName -eq "$name version $version" -and $entry.DisplayVersion -eq $version -and $entry.InstallLocation -eq "$app\" -and $entry.UninstallString -eq "`"$app\unins000.exe`"") "the uninstall entry names the app, the version from Cargo.toml, and the folder ($($entry.DisplayName); $($entry.DisplayVersion); $($entry.InstallLocation))"
+    Check ($entry -and $entry.Publisher -eq 'Tikkaaa3' -and $entry.URLInfoAbout -eq 'https://flumennote.app') "Settings > Apps shows the publisher and the website ($($entry.Publisher); $($entry.URLInfoAbout))"
     $crt = @(Get-ImportedDlls $exe | Where-Object { $_ -match '^(vcruntime|msvcp)' })
     Check ($crt.Count -eq 0) "the installed exe imports no VC++ redistributable DLL, which a clean PC lacks ($($crt -join ','))"
 
