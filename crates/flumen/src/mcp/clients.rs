@@ -2139,8 +2139,8 @@ mod tests {
 
     #[test]
     fn path_comparison_handles_slashes_and_case() {
-        let a = r"C:\Users\Tikka\AppData\Local\Programs\Flumen\flumen.exe";
-        let b = "c:/users/tikka/appdata/local/programs/flumen/flumen.exe";
+        let a = r"C:\Users\Someone\AppData\Local\Programs\Flumen\flumen.exe";
+        let b = "c:/users/someone/appdata/local/programs/flumen/flumen.exe";
         assert!(same_command_path(a, b));
     }
 
