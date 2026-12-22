@@ -143,6 +143,8 @@ $gates = @(
         Paths = @('installer/**', 'scripts/build-installer.ps1', 'scripts/check-installer.ps1', 'scripts/fetch-pdfium.ps1') }
     @{ Name = 'check-pdfs'; Run = 'beside'; Args = @()
         Paths = @($pdf, $spaces, 'crates/flumen/src/settings.rs', 'crates/flumen/src/search.rs', 'scripts/check-pdfs.ps1') }
+    @{ Name = 'check-restart'; Run = 'beside'; Args = @()
+        Paths = @($editor, $spaces, $pdf, 'crates/flumen-model/src/export.rs', 'crates/flumen-store/src/**', 'scripts/check-restart.ps1') }
     @{ Name = 'check-pdf-notes'; Run = 'beside'; Args = @()
         Paths = @($pdf, $editor, 'crates/flumen/src/tabs.rs', 'crates/flumen-model/src/library/pdfs.rs', 'crates/flumen-store/src/rows.rs', 'scripts/check-pdf-notes.ps1') }
     @{ Name = 'check-keyboard'; Run = 'beside'; Args = @()
