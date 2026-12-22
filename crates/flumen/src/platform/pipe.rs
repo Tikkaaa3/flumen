@@ -15,11 +15,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NO_DATA,
     ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
-    WAIT_OBJECT_0,
+    WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -46,6 +47,14 @@ use super::desk::folder_identity;
 
 /// Maximum single IPC frame size (16 MiB — plenty for a full canvas PNG).
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+/// How long one frame may take to arrive, or to be taken by the client,
+/// before the client is disconnected. There is one pipe instance, so a
+/// stalled client (suspended halfway through a frame, or connected and
+/// silent) would otherwise lock every other app out. The time Flumen takes
+/// to answer isn't counted: a long import, or a call that waits for the
+/// person, runs as long as it needs.
+const FRAME_WAIT: Duration = Duration::from_secs(30);
 
 /// Deterministic user-local Named Pipe path for `data_dir`:
 /// `\\.\pipe\Flumen.Mcp.<16-hex-fnv1a>`.
@@ -94,6 +103,14 @@ impl PipeServer {
         data_dir: &Path,
         handler: impl Fn(Vec<u8>) -> Vec<u8> + Send + 'static,
     ) -> Result<PipeServer, String> {
+        Self::start_with(data_dir, FRAME_WAIT, handler)
+    }
+
+    fn start_with(
+        data_dir: &Path,
+        frame_wait: Duration,
+        handler: impl Fn(Vec<u8>) -> Vec<u8> + Send + 'static,
+    ) -> Result<PipeServer, String> {
         let pipe_name = mcp_pipe_name(data_dir);
         let sddl = current_user_pipe_sddl()?;
         // SAFETY: creating an unnamed manual-reset event in non-signaled state.
@@ -111,7 +128,7 @@ impl PipeServer {
         let thread = std::thread::Builder::new()
             .name("flumen-mcp-pipe".into())
             .spawn(move || {
-                serve_loop(pipe, thread_stop, handler);
+                serve_loop(pipe, thread_stop, frame_wait, handler);
                 thread_alive.store(false, Ordering::Release);
             })
             .map_err(|e| format!("failed to spawn pipe thread: {e}"))?;
@@ -253,6 +270,7 @@ fn is_stopped(stop_event: &OwnedHandle) -> bool {
 fn serve_loop(
     pipe: OwnedHandle,
     stop_event: Arc<OwnedHandle>,
+    frame_wait: Duration,
     handler: impl Fn(Vec<u8>) -> Vec<u8>,
 ) {
     // SAFETY: manual-reset overlapped I/O event.
@@ -280,14 +298,15 @@ fn serve_loop(
         // Serve framed requests on this connection until the client disconnects
         // or shutdown is requested.
         loop {
-            match read_frame(&pipe, &io_event, &stop_event) {
+            match read_frame(&pipe, &io_event, &stop_event, Instant::now() + frame_wait) {
                 Ok(Some(req)) => {
                     let resp = handler(req);
                     if is_stopped(&stop_event) {
                         let _ = unsafe { DisconnectNamedPipe(pipe.raw()) };
                         return;
                     }
-                    if !write_frame(&pipe, &resp, &io_event, &stop_event) {
+                    let deadline = Instant::now() + frame_wait;
+                    if !write_frame(&pipe, &resp, &io_event, &stop_event, deadline) {
                         break;
                     }
                 }
@@ -361,13 +380,54 @@ fn wait_for_client(
     }
 }
 
+/// Waits for the pending I/O on `io_event`, for `stop_event`, or for
+/// `deadline`, whichever comes first. Anything but the I/O finishing cancels
+/// it, and waits for the cancel, before `ov` may drop.
+fn wait_io(
+    pipe: &OwnedHandle,
+    ov: &OVERLAPPED,
+    io_event: &OwnedHandle,
+    stop_event: &OwnedHandle,
+    deadline: Instant,
+) -> Waited {
+    let left = deadline.saturating_duration_since(Instant::now());
+    let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX - 1);
+    let handles = [io_event.raw(), stop_event.raw()];
+    // SAFETY: both handles are valid events.
+    let waited: WAIT_EVENT = unsafe { WaitForMultipleObjects(&handles, false, ms) };
+    if waited == WAIT_OBJECT_0 {
+        return Waited::Done;
+    }
+    // SAFETY: `pipe` and `ov` are still alive while we wait for the cancel.
+    unsafe {
+        let _ = CancelIoEx(pipe.raw(), Some(ov));
+        let mut transferred = 0u32;
+        let _ = GetOverlappedResult(pipe.raw(), ov, &mut transferred, true);
+    }
+    if waited == WAIT_TIMEOUT {
+        Waited::TimedOut
+    } else {
+        Waited::Stopped
+    }
+}
+
+enum Waited {
+    Done,
+    /// The client took too long: it is disconnected.
+    TimedOut,
+    /// The server is shutting down.
+    Stopped,
+}
+
 /// Reads exact `buf.len()` bytes with overlapped I/O, aborting cleanly on `stop_event`.
-/// Returns `Ok(true)` on success, `Ok(false)` on clean disconnect/EOF, `Err(())` on shutdown.
+/// Returns `Ok(true)` on success, `Ok(false)` on clean disconnect/EOF or a
+/// client that missed `deadline`, `Err(())` on shutdown.
 fn read_exact_ov(
     pipe: &OwnedHandle,
     buf: &mut [u8],
     io_event: &OwnedHandle,
     stop_event: &OwnedHandle,
+    deadline: Instant,
 ) -> Result<bool, ()> {
     let mut done = 0usize;
     while done < buf.len() {
@@ -391,15 +451,10 @@ fn read_exact_ov(
                 if err == ERROR_MORE_DATA {
                     n as usize
                 } else if err == ERROR_IO_PENDING {
-                    let handles = [io_event.raw(), stop_event.raw()];
-                    let waited = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-                    if waited != WAIT_OBJECT_0 {
-                        unsafe {
-                            let _ = CancelIoEx(pipe.raw(), Some(&ov));
-                            let mut transferred = 0u32;
-                            let _ = GetOverlappedResult(pipe.raw(), &ov, &mut transferred, true);
-                        }
-                        return Err(());
+                    match wait_io(pipe, &ov, io_event, stop_event, deadline) {
+                        Waited::Done => {}
+                        Waited::TimedOut => return Ok(false),
+                        Waited::Stopped => return Err(()),
                     }
                     let mut transferred = 0u32;
                     match unsafe { GetOverlappedResult(pipe.raw(), &ov, &mut transferred, false) } {
@@ -431,6 +486,7 @@ fn write_all_ov(
     buf: &[u8],
     io_event: &OwnedHandle,
     stop_event: &OwnedHandle,
+    deadline: Instant,
 ) -> bool {
     let mut done = 0usize;
     while done < buf.len() {
@@ -450,14 +506,10 @@ fn write_all_ov(
                 if err != ERROR_IO_PENDING {
                     return false;
                 }
-                let handles = [io_event.raw(), stop_event.raw()];
-                let waited = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-                if waited != WAIT_OBJECT_0 {
-                    unsafe {
-                        let _ = CancelIoEx(pipe.raw(), Some(&ov));
-                        let mut transferred = 0u32;
-                        let _ = GetOverlappedResult(pipe.raw(), &ov, &mut transferred, true);
-                    }
+                if !matches!(
+                    wait_io(pipe, &ov, io_event, stop_event, deadline),
+                    Waited::Done
+                ) {
                     return false;
                 }
                 let mut transferred = 0u32;
@@ -479,9 +531,10 @@ fn read_frame(
     pipe: &OwnedHandle,
     io_event: &OwnedHandle,
     stop_event: &OwnedHandle,
+    deadline: Instant,
 ) -> Result<Option<Vec<u8>>, ()> {
     let mut len_buf = [0u8; 4];
-    if !read_exact_ov(pipe, &mut len_buf, io_event, stop_event)? {
+    if !read_exact_ov(pipe, &mut len_buf, io_event, stop_event, deadline)? {
         return Ok(None);
     }
     let len = u32::from_le_bytes(len_buf) as usize;
@@ -489,7 +542,7 @@ fn read_frame(
         return Ok(None);
     }
     let mut payload = vec![0u8; len];
-    if !read_exact_ov(pipe, &mut payload, io_event, stop_event)? {
+    if !read_exact_ov(pipe, &mut payload, io_event, stop_event, deadline)? {
         return Ok(None);
     }
     Ok(Some(payload))
@@ -500,13 +553,14 @@ fn write_frame(
     payload: &[u8],
     io_event: &OwnedHandle,
     stop_event: &OwnedHandle,
+    deadline: Instant,
 ) -> bool {
     if payload.len() > MAX_FRAME_BYTES {
         return false;
     }
     let header = (payload.len() as u32).to_le_bytes();
-    write_all_ov(pipe, &header, io_event, stop_event)
-        && write_all_ov(pipe, payload, io_event, stop_event)
+    write_all_ov(pipe, &header, io_event, stop_event, deadline)
+        && write_all_ov(pipe, payload, io_event, stop_event, deadline)
 }
 
 #[cfg(test)]
@@ -559,6 +613,99 @@ mod tests {
         }
 
         drop(client);
+        server.stop();
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_slow_answer_is_not_a_stall() {
+        let dir = scratch_dir("slow");
+        let wait = Duration::from_millis(200);
+        let server = PipeServer::start_with(&dir, wait, move |req| {
+            std::thread::sleep(wait * 5);
+            req
+        })
+        .expect("starts");
+        // By the client the command and the bridge use, which also checks
+        // that the server is this user's.
+        let client = flumen_mcp::pipe::PipeClient::try_connect(server.pipe_name(), 500)
+            .expect("this user's own Flumen");
+        // Bigger than the pipe's buffer, so both sides wait on each other.
+        let big = vec![7u8; 1024 * 1024];
+        let reply = client
+            .round_trip_within(big.clone(), Duration::from_secs(20))
+            .expect("the answer comes");
+        assert!(reply == big);
+        server.stop();
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_client_that_never_takes_its_answer_is_disconnected() {
+        let dir = scratch_dir("untaken");
+        let server =
+            PipeServer::start_with(&dir, Duration::from_millis(300), |_| vec![1u8; 1024 * 1024])
+                .expect("starts");
+        let mut stalled = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(server.pipe_name())
+            .expect("connects");
+        stalled.write_all(&1u32.to_le_bytes()).unwrap();
+        stalled.write_all(b"x").unwrap();
+        let next = flumen_mcp::pipe::PipeClient::wait_and_connect(
+            server.pipe_name(),
+            Duration::from_secs(10),
+        )
+        .expect("the next client gets in");
+        let reply = next
+            .round_trip_within(b"y".to_vec(), Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(reply.len(), 1024 * 1024);
+        drop(stalled);
+        server.stop();
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_client_stalled_halfway_through_a_frame_is_disconnected() {
+        let dir = scratch_dir("stall");
+        let server =
+            PipeServer::start_with(&dir, Duration::from_millis(300), |req| req).expect("starts");
+        // Half a length prefix, then nothing: a suspended bridge.
+        let mut stalled = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(server.pipe_name())
+            .expect("first client connects");
+        stalled.write_all(&[5, 0]).unwrap();
+        stalled.flush().unwrap();
+
+        // The next client gets in once the stalled one is dropped.
+        let give_up = Instant::now() + Duration::from_secs(10);
+        let mut next = loop {
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(server.pipe_name())
+            {
+                Ok(file) => break file,
+                Err(err) => {
+                    assert!(Instant::now() < give_up, "never got in: {err}");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        };
+        next.write_all(&3u32.to_le_bytes()).unwrap();
+        next.write_all(b"hey").unwrap();
+        let mut reply = [0u8; 7];
+        next.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply[4..], b"hey");
+        // The stalled client's connection is gone.
+        let mut buf = [0u8; 1];
+        assert!(stalled.read(&mut buf).is_err() || buf == [0]);
+
+        drop((stalled, next));
         server.stop();
         let _ = std::fs::remove_dir(&dir);
     }
