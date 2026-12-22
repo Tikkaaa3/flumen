@@ -2415,7 +2415,7 @@ impl TasksPage {
                 .child(tick(on))
                 .child(due.label())
                 .cursor_pointer()
-                .on_click(cx.listener(move |page, _, _, cx| {
+                .on_click(cx.listener(move |page, _, window, cx| {
                     cx.stop_propagation();
                     if let Some(filter) = &mut page.board.filter {
                         filter.kept.clear();
@@ -2426,6 +2426,7 @@ impl TasksPage {
                         };
                     }
                     page.board.filter_menu = None;
+                    keys::give_back_open(window, cx);
                     cx.notify();
                 }))
                 .into_any_element()

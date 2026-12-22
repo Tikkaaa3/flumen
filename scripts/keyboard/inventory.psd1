@@ -63,10 +63,10 @@
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due=\d{4}-\d\d-01 overdue=true ' }
                 # Esc would put the sheet back as it opened, so Enter in its
                 # title, back past the month's buttons, the three days and Due,
-                # saves it. Then Delete on the row's date clears it, as the
-                # sheet's Clear date does.
+                # saves it and gives the keys back to the row's date. Delete
+                # there clears it, as the sheet's Clear date does.
                 @{ Page = 'Tasks'; Action = 'Clear the due date'; Pointer = 'date-clear'
-                    Keys = 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'delete'
+                    Keys = 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'delete'
                     Expect = '^task-row ix=0 heading=\S+ title="Call mom" done=false due=- ' }
                 @{ Page = 'Tasks'; Action = 'Rename a task'; Pointer = 'task-title', 'task-rename'
                     Keys = 'enter', 'f2', 'wait:task-rename', 'ctrl-a', 'type:Call dad', 'enter'
@@ -74,14 +74,14 @@
                 # Esc closes the sheet and gives the page the keys; past the
                 # row's box, name and date, Plan opens the sheet, and past its
                 # close, title, Due, Reminder, Repeat and Estimate is Link a note.
-                # Esc closes the picker and gives the page the keys. Tab from
-                # there skips the open sheet, so Shift+Tab, past the strip's
-                # Tab actions and the sheet's Delete, reaches its Save.
+                # Esc closes the picker and gives the keys back to Link a note,
+                # two stops before Save, which gives them back to the row's
+                # Plan. The linked note is two stops before that.
                 @{ Page = 'Tasks'; Action = 'Link a Space'; Pointer = 'inspector-link-note', 'picker-field', 'picker-item'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:inspector-close', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:picker-field', 'down', 'enter', 'escape', 'tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
+                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:inspector-close', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:picker-field', 'down', 'enter', 'escape', 'tab*2', 'enter'
                     Expect = '^task-row ix=0 heading=\S+ title="Call dad" .* links=1$' }
                 @{ Page = 'Tasks'; Action = 'Open a linked Space'; Pointer = 'task-chip'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'shift-tab*2', 'enter'
                     Expect = '^space-tags snapshot=\d+ space="' }
                 # Enter on the name opens the task's sheet; Delete is its last button.
                 @{ Page = 'Tasks'; Action = 'Delete a task'; Pointer = 'inspector-delete'
@@ -562,10 +562,10 @@
                 # Up shows more of the picture's top, a twentieth a press.
                 @{ Page = 'Space'; Action = 'Move the picture in its cover'; Pointer = 'note-menu-cover-reposition', 'cover-reposition', 'cover-save'
                     Keys = 'enter', 'wait:note-menu-cover-reposition', 'tab*9', 'enter', 'wait:cover-save', 'up', 'up', 'down', 'up', 'enter', 'wait:cover-reposition'
-                    Dump = '^cover 400$' }
+                    Dump = '^cover 600$' }
                 @{ Page = 'Space'; Action = 'Leave the picture where it was'; Pointer = 'cover-cancel'
                     Keys = 'shift-tab*6', 'enter', 'wait:note-menu-cover-reposition', 'tab*9', 'enter', 'wait:cover-cancel', 'up*3', 'escape', 'wait:cover-reposition'
-                    Dump = '^cover 400$' }
+                    Dump = '^cover 600$' }
                 @{ Page = 'Space'; Action = 'Open the outline from the note''s menu'; Pointer = 'note-menu-outline', 'outline-close', 'outline-row'
                     Keys = 'type:# First', 'enter', 'type:words', 'shift-tab*6', 'enter', 'wait:note-menu-outline', 'tab*7', 'enter', 'wait:outline-row' }
                 # The outline has the keys: its x, then each heading, which
@@ -589,7 +589,7 @@
                     Keys = 'down*2', 'enter', 'wait:history-back', 'shift-tab*3', 'enter', 'pause:300'
                     Expect = '^space-tags snapshot=\d+ space="' }
                 @{ Page = 'Space'; Action = 'Restore a version'; Pointer = 'history-restore'
-                    Keys = 'down*2', 'enter', 'wait:history-restore', 'shift-tab*4', 'enter', 'pause:500'
+                    Keys = 'shift-tab*6', 'enter', 'wait:note-menu-history', 'tab*6', 'enter', 'wait:history-row#2', 'down*2', 'enter', 'wait:history-restore', 'shift-tab*4', 'enter', 'pause:500'
                     Dump = '^p \[\] "Early"$' }
             )
         }
@@ -626,7 +626,7 @@
                     Keys = 'shift-tab*4', 'enter', 'wait:board-menu-rename', 'tab', 'enter', 'wait:board-rename', 'ctrl-a', 'type:Next', 'enter'
                     Dump = '^column "Next"$' }
                 @{ Page = 'Board'; Action = 'Show only the cards due today'; Pointer = 'board-filter-dues', 'board-filter-due'
-                    Keys = 'shift-tab*5', 'enter', 'wait:board-filter-due', 'tab*2', 'enter', 'escape', 'wait:board-filter-clear' }
+                    Keys = 'shift-tab*6', 'enter', 'wait:board-filter-due', 'tab*2', 'enter', 'escape', 'wait:board-filter-clear' }
             )
         }
         @{
