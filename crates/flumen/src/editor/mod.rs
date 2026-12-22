@@ -748,6 +748,8 @@ pub struct DocumentEditor {
     view: ViewMap,
     /// Where Pages is scrolled.
     scroll: ScrollAnchor,
+    /// The block `scroll` names and its revision when `scroll` was taken.
+    scroll_from: Option<(BlockId, Rev)>,
     /// A note page's own zoom, which goes with the note into any pane, so
     /// a narrower pane shows less of the sheet, never a smaller copy.
     page_zoom: f32,
@@ -993,6 +995,7 @@ impl DocumentEditor {
             frame: None,
             view: ViewMap::default(),
             scroll: ScrollAnchor::Start,
+            scroll_from: None,
             page_zoom: 1.,
             page_left: px(0.),
             page_fit: true,
@@ -1978,7 +1981,24 @@ impl DocumentEditor {
             .any(|metrics| !matches!(metrics, Metrics::Measured(_)));
 
         let (desired, top) = view_of(&frame);
-        self.scroll = frame.capture(desired);
+        // An anchor that still names this place in the same text stays as it
+        // was taken: a place in the gap below a block's last line names a
+        // later line in a narrower pane, which the wider one doesn't have,
+        // so taking it anew there would move the note on the way back.
+        let from = |anchor: ScrollAnchor| match anchor {
+            ScrollAnchor::Start => None,
+            ScrollAnchor::Row { block, .. } => document
+                .index_of(block)
+                .and_then(|ix| blocks.get(ix))
+                .map(|(_, rev)| (block, *rev)),
+        };
+        let stays = self.scroll_from.is_some()
+            && self.scroll_from == from(scroll)
+            && frame.resolve(scroll) == Some(desired);
+        if !stays {
+            self.scroll = frame.capture(desired);
+            self.scroll_from = from(self.scroll);
+        }
         // A sheet wider than the pane keeps the caret in view sideways too.
         let caret_rect = head.and_then(|(at, affinity)| frame.caret_rect(at, affinity));
         let left = match caret_rect.filter(|_| reveal) {
