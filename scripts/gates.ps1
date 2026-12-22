@@ -12,7 +12,7 @@ param(
     [switch]$All,
     [string[]]$Only,
     [switch]$List,
-    # Measured with all twelve gates: 265 s at 4 and 210 s at 6, every gate
+    # Measured when there were twelve gates: 265 s at 4 and 210 s at 6, every gate
     # passing with no rerun. The longest gate bounds the run, so more buys
     # little, and it costs: at 8 check-float took 188 s where it takes 135,
     # and nine at once failed two timing checks that pass alone,
