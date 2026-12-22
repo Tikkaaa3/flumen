@@ -88,7 +88,7 @@ function Read-Report([string[]]$lines) {
     $linked = [Collections.Generic.List[object]]::new()
     $q = '"((?:[^"\\]|\\.)*)"'
     foreach ($line in $lines) {
-        if ($line -match "^timer snapshot=\d+ state=(\w+) mode=(\w+) phase=(\S+) shown=(\S+) title=$q task=(?:-|$q) spaces=\d+ cycle=(\d+) unix-ms=(\d+)$") {
+        if ($line -match "^timer snapshot=\d+ state=(\w+) mode=(\w+) phase=(\S+) shown=(\S+) title=$q task=(?:-|$q) spaces=\d+ cycle=(\d+) ends=\S+ clock=\d+ unix-ms=(\d+)$") {
             $timer.Add([pscustomobject]@{
                     State = $Matches[1]; Mode = $Matches[2]; Phase = $Matches[3]; Shown = $Matches[4]; Seconds = Seconds $Matches[4]
                     Title = Unquote $Matches[5]; Task = $(if ($Matches[6]) { Unquote $Matches[6] } else { $null })

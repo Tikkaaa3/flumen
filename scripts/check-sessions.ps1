@@ -46,7 +46,7 @@ function Read-Report([string[]]$lines) {
     $sessions = [Collections.Generic.List[object]]::new()
     $sounds = 0
     foreach ($line in $lines) {
-        if ($line -match "^timer snapshot=\d+ state=(\w+) mode=(\w+) phase=\S+ shown=(\S+) title=$q task=(?:-|$q) spaces=\d+ cycle=\d+ unix-ms=\d+$") {
+        if ($line -match "^timer snapshot=\d+ state=(\w+) mode=(\w+) phase=\S+ shown=(\S+) title=$q task=(?:-|$q) spaces=\d+ cycle=\d+ ends=\S+ clock=\d+ unix-ms=\d+$") {
             $timer.Add([pscustomobject]@{ State = $Matches[1]; Mode = $Matches[2]; Shown = $Matches[3]; Title = Unquote $Matches[4]; Task = Unquote $Matches[5]; Picks = [Collections.Generic.List[string]]::new() })
         } elseif ($line -match "^timer-pick space=$q$") {
             $timer[$timer.Count - 1].Picks.Add((Unquote $Matches[1]))

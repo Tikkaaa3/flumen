@@ -32,7 +32,7 @@ use crate::focus_page::{Verb, timer_controls};
 use crate::keys::{self, FocusNext};
 use crate::platform::{self, Effect, Effects, Hwnd, Outline, PhysRect, RoundRect};
 use crate::replay::{self, probe};
-use crate::report::{BarSnapshot, FloatFace, FloatReport};
+use crate::report::{BarSnapshot, FloatFace, FloatReport, ReadAt};
 use crate::shell::{AppLibrary, stop_navigation};
 use crate::text_field::{self, Edited, TextField};
 use crate::theme::Theme;
@@ -1738,6 +1738,7 @@ impl Bar {
                 state: state_key(face.state),
                 shown: face.time(),
                 ring: Ring::Off,
+                read: ReadAt(now),
             },
         );
         let up = matches!(face.state, FaceState::Waiting | FaceState::Finished);

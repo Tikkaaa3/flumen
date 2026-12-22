@@ -28,7 +28,7 @@ use crate::clock::Clock;
 use crate::motion;
 use crate::platform::{self, Effect, Effects, Hwnd, Outline, RoundRect};
 use crate::replay;
-use crate::report::{FloatFace, FloatReport};
+use crate::report::{FloatFace, FloatReport, ReadAt};
 use crate::shell::{AppLibrary, stop_navigation};
 use crate::theme::Theme;
 use crate::ticker::{self, Face, FaceState, Ring, Ticker};
@@ -387,6 +387,7 @@ impl Render for IconView {
                 state: ticker::state_key(face.state),
                 shown: face.time(),
                 ring,
+                read: ReadAt(now),
             },
         );
         let up = matches!(face.state, FaceState::Waiting | FaceState::Finished);

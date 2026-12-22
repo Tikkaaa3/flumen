@@ -181,9 +181,17 @@ $captures = Read-Captures (Get-Dump $quitting)
 Check ((Ran $report 5) -and $captures.Count -eq 1 -and $captures[0] -ceq 'at quit') "quitting with the bar open saves its text ($($captures -join ' | '), $(Show-Run $report))"
 
 # The timer in the bar: its buttons drive the one timer the Focus page
-# shows, and it shows the same time.
-function Get-Timer($report) { @($report.Lines | ForEach-Object { if ($_ -match '^timer snapshot=\d+ state=(\w+) mode=\S+ phase=\S+ shown=(\S+) .* unix-ms=(\d+)$') { [pscustomobject]@{ State = $Matches[1]; Shown = $Matches[2]; At = [long]$Matches[3] } } }) }
-function Get-Faces($report) { @($report.Lines | ForEach-Object { if ($_ -match '^float-face snapshot=\d+ where=popup state=(\w+) shown=(\S+) ring=\S+ unix-ms=(\d+)$') { [pscustomobject]@{ State = $Matches[1]; Shown = $Matches[2]; At = [long]$Matches[3] } } }) }
+# shows, and it shows the same time. The Focus page turns a second about
+# 10 ms after the clock does, so a bar drawn in between is rightly one second
+# on. Each line says what the clock read for it, so a running time is
+# held to that reading and the interval's end, not to the line before it.
+function Get-Timer($report) { @($report.Lines | ForEach-Object { if ($_ -match '^timer snapshot=\d+ state=(\w+) mode=\S+ phase=\S+ shown=(\S+) .* ends=(\S+) clock=(\d+) unix-ms=(\d+)$') { [pscustomobject]@{ State = $Matches[1]; Shown = $Matches[2]; Ends = $Matches[3]; Clock = [long]$Matches[4]; At = [long]$Matches[5] } } }) }
+function Get-Faces($report) { @($report.Lines | ForEach-Object { if ($_ -match '^float-face snapshot=\d+ where=popup state=(\w+) shown=(\S+) ring=\S+ clock=(\d+) unix-ms=(\d+)$') { [pscustomobject]@{ State = $Matches[1]; Shown = $Matches[2]; Clock = [long]$Matches[3]; At = [long]$Matches[4] } } }) }
+# What a running interval that ends at $ends shows when the clock reads
+# $clock: the time left, a started second counted whole.
+function Time-Left([long]$ends, [long]$clock) { $s = [long][math]::Ceiling(($ends - $clock) / 1000); '{0:00}:{1:00}' -f [math]::Floor($s / 60), ($s % 60) }
+# Whether a line was written with the clock just read, not with an old time.
+function Is-Fresh($line) { $late = $line.At - $line.Clock; $late -ge 0 -and $late -lt 250 }
 $timer = New-Data 'popup-timer'
 $steps = @((WaitIcon)) + (OpenPopup) + @(
     (PopupClick 'float-time'), (PopupWait 'float-start'), (PopupClick 'float-start'), (PopupWait 'float-pause'), @{ pause = 2200 },
@@ -202,9 +210,18 @@ Check ((Ran $report 20)) "the bar's Start, Pause, Resume, Stop, and Start again 
 Check ($states -like 'idle running paused running idle running waiting*') "they change the main window's timer: $states"
 $mismatch = @(foreach ($face in $compared) {
         $seen = $timers | Where-Object { $_.At -le $face.At } | Select-Object -Last 1
-        if (-not $seen -or $seen.Shown -ne $face.Shown -or $seen.State -ne $face.State) { "$($face.State) $($face.Shown) vs $($seen.State) $($seen.Shown)" }
+        $want = if ($seen.State -eq 'running') { Time-Left $seen.Ends $face.Clock } else { $seen.Shown }
+        if (-not $seen -or $want -ne $face.Shown -or $seen.State -ne $face.State -or -not (Is-Fresh $face)) { "$($face.State) $($face.Shown) read at $($face.Clock), drawn at $($face.At), vs $($seen.State) $want" }
     })
-Check ($compared.Count -ge 5 -and $mismatch.Count -eq 0) "every time the bar drew before the clock was moved equals the Focus page's timer line at that moment ($($compared.Count) faces$(if ($mismatch) { ': ' + ($mismatch -join '; ') }))"
+Check ($compared.Count -ge 5 -and $mismatch.Count -eq 0) "every time the bar drew before the clock was moved is the Focus page's timer at what the clock read then ($($compared.Count) faces$(if ($mismatch) { ': ' + ($mismatch -join '; ') }))"
+$ticks = @($timers | Where-Object { $_.State -eq 'running' -and $_.At -lt $advancedAt })
+$wrong = @($ticks | Where-Object { (Time-Left $_.Ends $_.Clock) -ne $_.Shown -or -not (Is-Fresh $_) } | ForEach-Object { "$($_.Shown) read at $($_.Clock), written at $($_.At), not $(Time-Left $_.Ends $_.Clock)" })
+Check ($ticks.Count -ge 4 -and $wrong.Count -eq 0) "and so is every running second of the Focus page's ($($ticks.Count) ticks$(if ($wrong) { ': ' + ($wrong -join '; ') }))"
+# The last tick may come just before the clock is moved, which draws over it.
+$missed = @(foreach ($tick in $ticks | Where-Object { $_.At -lt $advancedAt - 500 }) {
+        if (-not ($compared | Where-Object { $_.State -eq 'running' -and $_.Shown -eq $tick.Shown -and [math]::Abs($_.At - $tick.At) -le 500 })) { "$($tick.Shown) at $($tick.At)" }
+    })
+Check ($missed.Count -eq 0) "each second the Focus page turns to shows in the bar within half a second$(if ($missed) { ' (not ' + ($missed -join '; ') + ')' })"
 $timerBars = @(Get-Bars $report | Where-Object View -eq 'timer')
 Check ($timerBars.Count -ge 1 -and @($timerBars | Where-Object { $_.W -ne 560 -or $_.H -ne 48 }).Count -eq 0) "the timer swaps in at the bar's own size, 560 by 48 ($(@($timerBars | ForEach-Object { "$($_.W)x$($_.H)" } | Select-Object -Unique) -join ','))"
 

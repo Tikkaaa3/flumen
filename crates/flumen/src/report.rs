@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flumen_model::{
-    BlockId, BlockKind, BoxId, CodeLang, Day, HeadingLevel, SpaceId, StrokeId, TasksView,
+    BlockId, BlockKind, BoxId, CodeLang, Day, HeadingLevel, SpaceId, StrokeId, TasksView, Timestamp,
 };
 use gpui::{App, EntityId, Global, SharedString};
 
@@ -1555,6 +1555,17 @@ pub struct SessionSnapshot {
     pub blocked: Option<String>,
 }
 
+/// The clock when a time was read off it to be shown. It never sets two
+/// snapshots apart, so a redraw of the same second adds no line.
+#[derive(Clone, Copy, Debug)]
+pub struct ReadAt(pub Timestamp);
+
+impl PartialEq for ReadAt {
+    fn eq(&self, _: &ReadAt) -> bool {
+        true
+    }
+}
+
 /// The timer as the ticker last showed it, on the Focus page and in the
 /// window title.
 #[derive(Clone, PartialEq, Debug)]
@@ -1569,6 +1580,9 @@ pub struct TimerSnapshot {
     pub spaces: Vec<String>,
     /// Pomodoro focus intervals finished since the last long break.
     pub cycle: u8,
+    /// When a running interval with a length reaches it.
+    pub ends: Option<Timestamp>,
+    pub read: ReadAt,
 }
 
 /// The time as the Focus page last drew it, which only a redraw of the
@@ -2362,7 +2376,7 @@ impl FocusReport {
         for (n, (at, s)) in self.timer.iter().enumerate() {
             lines.push(format!(
                 "timer snapshot={} state={} mode={} phase={} shown={} title={:?} task={} \
-                 spaces={} cycle={} unix-ms={at}",
+                 spaces={} cycle={} ends={} clock={} unix-ms={at}",
                 n + 1,
                 s.state,
                 s.mode,
@@ -2372,6 +2386,9 @@ impl FocusReport {
                 quoted(&s.task),
                 s.spaces.len(),
                 s.cycle,
+                s.ends
+                    .map_or("-".to_owned(), |ends| ends.as_millis().to_string()),
+                s.read.0.as_millis(),
             ));
             for space in &s.spaces {
                 lines.push(format!("timer-pick space={space:?}"));
@@ -2595,6 +2612,7 @@ pub struct FloatFace {
     /// The progress ring: `-` with none, `whole` for a stopwatch, and
     /// otherwise how much of the interval has passed, from 0 to 1.
     pub ring: Ring,
+    pub read: ReadAt,
 }
 
 impl Global for FloatReport {}
@@ -2725,11 +2743,13 @@ impl FloatReport {
                 Ring::Part(part) => format!("{part:.3}"),
             };
             lines.push(format!(
-                "float-face snapshot={} where={} state={} shown={} ring={ring} unix-ms={at}",
+                "float-face snapshot={} where={} state={} shown={} ring={ring} clock={} \
+                 unix-ms={at}",
                 n + 1,
                 s.place,
                 s.state,
                 s.shown,
+                s.read.0.as_millis(),
             ));
         }
         for (at, kind) in &self.events {
@@ -4076,6 +4096,8 @@ mod tests {
                 task: Some("Write \"it\"".into()),
                 spaces: vec!["Plan".into(), "Board".into()],
                 cycle: 1,
+                ends: Some(Timestamp::from_millis(1_457_990)),
+                read: ReadAt(Timestamp::from_millis(4_999)),
             },
         ));
         report.timer.push((
@@ -4089,6 +4111,8 @@ mod tests {
                 task: None,
                 spaces: vec![],
                 cycle: 0,
+                ends: None,
+                read: ReadAt(Timestamp::from_millis(5_999)),
             },
         ));
         let row = |time: &str, task: Option<&str>, spaces: Vec<(String, bool)>| HistoryRowLine {
@@ -4148,11 +4172,12 @@ mod tests {
             report.lines(),
             vec![
                 "timer snapshot=1 state=running mode=pomodoro phase=focus shown=24:13 \
-                 title=\"24:13 \u{b7} Flumen\" task=\"Write \\\"it\\\"\" spaces=2 cycle=1 unix-ms=5000",
+                 title=\"24:13 \u{b7} Flumen\" task=\"Write \\\"it\\\"\" spaces=2 cycle=1 ends=1457990 \
+                 clock=4999 unix-ms=5000",
                 "timer-pick space=\"Plan\"",
                 "timer-pick space=\"Board\"",
                 "timer snapshot=2 state=idle mode=stopwatch phase=- shown=00:00 title=\"Flumen\" \
-                 task=- spaces=0 cycle=0 unix-ms=6000",
+                 task=- spaces=0 cycle=0 ends=- clock=5999 unix-ms=6000",
                 "focus-face snapshot=1 state=running shown=24:13 unix-ms=5010",
                 "focus-face snapshot=2 state=idle shown=00:00 unix-ms=6010",
                 "history snapshot=1 days=2 rows=3 unix-ms=7000",
@@ -4174,14 +4199,15 @@ mod tests {
 
     #[test]
     fn a_float_face_is_kept_when_its_own_place_changed() {
-        let face = |place, shown: &str| FloatFace {
+        let face = |at, place, shown: &str| FloatFace {
             place,
             state: "running",
             shown: shown.to_owned(),
             ring: Ring::Off,
+            read: ReadAt(Timestamp::from_millis(at)),
         };
         let mut kept = vec![];
-        for (place, shown) in [
+        for (at, (place, shown)) in (0..).zip([
             ("icon", "24:13"),
             ("popup", "24:13"),
             ("icon", "24:13"),
@@ -4189,8 +4215,8 @@ mod tests {
             ("icon", "24:12"),
             ("popup", "24:13"),
             ("popup", "24:12"),
-        ] {
-            keep_face(&mut kept, face(place, shown));
+        ]) {
+            keep_face(&mut kept, face(at, place, shown));
         }
         let kept: Vec<(&str, &str)> = kept
             .iter()
@@ -4249,6 +4275,7 @@ mod tests {
                         state: "running",
                         shown: "24:13".into(),
                         ring: Ring::Part(0.25),
+                        read: ReadAt(Timestamp::from_millis(3999)),
                     },
                 ),
                 (
@@ -4258,6 +4285,7 @@ mod tests {
                         state: "running",
                         shown: "03:10".into(),
                         ring: Ring::Whole,
+                        read: ReadAt(Timestamp::from_millis(4009)),
                     },
                 ),
                 (
@@ -4267,6 +4295,7 @@ mod tests {
                         state: "idle",
                         shown: "00:00".into(),
                         ring: Ring::Off,
+                        read: ReadAt(Timestamp::from_millis(4019)),
                     },
                 ),
             ],
@@ -4309,9 +4338,11 @@ mod tests {
                  hotkey-status=off unix-ms=2000",
                 r#"float-icon snapshot=1 monitor="\\\\.\\DISPLAY1" rect=-1856,600,70,70 dpi=120 offset=1480,504 unix-ms=3000"#,
                 "float-face snapshot=1 where=popup state=running shown=24:13 ring=0.250 \
-                 unix-ms=4000",
-                "float-face snapshot=2 where=icon state=running shown=03:10 ring=whole unix-ms=4010",
-                "float-face snapshot=3 where=icon state=idle shown=00:00 ring=- unix-ms=4020",
+                 clock=3999 unix-ms=4000",
+                "float-face snapshot=2 where=icon state=running shown=03:10 ring=whole \
+                 clock=4009 unix-ms=4010",
+                "float-face snapshot=3 where=icon state=idle shown=00:00 ring=- \
+                 clock=4019 unix-ms=4020",
                 "float-event kind=hotkey unix-ms=5000",
                 "float-event kind=tray-menu-quit unix-ms=5100",
                 r#"float-capture outcome=saved text="Call \"Ann\"\nback" unix-ms=6000"#,

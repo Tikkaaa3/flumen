@@ -59,7 +59,7 @@ function Read-Report([string[]]$lines) {
         } elseif ($line -match "^task-link row=\d+ space=$q trashed=\w+$") {
             $rows = $tasks[$tasks.Count - 1].Rows
             $rows[$rows.Count - 1] += " ($(Unquote $Matches[1]))"
-        } elseif ($line -match "^timer snapshot=\d+ state=(\w+) mode=(\w+) phase=(\S+) shown=(\S+) title=$q task=(?:-|$q) spaces=\d+ cycle=(\d+) unix-ms=\d+$") {
+        } elseif ($line -match "^timer snapshot=\d+ state=(\w+) mode=(\w+) phase=(\S+) shown=(\S+) title=$q task=(?:-|$q) spaces=\d+ cycle=(\d+) ends=\S+ clock=\d+ unix-ms=\d+$") {
             $timer.Add("$($Matches[1])/$($Matches[3]) $($Matches[4]) [$(if ($Matches[6]) { Unquote $Matches[6] })]")
         } elseif ($line -match '^history snapshot=') {
             $history.Add([Collections.Generic.List[string]]::new())

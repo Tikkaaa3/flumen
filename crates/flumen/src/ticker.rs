@@ -15,7 +15,7 @@ use crate::chime;
 use crate::clock::Clock;
 use crate::platform;
 use crate::replay;
-use crate::report::{FocusReport, TimerSnapshot};
+use crate::report::{FocusReport, ReadAt, TimerSnapshot};
 use crate::shell::AppLibrary;
 
 /// How far past a second's turn a tick lands, so a timer that fires a
@@ -302,6 +302,13 @@ impl Ticker {
                 .map(|space| crate::spaces::display_title(space).to_string())
                 .collect(),
             cycle: timer.done_in_cycle(),
+            ends: match face.state {
+                FaceState::Running => timer
+                    .left_ms(now)
+                    .map(|left| Timestamp::from_millis(now.as_millis() + left)),
+                _ => None,
+            },
+            read: ReadAt(now),
         };
         let wait = next_tick(timer, now);
         if title != self.title {
