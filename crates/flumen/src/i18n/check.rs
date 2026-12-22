@@ -642,6 +642,201 @@ fn a_translation_keeps_the_named_places_of_its_english() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// Every catalog, by its path and its entries.
+fn catalogs() -> Vec<(Lang, String, Vec<Entry>)> {
+    translated()
+        .map(|lang| {
+            let text = std::fs::read_to_string(catalog_path(lang)).unwrap_or_default();
+            let entries = po::parse(&text)
+                .map(|file| file.entries)
+                .unwrap_or_default();
+            (lang, format!("locales/{}.po", lang.code()), entries)
+        })
+        .collect()
+}
+
+/// The shortcuts a text names, sorted: `Ctrl+Shift+K`, and alone the keys
+/// whose names are no word of any language ("Alt text" is an image's).
+/// "Ctrl+click" is a hand's, said in the language's words.
+fn shortcuts(text: &str) -> Vec<String> {
+    const MODIFIERS: [&str; 4] = ["Ctrl", "Shift", "Alt", "Win"];
+    const ALONE: [&str; 3] = ["Shift", "Esc", "Backspace"];
+    const KEYS: [&str; 12] = [
+        "Enter",
+        "Tab",
+        "Space",
+        "Delete",
+        "Backspace",
+        "Home",
+        "End",
+        "Esc",
+        "Up",
+        "Down",
+        "Left",
+        "Right",
+    ];
+    let key = |last: &str| {
+        let mut chars = last.chars();
+        let first = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+        KEYS.contains(&last) || (first && chars.all(|c| c.is_ascii_digit()))
+    };
+    let mut found: Vec<String> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '+'))
+        .filter(|word| {
+            let mut parts = word.split('+');
+            match (parts.next(), parts.next_back()) {
+                (Some(first), Some(last)) => MODIFIERS.contains(&first) && key(last),
+                (Some(alone), None) => ALONE.contains(&alone),
+                _ => false,
+            }
+        })
+        .map(str::to_owned)
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+#[test]
+fn a_translation_names_the_shortcuts_of_its_english() {
+    assert_eq!(
+        shortcuts("Press Ctrl+Shift+K, or Esc; Ctrl+click, Ctrl+t\u{131}kla, delete"),
+        ["Ctrl+Shift+K", "Esc"]
+    );
+    updated();
+    let mut problems = vec![];
+    for (_, path, entries) in catalogs() {
+        for entry in entries {
+            let english = shortcuts(&entry.id);
+            for text in entry.strs.iter().filter(|s| !s.is_empty()) {
+                let said = shortcuts(text);
+                if said != english {
+                    problems.push(format!(
+                        "{path}: {} names {english:?}, its translation {said:?}",
+                        describe(&key_of(&entry))
+                    ));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn a_translation_keeps_the_ellipsis_and_the_outer_spaces_of_its_english() {
+    /// Between the items of a list, where Chinese and Japanese put a mark
+    /// of their own with no space.
+    const BETWEEN: [&str; 4] = [", ", "; ", ", or ", " and "];
+    updated();
+    let mut problems = vec![];
+    for (_, path, entries) in catalogs() {
+        for entry in entries {
+            let id = &entry.id;
+            for text in entry.strs.iter().filter(|s| !s.is_empty()) {
+                if id.ends_with('\u{2026}') != text.ends_with('\u{2026}')
+                    || (text.contains("...") && !id.contains("..."))
+                {
+                    problems.push(format!(
+                        "{path}: {} and its translation {text:?} differ in their ellipsis",
+                        describe(&key_of(&entry))
+                    ));
+                }
+                let outer = |s: &str| {
+                    (
+                        s.starts_with(char::is_whitespace),
+                        s.ends_with(char::is_whitespace),
+                    )
+                };
+                if outer(id) != outer(text) && !BETWEEN.contains(&id.as_str()) {
+                    problems.push(format!(
+                        "{path}: {} and its translation {text:?} differ in their outer spaces",
+                        describe(&key_of(&entry))
+                    ));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Names and units, the same in every language.
+const NAMES: &str = "PDF PDFs JSON Canvas Markdown Flumen Google TSV px MB KB min h m byte";
+/// The words each language shares with English. A text that is the same as
+/// its English must be made of these alone.
+const SHARED: &[(&str, &str)] = &[
+    (
+        "de",
+        "A Apps April August Board Box Code Countdown Details Dock Ellipse Filter Fr Hand in Indigo Label Labels Lasso Link Links Mo Name November Orange Pomodoro Sa September System Tab Tabs Tag Tags Text Timer Transparent Zoom",
+    ),
+    (
+        "es",
+        "Apps bytes Calendar Dock editor General Pomodoro Zoom",
+    ),
+    (
+        "fr",
+        "Apps Capture Code copies Danger Description Dock due Ellipse Image image images Images Indigo Lasso note Note Notes notes Orange Page Pages Pause Pomodoro Q Question Rectangle Sessions Style Transparent Versions Zoom",
+    ),
+    (
+        "id",
+        "Amber Apr April block detail Dock Edit editor Feb Filter folder Folder interval Jan Jul Jun label Label Mar Nov November Pomodoro Sep September Stopwatch Tab tag Tag timer Timer Tip Violet Visual Zoom",
+    ),
+    (
+        "it",
+        "Backup Calendar Card Dock editor Flashcard Focus Link note Pomodoro Tab tag Tag timer Timer Zoom",
+    ),
+    (
+        "nl",
+        "A Amber Apps bytes Checklist code Code d detail Details details Dock editor Filter Flashcard Flashcards Focus Hand in Indigo Inline interval item items Label Labels Lasso Link Links Open Pen Pomodoro Recent Stopwatch Tab tag Tag Tags tags timer Timer Tip Violet w Zoom",
+    ),
+    (
+        "pl",
+        "Folder folder Gradient Lasso Link Pomodoro Start Tab tag Tag Timer timer",
+    ),
+    (
+        "pt-BR",
+        "Apps Backup bytes Dock editor Flashcard Flashcards Link Links Pomodoro Zoom",
+    ),
+    ("tr", "block Dock Mar May Pomodoro Visual"),
+    ("vi", "block Dock Pomodoro Tab Visual"),
+];
+
+#[test]
+fn a_text_left_as_its_english_uses_only_words_the_languages_share() {
+    updated();
+    let mut problems = vec![];
+    for (lang, path, entries) in catalogs() {
+        let shared: HashSet<&str> = SHARED
+            .iter()
+            .filter(|(code, _)| *code == lang.code())
+            .flat_map(|(_, words)| words.split(' '))
+            .chain(NAMES.split(' '))
+            .collect();
+        for entry in entries {
+            let same = |s: &&String| **s == entry.id || Some(*s) == entry.plural.as_ref();
+            for text in entry.strs.iter().filter(same) {
+                let mut words = text.clone();
+                for place in super::places(text) {
+                    words = words.replace(&format!("{{{place}}}"), " ");
+                }
+                let left: Vec<&str> = words
+                    .split(|c: char| !c.is_alphabetic())
+                    .filter(|word| !word.is_empty() && !shared.contains(word))
+                    .collect();
+                if !left.is_empty() {
+                    problems.push(format!(
+                        "{path}: {} is still in English ({})",
+                        describe(&key_of(&entry)),
+                        left.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 #[test]
 fn a_plural_entry_holds_every_form_its_language_needs() {
     updated();

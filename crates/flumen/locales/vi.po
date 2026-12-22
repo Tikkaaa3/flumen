@@ -10734,7 +10734,7 @@ msgstr "Chàm"
 #. "Purple". Keep it short.
 #: theme.rs
 msgid "Violet"
-msgstr "Violet"
+msgstr "Tím violet"
 
 #. An accent colour's name, a choice of the Accent setting in Settings, General:
 #. a pink red. The colours of shapes, text and tags are another list, with
