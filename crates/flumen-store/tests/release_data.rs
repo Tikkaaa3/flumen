@@ -169,8 +169,13 @@ fn opens_unchanged(dir: &Path, kept: &Rows, kept_files: &BTreeMap<String, Vec<u8
 #[test]
 fn a_release_s_data_folder_and_backup_open_with_nothing_changed() {
     for (name, folder, zip) in releases() {
-        let kept = rows(&folder.join("flumen.db"));
-        let kept_files = files(&folder);
+        // Even a read leaves SQLite's -wal and -shm beside a file, so the
+        // release's own folder is only copied from.
+        let temp = tempfile::tempdir().unwrap();
+        let release = temp.path().join("release");
+        copy_dir(&folder, &release);
+        let kept = rows(&release.join("flumen.db"));
+        let kept_files = files(&release);
         // A table that came out empty would compare as well as a full one.
         let empty: Vec<&str> = kept
             .iter()
@@ -179,7 +184,6 @@ fn a_release_s_data_folder_and_backup_open_with_nothing_changed() {
             .collect();
         assert_eq!(empty, NOT_MADE, "{name}: the tables the maker leaves empty");
 
-        let temp = tempfile::tempdir().unwrap();
         let opened = temp.path().join("opened");
         copy_dir(&folder, &opened);
         opens_unchanged(&opened, &kept, &kept_files, &format!("{name}'s folder"));
@@ -189,6 +193,17 @@ fn a_release_s_data_folder_and_backup_open_with_nothing_changed() {
         prepare_restore(&zip, &restored).unwrap_or_else(|error| panic!("{name}: {error:?}"));
         assert!(finish_pending_restore(&restored).unwrap().is_some());
         opens_unchanged(&restored, &kept, &kept_files, &format!("{name}'s backup"));
+
+        let mut left: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["flumen.db", "images", "pdfs"],
+            "{name}: no file left"
+        );
     }
 }
 
