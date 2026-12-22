@@ -27,7 +27,7 @@ mod speech;
 mod tray;
 
 pub use backdrop::acrylic;
-pub use clipboard::copy_png;
+pub use clipboard::{copy_png, holds_box_picture};
 pub use cursors::{Cursor, adopt_cursors, want_cursor};
 pub use pick::{FileKind, pick_files, pick_folder};
 pub use pipe::PipeServer;

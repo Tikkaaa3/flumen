@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use flumen_model::{
@@ -385,6 +386,21 @@ thread_local! {
     static CLIP: RefCell<Option<Clip>> = const { RefCell::new(None) };
     /// The look `Ctrl+Alt+C` copied last.
     static STYLE: RefCell<Option<Look>> = const { RefCell::new(None) };
+}
+
+/// Counts what went into `CLIP`, so a picture still being read for the
+/// clipboard can tell that something newer was copied.
+static COPIES: AtomicU64 = AtomicU64::new(0);
+
+/// Puts `clip` in `CLIP`, and returns the turn it is.
+fn keep(clip: Clip) -> u64 {
+    CLIP.with(|slot| *slot.borrow_mut() = Some(clip));
+    COPIES.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// Whether what `keep` gave `turn` for is still the last thing copied.
+pub(super) fn still_last(turn: u64) -> bool {
+    COPIES.load(Ordering::Relaxed) == turn
 }
 
 /// The room "Frame selection" leaves around what it frames, in page units.
@@ -1855,24 +1871,43 @@ impl DocumentEditor {
     /// its marks among it. The clipboard holds the boxes' plain text for
     /// other apps. False leaves the key to text.
     pub(super) fn copy_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(picked) = self
-            .pick_now()
-            .filter(|picked| picked.has_drawn() || !picked.boxes().is_empty())
-        else {
+        let Some(clip) = self.clip_now(window, cx) else {
             return false;
         };
-        let frame = self.fresh_frame(window, cx);
-        let Some(rect) = self.pick_rect(&frame, &picked, None, cx) else {
-            return false;
-        };
-        let clip = self.clip_of(&frame, &picked, rect, cx);
         let text = clip_text(self.document(cx), &clip);
-        CLIP.with(|slot| *slot.borrow_mut() = Some(clip));
+        keep(clip);
         crate::replay::write_clipboard(
             ClipboardItem::new_string_with_metadata(text, CLIP_MARK.into()),
             cx,
         );
         true
+    }
+
+    /// `Ctrl+C` with one picture's box picked and nothing else: the clipboard
+    /// holds the picture, for any app, with a mark that lets a paste here
+    /// copy the box as it is. False leaves the key to the rest.
+    pub(super) fn copy_box_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.canvas.is_none() {
+            return false;
+        }
+        let Some(image) = self.picked_image(cx) else {
+            return false;
+        };
+        let Some(clip) = self.clip_now(window, cx) else {
+            return false;
+        };
+        self.copy_image(image, Some(keep(clip)), cx);
+        true
+    }
+
+    /// What is picked, as copies to paste.
+    fn clip_now(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Clip> {
+        let picked = self
+            .pick_now()
+            .filter(|picked| picked.has_drawn() || !picked.boxes().is_empty())?;
+        let frame = self.fresh_frame(window, cx);
+        let rect = self.pick_rect(&frame, &picked, None, cx)?;
+        Some(self.clip_of(&frame, &picked, rect, cx))
     }
 
     /// `Ctrl+X` with something drawn picked. Boxes alone are left to the
@@ -1891,10 +1926,11 @@ impl DocumentEditor {
     /// only the drawing lands, and with nothing else its text pastes as
     /// text does. False leaves the key to text and images.
     pub(super) fn paste_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let ours = crate::replay::read_clipboard(cx).is_some_and(|item| {
-            item.metadata().is_some_and(|mark| mark == CLIP_MARK)
-                || item.text().is_some_and(|text| text == CLIP_MARK)
-        });
+        let ours = crate::replay::holds_box_picture(cx)
+            || crate::replay::read_clipboard(cx).is_some_and(|item| {
+                item.metadata().is_some_and(|mark| mark == CLIP_MARK)
+                    || item.text().is_some_and(|text| text == CLIP_MARK)
+            });
         let Some(mut clip) = CLIP.with(|slot| slot.borrow().clone()).filter(|_| ours) else {
             return false;
         };

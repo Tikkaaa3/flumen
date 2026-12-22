@@ -3643,11 +3643,11 @@ impl DocumentEditor {
     }
 
     fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
-        if self.copy_pick(window, cx) || self.copy_cards(cx) {
+        if self.copy_box_picture(window, cx) || self.copy_pick(window, cx) || self.copy_cards(cx) {
             return;
         }
         if let Some(image) = self.picked_image(cx) {
-            self.copy_image(image, cx);
+            self.copy_image(image, None, cx);
             return;
         }
         if self.copy_rich(cx) {

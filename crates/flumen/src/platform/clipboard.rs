@@ -7,6 +7,8 @@ use std::ffi::c_void;
 use std::time::Duration;
 
 const CF_DIB: u32 = 8;
+/// Flumen's own format, beside the picture of a canvas box copied whole.
+const BOX_PICTURE: &str = "Flumen box picture";
 const GMEM_MOVEABLE: u32 = 0x0002;
 /// Tries to open the clipboard while another app holds it.
 const OPEN_TRIES: u32 = 10;
@@ -18,6 +20,7 @@ unsafe extern "system" {
     fn EmptyClipboard() -> i32;
     fn SetClipboardData(format: u32, data: *mut c_void) -> *mut c_void;
     fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    fn IsClipboardFormatAvailable(format: u32) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -28,15 +31,33 @@ unsafe extern "system" {
     fn GlobalFree(memory: *mut c_void) -> *mut c_void;
 }
 
+/// The number Windows gives the format `name`, or 0.
+fn format_named(name: &str) -> u32 {
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: a NUL-ended UTF-16 name.
+    unsafe { RegisterClipboardFormatW(name.as_ptr()) }
+}
+
+/// Whether the clipboard holds a picture `copy_png` put there as a box's,
+/// with nothing copied since, here or in another app.
+pub fn holds_box_picture() -> bool {
+    let format = format_named(BOX_PICTURE);
+    // SAFETY: asks about a format by number, and needs no open clipboard.
+    format != 0 && unsafe { IsClipboardFormatAvailable(format) } != 0
+}
+
 /// Puts `png` on the clipboard as PNG and as a bitmap, in place of what
-/// was there. False when it isn't an image or the clipboard stays busy.
-pub fn copy_png(png: &[u8]) -> bool {
+/// was there, marked for `holds_box_picture` when it is a canvas box's.
+/// False when it isn't an image or the clipboard stays busy.
+pub fn copy_png(png: &[u8], boxed: bool) -> bool {
     let Some(dib) = dib_of(png) else {
         return false;
     };
-    let name: Vec<u16> = "PNG\0".encode_utf16().collect();
-    // SAFETY: a NUL-ended UTF-16 name.
-    let png_format = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+    let png_format = format_named("PNG");
+    let box_format = match boxed {
+        true => format_named(BOX_PICTURE),
+        false => 0,
+    };
     if !open() {
         return false;
     }
@@ -45,6 +66,9 @@ pub fn copy_png(png: &[u8]) -> bool {
         let emptied = EmptyClipboard() != 0;
         let png_set = png_format != 0 && set(png_format, png);
         let dib_set = set(CF_DIB, &dib);
+        if box_format != 0 {
+            set(box_format, &[1]);
+        }
         emptied && (png_set || dib_set)
     };
     // SAFETY: opened above.

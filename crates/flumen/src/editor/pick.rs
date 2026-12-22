@@ -9,6 +9,7 @@ use gpui::{
 use super::DocumentEditor;
 use super::image::upright;
 use super::layout::Affinity;
+use super::picks;
 use super::surface::{Frame, PagePoint, PageRect, Spot, ViewMap};
 use crate::images::Images;
 use crate::replay;
@@ -167,9 +168,7 @@ impl DocumentEditor {
                 let [id] = picked.boxes().iter().collect::<Vec<_>>()[..] else {
                     return None;
                 };
-                let blocks = doc
-                    .box_blocks(*id)
-                    .filter(|_| picked.strokes().is_empty())?;
+                let blocks = doc.box_blocks(*id).filter(|_| picked.only_boxes())?;
                 (blocks.len() == 1).then(|| doc.get(blocks.start))??
             }
             None => {
@@ -341,15 +340,18 @@ impl DocumentEditor {
     /// clipboard writes PNG only, which Paint and many apps can't paste.
     /// A replay leaves the clipboard alone, since it may run while someone
     /// uses the PC, and only reports the copy.
-    pub(super) fn copy_image(&self, image: Image, cx: &mut Context<Self>) {
+    /// `boxed` is the turn `copy_box_picture` took, when the picture is a
+    /// canvas box's.
+    pub(super) fn copy_image(&self, image: Image, boxed: Option<u64>, cx: &mut Context<Self>) {
         let Some(store) = cx.try_global::<Images>().map(|images| images.0.clone()) else {
             return;
         };
         let write = !replay::probing(cx);
         let reading = cx.background_executor().spawn(async move {
             let png = as_png(std::fs::read(store.path(image.hash)).ok()?)?;
-            if write {
-                crate::platform::copy_png(&png);
+            // Something copied since then keeps the clipboard.
+            if write && boxed.is_none_or(picks::still_last) {
+                crate::platform::copy_png(&png, boxed.is_some());
             }
             Some(png)
         });
@@ -358,6 +360,7 @@ impl DocumentEditor {
                 return;
             };
             cx.update(|cx| {
+                replay::hold_picture(&png, boxed.is_some(), cx);
                 PageReport::copied_image(
                     cx,
                     ImageCopiedLine {

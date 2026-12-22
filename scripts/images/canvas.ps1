@@ -339,6 +339,27 @@ $cutCounts = @($c | ForEach-Object { "$($_.Count)" } | Get-Unique) -join ' '
 Check ($cutCounts -eq '8 7 8' -and $c[-1].Picked -eq '0' -and (Near (Box-Of $c[-1] 0).X 40) -and (Box-Of $c[-1] 0).Width -eq 640) "Ctrl+X removes the box and one undo brings it back where it was, picked ($cutCounts; $(Show-Box (Box-Of $c[-1] 0)))"
 Check ((@(Board-Lines (Get-Dump (Join-Path $Data 'copy-cut'))) -join "`n") -eq (@(Board-Lines $boardDump) -join "`n")) 'after the undo the file holds the board as it was'
 
+# A copied picture pastes here as its box is, at the width it was given; many
+# picked boxes copy as boxes, never as one picture; and once a cut has taken
+# the box, what pastes is the picture itself.
+$paste = Invoke-Board 'copy-paste' @(
+    Click 300 300
+    Drag @(720, 560) @(400, 400)
+    Key 'ctrl-c'; @{ pause = 500 }; Key 'ctrl-v'; @{ pause = 300 }; Key 'ctrl-z'
+    Key 'ctrl-a'; Key 'ctrl-c'; @{ pause = 500 }; Key 'ctrl-v'; @{ pause = 300 }; Key 'ctrl-z'
+    Key 'escape'; Click 100 100
+    Key 'ctrl-x'; @{ pause = 500 }; Key 'ctrl-v'; @{ pause = 900 }
+) -Extra @('--report-pages')
+$v = $paste.Snapshots
+$counts = @($v | ForEach-Object { "$($_.Count)" } | Get-Unique) -join ' '
+Check ($counts -eq '8 9 8 16 8 7 8') "one picture pastes as one box, eight as eight, and a cut one as one again ($counts)"
+$one = @($v | Where-Object { $_.Count -eq 9 })[0]
+$copied = @($one.Boxes | Where-Object { $_.Seq -ge 8 })
+Check ($copied.Count -eq 1 -and $copied[0].Width -eq 320 -and (Near $copied[0].Height 240)) "the pasted box is 320 by 240, as its picture was made, not the 640 a new picture takes ($(Show-Box $copied[0]))"
+Check ($paste.Copies.Count -eq 2 -and @($paste.Copies | Where-Object { $_.Hash -eq $hash0 }).Count -eq 2) "only the picture picked alone goes to the clipboard as a picture ($(@($paste.Copies | ForEach-Object Hash) -join ' '))"
+$back = @($v[-1].Images | Where-Object { $_.Hash -eq $hash0 })
+Check ($back.Count -eq 1 -and $back[0].Seq -ge 8) "the cut picture is back as a new box ($(@($back | ForEach-Object { "$($_.Seq):$($_.W)x$($_.H)" }) -join ' '))"
+
 $saved = Join-Path $Data 'group'
 $before = Get-Dump $saved
 $reopen = Invoke-Flumen $saved (Save-Replay 'reopen' @() -quitAfter 1500)

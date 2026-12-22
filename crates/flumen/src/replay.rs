@@ -764,6 +764,8 @@ pub struct Probes {
     frames: HashMap<WindowId, u64>,
     /// The replay's own clipboard: what its last copy put there.
     clipboard: Option<gpui::ClipboardItem>,
+    /// Whether it holds the picture of a canvas box copied whole.
+    box_picture: bool,
 }
 
 struct Painted {
@@ -867,10 +869,32 @@ pub fn copy_text(text: String, cx: &mut App) {
 /// never takes or leaves what they copied.
 pub fn write_clipboard(item: gpui::ClipboardItem, cx: &mut App) {
     if probing(cx) {
-        cx.global_mut::<Probes>().clipboard = Some(item);
+        let probes = cx.global_mut::<Probes>();
+        probes.clipboard = Some(item);
+        probes.box_picture = false;
         return;
     }
     cx.write_to_clipboard(item);
+}
+
+/// Puts a copied picture on the replay's own clipboard while one runs, as
+/// `platform::copy_png` does on the real one.
+pub fn hold_picture(png: &[u8], boxed: bool, cx: &mut App) {
+    if !probing(cx) {
+        return;
+    }
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png.to_vec());
+    write_clipboard(gpui::ClipboardItem::new_image(&image), cx);
+    cx.global_mut::<Probes>().box_picture = boxed;
+}
+
+/// Whether the clipboard, the replay's own while one runs, holds the picture
+/// of a canvas box copied whole.
+pub fn holds_box_picture(cx: &App) -> bool {
+    match cx.try_global::<Probes>() {
+        Some(probes) => probes.box_picture,
+        None => crate::platform::holds_box_picture(),
+    }
 }
 
 /// What a paste reads: the replay's own clipboard while one runs, else the
