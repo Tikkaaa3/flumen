@@ -2,7 +2,7 @@
 //! the cards in them. A card is a task the list never shows, and the list's
 //! tasks never show here.
 
-use crate::i18n::{tr, tx};
+use crate::i18n::{tr, trc, tx};
 use flumen_model::{Column, ColumnId, DeletedColumn, LabelId, TagColor};
 use gpui::{
     Div, DragMoveEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, anchored,
@@ -352,6 +352,16 @@ pub fn card_detail(task: &Task, library: &AppLibrary) -> Option<String> {
     Some(trf!("Board \u{b7} {column}", column = column.title()))
 }
 
+/// What a new board's three columns are called, in the interface's
+/// language. From then on they are the person's to rename.
+pub fn starting_columns() -> [&'static str; 3] {
+    [
+        trc("board column", "To do"),
+        trc("board column", "Doing"),
+        trc("board column", "Done"),
+    ]
+}
+
 impl TasksPage {
     /// Shows the board or the list.
     pub(super) fn set_board(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -361,7 +371,9 @@ impl TasksPage {
         self.board.filter_menu = None;
         self.board.deleting = None;
         self.leave_view(cx);
-        self.change(cx, |library, now| library.set_tasks_board(on, now));
+        self.change(cx, |library, now| {
+            library.set_tasks_board_with(on, starting_columns(), now)
+        });
     }
 
     /// Closes the board's open menu, question, or field. False when none
@@ -751,7 +763,7 @@ impl TasksPage {
     /// Shows a card from elsewhere: the board, with the card highlighted.
     pub(super) fn show_card(&mut self, id: TaskId, cx: &mut Context<Self>) {
         self.library.update(cx, |library, cx| {
-            library.set_tasks_board(true, Clock::now(cx));
+            library.set_tasks_board_with(true, starting_columns(), Clock::now(cx));
             library.navigate(Page::Tasks);
             cx.notify();
         });

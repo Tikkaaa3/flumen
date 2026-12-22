@@ -1005,7 +1005,6 @@ impl SpacesPage {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_size(px(crate::ui::TEXT))
                     .font_weight(crate::ui::SEMIBOLD)
                     .text_color(theme.ink)
@@ -1189,15 +1188,7 @@ impl SpacesPage {
                     theme,
                 )
                 .cursor_pointer()
-                // A longer language shortens the two choices rather than
-                // push them out of the card; the tooltip shows the whole.
-                .flex_shrink(1.)
-                .min_w_0()
-                .overflow_hidden()
-                .when(crate::i18n::current() != crate::i18n::Lang::En, |pick| {
-                    pick.tooltip(move |_, cx| cx.new(|_| super::bar_tree::IconTip(label)).into())
-                })
-                .child(div().min_w_0().truncate().child(label))
+                .child(label)
                 .on_click(cx.listener(move |page, _, _, cx| {
                     page.filter.tag_match = mode;
                     cx.notify();
@@ -1205,9 +1196,6 @@ impl SpacesPage {
             };
             div().flex().min_w_0().child(
                 crate::ui::segments("fp-logic-toggle", tr("Match"), theme)
-                    .flex_shrink(1.)
-                    .min_w_0()
-                    .max_w_full()
                     .child(pick("fp-match-all", tr("Match all"), TagMatch::All))
                     .child(pick("fp-match-any", tr("Match any"), TagMatch::Any)),
             )
@@ -1320,18 +1308,11 @@ impl SpacesPage {
             page.shut_filter(window, cx);
         }));
 
-        div()
-            .id("notes-filter-card")
+        let card = div()
             .flex()
             .flex_col()
-            .flex_none()
             .gap(px(10.))
-            .mx(px(8.))
-            .mb(px(8.))
             .p(px(12.))
-            .rounded(px(crate::ui::R_POP))
-            .bg(theme.raised)
-            .shadow(theme.shadow(3))
             .child(header)
             .child(options_row)
             .child(
@@ -1382,7 +1363,20 @@ impl SpacesPage {
                     // On a line of its own when the bar is narrow, still at
                     // the right, as the design's last line.
                     .child(show.ml_auto()),
-            )
+            );
+        div()
+            .id("notes-filter-card")
+            .flex_none()
+            // It scrolls in a window too short for it, which starts it
+            // under the title row and the search field.
+            .max_h(crate::context_menu::menu_room() - px(80.))
+            .overflow_y_scroll()
+            .mx(px(8.))
+            .mb(px(8.))
+            .rounded(px(crate::ui::R_POP))
+            .bg(theme.raised)
+            .shadow(theme.shadow(3))
+            .child(card)
             .into_any_element()
     }
 

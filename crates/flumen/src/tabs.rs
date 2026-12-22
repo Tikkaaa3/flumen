@@ -1929,7 +1929,8 @@ impl Workspace {
                 |_: &mut Self, window, cx| {
                     window.dispatch_action(crate::key_sheet::ToggleKeys.boxed_clone(), cx)
                 },
-            ),
+            )
+            .icon(icon::KEYBOARD),
         ]);
         rows
     }
@@ -2274,10 +2275,12 @@ impl Workspace {
     /// the one with the keys with an accent line along its top while split
     /// and the toolbar floating over its top centre, the divider between
     /// them, and while a tab or a row is dragged the places it can land.
+    /// While `studying`, Study's card lies over the note, so no toolbar.
     pub fn content(
         &mut self,
         panes: Vec<(Pane, AnyElement)>,
         trailing: Option<crate::editor::RibbonEnd>,
+        studying: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2340,7 +2343,7 @@ impl Workspace {
             });
             // A version shown by History takes no edits, so no toolbar.
             let in_history = history.is_some() && self.tabs.shows(pane).note() == history;
-            let toolbar = if pane == keyed && !in_history {
+            let toolbar = if pane == keyed && !in_history && !studying {
                 bar.take()
             } else {
                 None

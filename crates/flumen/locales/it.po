@@ -588,7 +588,7 @@ msgstr "Cambia"
 
 #. Button on a note's cover picture: lets the person drag the picture up or
 #. down inside its frame. Imperative; keep it short.
-#: editor/cover.rs
+#: editor/cover.rs spaces/row_menu.rs
 msgid "Reposition"
 msgstr "Riposiziona"
 
@@ -3424,7 +3424,7 @@ msgstr "Impostazioni"
 
 #. Keyboard shortcuts list: the keys that open the search over notes and tasks.
 #. Imperative.
-#: key_sheet.rs
+#: key_sheet.rs search.rs
 msgid "Search notes and tasks"
 msgstr "Cerca in note e attività"
 
@@ -4749,6 +4749,12 @@ msgstr "Lettura"
 msgid "Read and write"
 msgstr "Lettura e scrittura"
 
+#. A setting name in Settings, AI apps, beside a text field: the tag that
+#. shares a note with AI apps. A noun; keep it short.
+#: mcp/settings_ui.rs
+msgid "Sharing tag"
+msgstr "Tag di condivisione"
+
 #. The title of a row in Settings, AI apps: the folder where AI apps keep the
 #. notes they make. The folder itself is named AI and keeps that name in every
 #. language.
@@ -5117,12 +5123,6 @@ msgstr "Sposta note nel Cestino"
 #: mcp/settings_ui.rs
 msgid "AI apps can move shared notes to the Trash and back, never delete them for good. Needs Read and write."
 msgstr "Le app di IA possono spostare le note condivise nel Cestino e ripristinarle, mai eliminarle definitivamente. Richiede “Lettura e scrittura”."
-
-#. A setting name in Settings, AI apps, beside a text field: the tag that
-#. shares a note with AI apps. A noun; keep it short.
-#: mcp/settings_ui.rs
-msgid "Sharing tag"
-msgstr "Tag di condivisione"
 
 #. The line under "Sharing tag" in Settings, AI apps. {tag} is the tag's name,
 #. such as ai; "#{tag}" reads #ai. "Wherever it is" means in any folder.
@@ -5980,16 +5980,16 @@ msgstr "Salvataggio…"
 msgid "Reading the text"
 msgstr "Lettura del testo"
 
-#. The heading of the PDF view when the PDF file is no longer where it was.
-#: pdf/view.rs
-msgid "File not found"
-msgstr "File non trovato"
-
 #. Shown under "File not found" in the PDF view. {path} is the file's old path,
 #. such as C:\Users\Ana\report.pdf. "Locate" is the button under it.
 #: pdf/view.rs
 msgid "Flumen links to {path}, and nothing is there now. Locate finds it again; its tags and links stay."
 msgstr "Flumen punta a {path}, e lì ora non c’è nulla. Usa Individua per ritrovarlo; i suoi tag e link restano."
+
+#. The heading of the PDF view when the PDF file is no longer where it was.
+#: pdf/view.rs
+msgid "File not found"
+msgstr "File non trovato"
 
 #. A button in the PDF view and an item in a PDF note's menu: opens a dialog to
 #. find the PDF file where it moved. A verb; keep it short.
@@ -5997,17 +5997,17 @@ msgstr "Flumen punta a {path}, e lì ora non c’è nulla. Usa Individua per rit
 msgid "Locate…"
 msgstr "Individua…"
 
-#. The heading in the PDF view after Locate, when the chosen file holds
-#. different pages from the old one.
-#: pdf/view.rs
-msgid "This isn’t the same file"
-msgstr "Non è lo stesso file"
-
 #. A question under "This isn't the same file" in the PDF view. {path} is the
 #. chosen file's path, such as C:\Users\Ana\report-v2.pdf.
 #: pdf/view.rs
 msgid "{path} holds other pages than the PDF Flumen last saw. Use it for this note anyway?"
 msgstr "{path} contiene pagine diverse dal PDF che Flumen ha visto l’ultima volta. Usarlo comunque per questa nota?"
+
+#. The heading in the PDF view after Locate, when the chosen file holds
+#. different pages from the old one.
+#: pdf/view.rs
+msgid "This isn’t the same file"
+msgstr "Non è lo stesso file"
 
 #. A button under "This isn't the same file" in the PDF view: links the note to
 #. the chosen file anyway. Keep it short.
@@ -8974,6 +8974,27 @@ msgstr "Prossimi 7 giorni"
 msgid "Board · {column}"
 msgstr "Bacheca · {column}"
 
+#. The name a new board gives its first column: cards not started yet. The
+#. person can rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "To do"
+msgstr "Da fare"
+
+#. The name a new board gives its second column: cards being worked on. The
+#. person can rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "Doing"
+msgstr "In corso"
+
+#. The name a new board gives its last column: finished cards. The person can
+#. rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "Done"
+msgstr "Fatto"
+
 #. Placeholder of the field for a new card's title on the board. A card is a
 #. task shown on the board.
 #: tasks/board.rs
@@ -10214,12 +10235,24 @@ msgstr[2] "{count} giorni dopo"
 msgid "Task title"
 msgstr "Titolo dell’attività"
 
+#. A caption over the reminder's time field: the time is written in 24-hour
+#. form. Keep it short.
+#: tasks/plan.rs
+msgid "Time (24h)"
+msgstr "Ora (24 h)"
+
 #. Placeholder of a task's estimate field: examples of how to type a length of
 #. time. Keep 25m, 1h 15m and 2h exactly as they are: the field reads only the
 #. letters h and m.
 #: tasks/plan.rs
 msgid "25m, 1h 15m, or 2h"
 msgstr "25m, 1h 15m o 2h"
+
+#. The name of a task's Estimate field, a noun: how long the task should take.
+#. Keep it short.
+#: tasks/plan.rs
+msgid "Estimate"
+msgstr "Stima"
 
 #. The time spent in Focus sessions on a task, in its details, such as "1h 5m
 #. focused". {time} is a length of time from the entries "{hours}h {minutes}m"
@@ -10289,12 +10322,6 @@ msgstr "Promemoria"
 #: tasks/plan.rs
 msgid "Repeat"
 msgstr "Ripetizione"
-
-#. The name of a task's Estimate field, a noun: how long the task should take.
-#. Keep it short.
-#: tasks/plan.rs
-msgid "Estimate"
-msgstr "Stima"
 
 #. The screen-reader name of the x beside a task's linked note: the task no
 #. longer links to it.
@@ -10473,12 +10500,6 @@ msgstr "Giorno precedente"
 msgid "Next day"
 msgstr "Giorno successivo"
 
-#. A caption over the reminder's time field: the time is written in 24-hour
-#. form. Keep it short.
-#: tasks/plan.rs
-msgid "Time (24h)"
-msgstr "Ora (24 h)"
-
 #. An error under the reminder's time field when the typed time can't be read.
 #: tasks/plan.rs
 msgid "Use 24-hour time such as 09:30 or 18:00."
@@ -10587,6 +10608,13 @@ msgstr "Un giorno successivo"
 msgid "Last"
 msgstr "Ultimo"
 
+#. An error in a task's estimate editor when the typed length can't be read.
+#. Keep 30m, 1h 15m and 2h exactly as they are: the field reads only the
+#. letters h and m.
+#: tasks/plan.rs
+msgid "Type a time such as 30m, 1h 15m, or 2h."
+msgstr "Digita una durata come 30m, 1h 15m o 2h."
+
 #. A line in a task's estimate editor. {time} is a length of time from the
 #. entries "{hours}h {minutes}m" and the like.
 #: tasks/plan.rs
@@ -10598,13 +10626,6 @@ msgstr "{time} di lavoro su questa attività"
 #: tasks/plan.rs
 msgid "Type e.g. 25m, 1h 15m, or 2h"
 msgstr "Digita, ad es., 25m, 1h 15m o 2h"
-
-#. An error in a task's estimate editor when the typed length can't be read.
-#. Keep 30m, 1h 15m and 2h exactly as they are: the field reads only the
-#. letters h and m.
-#: tasks/plan.rs
-msgid "Type a time such as 30m, 1h 15m, or 2h."
-msgstr "Digita una durata come 30m, 1h 15m o 2h."
 
 #. A view of the Tasks page, a feature name: tasks due after today, by day. A
 #. tab beside Today and All. Keep it short.

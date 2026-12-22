@@ -1448,8 +1448,9 @@ impl Shell {
             trailing.get_or_insert_default().timer =
                 Some(self.ribbon_timer.clone().into_any_element());
         }
+        let studying = self.spaces.read(cx).studying();
         self.workspace.update(cx, |workspace, cx| {
-            workspace.content(drawn, trailing, window, cx)
+            workspace.content(drawn, trailing, studying, window, cx)
         })
     }
 
@@ -1509,6 +1510,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::report::SplitReport::frame_began(cx);
+        crate::context_menu::set_window_height(window);
         self.load_relabels(cx);
         let theme = *cx.global::<Theme>();
         // The floating timer shows unless the Ribbon, drawn with the panes

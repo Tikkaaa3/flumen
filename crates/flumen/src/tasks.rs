@@ -2,7 +2,7 @@
 //! and each task's row with its box, title, due date, and Space chips. The
 //! page shows the board instead when you switch to it.
 
-mod board;
+pub(crate) mod board;
 mod card_detail;
 pub mod dates;
 mod plan;
@@ -47,6 +47,9 @@ use crate::ui;
 actions!(tasks, [Dismiss, RenameSelected, ClearDue]);
 
 const CONTEXT: &str = "Tasks";
+/// Under this width the details sheet leaves a task's row room for little
+/// more than its name.
+const SQUEEZED_WINDOW: f32 = 800.;
 /// A task's due chip with the keys.
 const DUE_CHIP: &str = "DueChip";
 /// Brief checkmark beat before a checked task moves into Done (or its next repeat).
@@ -1676,8 +1679,11 @@ impl TasksPage {
             .pt(px(28.))
             .pb(px(if board { 14. } else { 6. }))
             .child(
+                // What a narrow window or a longer language leaves no room
+                // for goes on a second line.
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(12.))
                     .mb(px(12.))
@@ -1692,10 +1698,17 @@ impl TasksPage {
                             .child(tr("Tasks")),
                     )
                     .child(second)
-                    .child(div().flex_1())
-                    .child(search)
-                    .children(filter_chip)
-                    .child(self.mode_switch(board, theme, cx)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(12.))
+                            .ml_auto()
+                            .child(search)
+                            .children(filter_chip)
+                            .child(self.mode_switch(board, theme, cx)),
+                    ),
             )
             .when(!board, |header| header.child(add))
     }
@@ -2028,6 +2041,10 @@ impl TasksPage {
             }))
         });
 
+        // Beside the details sheet in a small window there is room for the
+        // name alone; the sheet has the rest.
+        let squeezed =
+            self.inspector.is_some() && window.viewport_size().width < px(SQUEEZED_WINDOW);
         let restore_space = row.trashed_line.map(|space| {
             text_button(format!("restore-space-{id}"), tr("Restore the note"), theme)
                 .child(probe("task-restore-space", ix))
@@ -2095,9 +2112,9 @@ impl TasksPage {
                     .gap(px(8.))
                     .max_w(px(300.))
                     .overflow_hidden()
-                    .children(chips),
+                    .children(chips.into_iter().filter(|_| !squeezed)),
             )
-            .children(due)
+            .children(due.filter(|_| !squeezed))
             .children(more)
             .into_any_element()
     }

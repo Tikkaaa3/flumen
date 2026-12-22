@@ -287,9 +287,19 @@ impl PlatformTextSystem for DirectWriteTextSystem {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        self.layout_line_in(text, font_size, runs, starts_right_to_left(text))
+    }
+
+    fn layout_line_in(
+        &self,
+        text: &str,
+        font_size: Pixels,
+        runs: &[FontRun],
+        right_to_left: bool,
+    ) -> LineLayout {
         self.state
             .write()
-            .layout_line(&self.components, text, font_size, runs)
+            .layout_line(&self.components, text, font_size, runs, right_to_left)
             .log_err()
             .unwrap_or(LineLayout {
                 font_size,
@@ -527,6 +537,7 @@ impl DirectWriteState {
         text: &str,
         font_size: Pixels,
         font_runs: &[FontRun],
+        right_to_left: bool,
     ) -> Result<LineLayout> {
         if font_runs.is_empty() {
             return Ok(LineLayout {
@@ -617,6 +628,19 @@ impl DirectWriteState {
                 break_ligatures = !break_ligatures;
             }
 
+            // Flumen patch (right-to-left text): the paragraph's direction
+            // orders its Arabic, Latin, numbers and closing punctuation. A
+            // right-to-left line is laid against the right edge of a box, so
+            // the box gets the text's width; the line itself stays left
+            // aligned (see the shift below).
+            if right_to_left {
+                text_layout.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)?;
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                text_layout.GetMetrics(&mut metrics)?;
+                text_layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                text_layout.SetMaxWidth(metrics.widthIncludingTrailingWhitespace.max(0.))?;
+            }
+
             let mut runs = Vec::new();
             let mut renderer_context = RendererContext {
                 text_system: self,
@@ -624,6 +648,7 @@ impl DirectWriteState {
                 index_converter: StringIndexConverter::new(text),
                 runs: &mut runs,
                 width: 0.0,
+                left: f32::INFINITY,
             };
             text_layout.Draw(
                 Some((&raw mut renderer_context).cast::<c_void>().cast_const()),
@@ -631,7 +656,14 @@ impl DirectWriteState {
                 0.0,
                 0.0,
             )?;
-            let width = px(renderer_context.width);
+            let mut width = px(renderer_context.width);
+            let left = renderer_context.left;
+            if right_to_left && left.is_finite() && left != 0. {
+                for glyph in runs.iter_mut().flat_map(|run: &mut ShapedRun| &mut run.glyphs) {
+                    glyph.position.x -= px(left);
+                }
+                width -= px(left);
+            }
             // Flumen patch (right-to-left text): DirectWrite may draw runs
             // out of visual order (see `place_glyph_run`); gpui reads a
             // line's glyphs left to right. A stable sort keeps lines that
@@ -1415,6 +1447,8 @@ struct RendererContext<'t, 'a, 'b> {
     index_converter: StringIndexConverter<'a>,
     runs: &'b mut Vec<ShapedRun>,
     width: f32,
+    /// Flumen patch (right-to-left text): the leftmost run's left edge.
+    left: f32,
 }
 
 #[derive(Debug)]
@@ -1634,6 +1668,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             });
         }
         context.width = context.width.max(placed.end);
+        context.left = context.left.min(placed.start);
         context.runs.push(ShapedRun { font_id, glyphs });
         Ok(())
     }
@@ -1719,6 +1754,8 @@ struct PlacedGlyph {
 struct PlacedRun {
     /// Left to right, as gpui's line layout expects.
     glyphs: Vec<PlacedGlyph>,
+    /// The run's left edge.
+    start: f32,
     /// Where the line's next run starts.
     end: f32,
 }
@@ -1758,6 +1795,7 @@ fn place_glyph_run(
     } else {
         pen
     };
+    let start = x;
     let mut first = 0;
     for &(index, count) in clusters {
         for glyph in first..first + count {
@@ -1783,10 +1821,15 @@ fn place_glyph_run(
         glyphs.reverse();
         PlacedRun {
             glyphs,
+            start: x,
             end: origin_x,
         }
     } else {
-        PlacedRun { glyphs, end: x }
+        PlacedRun {
+            glyphs,
+            start,
+            end: x,
+        }
     }
 }
 

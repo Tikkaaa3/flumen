@@ -586,7 +586,7 @@ msgstr "更換"
 
 #. Button on a note's cover picture: lets the person drag the picture up or
 #. down inside its frame. Imperative; keep it short.
-#: editor/cover.rs
+#: editor/cover.rs spaces/row_menu.rs
 msgid "Reposition"
 msgstr "調整位置"
 
@@ -3380,7 +3380,7 @@ msgstr "設定"
 
 #. Keyboard shortcuts list: the keys that open the search over notes and tasks.
 #. Imperative.
-#: key_sheet.rs
+#: key_sheet.rs search.rs
 msgid "Search notes and tasks"
 msgstr "搜尋筆記和任務"
 
@@ -4701,6 +4701,12 @@ msgstr "讀取"
 msgid "Read and write"
 msgstr "讀取與寫入"
 
+#. A setting name in Settings, AI apps, beside a text field: the tag that
+#. shares a note with AI apps. A noun; keep it short.
+#: mcp/settings_ui.rs
+msgid "Sharing tag"
+msgstr "共用標籤"
+
 #. The title of a row in Settings, AI apps: the folder where AI apps keep the
 #. notes they make. The folder itself is named AI and keeps that name in every
 #. language.
@@ -5067,12 +5073,6 @@ msgstr "將筆記移到垃圾桶"
 #: mcp/settings_ui.rs
 msgid "AI apps can move shared notes to the Trash and back, never delete them for good. Needs Read and write."
 msgstr "AI 應用程式可以將共用筆記移到垃圾桶並移回，但絕不會永久刪除。需要「讀取與寫入」。"
-
-#. A setting name in Settings, AI apps, beside a text field: the tag that
-#. shares a note with AI apps. A noun; keep it short.
-#: mcp/settings_ui.rs
-msgid "Sharing tag"
-msgstr "共用標籤"
 
 #. The line under "Sharing tag" in Settings, AI apps. {tag} is the tag's name,
 #. such as ai; "#{tag}" reads #ai. "Wherever it is" means in any folder.
@@ -5902,16 +5902,16 @@ msgstr "正在儲存…"
 msgid "Reading the text"
 msgstr "正在讀取文字"
 
-#. The heading of the PDF view when the PDF file is no longer where it was.
-#: pdf/view.rs
-msgid "File not found"
-msgstr "找不到檔案"
-
 #. Shown under "File not found" in the PDF view. {path} is the file's old path,
 #. such as C:\Users\Ana\report.pdf. "Locate" is the button under it.
 #: pdf/view.rs
 msgid "Flumen links to {path}, and nothing is there now. Locate finds it again; its tags and links stay."
 msgstr "Flumen 連結到 {path}，但該位置現在沒有檔案。使用「指定位置」可重新找到它；其標籤和連結都會保留。"
+
+#. The heading of the PDF view when the PDF file is no longer where it was.
+#: pdf/view.rs
+msgid "File not found"
+msgstr "找不到檔案"
 
 #. A button in the PDF view and an item in a PDF note's menu: opens a dialog to
 #. find the PDF file where it moved. A verb; keep it short.
@@ -5919,17 +5919,17 @@ msgstr "Flumen 連結到 {path}，但該位置現在沒有檔案。使用「指�
 msgid "Locate…"
 msgstr "指定位置…"
 
-#. The heading in the PDF view after Locate, when the chosen file holds
-#. different pages from the old one.
-#: pdf/view.rs
-msgid "This isn’t the same file"
-msgstr "這不是同一個檔案"
-
 #. A question under "This isn't the same file" in the PDF view. {path} is the
 #. chosen file's path, such as C:\Users\Ana\report-v2.pdf.
 #: pdf/view.rs
 msgid "{path} holds other pages than the PDF Flumen last saw. Use it for this note anyway?"
 msgstr "{path} 中的頁面與 Flumen 上次看到的 PDF 不同。仍要將它用於這篇筆記嗎？"
+
+#. The heading in the PDF view after Locate, when the chosen file holds
+#. different pages from the old one.
+#: pdf/view.rs
+msgid "This isn’t the same file"
+msgstr "這不是同一個檔案"
 
 #. A button under "This isn't the same file" in the PDF view: links the note to
 #. the chosen file anyway. Keep it short.
@@ -8838,6 +8838,27 @@ msgstr "未來 7 天"
 msgid "Board · {column}"
 msgstr "看板 · {column}"
 
+#. The name a new board gives its first column: cards not started yet. The
+#. person can rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "To do"
+msgstr "待辦"
+
+#. The name a new board gives its second column: cards being worked on. The
+#. person can rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "Doing"
+msgstr "進行中"
+
+#. The name a new board gives its last column: finished cards. The person can
+#. rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "Done"
+msgstr "已完成"
+
 #. Placeholder of the field for a new card's title on the board. A card is a
 #. task shown on the board.
 #: tasks/board.rs
@@ -10046,12 +10067,24 @@ msgstr[0] "延後 {count} 天"
 msgid "Task title"
 msgstr "任務標題"
 
+#. A caption over the reminder's time field: the time is written in 24-hour
+#. form. Keep it short.
+#: tasks/plan.rs
+msgid "Time (24h)"
+msgstr "時間（24 小時制）"
+
 #. Placeholder of a task's estimate field: examples of how to type a length of
 #. time. Keep 25m, 1h 15m and 2h exactly as they are: the field reads only the
 #. letters h and m.
 #: tasks/plan.rs
 msgid "25m, 1h 15m, or 2h"
 msgstr "25m、1h 15m 或 2h"
+
+#. The name of a task's Estimate field, a noun: how long the task should take.
+#. Keep it short.
+#: tasks/plan.rs
+msgid "Estimate"
+msgstr "預估時間"
 
 #. The time spent in Focus sessions on a task, in its details, such as "1h 5m
 #. focused". {time} is a length of time from the entries "{hours}h {minutes}m"
@@ -10121,12 +10154,6 @@ msgstr "提醒"
 #: tasks/plan.rs
 msgid "Repeat"
 msgstr "重複"
-
-#. The name of a task's Estimate field, a noun: how long the task should take.
-#. Keep it short.
-#: tasks/plan.rs
-msgid "Estimate"
-msgstr "預估時間"
 
 #. The screen-reader name of the x beside a task's linked note: the task no
 #. longer links to it.
@@ -10305,12 +10332,6 @@ msgstr "前一天"
 msgid "Next day"
 msgstr "後一天"
 
-#. A caption over the reminder's time field: the time is written in 24-hour
-#. form. Keep it short.
-#: tasks/plan.rs
-msgid "Time (24h)"
-msgstr "時間（24 小時制）"
-
 #. An error under the reminder's time field when the typed time can't be read.
 #: tasks/plan.rs
 msgid "Use 24-hour time such as 09:30 or 18:00."
@@ -10419,6 +10440,13 @@ msgstr "後一天"
 msgid "Last"
 msgstr "最後一天"
 
+#. An error in a task's estimate editor when the typed length can't be read.
+#. Keep 30m, 1h 15m and 2h exactly as they are: the field reads only the
+#. letters h and m.
+#: tasks/plan.rs
+msgid "Type a time such as 30m, 1h 15m, or 2h."
+msgstr "請輸入時間，例如 30m、1h 15m 或 2h。"
+
 #. A line in a task's estimate editor. {time} is a length of time from the
 #. entries "{hours}h {minutes}m" and the like.
 #: tasks/plan.rs
@@ -10430,13 +10458,6 @@ msgstr "這項任務已用時 {time}"
 #: tasks/plan.rs
 msgid "Type e.g. 25m, 1h 15m, or 2h"
 msgstr "輸入例如 25m、1h 15m 或 2h"
-
-#. An error in a task's estimate editor when the typed length can't be read.
-#. Keep 30m, 1h 15m and 2h exactly as they are: the field reads only the
-#. letters h and m.
-#: tasks/plan.rs
-msgid "Type a time such as 30m, 1h 15m, or 2h."
-msgstr "請輸入時間，例如 30m、1h 15m 或 2h。"
 
 #. A view of the Tasks page, a feature name: tasks due after today, by day. A
 #. tab beside Today and All. Keep it short.

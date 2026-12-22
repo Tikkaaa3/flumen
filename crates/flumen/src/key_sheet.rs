@@ -1645,7 +1645,8 @@ mod tests {
             for (k, part) in list.split('\'').enumerate() {
                 // The odd parts are inside the quotes.
                 if k % 2 == 1 && !part.contains(':') && !part.is_empty() {
-                    keys.push(part);
+                    // `down*2` presses Down twice.
+                    keys.push(part.split_once('*').map_or(part, |(key, _)| key));
                 }
             }
             rest = &rest[end..];

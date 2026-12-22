@@ -420,8 +420,16 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
         KeyBinding::new("ctrl-b", Bold, context),
         // `Ctrl+K` stays the app's search.
         KeyBinding::new("ctrl-shift-k", EditLink, context),
-        KeyBinding::new("tab", Indent, Some("Editor && !NoCaret && !DrawRow && !OnControl")),
-        KeyBinding::new("shift-tab", Outdent, Some("Editor && !NoCaret && !DrawRow && !OnControl")),
+        KeyBinding::new(
+            "tab",
+            Indent,
+            Some("Editor && !NoCaret && !DrawRow && !OnControl"),
+        ),
+        KeyBinding::new(
+            "shift-tab",
+            Outdent,
+            Some("Editor && !NoCaret && !DrawRow && !OnControl"),
+        ),
         KeyBinding::new("tab", crate::keys::FocusNext, Some("Editor && OnControl")),
         KeyBinding::new("ctrl-i", Italic, context),
         KeyBinding::new("ctrl-`", InlineCode, context),
@@ -5165,8 +5173,7 @@ impl Render for DocumentEditor {
         // A press on the toolbar focuses that div, so the keys stay with
         // the editor.
         let no_caret = self.canvas.is_some() && self.selection.is_none();
-        let on_control =
-            !self.focus.is_focused(window) && self.focus.contains_focused(window, cx);
+        let on_control = !self.focus.is_focused(window) && self.focus.contains_focused(window, cx);
         let key_context = match self.canvas.as_ref().map(|canvas| &canvas.pointer) {
             _ if on_control => ON_CONTROL,
             Some(Pointer::Line { .. }) if no_caret => LINE_PICKED,

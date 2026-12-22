@@ -1685,7 +1685,6 @@ impl FocusPage {
                         .text_size(px(ui::TEXT_TITLE))
                         .font_weight(ui::SEMIBOLD)
                         .text_color(theme.ink)
-                        .truncate()
                         .child(value),
                 )
         };
@@ -2066,6 +2065,7 @@ pub(crate) fn timer_settings_rows(
             .py(px(9.))
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(13.5))
                     .font_weight(ui::MEDIUM)
                     .text_color(theme.ink)

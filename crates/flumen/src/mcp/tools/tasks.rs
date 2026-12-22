@@ -471,7 +471,7 @@ pub(super) fn column_for(
 ) -> Result<ColumnId, String> {
     if lib.board_columns().is_empty() {
         let showed = lib.ui().tasks_board();
-        lib.set_tasks_board(true, now);
+        lib.set_tasks_board_with(true, crate::tasks::board::starting_columns(), now);
         if !showed {
             lib.set_tasks_board(false, now);
         }

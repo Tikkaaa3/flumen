@@ -290,10 +290,41 @@ pub(crate) fn wrap(
         len: unwrapped.len,
     };
     let mut boundaries = SmallVec::new();
+    let paragraph_right_to_left = crate::starts_right_to_left(text);
     for (ix, &start) in starts.iter().enumerate() {
         let end = starts.get(ix + 1).copied().unwrap_or(text.len());
-        let piece =
-            platform.layout_line(&text[start..end], font_size, &clip_runs(runs, start, end));
+        // The space a line breaks at would stand at a right-to-left line's
+        // left edge and push its words in; it goes to the right instead.
+        let body = if paragraph_right_to_left && ix + 1 < starts.len() {
+            start + text[start..end].trim_end_matches(' ').len()
+        } else {
+            end
+        };
+        let mut piece = platform.layout_line_in(
+            &text[start..body],
+            font_size,
+            &clip_runs(runs, start, body),
+            paragraph_right_to_left,
+        );
+        for index in body..end {
+            let Some((id, last)) = piece.runs.last().and_then(|run| {
+                Some((platform.glyph_for_char(run.font_id, ' ')?, run.font_id))
+            }) else {
+                break;
+            };
+            piece.runs.push(ShapedRun {
+                font_id: last,
+                glyphs: vec![ShapedGlyph {
+                    id,
+                    position: point(piece.width, px(0.)),
+                    index: index - start,
+                    is_emoji: false,
+                }],
+            });
+            if let Ok(at) = clusters.binary_search_by_key(&index, |(index, _)| *index) {
+                piece.width += clusters[at].1;
+            }
+        }
         let offset = layout.width;
         if ix > 0 {
             let font_id = piece

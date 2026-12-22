@@ -2446,7 +2446,17 @@ impl Interactivity {
 
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
+                            // Flumen patch (keys in view): see `show_focus`.
+                            self.note_focus(bounds, window);
+                            let outer = match self.scroll_offset {
+                                Some(_) => window.focus_to_show.take(),
+                                None => None,
+                            };
                             let result = f(&style, scroll_offset, hitbox, window, cx);
+                            if self.scroll_offset.is_some() {
+                                self.show_focus(bounds, &style, window);
+                                window.focus_to_show = window.focus_to_show.or(outer);
+                            }
                             (result, element_state)
                         },
                     )
@@ -2481,6 +2491,58 @@ impl Interactivity {
             || !self.drag_over_styles.is_empty()
             || self.tooltip_builder.is_some()
             || window.is_inspector_picking(cx)
+    }
+
+    /// Flumen patch (keys in view): a stop the keys just moved to, by a key,
+    /// asks the scrolling elements around it to show it. Asked once, so the
+    /// wheel can scroll it away again.
+    fn note_focus(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let Some(handle) = &self.tracked_focus_handle else {
+            return;
+        };
+        if !handle.is_focused(window) || window.focus_seen == Some(handle.id) {
+            return;
+        }
+        window.focus_seen = Some(handle.id);
+        if handle.tab_stop && window.last_input_was_keyboard() {
+            window.focus_to_show = Some(bounds);
+        }
+    }
+
+    /// Flumen patch (keys in view): scrolls this element by the least that
+    /// shows the stop inside it that the keys just moved to. Upstream leaves
+    /// the view where it is, so `Tab` walks out of sight.
+    fn show_focus(&self, bounds: Bounds<Pixels>, style: &Style, window: &mut Window) {
+        let (Some(at), Some(offset)) = (window.focus_to_show, self.scroll_offset.as_ref()) else {
+            return;
+        };
+        let room = px(8.);
+        let by = |from: Pixels, to: Pixels, least: Pixels, most: Pixels| {
+            if to - from > most - least - room * 2. {
+                px(0.)
+            } else if from < least + room {
+                least + room - from
+            } else if to > most - room {
+                most - room - to
+            } else {
+                px(0.)
+            }
+        };
+        let mut moved = Point::default();
+        if style.overflow.x == Overflow::Scroll {
+            moved.x = by(at.left(), at.right(), bounds.left(), bounds.right());
+        }
+        if style.overflow.y == Overflow::Scroll {
+            moved.y = by(at.top(), at.bottom(), bounds.top(), bounds.bottom());
+        }
+        if moved == Point::default() {
+            return;
+        }
+        // The next frame holds it to how far the content scrolls.
+        let mut offset = offset.borrow_mut();
+        *offset = *offset + moved;
+        window.focus_to_show = Some(Bounds::new(at.origin + moved, at.size));
+        window.request_animation_frame();
     }
 
     fn clamp_scroll_position(

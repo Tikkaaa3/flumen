@@ -587,7 +587,7 @@ msgstr "बदलें"
 
 #. Button on a note's cover picture: lets the person drag the picture up or
 #. down inside its frame. Imperative; keep it short.
-#: editor/cover.rs
+#: editor/cover.rs spaces/row_menu.rs
 msgid "Reposition"
 msgstr "जगह बदलें"
 
@@ -3402,7 +3402,7 @@ msgstr "सेटिंग"
 
 #. Keyboard shortcuts list: the keys that open the search over notes and tasks.
 #. Imperative.
-#: key_sheet.rs
+#: key_sheet.rs search.rs
 msgid "Search notes and tasks"
 msgstr "नोट और कार्य खोजें"
 
@@ -4725,6 +4725,12 @@ msgstr "पढ़ें"
 msgid "Read and write"
 msgstr "पढ़ें और लिखें"
 
+#. A setting name in Settings, AI apps, beside a text field: the tag that
+#. shares a note with AI apps. A noun; keep it short.
+#: mcp/settings_ui.rs
+msgid "Sharing tag"
+msgstr "साझा करने का टैग"
+
 #. The title of a row in Settings, AI apps: the folder where AI apps keep the
 #. notes they make. The folder itself is named AI and keeps that name in every
 #. language.
@@ -5092,12 +5098,6 @@ msgstr "नोट ट्रैश में ले जाएँ"
 #: mcp/settings_ui.rs
 msgid "AI apps can move shared notes to the Trash and back, never delete them for good. Needs Read and write."
 msgstr "AI ऐप साझा नोटों को ट्रैश में ले जा सकते हैं और वापस ला सकते हैं, पर उन्हें कभी स्थायी रूप से नहीं हटा सकते। “पढ़ें और लिखें” ज़रूरी है।"
-
-#. A setting name in Settings, AI apps, beside a text field: the tag that
-#. shares a note with AI apps. A noun; keep it short.
-#: mcp/settings_ui.rs
-msgid "Sharing tag"
-msgstr "साझा करने का टैग"
 
 #. The line under "Sharing tag" in Settings, AI apps. {tag} is the tag's name,
 #. such as ai; "#{tag}" reads #ai. "Wherever it is" means in any folder.
@@ -5941,16 +5941,16 @@ msgstr "सहेजा जा रहा है…"
 msgid "Reading the text"
 msgstr "टेक्स्ट पढ़ा जा रहा है"
 
-#. The heading of the PDF view when the PDF file is no longer where it was.
-#: pdf/view.rs
-msgid "File not found"
-msgstr "फ़ाइल नहीं मिली"
-
 #. Shown under "File not found" in the PDF view. {path} is the file's old path,
 #. such as C:\Users\Ana\report.pdf. "Locate" is the button under it.
 #: pdf/view.rs
 msgid "Flumen links to {path}, and nothing is there now. Locate finds it again; its tags and links stay."
 msgstr "Flumen {path} से लिंक करता है, पर अब वहाँ कुछ नहीं है। “ढूँढें” से यह फिर मिल जाएगी; इसके टैग और लिंक बने रहेंगे।"
+
+#. The heading of the PDF view when the PDF file is no longer where it was.
+#: pdf/view.rs
+msgid "File not found"
+msgstr "फ़ाइल नहीं मिली"
 
 #. A button in the PDF view and an item in a PDF note's menu: opens a dialog to
 #. find the PDF file where it moved. A verb; keep it short.
@@ -5958,17 +5958,17 @@ msgstr "Flumen {path} से लिंक करता है, पर अब व
 msgid "Locate…"
 msgstr "ढूँढें…"
 
-#. The heading in the PDF view after Locate, when the chosen file holds
-#. different pages from the old one.
-#: pdf/view.rs
-msgid "This isn’t the same file"
-msgstr "यह वही फ़ाइल नहीं है"
-
 #. A question under "This isn't the same file" in the PDF view. {path} is the
 #. chosen file's path, such as C:\Users\Ana\report-v2.pdf.
 #: pdf/view.rs
 msgid "{path} holds other pages than the PDF Flumen last saw. Use it for this note anyway?"
 msgstr "{path} में उस PDF से अलग पेज हैं जो Flumen ने पिछली बार देखी थी। फिर भी इसे इस नोट के लिए उपयोग करें?"
+
+#. The heading in the PDF view after Locate, when the chosen file holds
+#. different pages from the old one.
+#: pdf/view.rs
+msgid "This isn’t the same file"
+msgstr "यह वही फ़ाइल नहीं है"
 
 #. A button under "This isn't the same file" in the PDF view: links the note to
 #. the chosen file anyway. Keep it short.
@@ -8906,6 +8906,27 @@ msgstr "अगले 7 दिन"
 msgid "Board · {column}"
 msgstr "बोर्ड · {column}"
 
+#. The name a new board gives its first column: cards not started yet. The
+#. person can rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "To do"
+msgstr "करना है"
+
+#. The name a new board gives its second column: cards being worked on. The
+#. person can rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "Doing"
+msgstr "जारी"
+
+#. The name a new board gives its last column: finished cards. The person can
+#. rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "Done"
+msgstr "पूरा"
+
 #. Placeholder of the field for a new card's title on the board. A card is a
 #. task shown on the board.
 #: tasks/board.rs
@@ -10130,12 +10151,24 @@ msgstr[1] "{count} दिन बाद"
 msgid "Task title"
 msgstr "कार्य का शीर्षक"
 
+#. A caption over the reminder's time field: the time is written in 24-hour
+#. form. Keep it short.
+#: tasks/plan.rs
+msgid "Time (24h)"
+msgstr "समय (24 घं॰)"
+
 #. Placeholder of a task's estimate field: examples of how to type a length of
 #. time. Keep 25m, 1h 15m and 2h exactly as they are: the field reads only the
 #. letters h and m.
 #: tasks/plan.rs
 msgid "25m, 1h 15m, or 2h"
 msgstr "25m, 1h 15m या 2h"
+
+#. The name of a task's Estimate field, a noun: how long the task should take.
+#. Keep it short.
+#: tasks/plan.rs
+msgid "Estimate"
+msgstr "अनुमान"
 
 #. The time spent in Focus sessions on a task, in its details, such as "1h 5m
 #. focused". {time} is a length of time from the entries "{hours}h {minutes}m"
@@ -10205,12 +10238,6 @@ msgstr "रिमाइंडर"
 #: tasks/plan.rs
 msgid "Repeat"
 msgstr "दोहराव"
-
-#. The name of a task's Estimate field, a noun: how long the task should take.
-#. Keep it short.
-#: tasks/plan.rs
-msgid "Estimate"
-msgstr "अनुमान"
 
 #. The screen-reader name of the x beside a task's linked note: the task no
 #. longer links to it.
@@ -10389,12 +10416,6 @@ msgstr "पिछला दिन"
 msgid "Next day"
 msgstr "अगला दिन"
 
-#. A caption over the reminder's time field: the time is written in 24-hour
-#. form. Keep it short.
-#: tasks/plan.rs
-msgid "Time (24h)"
-msgstr "समय (24 घं॰)"
-
 #. An error under the reminder's time field when the typed time can't be read.
 #: tasks/plan.rs
 msgid "Use 24-hour time such as 09:30 or 18:00."
@@ -10503,6 +10524,13 @@ msgstr "बाद का दिन"
 msgid "Last"
 msgstr "आख़िरी"
 
+#. An error in a task's estimate editor when the typed length can't be read.
+#. Keep 30m, 1h 15m and 2h exactly as they are: the field reads only the
+#. letters h and m.
+#: tasks/plan.rs
+msgid "Type a time such as 30m, 1h 15m, or 2h."
+msgstr "समय लिखें, जैसे 30m, 1h 15m या 2h।"
+
 #. A line in a task's estimate editor. {time} is a length of time from the
 #. entries "{hours}h {minutes}m" and the like.
 #: tasks/plan.rs
@@ -10514,13 +10542,6 @@ msgstr "इस कार्य पर {time} काम हुआ"
 #: tasks/plan.rs
 msgid "Type e.g. 25m, 1h 15m, or 2h"
 msgstr "लिखें, जैसे 25m, 1h 15m या 2h"
-
-#. An error in a task's estimate editor when the typed length can't be read.
-#. Keep 30m, 1h 15m and 2h exactly as they are: the field reads only the
-#. letters h and m.
-#: tasks/plan.rs
-msgid "Type a time such as 30m, 1h 15m, or 2h."
-msgstr "समय लिखें, जैसे 30m, 1h 15m या 2h।"
 
 #. A view of the Tasks page, a feature name: tasks due after today, by day. A
 #. tab beside Today and All. Keep it short.

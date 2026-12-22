@@ -208,6 +208,22 @@ pub const DIALOG_ROW: f32 = 34.;
 /// The group a menu row names itself, so its icon can follow its hover.
 const ROW_GROUP: &str = "menu-row";
 
+std::thread_local! {
+    /// The height of the window being drawn.
+    static WINDOW_HEIGHT: std::cell::Cell<Pixels> = const { std::cell::Cell::new(Pixels::MAX) };
+}
+
+/// Told by each window's root as it draws, for the menus drawn in it.
+pub fn set_window_height(window: &Window) {
+    WINDOW_HEIGHT.set(window.viewport_size().height);
+}
+
+/// The tallest a menu can be: the window's height less the margin it keeps.
+/// A longer one scrolls.
+pub fn menu_room() -> Pixels {
+    WINDOW_HEIGHT.get() - px(16.)
+}
+
 /// A menu: the raised step, a 10 px corner, the strongest shadow and 4 px
 /// inside. Menus, pickers and popovers share it.
 pub fn menu_frame(frame: gpui::Div, theme: &Theme) -> gpui::Div {
@@ -579,6 +595,8 @@ fn menu_of<V: 'static>(
             .key_context(keys::ITEMS)
             .occlude()
             .min_w(min_width)
+            .max_h(menu_room())
+            .overflow_y_scroll()
             .on_mouse_down_out(cx.listener(move |view, _, _, cx| {
                 close(view, cx);
                 cx.notify();

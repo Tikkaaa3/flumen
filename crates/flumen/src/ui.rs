@@ -325,6 +325,9 @@ pub fn segments(id: &'static str, name: &'static str, theme: &Theme) -> Stateful
         .role(Role::RadioGroup)
         .aria_label(name)
         .flex()
+        // Words too long for the room there is go on a second line.
+        .flex_wrap()
+        .max_w_full()
         .flex_none()
         .items_center()
         .p(px(2.))

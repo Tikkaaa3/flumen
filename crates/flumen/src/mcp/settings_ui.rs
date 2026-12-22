@@ -1297,6 +1297,8 @@ impl Render for LocalAiSettings {
             .flex()
             .flex_col()
             .w_full()
+            // As far under the page's name as a group's heading.
+            .pt(px(24.))
             .child(group_box(
                 [row(
                     tr("Let AI apps use Flumen"),

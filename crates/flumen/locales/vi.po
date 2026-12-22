@@ -586,7 +586,7 @@ msgstr "Đổi"
 
 #. Button on a note's cover picture: lets the person drag the picture up or
 #. down inside its frame. Imperative; keep it short.
-#: editor/cover.rs
+#: editor/cover.rs spaces/row_menu.rs
 msgid "Reposition"
 msgstr "Đổi vị trí"
 
@@ -3380,7 +3380,7 @@ msgstr "Cài đặt"
 
 #. Keyboard shortcuts list: the keys that open the search over notes and tasks.
 #. Imperative.
-#: key_sheet.rs
+#: key_sheet.rs search.rs
 msgid "Search notes and tasks"
 msgstr "Tìm ghi chú và công việc"
 
@@ -4701,6 +4701,12 @@ msgstr "Đọc"
 msgid "Read and write"
 msgstr "Đọc và ghi"
 
+#. A setting name in Settings, AI apps, beside a text field: the tag that
+#. shares a note with AI apps. A noun; keep it short.
+#: mcp/settings_ui.rs
+msgid "Sharing tag"
+msgstr "Nhãn chia sẻ"
+
 #. The title of a row in Settings, AI apps: the folder where AI apps keep the
 #. notes they make. The folder itself is named AI and keeps that name in every
 #. language.
@@ -5067,12 +5073,6 @@ msgstr "Chuyển ghi chú vào Thùng rác"
 #: mcp/settings_ui.rs
 msgid "AI apps can move shared notes to the Trash and back, never delete them for good. Needs Read and write."
 msgstr "Ứng dụng AI có thể chuyển ghi chú chia sẻ vào Thùng rác và lấy ra, nhưng không bao giờ xóa vĩnh viễn. Cần “Đọc và ghi”."
-
-#. A setting name in Settings, AI apps, beside a text field: the tag that
-#. shares a note with AI apps. A noun; keep it short.
-#: mcp/settings_ui.rs
-msgid "Sharing tag"
-msgstr "Nhãn chia sẻ"
 
 #. The line under "Sharing tag" in Settings, AI apps. {tag} is the tag's name,
 #. such as ai; "#{tag}" reads #ai. "Wherever it is" means in any folder.
@@ -5902,16 +5902,16 @@ msgstr "Đang lưu…"
 msgid "Reading the text"
 msgstr "Đang đọc văn bản"
 
-#. The heading of the PDF view when the PDF file is no longer where it was.
-#: pdf/view.rs
-msgid "File not found"
-msgstr "Không tìm thấy tệp"
-
 #. Shown under "File not found" in the PDF view. {path} is the file's old path,
 #. such as C:\Users\Ana\report.pdf. "Locate" is the button under it.
 #: pdf/view.rs
 msgid "Flumen links to {path}, and nothing is there now. Locate finds it again; its tags and links stay."
 msgstr "Flumen liên kết tới {path}, nhưng hiện không có gì ở đó. Dùng Định vị để tìm lại tệp; nhãn và liên kết vẫn được giữ."
+
+#. The heading of the PDF view when the PDF file is no longer where it was.
+#: pdf/view.rs
+msgid "File not found"
+msgstr "Không tìm thấy tệp"
 
 #. A button in the PDF view and an item in a PDF note's menu: opens a dialog to
 #. find the PDF file where it moved. A verb; keep it short.
@@ -5919,17 +5919,17 @@ msgstr "Flumen liên kết tới {path}, nhưng hiện không có gì ở đó. 
 msgid "Locate…"
 msgstr "Định vị…"
 
-#. The heading in the PDF view after Locate, when the chosen file holds
-#. different pages from the old one.
-#: pdf/view.rs
-msgid "This isn’t the same file"
-msgstr "Đây không phải cùng một tệp"
-
 #. A question under "This isn't the same file" in the PDF view. {path} is the
 #. chosen file's path, such as C:\Users\Ana\report-v2.pdf.
 #: pdf/view.rs
 msgid "{path} holds other pages than the PDF Flumen last saw. Use it for this note anyway?"
 msgstr "{path} có các trang khác với PDF mà Flumen thấy lần cuối. Vẫn dùng tệp này cho ghi chú?"
+
+#. The heading in the PDF view after Locate, when the chosen file holds
+#. different pages from the old one.
+#: pdf/view.rs
+msgid "This isn’t the same file"
+msgstr "Đây không phải cùng một tệp"
 
 #. A button under "This isn't the same file" in the PDF view: links the note to
 #. the chosen file anyway. Keep it short.
@@ -8838,6 +8838,27 @@ msgstr "7 ngày tới"
 msgid "Board · {column}"
 msgstr "Bảng · {column}"
 
+#. The name a new board gives its first column: cards not started yet. The
+#. person can rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "To do"
+msgstr "Cần làm"
+
+#. The name a new board gives its second column: cards being worked on. The
+#. person can rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "Doing"
+msgstr "Đang làm"
+
+#. The name a new board gives its last column: finished cards. The person can
+#. rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "Done"
+msgstr "Xong"
+
 #. Placeholder of the field for a new card's title on the board. A card is a
 #. task shown on the board.
 #: tasks/board.rs
@@ -10046,12 +10067,24 @@ msgstr[0] "Sau {count} ngày"
 msgid "Task title"
 msgstr "Tiêu đề công việc"
 
+#. A caption over the reminder's time field: the time is written in 24-hour
+#. form. Keep it short.
+#: tasks/plan.rs
+msgid "Time (24h)"
+msgstr "Giờ (24h)"
+
 #. Placeholder of a task's estimate field: examples of how to type a length of
 #. time. Keep 25m, 1h 15m and 2h exactly as they are: the field reads only the
 #. letters h and m.
 #: tasks/plan.rs
 msgid "25m, 1h 15m, or 2h"
 msgstr "25m, 1h 15m hoặc 2h"
+
+#. The name of a task's Estimate field, a noun: how long the task should take.
+#. Keep it short.
+#: tasks/plan.rs
+msgid "Estimate"
+msgstr "Ước tính"
 
 #. The time spent in Focus sessions on a task, in its details, such as "1h 5m
 #. focused". {time} is a length of time from the entries "{hours}h {minutes}m"
@@ -10121,12 +10154,6 @@ msgstr "Lời nhắc"
 #: tasks/plan.rs
 msgid "Repeat"
 msgstr "Lặp lại"
-
-#. The name of a task's Estimate field, a noun: how long the task should take.
-#. Keep it short.
-#: tasks/plan.rs
-msgid "Estimate"
-msgstr "Ước tính"
 
 #. The screen-reader name of the x beside a task's linked note: the task no
 #. longer links to it.
@@ -10305,12 +10332,6 @@ msgstr "Ngày hôm trước"
 msgid "Next day"
 msgstr "Ngày hôm sau"
 
-#. A caption over the reminder's time field: the time is written in 24-hour
-#. form. Keep it short.
-#: tasks/plan.rs
-msgid "Time (24h)"
-msgstr "Giờ (24h)"
-
 #. An error under the reminder's time field when the typed time can't be read.
 #: tasks/plan.rs
 msgid "Use 24-hour time such as 09:30 or 18:00."
@@ -10419,6 +10440,13 @@ msgstr "Ngày muộn hơn"
 msgid "Last"
 msgstr "Ngày cuối"
 
+#. An error in a task's estimate editor when the typed length can't be read.
+#. Keep 30m, 1h 15m and 2h exactly as they are: the field reads only the
+#. letters h and m.
+#: tasks/plan.rs
+msgid "Type a time such as 30m, 1h 15m, or 2h."
+msgstr "Hãy nhập thời lượng như 30m, 1h 15m hoặc 2h."
+
 #. A line in a task's estimate editor. {time} is a length of time from the
 #. entries "{hours}h {minutes}m" and the like.
 #: tasks/plan.rs
@@ -10430,13 +10458,6 @@ msgstr "Đã làm {time} cho công việc này"
 #: tasks/plan.rs
 msgid "Type e.g. 25m, 1h 15m, or 2h"
 msgstr "Nhập, ví dụ: 25m, 1h 15m hoặc 2h"
-
-#. An error in a task's estimate editor when the typed length can't be read.
-#. Keep 30m, 1h 15m and 2h exactly as they are: the field reads only the
-#. letters h and m.
-#: tasks/plan.rs
-msgid "Type a time such as 30m, 1h 15m, or 2h."
-msgstr "Hãy nhập thời lượng như 30m, 1h 15m hoặc 2h."
 
 #. A view of the Tasks page, a feature name: tasks due after today, by day. A
 #. tab beside Today and All. Keep it short.

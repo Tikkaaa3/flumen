@@ -1774,6 +1774,9 @@ impl SettingsPage {
 // under it, one segmented control, one button, and the shortcut as key
 // caps.
 
+/// The least room a setting's name keeps beside its control.
+const NAME_MIN: f32 = 130.;
+
 /// A setting's row on the page: its name and what it does on the left, and
 /// its control on the right, at least 52 px tall.
 pub(crate) fn setting_row(
@@ -1781,10 +1784,13 @@ pub(crate) fn setting_row(
     detail: Option<AnyElement>,
     control: impl IntoElement,
 ) -> gpui::Div {
+    // With no room for the name beside it, the control goes under it.
     div()
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap(px(16.))
+        .gap_x(px(16.))
+        .gap_y(px(8.))
         .min_h(px(52.))
         .px(px(16.))
         .py(px(9.))
@@ -1794,7 +1800,7 @@ pub(crate) fn setting_row(
                 .flex_col()
                 .gap(px(2.))
                 .flex_1()
-                .min_w_0()
+                .min_w(px(NAME_MIN))
                 .child(
                     div()
                         .text_size(px(13.5))

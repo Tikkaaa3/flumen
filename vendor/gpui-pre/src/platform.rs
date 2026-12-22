@@ -1521,6 +1521,16 @@ pub trait PlatformDispatcher: Send + Sync {
     }
 }
 
+/// Flumen patch (right-to-left text): whether a paragraph runs right to
+/// left, by its first letter, as the Unicode bidirectional algorithm decides
+/// it for text with no direction set.
+pub fn starts_right_to_left(text: &str) -> bool {
+    text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| {
+        matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'
+            | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}')
+    })
+}
+
 #[expect(missing_docs)]
 pub trait PlatformTextSystem: Send + Sync {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
@@ -1550,6 +1560,18 @@ pub trait PlatformTextSystem: Send + Sync {
     ) -> Result<(Size<DevicePixels>, Vec<u8>)>;
     /// Layout a line of text with the given font runs.
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout;
+    /// Flumen patch (right-to-left text): `layout_line` for a piece of a
+    /// paragraph, with the paragraph's direction. `layout_line` itself takes
+    /// it from the text's first letter.
+    fn layout_line_in(
+        &self,
+        text: &str,
+        font_size: Pixels,
+        runs: &[FontRun],
+        _right_to_left: bool,
+    ) -> LineLayout {
+        self.layout_line(text, font_size, runs)
+    }
     /// Returns the recommended text rendering mode for the given font and size.
     fn recommended_rendering_mode(&self, _font_id: FontId, _font_size: Pixels)
     -> TextRenderingMode;

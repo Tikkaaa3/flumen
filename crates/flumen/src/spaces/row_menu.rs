@@ -126,7 +126,7 @@ impl NoteItem {
         NoteItem::Trash,
     ];
 
-    /// The design's icon for the item; Keyboard shortcuts has none.
+    /// The design's icon for the item.
     pub fn icon(self) -> Option<Glyph> {
         Some(match self {
             NoteItem::FitAll => icon::EXPAND,
@@ -632,7 +632,10 @@ impl SpacesPage {
             .flex()
             .flex_col()
             .w(px(NOTE_MENU_WIDTH))
-            .children(items)
+            // Inside the popup's own 4 px.
+            .max_h(crate::context_menu::menu_room() - px(8.))
+            .overflow_y_scroll()
+            .child(div().flex().flex_col().flex_none().children(items))
             .into_any_element()
     }
 

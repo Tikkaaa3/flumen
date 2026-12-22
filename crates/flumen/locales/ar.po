@@ -591,7 +591,7 @@ msgstr "تغيير"
 
 #. Button on a note's cover picture: lets the person drag the picture up or
 #. down inside its frame. Imperative; keep it short.
-#: editor/cover.rs
+#: editor/cover.rs spaces/row_menu.rs
 msgid "Reposition"
 msgstr "تغيير الموضع"
 
@@ -3490,7 +3490,7 @@ msgstr "الإعدادات"
 
 #. Keyboard shortcuts list: the keys that open the search over notes and tasks.
 #. Imperative.
-#: key_sheet.rs
+#: key_sheet.rs search.rs
 msgid "Search notes and tasks"
 msgstr "البحث في الملاحظات والمهام"
 
@@ -4821,6 +4821,12 @@ msgstr "قراءة"
 msgid "Read and write"
 msgstr "قراءة وكتابة"
 
+#. A setting name in Settings, AI apps, beside a text field: the tag that
+#. shares a note with AI apps. A noun; keep it short.
+#: mcp/settings_ui.rs
+msgid "Sharing tag"
+msgstr "وسم المشاركة"
+
 #. The title of a row in Settings, AI apps: the folder where AI apps keep the
 #. notes they make. The folder itself is named AI and keeps that name in every
 #. language.
@@ -5172,7 +5178,7 @@ msgstr "مجلد AI، والمجلدات التي تشاركها، والملا�
 #. is a note name.
 #: mcp/settings_ui.rs
 msgid "Preferences, Skills and each project’s Index."
-msgstr "Preferences وSkills وIndex كل مشروع."
+msgstr "ملاحظات Preferences وSkills وIndex كل مشروع."
 
 #. The tooltip of the line under "When AI apps change their own instructions"
 #. in Settings, AI apps. "Below" is the Recent AI changes list; Undo is its
@@ -5192,12 +5198,6 @@ msgstr "نقل الملاحظات إلى سلة المهملات"
 #: mcp/settings_ui.rs
 msgid "AI apps can move shared notes to the Trash and back, never delete them for good. Needs Read and write."
 msgstr "يمكن لتطبيقات الذكاء الاصطناعي نقل الملاحظات المشتركة إلى سلة المهملات وإرجاعها، دون حذفها نهائيًا أبدًا. يتطلب «قراءة وكتابة»."
-
-#. A setting name in Settings, AI apps, beside a text field: the tag that
-#. shares a note with AI apps. A noun; keep it short.
-#: mcp/settings_ui.rs
-msgid "Sharing tag"
-msgstr "وسم المشاركة"
 
 #. The line under "Sharing tag" in Settings, AI apps. {tag} is the tag's name,
 #. such as ai; "#{tag}" reads #ai. "Wherever it is" means in any folder.
@@ -6097,16 +6097,16 @@ msgstr "جارٍ الحفظ…"
 msgid "Reading the text"
 msgstr "جارٍ قراءة النص"
 
-#. The heading of the PDF view when the PDF file is no longer where it was.
-#: pdf/view.rs
-msgid "File not found"
-msgstr "الملف غير موجود"
-
 #. Shown under "File not found" in the PDF view. {path} is the file's old path,
 #. such as C:\Users\Ana\report.pdf. "Locate" is the button under it.
 #: pdf/view.rs
 msgid "Flumen links to {path}, and nothing is there now. Locate finds it again; its tags and links stay."
 msgstr "يرتبط Flumen بالمسار {path}، ولا يوجد شيء هناك الآن. «تحديد الموقع» يعثر عليه مجددًا؛ وتبقى أوسامه وروابطه."
+
+#. The heading of the PDF view when the PDF file is no longer where it was.
+#: pdf/view.rs
+msgid "File not found"
+msgstr "الملف غير موجود"
 
 #. A button in the PDF view and an item in a PDF note's menu: opens a dialog to
 #. find the PDF file where it moved. A verb; keep it short.
@@ -6114,17 +6114,17 @@ msgstr "يرتبط Flumen بالمسار {path}، ولا يوجد شيء هنا�
 msgid "Locate…"
 msgstr "تحديد الموقع…"
 
-#. The heading in the PDF view after Locate, when the chosen file holds
-#. different pages from the old one.
-#: pdf/view.rs
-msgid "This isn’t the same file"
-msgstr "ليس الملف نفسه"
-
 #. A question under "This isn't the same file" in the PDF view. {path} is the
 #. chosen file's path, such as C:\Users\Ana\report-v2.pdf.
 #: pdf/view.rs
 msgid "{path} holds other pages than the PDF Flumen last saw. Use it for this note anyway?"
 msgstr "يحتوي {path} على صفحات غير صفحات ملف PDF الذي رآه Flumen آخر مرة. هل تريد استخدامه لهذه الملاحظة رغم ذلك؟"
+
+#. The heading in the PDF view after Locate, when the chosen file holds
+#. different pages from the old one.
+#: pdf/view.rs
+msgid "This isn’t the same file"
+msgstr "ليس الملف نفسه"
 
 #. A button under "This isn't the same file" in the PDF view: links the note to
 #. the chosen file anyway. Keep it short.
@@ -9178,6 +9178,27 @@ msgstr "خلال 7 أيام"
 msgid "Board · {column}"
 msgstr "اللوحة · {column}"
 
+#. The name a new board gives its first column: cards not started yet. The
+#. person can rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "To do"
+msgstr "للتنفيذ"
+
+#. The name a new board gives its second column: cards being worked on. The
+#. person can rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "Doing"
+msgstr "قيد التنفيذ"
+
+#. The name a new board gives its last column: finished cards. The person can
+#. rename it. Keep it short.
+#: tasks/board.rs
+msgctxt "board column"
+msgid "Done"
+msgstr "مكتمل"
+
 #. Placeholder of the field for a new card's title on the board. A card is a
 #. task shown on the board.
 #: tasks/board.rs
@@ -10466,12 +10487,24 @@ msgstr[5] "بعد {count} يوم"
 msgid "Task title"
 msgstr "عنوان المهمة"
 
+#. A caption over the reminder's time field: the time is written in 24-hour
+#. form. Keep it short.
+#: tasks/plan.rs
+msgid "Time (24h)"
+msgstr "الوقت (24 ساعة)"
+
 #. Placeholder of a task's estimate field: examples of how to type a length of
 #. time. Keep 25m, 1h 15m and 2h exactly as they are: the field reads only the
 #. letters h and m.
 #: tasks/plan.rs
 msgid "25m, 1h 15m, or 2h"
 msgstr "25m أو 1h 15m أو 2h"
+
+#. The name of a task's Estimate field, a noun: how long the task should take.
+#. Keep it short.
+#: tasks/plan.rs
+msgid "Estimate"
+msgstr "الوقت المقدر"
 
 #. The time spent in Focus sessions on a task, in its details, such as "1h 5m
 #. focused". {time} is a length of time from the entries "{hours}h {minutes}m"
@@ -10541,12 +10574,6 @@ msgstr "التذكير"
 #: tasks/plan.rs
 msgid "Repeat"
 msgstr "التكرار"
-
-#. The name of a task's Estimate field, a noun: how long the task should take.
-#. Keep it short.
-#: tasks/plan.rs
-msgid "Estimate"
-msgstr "الوقت المقدر"
 
 #. The screen-reader name of the x beside a task's linked note: the task no
 #. longer links to it.
@@ -10725,12 +10752,6 @@ msgstr "اليوم السابق"
 msgid "Next day"
 msgstr "اليوم التالي"
 
-#. A caption over the reminder's time field: the time is written in 24-hour
-#. form. Keep it short.
-#: tasks/plan.rs
-msgid "Time (24h)"
-msgstr "الوقت (24 ساعة)"
-
 #. An error under the reminder's time field when the typed time can't be read.
 #: tasks/plan.rs
 msgid "Use 24-hour time such as 09:30 or 18:00."
@@ -10839,6 +10860,13 @@ msgstr "يوم لاحق"
 msgid "Last"
 msgstr "الأخير"
 
+#. An error in a task's estimate editor when the typed length can't be read.
+#. Keep 30m, 1h 15m and 2h exactly as they are: the field reads only the
+#. letters h and m.
+#: tasks/plan.rs
+msgid "Type a time such as 30m, 1h 15m, or 2h."
+msgstr "اكتب مدة مثل 30m أو 1h 15m أو 2h."
+
 #. A line in a task's estimate editor. {time} is a length of time from the
 #. entries "{hours}h {minutes}m" and the like.
 #: tasks/plan.rs
@@ -10850,13 +10878,6 @@ msgstr "الوقت المستغرق في هذه المهمة: {time}"
 #: tasks/plan.rs
 msgid "Type e.g. 25m, 1h 15m, or 2h"
 msgstr "اكتب مثلًا 25m أو 1h 15m أو 2h"
-
-#. An error in a task's estimate editor when the typed length can't be read.
-#. Keep 30m, 1h 15m and 2h exactly as they are: the field reads only the
-#. letters h and m.
-#: tasks/plan.rs
-msgid "Type a time such as 30m, 1h 15m, or 2h."
-msgstr "اكتب مدة مثل 30m أو 1h 15m أو 2h."
 
 #. A view of the Tasks page, a feature name: tasks due after today, by day. A
 #. tab beside Today and All. Keep it short.

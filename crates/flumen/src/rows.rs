@@ -449,6 +449,63 @@ mod tests {
         assert!(layout.width > px(40.));
     }
 
+    /// The text's characters as they stand from left to right.
+    fn seen(text: &str, wrap: Option<f32>) -> Vec<String> {
+        wrapped_rows(&shape(text, wrap))
+            .iter()
+            .map(|row| {
+                let mut cells = row.cells.clone();
+                cells.sort_by(|a, b| f32::from(a.1.start).total_cmp(&f32::from(b.1.start)));
+                cells
+                    .iter()
+                    .map(|(byte, _)| text[*byte as usize..].chars().next().unwrap())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_line_that_starts_in_arabic_runs_right_to_left_as_a_whole() {
+        // Closing punctuation stands left of the last word, a Latin word
+        // left of the Arabic before it, and a count right of what it counts.
+        assert_eq!(seen("نقل.", None), [".".to_string() + "لقن"]);
+        assert_eq!(seen("نقل...", None), ["...".to_string() + "لقن"]);
+        assert_eq!(seen("نقل Ab.", None), [".Ab ".to_string() + "لقن"]);
+        assert_eq!(
+            seen("2 نقل · 3 مع", None),
+            ["عم".to_string() + " 3 · " + "لقن" + " 2"]
+        );
+        // One that starts in Latin letters keeps running left to right.
+        assert_eq!(seen("Ab نقل.", None), ["Ab ".to_string() + "لقن" + "."]);
+        // The line starts at its left edge, wherever its spaces stand.
+        for text in ["نقل.", "نقل Ab ", "2 نقل"] {
+            let lines = shape(text, None);
+            let glyphs = glyphs(&lines[0].unwrapped_layout);
+            assert!(glyphs[0].1.abs() < 1.5, "{text}: starts at {}", glyphs[0].1);
+            let width = f32::from(lines[0].unwrapped_layout.width);
+            assert!(glyphs.iter().all(|g| g.1 <= width), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_row_of_a_paragraph_runs_the_way_the_paragraph_does() {
+        // The second row starts with a Latin word and still runs right to
+        // left, and the space each row breaks at doesn't push it in.
+        let text = "نقل نقل نقل نقل نقل نقل Windows نقل.";
+        let width = f32::from(
+            shape("نقل نقل نقل نقل نقل نقل ", None)[0]
+                .unwrapped_layout
+                .width,
+        );
+        let rows = seen(text, Some(width + 6.));
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].starts_with('ل'), "{rows:?}");
+        assert!(
+            rows[1].starts_with('.') && rows[1].ends_with("Windows"),
+            "{rows:?}"
+        );
+    }
+
     #[test]
     fn hebrew_is_drawn_right_to_left() {
         let text = "שלום";

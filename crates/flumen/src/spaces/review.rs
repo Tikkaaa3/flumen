@@ -276,6 +276,11 @@ impl SpacesPage {
         }
     }
 
+    /// Whether Study is open, over a note or over the window.
+    pub fn studying(&self) -> bool {
+        self.reviewing.is_some()
+    }
+
     /// Closes an active multi-note Study overlay (called on Shell navigation,
     /// Settings toggle, tab switch, etc.).
     pub fn close_multi_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1224,6 +1229,7 @@ impl SpacesPage {
                         study_all_count: can_study_all.then_some(total_in_scope),
                         transition,
                         images: &images,
+                        narrow: (1. ..NARROW_PANE).contains(&self.pane_width.get()),
                     },
                     theme,
                     cx,
@@ -1571,7 +1577,12 @@ struct CardView<'a> {
     study_all_count: Option<usize>,
     transition: CardTransition,
     images: &'a HashMap<ImageHash, ReviewImage>,
+    narrow: bool,
 }
+
+/// Under this width the grade buttons hold their words and nothing beside
+/// them, so their keys' numbers go.
+const NARROW_PANE: f32 = 480.;
 
 /// A grade's corner, as the design's grade keys.
 const R_GRADE: f32 = 10.;
@@ -1599,6 +1610,7 @@ fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) ->
         study_all_count,
         transition,
         images,
+        narrow,
     } = view;
 
     let q_elements = render_segments(
@@ -1771,15 +1783,17 @@ fn card_face(view: CardView<'_>, theme: &Theme, cx: &mut Context<SpacesPage>) ->
                 .shadow(theme.shadow(1))
                 .text_color(theme.ink)
                 .hover(move |s| s.shadow(lifted.clone()))
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(5.))
-                        .right(px(8.))
-                        .text_size(px(crate::ui::TEXT_XS))
-                        .text_color(theme.ink_3)
-                        .child(key_hint),
-                )
+                .when(!narrow, |button| {
+                    button.child(
+                        div()
+                            .absolute()
+                            .top(px(5.))
+                            .right(px(8.))
+                            .text_size(px(crate::ui::TEXT_XS))
+                            .text_color(theme.ink_3)
+                            .child(key_hint),
+                    )
+                })
                 .child(
                     div()
                         .text_size(px(crate::ui::TEXT))

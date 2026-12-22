@@ -58,13 +58,19 @@ impl<P: Persist> Library<P> {
     /// Shows the board or the list on the Tasks page. The first time the
     /// board shows, it gets its starting columns.
     pub fn set_tasks_board(&mut self, on: bool, now: Timestamp) {
+        self.set_tasks_board_with(on, STARTING_COLUMNS.map(|(name, _)| name), now);
+    }
+
+    /// `set_tasks_board` with what the starting columns are called, in the
+    /// person's language.
+    pub fn set_tasks_board_with(&mut self, on: bool, names: [&str; 3], now: Timestamp) {
         let mut batch = vec![];
         if on && self.board_columns().is_empty() {
             let mut last: Option<OrderKey> = None;
-            for (title, done) in STARTING_COLUMNS {
+            for ((title, done), name) in STARTING_COLUMNS.into_iter().zip(names) {
                 let ord = OrderKey::between(last.as_ref(), None);
                 let column = Column::new(
-                    &Title::parse(title).expect("a name"),
+                    &Title::parse(name).unwrap_or_else(|| Title::parse(title).expect("a name")),
                     ord.clone(),
                     done,
                     now,
