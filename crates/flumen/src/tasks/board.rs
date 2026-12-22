@@ -101,6 +101,8 @@ pub(super) enum FieldFor {
 pub(super) struct BoardField {
     pub(super) of: FieldFor,
     field: Entity<TextField>,
+    /// What opened a rename by the keys, which has them again after it.
+    opener: Option<FocusHandle>,
     _subs: [Subscription; 3],
 }
 
@@ -364,19 +366,22 @@ impl TasksPage {
 
     /// Closes the board's open menu, question, or field. False when none
     /// was open.
-    pub(super) fn board_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.board.menu.take().is_some()
+    pub(super) fn board_dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let shut = self.board.menu.take().is_some()
             || self.board.card_menu.take().is_some()
             || self.board.filter_menu.take().is_some()
-            || self.board.deleting.take().is_some()
-        {
-            cx.notify();
+            || self.board.deleting.take().is_some();
+        if !shut && self.card_detail_dismiss(window, cx) {
             return true;
         }
-        if self.card_detail_dismiss(cx) {
-            return true;
+        if !shut && !self.end_board_field(false, cx) {
+            return false;
         }
-        self.end_board_field(false, cx)
+        if !keys::give_back_open(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+        true
     }
 
     fn open_board_field(&mut self, of: FieldFor, window: &mut Window, cx: &mut Context<Self>) {
@@ -405,17 +410,22 @@ impl TasksPage {
             page.submit_board_field(window, cx);
         });
         let cancelled = cx.subscribe_in(&field, window, |page, _, _: &Cancelled, window, cx| {
+            let opener = page.board.field.as_ref().and_then(|f| f.opener.clone());
             page.end_board_field(false, cx);
-            window.focus(&page.focus, cx);
+            window.focus(&opener.unwrap_or_else(|| page.focus.clone()), cx);
         });
         let blur = cx.on_blur(&field.focus_handle(cx), window, |page, _, cx| {
             page.end_board_field(true, cx);
         });
+        let opener = window
+            .focused(cx)
+            .filter(|_| matches!(of, FieldFor::Rename(_)) && window.last_input_was_keyboard());
         window.focus(&field.focus_handle(cx), cx);
         self.board.reveal_end = of == FieldFor::Column;
         self.board.field = Some(BoardField {
             of,
             field,
+            opener,
             _subs: [submitted, cancelled, blur],
         });
         cx.notify();
@@ -446,8 +456,9 @@ impl TasksPage {
                 self.board.reveal_end = true;
             }
             FieldFor::Rename(_) => {
+                let keys = open.opener.clone().unwrap_or_else(|| self.focus.clone());
                 self.end_board_field(true, cx);
-                window.focus(&self.focus, cx);
+                window.focus(&keys, cx);
             }
         }
         cx.notify();
@@ -973,7 +984,8 @@ impl TasksPage {
             self.board
                 .card_keys
                 .entry(*id)
-                .or_insert_with(|| cx.focus_handle());
+                // A handle an element tracks says itself that it is a stop.
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         FocusReport::observe_board(
             cx,
@@ -2552,7 +2564,7 @@ impl TasksPage {
             cx.notify();
         }));
         let list = open.then(|| {
-            let body = keys::hold(div(), key, false, cx)
+            let body = keys::hold(div(), key, true, cx)
                 .id(SharedString::from(format!("{key}-menu")))
                 .role(Role::Menu)
                 .aria_label(name)

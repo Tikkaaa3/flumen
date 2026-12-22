@@ -33,14 +33,18 @@
 param(
     [string]$Exe = 'target\release\flumen.exe',
     [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-keyboard'),
-    [string]$Walk
+    [string]$Walk,
+    # The build is there: a copy of this script runs one walk of it.
+    [switch]$Built
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p flumen -p flumen-store --bins --examples
-if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+if (-not $Built) {
+    cargo build --release -q -p flumen -p flumen-store --bins --examples
+    if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+}
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -56,17 +60,61 @@ $inventory = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'keyboard\invent
 $walks = @($inventory.Walks | Where-Object { -not $Walk -or $_.Name -eq $Walk })
 if (-not $walks) { throw "no walk named $Walk" }
 
+$painted = [Collections.Generic.HashSet[string]]::new()
+$reachable = 0
+
+# The whole inventory: each walk by a copy of this script, three at a time,
+# since a walk is mostly waits.
+if (-not $Walk) {
+    Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force $Data | Out-Null
+    $waiting = [Collections.Generic.Queue[string]]::new([string[]]$walks.Name)
+    $running = @()
+    while ($waiting.Count -or $running) {
+        while ($waiting.Count -and $running.Count -lt 3) {
+            $name = $waiting.Dequeue()
+            $psi = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+            foreach ($a in '-NoProfile', '-File', $PSCommandPath, '-Exe', $Exe, '-Data', (Join-Path $Data $name), '-Walk', $name, '-Built') { $psi.ArgumentList.Add($a) }
+            $psi.WorkingDirectory = (Get-Location).Path
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = $utf8
+            $psi.UseShellExecute = $false
+            $p = [Diagnostics.Process]::Start($psi)
+            $running += [pscustomobject]@{ Name = $name; P = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
+        }
+        Start-Sleep -Milliseconds 100
+        foreach ($r in @($running | Where-Object { $_.P.HasExited })) {
+            $lines = @($r.Out.Result -split "`r?`n" | Where-Object { $_ })
+            $ended = $lines -and $lines[-1] -match '^(\d+) passed, (\d+) failed$'
+            if ($ended) { $script:passes += [int]$Matches[1]; $script:failures += [int]$Matches[2] }
+            foreach ($line in $lines) {
+                if ($line -match '^painted (\d+) (.*)$') {
+                    $reachable += [int]$Matches[1]
+                    foreach ($n in $Matches[2] -split ',') { if ($n) { [void]$painted.Add($n) } }
+                } elseif ($line -notmatch '^\d+ passed, \d+ failed$') { $line }
+            }
+            if (-not $ended) { Check $false "walk $($r.Name) ran to the end: $($r.Err.Result.Trim())" }
+        }
+        $running = @($running | Where-Object { -not $_.P.HasExited })
+    }
+    $walks = @()
+}
+
 $stray = @(Get-ChildItem crates/flumen/src -Recurse -Filter *.rs | Where-Object { $_.Name -ne 'keys.rs' } |
         Select-String -Pattern '\.tab_index\(')
-Check ($stray.Count -eq 0) "every tab stop gets its ring from keys::tab_stop$(if ($stray) { ': ' + (($stray | ForEach-Object { "$($_.Filename):$($_.LineNumber)" }) -join ', ') })"
+if (-not $Walk) { Check ($stray.Count -eq 0) "every tab stop gets its ring from keys::tab_stop$(if ($stray) { ': ' + (($stray | ForEach-Object { "$($_.Filename):$($_.LineNumber)" }) -join ', ') })" }
 
-# A step is a key name, sent as a press and a release, or one of
-# type:<text>, wait:<probe>[#n], pause:<ms>, advance:<length>, which moves
+# A step is a key name, sent as a press and a release, tab*<n> or another
+# walking key so many times, or one of type:<text>, wait:<probe>[#n], pause:<ms>, advance:<length>, which moves
 # the app's clock on and sends no input, or paste-image:<file>, Ctrl+V with
 # one of seed.exe's image files on the clipboard, which the replay hands the
 # editor without touching the real clipboard, or answer:<file>, which answers
-# the next save or open picker with that file and presses nothing.
-function Get-Steps([string]$token) {
+# the next save or open picker with that file and presses nothing. A table
+# is a replay step as it is.
+function Get-Steps($token) {
+    if ($token -is [hashtable]) { return , $token.Clone() }
+    if ($token -match '^((?:shift-)?tab|up|down)\*(\d+)$') { $key = $Matches[1]; return @(1..[int]$Matches[2] | ForEach-Object { Get-Steps $key }) }
     if ($token -like 'type:*') { return , @{ text = $token.Substring(5) } }
     if ($token -like 'wait:*') {
         $name, $nth = $token.Substring(5) -split '#'
@@ -103,6 +151,13 @@ function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra) {
         $saved['notes_bar'] = $true
         [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-focus') + $Extra) { if ($a) { $psi.ArgumentList.Add($a) } }
+    # What the app keeps outside its data folder goes to a folder of the check's.
+    $homeDir = Join-Path $Data 'home'
+    New-Item -ItemType Directory -Force "$homeDir\Roaming", "$homeDir\Local" | Out-Null
+    $psi.Environment['USERPROFILE'] = $homeDir
+    $psi.Environment['HOME'] = $homeDir
+    $psi.Environment['APPDATA'] = "$homeDir\Roaming"
+    $psi.Environment['LOCALAPPDATA'] = "$homeDir\Local"
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = $utf8
@@ -118,7 +173,7 @@ function Invoke-Flumen([string]$dir, [string]$replay, [string[]]$Extra) {
     [pscustomobject]@{ Code = $p.ExitCode; Err = $stderr.Result.Trim(); Lines = @($stdout.Result -split "`r?`n" | Where-Object { $_ }) }
 }
 
-Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
+if ($Walk) { Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue }
 New-Item -ItemType Directory -Force $Data | Out-Null
 $images = Join-Path $Data 'images'
 & "$examples\seed.exe" $Data --image-files $images | Out-Null
@@ -177,8 +232,6 @@ function Test-Line([string]$line, [string]$pattern, $centre) {
     $true
 }
 
-$painted = [Collections.Generic.HashSet[string]]::new()
-$reachable = 0
 foreach ($w in $walks) {
     $dir = Join-Path $Data $w.Name
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -244,13 +297,14 @@ foreach ($w in $walks) {
                 })
         } else { @($true) }
         if ($a.Dump -and -not @($dump | Where-Object { Test-Line $_ $a.Dump $centre })) { $hit = @() }
-        Check ($hit.Count -gt 0) "$($a.Page): $($a.Action) by $(($a.Keys | Where-Object { $_ -notlike 'wait:*' -and $_ -notlike 'pause:*' -and $_ -notlike 'answer:*' }) -join ' ')"
+        Check ($hit.Count -gt 0) "$($a.Page): $($a.Action) by $(($a.Keys | Where-Object { $_ -is [string] -and $_ -notlike 'wait:*' -and $_ -notlike 'pause:*' -and $_ -notlike 'answer:*' }) -join ' ')"
         if (-not $hit) { "  wanted /$(Show-Pattern $expect $centre)/ after $from$(if ($a.After) { " and after /$(Show-Pattern $a.After $centre)/" })$(if ($a.Dump) { " and /$(Show-Pattern $a.Dump $centre)/ in the dump" })$(if ($centre) { " (view centre $($centre.X),$($centre.Y))" })" }
         $reachable++
     }
 }
 
-if (-not $Walk) {
+if ($Walk) { "painted $reachable $($painted -join ',')" }
+else {
     $named = [Collections.Generic.HashSet[string]]::new()
     foreach ($w in $inventory.Walks) { foreach ($a in $w.Actions) { foreach ($p in @($a.Pointer)) { if ($p) { [void]$named.Add($p) } } } }
     $excepted = [Collections.Generic.HashSet[string]]::new()

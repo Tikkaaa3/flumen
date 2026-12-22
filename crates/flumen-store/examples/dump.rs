@@ -424,6 +424,11 @@ fn main() {
             println!("detail {:?} {:?}", detail.key(), detail.value());
         }
 
+        // Its cover, and how far down the picture its middle is.
+        if let Some(cover) = space.cover() {
+            println!("cover {}", cover.focus_units());
+        }
+
         if let Some(view) = document.view() {
             let [x, y] = view.corner();
             println!("view {x},{y} {}", view.zoom());
@@ -507,6 +512,33 @@ fn print_focus(snapshot: &Snapshot) {
             day(task.due()),
             spaces(LinkFrom::Task(task.id()))
         );
+    }
+    // The board's columns as they stand, once someone has changed them.
+    let mut columns: Vec<_> = snapshot.columns.iter().filter(|c| c.is_live()).collect();
+    columns.sort_by(|a, b| a.ord().cmp(b.ord()));
+    for column in columns {
+        let done = if column.is_done() { " done" } else { "" };
+        println!("column {:?}{done}", column.title());
+        // Its cards from the top, with what only a card has.
+        let mut cards: Vec<_> = (snapshot.tasks.iter().filter(|t| t.is_live()))
+            .filter_map(|t| {
+                t.card()
+                    .filter(|c| c.column() == column.id())
+                    .map(|c| (c, t))
+            })
+            .collect();
+        cards.sort_by(|a, b| (a.0.ord(), a.1.id()).cmp(&(b.0.ord(), b.1.id())));
+        for (_, task) in cards {
+            let (checked, steps) = task.steps_done();
+            println!(
+                "card {:?} in {:?} colour {} steps {checked}/{steps} labels {} about {:?}",
+                task.title(),
+                column.title(),
+                task.cover().map_or("-".to_owned(), |c| format!("{c:?}")),
+                task.labels().len(),
+                task.description()
+            );
+        }
     }
     for completion in &snapshot.completions {
         let task = snapshot.tasks.iter().find(|t| t.id() == completion.task());

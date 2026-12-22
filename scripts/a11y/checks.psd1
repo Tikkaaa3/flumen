@@ -1,17 +1,23 @@
-# The stops scripts/check-a11y.ps1 reads the UI Automation tree at, in
-# order, from the note a start on data seeded with two Spaces opens on
-# (Seeded Space 2, the one left open). Keys are as in
-# scripts/keyboard/inventory.psd1. Has lists elements as
+# The stops scripts/check-a11y.ps1 reads the UI Automation tree at, by walk
+# and in order. A walk is a launch of its own on data seed.exe makes with
+# each of Seed's arguments; seeded with two Spaces it opens on Seeded Space
+# 2, the one left open. Keys are as in scripts/keyboard/inventory.psd1, and
+# tab*3 is Tab three times. Has lists elements as
 # 'ControlType "Name" state...', where a state is on, off, selected,
 # unselected, expanded, collapsed, disabled, value=<text>, or focused.
 # Focus is the element UIA reports as focused once the keys have run, and
 # Description that element's description.
-# Settle is how long the app runs before the first stop, and Hold how long
-# each stop stays for the check to read it, in ms.
+# A Quick stop reads the focus alone. A stop with a Last is a round of a
+# menu, a popover or a dialog, opened by its Keys with the focus on Focus:
+# Shift+Tab goes to Last, Tab on round to First, and Escape gives the keys
+# to Back.
+# Settle is how long the app runs before the first stop, and Hold and Quick
+# how long a stop and a Quick one stay for the check to read them, in ms.
 @{
     Settle = 3000
     Hold   = 1500
-    Stops  = @(
+    Quick  = 500
+    Walks  = @(@{ Name = 'pages'; Seed = '2'; Stops = @(
         @{ Name = 'Start'; Keys = @()
             Has = 'Tab "Pages"', 'TabItem "Scratch (Ctrl+1)" unselected', 'TabItem "Notes (Ctrl+2)" selected',
             'TabItem "Focus (Ctrl+3)" unselected', 'TabItem "Tasks (Ctrl+4)" unselected', 'Button "Settings" collapsed',
@@ -113,18 +119,107 @@
             Has = 'Button "Add a column · Ctrl+Alt+Right"', 'Button "Add a row · Ctrl+Alt+Down"', 'Button "Pick the whole table · Shift+F10"',
             'Button "Pick column 1, or drag to move it · Shift+F10"', 'Button "Pick row 2, or drag to move it · Shift+F10"' }
         # A task's sheet, opened by Plan, links a note from its picker; Esc
-        # closes the picker and gives the page the keys.
+        # closes the picker and gives the keys back to the button that opened
+        # it, so they keep their place in the sheet.
         @{ Name = 'Tasks, a note linked from the sheet'; Keys = @('ctrl-4', 'wait:tasks-add', 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:inspector-close', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:picker-field', 'enter', 'escape')
             Has = 'Group "Task details"', 'Hyperlink "Seeded Space 2"', 'Button "Unlink note"'
-            Focus = 'Group "Tasks"' }
-        # One stop more than before the sheet: the row now has the linked
-        # note, as the sheet and its edits stay while the keys walk past the
-        # field that adds a task.
-        @{ Name = 'Tasks, Tab to the row''s Plan'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab')
+            Focus = 'Button "Link a note"' }
+        # Back through the sheet, whose edits stay: the linked note and its x,
+        # the four facts, the title and the sheet's x.
+        @{ Name = 'Tasks, Shift+Tab to the row''s Plan'; Keys = @('shift-tab*9')
             Focus = 'Button "Plan Call mom"' }
         # Tab from the row's Plan goes on into the open sheet, as it does
         # when Plan has just opened it, so its Save is in reach.
         @{ Name = 'Tasks, Tab into the open sheet'; Keys = @('tab')
             Focus = 'Button "Close task details"' }
+    ) }
+    # Each menu, popover and dialog of a note, its bar and its tab strip.
+    @{ Name = 'popovers'; Seed = '2'; Stops = @(
+        @{ Name = 'The note menu'; Keys = @('press:note-more', 'wait:note-menu-star')
+            Focus = 'MenuItem "Star"'; Last = 'MenuItem "Move to Trash"'; First = 'MenuItem "Star"'; Back = 'Button "Note menu" collapsed' }
+        @{ Name = 'The New menu'; Keys = @('press:notes-new', 'wait:new-pages')
+            Focus = 'MenuItem "New note space"'; Last = 'MenuItem "Open a folder…"'; First = 'MenuItem "New note space"'; Back = 'Button "New note" collapsed' }
+        @{ Name = 'The sort menu'; Keys = @('press:notes-sort', 'wait:notes-sort-item')
+            Focus = 'MenuItem "Last opened"'; Last = 'MenuItem "Most linked"'; First = 'MenuItem "Last opened"'; Back = 'Button "Sort notes" collapsed' }
+        @{ Name = 'Tab actions'; Keys = @('press:tab-actions', 'wait:tab-actions-new')
+            Focus = 'Menu "Tab actions"'; Last = 'MenuItem "Keyboard shortcuts"'; First = 'MenuItem "New tab"'; Back = 'Button "Tab actions" collapsed' }
+        @{ Name = 'Note details'; Keys = @('press:note-details', 'wait:note-details-panel')
+            Focus = 'Window "Note details"'; Last = 'Button "Add detail"'; First = 'Button "Close"'; Back = 'Button "Note details" collapsed' }
+        @{ Name = 'Zoom'; Keys = @('press:zoom-percent', 'wait:zoom-fit')
+            Focus = 'Window "Zoom"'; Last = 'Button "Fit width"'; First = 'Button "Close"'; Back = 'Pane "Pane, Seeded Space 2"' }
+        # The card of filters sits in the bar, so Tab goes on past it; Escape
+        # closes it and gives its button the keys.
+        @{ Name = 'The filter card'; Keys = @('press:notes-filter', 'wait:filter-toggle', 'tab*3'); Quick = $true
+            Focus = 'Button "Close the filter"' }
+        @{ Name = 'The filter card, its last stop'; Keys = @('tab*11')
+            Has = 'CheckBox "All" on', 'RadioButton "Match all" selected', 'RadioButton "Match any" unselected', 'Button "Manage tags" collapsed'
+            Focus = 'Button "Show 2 notes"' }
+        @{ Name = 'The filter card, Escape'; Keys = @('escape'); Quick = $true
+            Focus = 'Button "Filter & saved filters" collapsed' }
+        @{ Name = 'Moving the note, Escape'; Keys = @('press:note-more', 'wait:note-menu-move', 'press:note-menu-move', 'wait:move-picker-field', 'tab*2', 'escape'); Quick = $true
+            Focus = 'Edit "Page"' }
+        # Ctrl+T's page has the keys, and Ctrl+2 hides the bar without taking
+        # them.
+        @{ Name = 'A new tab'; Keys = @('ctrl-t', 'wait:new-tab-page')
+            Has = 'Button "Open"', 'Button "New note space"', 'Button "New note page"'
+            Focus = 'Group "New tab"' }
+        @{ Name = 'A new tab, Ctrl+2 from the notes bar'; Keys = @('ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'ctrl-2', 'pause:300'); Quick = $true
+            Focus = 'Group "New tab"' }
+    ) }
+    # Settings, page by page.
+    @{ Name = 'settings'; Seed = '2'; Stops = @(
+        @{ Name = 'General'; Keys = @('ctrl-,', 'wait:settings-language')
+            Has = 'Group "Appearance"', 'RadioButton "Light" unselected', 'RadioButton "Indigo" selected', 'RadioButton "Dock" selected', 'Button "Vim mode" off',
+            'Button "Keyboard shortcuts"'
+            Focus = 'Group "Settings"' }
+        @{ Name = 'Languages'; Keys = @('press:settings-language')
+            Focus = 'Menu "Languages"'; Last = 'RadioButton "Tiếng Việt" unselected'; First = 'RadioButton "System" selected'; Back = 'Button "Language, System" collapsed' }
+        @{ Name = 'Calendars'; Keys = @('shift-tab*14', 'enter', 'pause:300')
+            Has = 'TabItem "Calendars" selected' }
+        @{ Name = 'AI apps'; Keys = @('tab', 'enter', 'pause:300')
+            Has = 'TabItem "AI apps" selected' }
+        @{ Name = 'Your data'; Keys = @('tab', 'enter', 'wait:settings-backup')
+            Has = 'TabItem "Your data" selected' }
+        @{ Name = 'Storage'; Keys = @('tab', 'enter', 'pause:300')
+            Has = 'TabItem "Storage" selected' }
+    ) }
+    # Tasks: the finder, a task's sheet and what its fields refuse, and a
+    # column's menu.
+    @{ Name = 'tasks'; Seed = '--tasks 10'; Stops = @(
+        @{ Name = 'Find tasks'; Keys = @('ctrl-4', 'wait:tasks-add', 'press:tasks-search', 'pause:200')
+            Focus = 'Edit "Filter tasks"'; Last = 'Button "Close"'; First = 'Edit "Filter tasks"'; Back = 'Group "Tasks"' }
+        @{ Name = 'A reminder refused'; Keys = @('press:task-more#0', 'wait:inspector-prop-reminder', 'press:inspector-prop-reminder', 'wait:reminder-time', 'tab*6', 'ctrl-a', 'type:25:99', 'enter')
+            Has = 'StatusBar "Use 24-hour time such as 09:30 or 18:00."'
+            Focus = 'Edit "Time (24h)" value=25:99' }
+        @{ Name = 'A reminder, Escape'; Keys = @('escape'); Quick = $true
+            Focus = 'Button "Reminder: None" collapsed' }
+        @{ Name = 'An estimate refused'; Keys = @('press:inspector-prop-estimate', 'wait:estimate-note', 'type:soon', 'enter')
+            Has = 'StatusBar "Type a time such as 30m, 1h 15m, or 2h."'
+            Focus = 'Edit "Estimate" value=soon' }
+        @{ Name = 'An estimate, Escape'; Keys = @('escape'); Quick = $true
+            Focus = 'Button "Estimate: None" collapsed' }
+        @{ Name = 'Linking a note, Escape'; Keys = @('tab', 'enter', 'wait:picker-field', 'escape'); Quick = $true
+            Focus = 'Button "Link a note"' }
+        @{ Name = 'The board'; Keys = @('press:inspector-close', 'press:tasks-mode#1', 'wait:board')
+            Has = 'Group "To do"', 'Button "Add a card to To do"', 'Button "Add a column"' }
+        @{ Name = 'A column, by its button'; Keys = @('tab*2', 'enter', 'wait:board-menu-rename')
+            Focus = 'Menu "Column actions"'; Last = 'MenuItem "Delete column"'; First = 'MenuItem "Rename"'; Back = 'Button "Column actions" collapsed' }
+        @{ Name = 'A card''s sheet'; Keys = @('press:board-add-card#0', 'type:One', 'enter', 'escape', 'press:board-card#0', 'wait:inspector-close')
+            Has = 'Button "Choose labels" collapsed', 'RadioButton "No colour" selected', 'RadioButton "Red" unselected', 'Edit "Add a description"', 'Edit "Add a step"' }
+        @{ Name = 'The Focus page'; Keys = @('escape', 'ctrl-3', 'wait:focus-start', 'press:focus-history', 'pause:400')
+            Has = 'Button "Back to timer"', 'TabItem "All" selected' }
+    ) }
+    # PDF notes: Tab goes from the page to its marks and on, and what is
+    # wrong is said.
+    @{ Name = 'pdfs'; Seed = '--pdfs'; Stops = @(
+        @{ Name = 'A PDF that moved'; Keys = @('ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*10', 'enter', 'wait:pdf-missing')
+            Has = 'StatusBar "File not found*"', 'Button "Locate…"', 'Button "Remove"'
+            Focus = 'Document "PDF"' }
+        @{ Name = 'A PDF'; Keys = @('ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*10', 'enter', 'wait:pdf-ready')
+            Has = 'Edit "Marks on the PDF"', 'Button "Draw · Ctrl+D"'
+            Focus = 'Document "PDF"' }
+        @{ Name = 'A PDF, Tab to its marks'; Keys = @('tab'); Quick = $true; Focus = 'Edit "Marks on the PDF"' }
+        @{ Name = 'A PDF, Tab past its marks'; Keys = @('tab'); Quick = $true; Focus = 'Button "Undo · Ctrl+Z"' }
+    ) }
     )
 }

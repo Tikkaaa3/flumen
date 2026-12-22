@@ -1,7 +1,8 @@
 # Proves a screen reader hears each page's controls: reads the running
 # app's UI Automation tree, as Narrator does, with System.Windows.Automation.
-#   pwsh -File scripts/check-a11y.ps1 [-Data <dir>] [-Dump]
-# scripts/a11y/checks.psd1 lists the stops. Each runs its keys through
+#   pwsh -File scripts/check-a11y.ps1 [-Data <dir>] [-Walk <name>] [-Dump]
+# scripts/a11y/checks.psd1 lists the walks, each a launch on its own data
+# folder, and their stops. A stop runs its keys through
 # --replay, then holds while the check reads the tree. A stop passes when
 # every line of Has names an element of the window, by control type, name,
 # and states, Focus names the element UIA reports as focused, and
@@ -9,23 +10,31 @@
 # prints each stop's tree, to write a new stop from.
 #
 # At every stop, every element UIA can focus must have a name, so a new
-# control without one fails on the pages the stops visit.
+# control without one fails on the pages the stops visit. A Quick stop reads
+# only the element with the focus, for a walk's many small steps: where Tab
+# goes in a menu, and where Escape leaves the keys.
 #
 # AccessKit reports focus only while its window is active. The check never
 # takes the foreground: it posts WM_ACTIVATE to the app's own window, the
 # message Windows sends when it activates it, at launch and at each stop. The launch passes
-# --no-activate and --no-companion like the other checks.
+# --no-activate and --no-companion like the other checks. Without -Walk the
+# walks run two at a time, each by a copy of this script.
 param(
     [string]$Exe = 'target\release\flumen.exe',
     [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-check-a11y'),
+    [string]$Walk,
+    # The build is there: a copy of this script runs one walk of it.
+    [switch]$Built,
     [switch]$Dump
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-cargo build --release -q -p flumen -p flumen-store --bins --examples
-if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+if (-not $Built) {
+    cargo build --release -q -p flumen -p flumen-store --bins --examples
+    if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+}
 $exePath = (Resolve-Path $Exe).Path
 $examples = Join-Path (Split-Path $exePath -Parent) 'examples'
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -53,9 +62,64 @@ function Check([bool]$ok, [string]$what) {
 
 $checks = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'a11y\checks.psd1')
 
-# A step is a key name, sent as a press and a release, type:<text>,
-# wait:<probe>[#n], pause:<ms>, or answer:<file>, as in check-keyboard.ps1.
-function Get-Steps([string]$token) {
+if (-not $Walk) {
+    $names = @($checks.Walks.Name)
+    $next = 0
+    $running = @()
+    while ($next -lt $names.Count -or $running) {
+        while ($next -lt $names.Count -and $running.Count -lt 2) {
+            $name = $names[$next++]
+            $psi = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+            foreach ($a in @('-NoProfile', '-File', $PSCommandPath, '-Exe', $Exe, '-Data', (Join-Path $Data $name), '-Walk', $name, '-Built') + @(if ($Dump) { '-Dump' })) { $psi.ArgumentList.Add($a) }
+            $psi.WorkingDirectory = (Get-Location).Path
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = $utf8
+            $psi.UseShellExecute = $false
+            $p = [Diagnostics.Process]::Start($psi)
+            $running += [pscustomobject]@{ Name = $name; P = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
+        }
+        Start-Sleep -Milliseconds 100
+        foreach ($r in @($running | Where-Object { $_.P.HasExited })) {
+            $lines = @($r.Out.Result -split "`r?`n" | Where-Object { $_ })
+            "== $($r.Name)"
+            $lines | Where-Object { $_ -notmatch '^(\d+) passed, (\d+) failed$' }
+            if ($lines -and $lines[-1] -match '^(\d+) passed, (\d+) failed$') {
+                $script:passes += [int]$Matches[1]
+                $script:failures += [int]$Matches[2]
+            }
+            if (-not $lines -or $lines[-1] -notmatch ' failed$') { Check $false "walk $($r.Name) ran to the end: $($r.Err.Result.Trim())" }
+        }
+        $running = @($running | Where-Object { -not $_.P.HasExited })
+    }
+    "$script:passes passed, $script:failures failed"
+    if ($script:failures -gt 0) { exit 1 }
+    exit 0
+}
+$checks = @{ Settle = $checks.Settle; Hold = $checks.Hold; Quick = $checks.Quick; Walk = @($checks.Walks | Where-Object { $_.Name -eq $Walk })[0] }
+if (-not $checks.Walk) { throw "no walk named $Walk" }
+# A stop with a Last is a round of a menu, a popover or a dialog: where the
+# focus is as it opens, Shift+Tab from there to its last control and Tab on
+# to its first, so neither leaves it, and where Escape gives the keys back.
+$stops = @(foreach ($stop in $checks.Walk.Stops) {
+        if (-not $stop.Last) { $stop; continue }
+        @{ Name = "$($stop.Name), opened"; Keys = $stop.Keys; Focus = $stop.Focus; Quick = $true }
+        @{ Name = "$($stop.Name), Shift+Tab to its last"; Keys = @('shift-tab'); Focus = $stop.Last; Quick = $true }
+        @{ Name = "$($stop.Name), Tab round to its first"; Keys = @('tab'); Focus = $stop.First; Quick = $true }
+        @{ Name = "$($stop.Name), Escape"; Keys = @('escape'); Focus = $stop.Back; Quick = $true }
+    })
+
+# A step is a key name, sent as a press and a release, tab*<n> and
+# shift-tab*<n>, that many presses, type:<text>, press:<probe>[#n], a click
+# on it by the replay's own pointer, wait:<probe>[#n], pause:<ms>, or
+# answer:<file>, as in check-keyboard.ps1, or a replay step as a table.
+function Get-Steps($token) {
+    if ($token -is [hashtable]) { return , $token.Clone() }
+    if ($token -match '^((?:shift-)?tab|up|down)\*(\d+)$') { $key = $Matches[1]; return @(1..[int]$Matches[2] | ForEach-Object { Get-Steps $key }) }
+    if ($token -like 'press:*') {
+        $name, $nth = $token.Substring(6) -split '#'
+        return , @{ click = $name; nth = [int]$(if ($nth) { $nth } else { 0 }) }
+    }
     if ($token -like 'type:*') { return , @{ text = $token.Substring(5) } }
     if ($token -like 'wait:*') {
         $name, $nth = $token.Substring(5) -split '#'
@@ -100,20 +164,22 @@ function Get-Description($el) {
     if ($hr -eq 0 -and $value -is [string]) { $value }
 }
 
+function Read-Element($el) {
+    try {
+        $c = $el.Current
+        [pscustomobject]@{
+            Type      = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+            Name      = $c.Name
+            States    = @(Get-State $el)
+            Focusable = $c.IsKeyboardFocusable
+            Element   = $el
+        }
+    } catch [Windows.Automation.ElementNotAvailableException] { }
+}
+
 function Get-Tree($window) {
     $all = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
-    foreach ($el in $all) {
-        try {
-            $c = $el.Current
-            [pscustomobject]@{
-                Type      = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
-                Name      = $c.Name
-                States    = @(Get-State $el)
-                Focusable = $c.IsKeyboardFocusable
-                Element   = $el
-            }
-        } catch [Windows.Automation.ElementNotAvailableException] { }
-    }
+    foreach ($el in $all) { Read-Element $el }
 }
 
 function Format-Element($e) { "$($e.Type) `"$($e.Name)`"$(if ($e.States) { ' ' + ($e.States -join ' ') })" }
@@ -136,9 +202,11 @@ function Test-Element($tree, [string]$want) {
 $dir = Join-Path $Data 'run'
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $dir | Out-Null
-$seeded = & "$examples\seed.exe" $dir 2
-if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
-"seed: $seeded"
+foreach ($seed in @($checks.Walk.Seed)) {
+    $seeded = & "$examples\seed.exe" $dir @($seed -split ' ')
+    if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
+    "seed: $seeded"
+}
 
 # Every stop's keys, then a hold the check reads the tree in. A stop's last
 # step is the release of its last key, or its last wait.
@@ -146,10 +214,10 @@ $steps = [Collections.Generic.List[object]]::new()
 foreach ($s in @(Get-Steps 'wait:note-name')) { $steps.Add($s) }
 $steps.Add(@{ pause = $checks.Settle })
 $lastStep = @{}
-foreach ($stop in $checks.Stops) {
+foreach ($stop in $stops) {
     foreach ($token in $stop.Keys) { foreach ($s in Get-Steps $token) { $steps.Add($s) } }
     $lastStep[$stop.Name] = @($steps | Where-Object { -not $_.Contains('pause') }).Count - 1
-    $steps.Add(@{ pause = $checks.Hold })
+    $steps.Add(@{ pause = $(if ($stop.Quick) { $checks.Quick } else { $checks.Hold }) })
 }
 $t = 0
 $timed = foreach ($s in $steps) {
@@ -171,7 +239,14 @@ $barFile = Join-Path $dir 'tabs.json'
     $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
     $saved['notes_bar'] = $true
     [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
-foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay)) { $psi.ArgumentList.Add($a) }
+foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay) + @($checks.Walk.Args)) { if ($a) { $psi.ArgumentList.Add($a) } }
+# What the app keeps outside its data folder goes to a folder of the check's.
+$homeDir = Join-Path $Data 'home'
+New-Item -ItemType Directory -Force "$homeDir\Roaming", "$homeDir\Local" | Out-Null
+$psi.Environment['USERPROFILE'] = $homeDir
+$psi.Environment['HOME'] = $homeDir
+$psi.Environment['APPDATA'] = "$homeDir\Roaming"
+$psi.Environment['LOCALAPPDATA'] = "$homeDir\Local"
 $psi.RedirectStandardOutput = $true
 $psi.RedirectStandardError = $true
 $psi.StandardOutputEncoding = $utf8
@@ -195,7 +270,9 @@ try {
     $window = $Automation::FromHandle($hwnd)
     [void][A11yWin]::PostMessage($hwnd, $WM_ACTIVATE, [IntPtr]$WA_ACTIVE, [IntPtr]::Zero)
 
-    foreach ($stop in $checks.Stops) {
+    $keyed = [Windows.Automation.PropertyCondition]::new($Automation::HasKeyboardFocusProperty, $true)
+    foreach ($stop in $stops) {
+        $hold = if ($stop.Quick) { $checks.Quick } else { $checks.Hold }
         $want = $lastStep[$stop.Name]
         while ($true) {
             $line = Wait-Read $p.StandardOutput.ReadLineAsync() 30 "ran no step before stop $($stop.Name)"
@@ -204,12 +281,15 @@ try {
         }
         # The step has run; its frame and the tree update follow it. The
         # hold counts from when it ran, which can be before this read.
-        $holdEnds = $ran + $checks.Hold
+        $holdEnds = $ran + $hold
         # Windows deactivates the app whenever someone uses another window,
         # and AccessKit then reports no focus, so each stop activates it again.
         [void][A11yWin]::PostMessage($hwnd, $WM_ACTIVATE, [IntPtr]$WA_ACTIVE, [IntPtr]::Zero)
         do {
-            $tree = @(Get-Tree $window)
+            $tree = @(if ($stop.Quick) {
+                    $el = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $keyed)
+                    if ($el) { Read-Element $el }
+                } else { Get-Tree $window })
             $focused = $tree | Where-Object { 'focused' -in $_.States } | Select-Object -First 1
             $missing = @(@($stop.Has) | Where-Object { $_ -and -not (Test-Element $tree $_) })
             $focusOk = -not $stop.Focus -or ($focused -and (Test-Element @($focused) $stop.Focus))
@@ -217,12 +297,12 @@ try {
             $describedOk = -not $stop.Description -or $described -ceq $stop.Description
             if (-not $missing -and $focusOk -and $describedOk) { break }
             Start-Sleep -Milliseconds 50
-        } while ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -lt $holdEnds - 300)
+        } while ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -lt $holdEnds - $hold / 5)
         $late = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $holdEnds
         if ($late -gt 0) { Check $false "$($stop.Name): read the tree within the hold, not $late ms after it" }
         if ($Dump) { "--- $($stop.Name)"; foreach ($e in $tree) { "  $(Format-Element $e)" } }
         foreach ($m in $missing) { Check $false "$($stop.Name): $m" }
-        if (-not $missing) { Check $true "$($stop.Name): $(@($stop.Has | Where-Object { $_ }).Count) elements" }
+        if (-not $missing -and -not $stop.Quick) { Check $true "$($stop.Name): $(@($stop.Has | Where-Object { $_ }).Count) elements" }
         if ($stop.Focus) {
             Check $focusOk "$($stop.Name): focus on $($stop.Focus)$(if (-not $focusOk) { ', not ' + $(if ($focused) { Format-Element $focused } else { 'any element' }) })"
         }
@@ -230,6 +310,7 @@ try {
             $instead = if (-not $describedOk) { ", not [$described]" }
             Check $describedOk "$($stop.Name): the focused element's description is [$($stop.Description)]$instead"
         }
+        if ($stop.Quick) { continue }
         $unnamed = @($tree | Where-Object { $_.Focusable -and -not $_.Name })
         Check ($unnamed.Count -eq 0) "$($stop.Name): every focusable element has a name$(if ($unnamed) { ': ' + (($unnamed | ForEach-Object { Format-Element $_ }) -join ', ') })"
     }

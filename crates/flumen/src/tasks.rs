@@ -2891,10 +2891,7 @@ impl TasksPage {
                     cx.notify();
                     return;
                 }
-                if page.board_dismiss(cx) {
-                    if !keys::give_back_open(window, cx) {
-                        window.focus(&page.focus, cx);
-                    }
+                if page.board_dismiss(window, cx) {
                     return;
                 }
                 if page.shut_inspector_prop(window, cx) {

@@ -122,7 +122,7 @@
 //! `{"clipboard": <text>}` puts the text on the replay's own clipboard, which
 //! a paste then reads, so a check never touches the real one.
 //!
-//! `{"answer": <path>}` answers the next backup, restore, or export picker
+//! `{"answer": <path>}` answers the next backup, restore, export, or image picker
 //! with that path, or with `{"fails": "<error>"}`, and presses nothing, so a
 //! key step can press the button.
 //!
@@ -1265,6 +1265,10 @@ async fn one_step(
         }
         Event::Answer(path, backdrop) => shell
             .update(cx, |shell, cx| {
+                // A picker of images, such as a cover's, takes it too.
+                if let (Ok(path), Some(editor)) = (&path, shell.open_editor(cx)) {
+                    editor.update(cx, |editor, _| editor.answer_pick(vec![path.clone()]));
+                }
                 shell.answer_picker(path.clone(), cx);
                 shell.answer_export(path, backdrop, cx);
             })

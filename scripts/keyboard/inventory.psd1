@@ -369,28 +369,29 @@
                     Keys = 'escape', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:note-menu-star', 'enter'
                     Expect = '^spaces-row ix=0 title="Seeded Space 1" kind=page star=true ' }
                 @{ Page = 'Notes bar'; Action = 'Pick a filter tag'; Pointer = 'notes-filter', 'filter-tag'
-                    Keys = 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'enter', 'wait:filter-toggle#5', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'enter', 'wait:filter-toggle#5', 'tab*14', 'enter'
                     Expect = '^spaces-tag ix=0 name="Work" picked=true ' }
-                # The filter card's stops come after the search: the six kinds,
-                # Manage tags, then each tag. Favorites is the Starred row
-                # at the top of the tree, before its New folder and Sort.
+                # The filter card's stops come after the search: its x, the seven
+                # kinds, Manage tags, Match all and any, then each tag. Escape
+                # closes it and gives the Filter button the keys. Favorites is
+                # the Starred row at the top of the tree, past the search.
                 @{ Page = 'Notes bar'; Action = 'Show the Favorites'; Pointer = 'filter-toggle'
-                    Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'escape', 'tab*3', 'enter'
                     Expect = '^spaces-list snapshot=\d+ view=spaces .* favorites=true ' }
                 @{ Page = 'Notes bar'; Action = 'Rename a tag from the tag list'; Pointer = 'filter-manage', 'manage-rename', 'tag-rename-field'
-                    Keys = 'enter', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:filter-toggle#5', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:manage-rename', 'enter', 'wait:tag-rename-field', 'ctrl-a', 'type:Job', 'enter'
+                    Keys = 'enter', 'shift-tab*3', 'enter', 'wait:filter-toggle#5', 'tab*12', 'enter', 'wait:manage-rename', 'enter', 'wait:tag-rename-field', 'ctrl-a', 'type:Job', 'enter'
                     Expect = '^spaces-tag ix=0 name="Job" ' }
                 @{ Page = 'Notes bar'; Action = 'Ask to delete a tag'; Pointer = 'manage-delete'
-                    Keys = 'shift-tab', 'enter', 'wait:manage-delete', 'tab', 'enter', 'wait:delete-keep'
+                    Keys = 'shift-tab*3', 'enter', 'wait:manage-delete', 'tab', 'enter', 'wait:delete-keep'
                     Expect = '^spaces-list snapshot=\d+ .* popover=delete:"Job":\d+ .*focus=confirm-keep ' }
                 @{ Page = 'Notes bar'; Action = 'Keep the tag'; Pointer = 'delete-keep'
                     Keys = 'enter'
                     Expect = '^spaces-list snapshot=\d+ .* popover=- .*focus=(?!confirm)' }
                 @{ Page = 'Notes bar'; Action = 'Delete a tag'; Pointer = 'delete-confirm'
-                    Keys = 'shift-tab', 'enter', 'wait:manage-delete', 'tab', 'enter', 'wait:delete-confirm', 'tab', 'enter'
+                    Keys = 'shift-tab*3', 'enter', 'wait:manage-delete', 'tab', 'enter', 'wait:delete-confirm', 'tab', 'enter'
                     Expect = '^spaces-list snapshot=\d+ .* notice="Deleted the tag' }
                 @{ Page = 'Notes bar'; Action = 'Open a row''s menu'; Pointer = 'row-more'
-                    Keys = 'wait:spaces-list-keys', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:row-menu-star'
+                    Keys = 'wait:spaces-list-keys', 'tab*20', 'enter', 'wait:row-menu-star'
                     Expect = '^spaces-list snapshot=\d+ .* popover=row-menu:' }
                 @{ Page = 'Notes bar'; Action = 'Star or unstar from a row''s menu'; Pointer = 'row-menu-star'
                     Keys = 'enter', 'wait:row-more-keys#0'
@@ -548,6 +549,84 @@
                 @{ Page = 'Space'; Action = 'Close the note''s details'; Pointer = @()
                     Keys = 'escape'
                     Expect = '^space-tags snapshot=\d+ space="Seeded Space \d" .* focus=details ' }
+            )
+        }
+        # A note page's menu, by the keys alone: its History, its cover and
+        # its outline. Back from the text are the Dock's five tools, then the
+        # `...`, whose menu opens on Star.
+        @{
+            Name = 'note-menu'
+            Actions = @(
+                @{ Page = 'Space'; Action = 'Add a cover from the note''s menu'; Pointer = 'note-menu-cover-add'
+                    Keys = 'wait:note-name', 'answer:images\photo.jpg', 'shift-tab*6', 'enter', 'wait:note-menu-cover-add', 'tab*8', 'enter', 'wait:note-cover' }
+                # Up shows more of the picture's top, a twentieth a press.
+                @{ Page = 'Space'; Action = 'Move the picture in its cover'; Pointer = 'note-menu-cover-reposition', 'cover-reposition', 'cover-save'
+                    Keys = 'enter', 'wait:note-menu-cover-reposition', 'tab*9', 'enter', 'wait:cover-save', 'up', 'up', 'down', 'up', 'enter', 'wait:cover-reposition'
+                    Dump = '^cover 400$' }
+                @{ Page = 'Space'; Action = 'Leave the picture where it was'; Pointer = 'cover-cancel'
+                    Keys = 'shift-tab*6', 'enter', 'wait:note-menu-cover-reposition', 'tab*9', 'enter', 'wait:cover-cancel', 'up*3', 'escape', 'wait:cover-reposition'
+                    Dump = '^cover 400$' }
+                @{ Page = 'Space'; Action = 'Open the outline from the note''s menu'; Pointer = 'note-menu-outline', 'outline-close', 'outline-row'
+                    Keys = 'type:# First', 'enter', 'type:words', 'shift-tab*6', 'enter', 'wait:note-menu-outline', 'tab*7', 'enter', 'wait:outline-row' }
+                # The outline has the keys: its x, then each heading, which
+                # puts the caret at it.
+                @{ Page = 'Space'; Action = 'Go to a heading from the outline'; Pointer = @()
+                    Keys = 'tab*2', 'enter', 'type:The ', 'pause:300'
+                    Dump = '^h1 \[\] "The First"$' }
+            )
+        }
+        @{
+            Name = 'history'
+            Actions = @(
+                # Opening History keeps the note as it stands, so the second
+                # time its list has the note as it was the first.
+                @{ Page = 'Space'; Action = 'Open a note''s History from its menu'; Pointer = 'note-menu-history'
+                    Keys = 'wait:note-name', 'type:Early', 'shift-tab*6', 'enter', 'wait:note-menu-history', 'tab*6', 'enter', 'wait:history-row#1', 'escape', 'type:Late',
+                    'shift-tab*6', 'enter', 'wait:note-menu-history', 'tab*6', 'enter', 'wait:history-row#2' }
+                # Its list opens on Now; the version picked shows in the note's
+                # place, with Restore and Back above it.
+                @{ Page = 'Space'; Action = 'Go back to the note as it is now'; Pointer = 'history-back'
+                    Keys = 'down*2', 'enter', 'wait:history-back', 'shift-tab*3', 'enter', 'pause:300'
+                    Expect = '^space-tags snapshot=\d+ space="' }
+                @{ Page = 'Space'; Action = 'Restore a version'; Pointer = 'history-restore'
+                    Keys = 'down*2', 'enter', 'wait:history-restore', 'shift-tab*4', 'enter', 'pause:500'
+                    Dump = '^p \[\] "Early"$' }
+            )
+        }
+        # The board: a card and its sheet, a column by its menu, and what
+        # narrows the cards. Escape gives the keys back each time, so each
+        # action starts where the one before it began.
+        @{
+            Name = 'board'
+            Seed = '1'
+            Actions = @(
+                @{ Page = 'Board'; Action = 'Show the board'; Pointer = @()
+                    Keys = 'wait:note-name', 'ctrl-4', 'wait:tasks-add', 'escape', 'tab*6', 'enter', 'wait:board' }
+                @{ Page = 'Board'; Action = 'Add a card'; Pointer = 'board-add-card', 'board-add-card-field'
+                    Keys = 'tab*3', 'enter', 'wait:board-add-card-field', 'type:Pay rent', 'enter', 'escape'
+                    Dump = '^card "Pay rent" in "Doing" ' }
+                # Past the header's four and the column's name and menu is the
+                # card; past the rest of the board its sheet.
+                @{ Page = 'Board'; Action = 'Give a card a colour in its sheet'; Pointer = 'board-card', 'card-cover'
+                    Keys = 'tab*7', 'enter', 'wait:card-cover', 'tab*13', 'space'
+                    Dump = '^card "Pay rent" .* colour Red ' }
+                @{ Page = 'Board'; Action = 'Give a card a new label'; Pointer = 'card-labels-pick', 'card-label-new'
+                    Keys = 'shift-tab*2', 'enter', 'wait:card-label-new', 'type:Home', 'enter', 'escape'
+                    Dump = '^card "Pay rent" .* labels 1 ' }
+                @{ Page = 'Board'; Action = 'Describe a card and add a step'; Pointer = 'card-description', 'card-step-add'
+                    Keys = 'tab*10', 'type:Before noon', 'tab', 'type:Find the bill', 'enter'
+                    Dump = '^card "Pay rent" .* steps 0/1 labels 1 about "Before noon"$' }
+                @{ Page = 'Board'; Action = 'Save a card''s sheet'; Pointer = 'inspector-save'
+                    Keys = 'tab*8', 'enter', 'wait:board' }
+                # The sheet closed, its card has the keys.
+                @{ Page = 'Board'; Action = 'Move a card to the next column'; Pointer = @()
+                    Keys = 'ctrl-shift-right', 'pause:300'
+                    Dump = '^card "Pay rent" in "Doing" ' }
+                @{ Page = 'Board'; Action = 'Rename a column from its menu'; Pointer = 'board-column-menu', 'board-menu-rename', 'board-rename'
+                    Keys = 'shift-tab*4', 'enter', 'wait:board-menu-rename', 'tab', 'enter', 'wait:board-rename', 'ctrl-a', 'type:Next', 'enter'
+                    Dump = '^column "Next"$' }
+                @{ Page = 'Board'; Action = 'Show only the cards due today'; Pointer = 'board-filter-dues', 'board-filter-due'
+                    Keys = 'shift-tab*5', 'enter', 'wait:board-filter-due', 'tab*2', 'enter', 'escape', 'wait:board-filter-clear' }
             )
         }
         @{

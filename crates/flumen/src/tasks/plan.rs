@@ -35,6 +35,9 @@ pub(super) struct InspectorState {
     /// The control of each fact, in InspectorProp's order, which the keys
     /// come back to as its editor closes.
     prop_keys: [FocusHandle; 5],
+    /// What had the keys as the sheet opened, such as the row's Plan or a
+    /// card, which has them again once Escape or Save closes it.
+    opener: Option<FocusHandle>,
     pub title: Entity<TextField>,
     pub title_synced: String,
     pub _title_subs: [Subscription; 3],
@@ -544,8 +547,9 @@ impl TasksPage {
         });
         // Enter saves the sheet as its Save button does.
         let t_sub = cx.subscribe_in(&title, window, |page, _, _: &Submitted, window, cx| {
+            let keys = page.inspector_opener();
             page.save_inspector(cx);
-            window.focus(&page.focus, cx);
+            window.focus(&keys, cx);
         });
         let t_cancel = cx.subscribe_in(&title, window, |page, _, _: &Cancelled, window, cx| {
             page.reset_inspector_title(cx);
@@ -566,7 +570,9 @@ impl TasksPage {
         let (rem_day, rem_offset, rem_h, rem_m) = initial_reminder_draft(&task, now, today);
         let rem_text = format!("{rem_h:02}:{rem_m:02}");
         let rem_time = cx.new(|cx| {
-            let mut field = TextField::new("09:00", cx).compact();
+            let mut field = TextField::new("09:00", cx)
+                .named(tx("Time (24h)"))
+                .compact();
             field.set_text(&rem_text, cx);
             field
         });
@@ -579,7 +585,9 @@ impl TasksPage {
 
         let est_text = task.estimate().map(Estimate::typed).unwrap_or_default();
         let estimate_field = cx.new(|cx| {
-            let mut field = TextField::new(tx("25m, 1h 15m, or 2h"), cx).compact();
+            let mut field = TextField::new(tx("25m, 1h 15m, or 2h"), cx)
+                .named(tx("Estimate"))
+                .compact();
             field.set_text(&est_text, cx);
             field
         });
@@ -604,7 +612,12 @@ impl TasksPage {
                 .iter()
                 .any(|(_, rule)| *rule == Some(r.rule()))
         });
+        let opener = window
+            .focused(cx)
+            .filter(|_| window.last_input_was_keyboard())
+            .filter(|keys| *keys != self.focus);
         self.inspector = Some(InspectorState {
+            opener,
             prop_keys: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             from_menu: false,
             snapshot,
@@ -696,8 +709,15 @@ impl TasksPage {
     }
 
     pub(super) fn close_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = self.inspector_opener();
         self.dismiss_inspector(cx);
-        window.focus(&self.focus, cx);
+        window.focus(&keys, cx);
+    }
+
+    /// Where the keys go as the open sheet closes.
+    fn inspector_opener(&self) -> FocusHandle {
+        let opener = self.inspector.as_ref().and_then(|insp| insp.opener.clone());
+        opener.unwrap_or_else(|| self.focus.clone())
     }
 
     fn close_note_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1497,8 +1517,9 @@ impl TasksPage {
         .child(probe("inspector-save", 0))
         .child(tr("Save"))
         .on_click(cx.listener(|page, _, window, cx| {
+            let keys = page.inspector_opener();
             page.save_inspector(cx);
-            window.focus(&page.focus, cx);
+            window.focus(&keys, cx);
         }));
         let delete = ui::button_frame(
             keys::tab_stop(

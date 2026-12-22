@@ -9,7 +9,7 @@
 //! Pi, Cursor, Windsurf, VS Code Copilot) with one click. An app that can
 //! use both the `flumen` command and MCP picks one in its row's menu.
 
-use crate::i18n::{tr, trc};
+use crate::i18n::{tr, trc, tx};
 use flumen_model::parse_allowlist_tag;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent, Pixels,
@@ -80,7 +80,7 @@ impl LocalAiSettings {
     ) -> LocalAiSettings {
         let initial_tag = mcp.read(cx).settings().allowlist_tag.clone();
         let tag_field = cx.new(|cx| {
-            let mut field = TextField::new("ai", cx).compact();
+            let mut field = TextField::new("ai", cx).named(tx("Sharing tag")).compact();
             field.set_text(&initial_tag, cx);
             field
         });
@@ -674,15 +674,20 @@ impl LocalAiSettings {
             };
             rows.push(
                 setting_row(
-                    div().child(title),
+                    div().child(title.clone()),
                     Some(detail_tip(
                         ("settings-mcp-change-detail", idx),
                         short,
-                        long,
+                        long.clone(),
                         theme,
                     )),
                     div().flex().flex_none().gap(px(8.)).child(show).child(undo),
                 )
+                .id(("settings-mcp-change", idx))
+                // Which change its Show and Undo are for.
+                .role(Role::Group)
+                .aria_label(title)
+                .aria_description(long)
                 .into_any_element(),
             );
             if open {

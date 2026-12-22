@@ -54,6 +54,8 @@ pub(super) struct CardDetail {
     editing_step: Option<Open<usize>>,
     /// Whether the list of the board's labels is open.
     labels_open: bool,
+    /// Its button, which the keys come back to as the list closes.
+    labels_keys: FocusHandle,
     /// Makes a label and puts it on the card.
     new_label: Entity<TextField>,
     renaming_label: Option<Open<LabelId>>,
@@ -157,8 +159,8 @@ impl TasksPage {
                 field.update(cx, |f, cx| f.set_text("", cx));
                 if let Some(detail) = &mut page.board.detail {
                     detail.labels_open = false;
+                    window.focus(&detail.labels_keys, cx);
                 }
-                window.focus(&page.focus, cx);
             },
         );
         self.board.detail = Some(CardDetail {
@@ -169,6 +171,7 @@ impl TasksPage {
             step,
             editing_step: None,
             labels_open: false,
+            labels_keys: cx.focus_handle().tab_stop(true),
             new_label,
             renaming_label: None,
             label_menu: None,
@@ -398,7 +401,9 @@ impl TasksPage {
             .iter()
             .map(|(_, name, color)| label_pill(name.clone(), *color, theme));
         let pick = keys::tab_stop(
-            div().id("card-labels-pick"),
+            div()
+                .id("card-labels-pick")
+                .track_focus(&detail.labels_keys),
             Role::Button,
             tr("Choose labels"),
             theme,
@@ -886,7 +891,11 @@ impl TasksPage {
 
     /// Closes the card panel's open label list or menu. False when none was
     /// open.
-    pub(super) fn card_detail_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn card_detail_dismiss(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(detail) = &mut self.board.detail else {
             return false;
         };
@@ -895,6 +904,7 @@ impl TasksPage {
             return true;
         }
         if std::mem::take(&mut detail.labels_open) {
+            window.focus(&detail.labels_keys, cx);
             cx.notify();
             return true;
         }
