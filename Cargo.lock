@@ -1541,7 +1541,7 @@ dependencies = [
 
 [[package]]
 name = "flumen"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "async-channel",
  "base64",
@@ -1605,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "flumen-cli"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "base64",
  "flumen-mcp",
@@ -1615,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "flumen-mcp"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "serde_json",
  "sha2",
