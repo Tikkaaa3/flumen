@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,94 @@ pub fn mcp_pipe_name(data_dir: &Path) -> String {
     format!(r"\\.\pipe\Flumen.Mcp.{hash:016x}")
 }
 
+/// `SECURITY_IDENTIFICATION` (`SecurityIdentification << 16`); std adds
+/// `SECURITY_SQOS_PRESENT` itself.
+const SECURITY_IDENTIFICATION: u32 = 1 << 16;
+
+/// The Windows account a process runs as: its token's `TOKEN_USER`, in a
+/// buffer that holds the SID it points to.
+struct Account(Vec<u64>);
+
+impl Account {
+    fn sid(&self) -> windows::Win32::Security::PSID {
+        // SAFETY: only `token_user` and the tests make one, from a buffer
+        // aligned for a `TOKEN_USER` that Windows filled.
+        unsafe {
+            &*self
+                .0
+                .as_ptr()
+                .cast::<windows::Win32::Security::TOKEN_USER>()
+        }
+        .User
+        .Sid
+    }
+
+    /// Whether both are the same account.
+    fn is(&self, other: &Account) -> bool {
+        // SAFETY: each SID lives in its own buffer, alive here.
+        unsafe { windows::Win32::Security::EqualSid(self.sid(), other.sid()) }.is_ok()
+    }
+}
+
+/// The account `process` runs as, or `None` when Windows won't say.
+fn token_user(process: windows::Win32::Foundation::HANDLE) -> Option<Account> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TokenUser};
+    use windows::Win32::System::Threading::OpenProcessToken;
+    let mut token = HANDLE::default();
+    // SAFETY: `process` is a live process handle; `token` receives a new one.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
+    let mut needed = 0u32;
+    // SAFETY: asks only for the size the buffer needs.
+    let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut needed) };
+    let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+    // SAFETY: `buf` holds `needed` bytes, the size Windows asked for.
+    let filled = (needed > 0)
+        .then(|| unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buf.as_mut_ptr().cast()),
+                needed,
+                &mut needed,
+            )
+        })
+        .is_some_and(|result| result.is_ok());
+    // SAFETY: `token` was opened above and is closed once.
+    unsafe {
+        let _ = CloseHandle(token);
+    }
+    filled.then_some(Account(buf))
+}
+
+/// Whether the process serving `pipe` runs as the same Windows user as this
+/// one. Anything it can't tell counts as no.
+fn server_is_current_user(pipe: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let mut pid = 0u32;
+    // SAFETY: `pipe` is an open pipe handle for the duration of the call.
+    if unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid) }.is_err() {
+        return false;
+    }
+    // SAFETY: opens the server process for querying only.
+    let Ok(server) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let theirs = token_user(server);
+    // SAFETY: `server` was opened above and is closed once.
+    unsafe {
+        let _ = CloseHandle(server);
+    }
+    // SAFETY: the pseudo-handle of this process needs no closing.
+    let ours = token_user(unsafe { GetCurrentProcess() });
+    matches!((theirs, ours), (Some(theirs), Some(ours)) if theirs.is(&ours))
+}
+
 /// Connected client end of Flumen's user-private Named Pipe.
 pub struct PipeClient {
     file: File,
@@ -48,7 +137,21 @@ impl PipeClient {
         let name_h = HSTRING::from(pipe_name);
         // SAFETY: `name_h` is a valid NUL-terminated UTF-16 string.
         let _ = unsafe { WaitNamedPipeW(&name_h, busy_wait_ms) };
-        let file = OpenOptions::new().read(true).write(true).open(pipe_name)?;
+        // Identification level: whoever holds the pipe's name may learn who
+        // calls, but can't act as the caller.
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(pipe_name)?;
+        // On a shared PC another account could create the name first; it
+        // gets no call and no note text.
+        if !server_is_current_user(&file) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the pipe's server isn't running as this Windows user, so nothing was sent",
+            ));
+        }
         Ok(PipeClient { file })
     }
 
@@ -522,6 +625,118 @@ mod tests {
         let text = ended.expect("the output never ended while the started Flumen ran");
         assert!(text.contains("started the tray Flumen"), "{text}");
         assert!(running, "the started Flumen kept running");
+    }
+
+    #[test]
+    fn only_the_same_account_counts_as_this_user() {
+        use windows::Win32::Security::{
+            CreateWellKnownSid, PSID, SID_AND_ATTRIBUTES, TOKEN_USER, WinLocalSystemSid,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: the pseudo-handle of this process needs no closing.
+        let me = || token_user(unsafe { GetCurrentProcess() }).unwrap();
+        assert!(me().is(&me()));
+
+        // The system's account, laid out as Windows fills a `TOKEN_USER`.
+        let mut buf = vec![0u64; 16];
+        let sid = PSID(buf[2..].as_mut_ptr().cast());
+        let mut size = 14 * 8;
+        // SAFETY: `sid` has `size` bytes of `buf`, after the `TOKEN_USER`
+        // that points at it, and `buf` isn't moved out of its heap place.
+        unsafe {
+            CreateWellKnownSid(WinLocalSystemSid, None, Some(sid), &mut size).unwrap();
+            buf.as_mut_ptr().cast::<TOKEN_USER>().write(TOKEN_USER {
+                User: SID_AND_ATTRIBUTES {
+                    Sid: sid,
+                    Attributes: 0,
+                },
+            });
+        }
+        let system = Account(buf);
+        assert!(system.is(&system));
+        assert!(!me().is(&system) && !system.is(&me()));
+    }
+
+    #[test]
+    fn a_pipe_another_account_serves_is_refused() {
+        // Windows' own services serve these, and every user may open them.
+        let mut refused = 0;
+        for name in ["wkssvc", "srvsvc", "lsass"] {
+            let Err(err) = PipeClient::try_connect(&format!(r"\\.\pipe\{name}"), 100) else {
+                panic!("{name} was taken for this user's");
+            };
+            refused += usize::from(
+                err.to_string()
+                    .contains("isn't running as this Windows user"),
+            );
+        }
+        if refused == 0 {
+            eprintln!("skipped: none of the system's pipes opens here");
+        }
+    }
+
+    #[test]
+    fn this_users_server_gets_the_call_but_cannot_act_as_the_caller() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Security::{
+            GetTokenInformation, RevertToSelf, SECURITY_IMPERSONATION_LEVEL,
+            SecurityIdentification, TOKEN_QUERY, TokenImpersonationLevel,
+        };
+        use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows::Win32::System::Pipes::{
+            CreateNamedPipeW, ImpersonateNamedPipeClient, PIPE_TYPE_BYTE,
+        };
+        use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
+        let name = format!(r"\\.\pipe\Flumen.Test.{}", std::process::id());
+        // SAFETY: the name is NUL-terminated; the new handle is owned below.
+        let mut server = unsafe {
+            let pipe = CreateNamedPipeW(
+                &HSTRING::from(&name),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE,
+                1,
+                1024,
+                1024,
+                0,
+                None,
+            );
+            assert!(!pipe.is_invalid());
+            File::from_raw_handle(pipe.0)
+        };
+        let client = PipeClient::try_connect(&name, 100).expect("this user's own server");
+        let caller = std::thread::spawn(move || {
+            client.round_trip_within(b"hey".to_vec(), Duration::from_secs(10))
+        });
+        let mut request = [0u8; 7];
+        server.read_exact(&mut request).unwrap();
+        assert_eq!(&request[4..], b"hey");
+
+        let mut level = SECURITY_IMPERSONATION_LEVEL::default();
+        // SAFETY: the pipe is open; this thread goes back to itself before
+        // anything else runs on it, and the token is closed once.
+        unsafe {
+            ImpersonateNamedPipeClient(HANDLE(server.as_raw_handle())).unwrap();
+            let mut token = HANDLE::default();
+            let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token);
+            RevertToSelf().unwrap();
+            opened.unwrap();
+            let mut size = size_of::<SECURITY_IMPERSONATION_LEVEL>() as u32;
+            GetTokenInformation(
+                token,
+                TokenImpersonationLevel,
+                Some((&raw mut level).cast()),
+                size,
+                &mut size,
+            )
+            .unwrap();
+            let _ = CloseHandle(token);
+        }
+        assert_eq!(level, SecurityIdentification);
+
+        server.write_all(&request).unwrap();
+        assert_eq!(caller.join().unwrap().unwrap(), b"hey");
     }
 
     #[test]

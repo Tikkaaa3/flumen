@@ -24,5 +24,9 @@ windows = { version = "=0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[dev-dependencies]
+# A pipe server of the tests' own.
+windows = { version = "=0.62.2", features = ["Win32_Storage_FileSystem"] }
+
 [lints]
 workspace = true
