@@ -1,34 +1,10 @@
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Change, Library, Persist};
 use crate::id::{SpaceId, TagId};
-use crate::space::{Cover, Space};
+use crate::space::Cover;
 use crate::tag::{Tag, TagKey, TagName};
 use crate::time::Timestamp;
-
-/// How far back `SpacesView::Recent` reaches: 14 days.
-pub const RECENT_WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
-
-/// The Spaces page's tabs.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub enum SpacesView {
-    /// Newest first.
-    #[default]
-    All,
-    /// Used within `RECENT_WINDOW_MS` of now, the one used last first.
-    Recent,
-    /// Starred, the one used last first.
-    Favorites,
-}
-
-/// Which Spaces the Spaces page lists. A Space must carry every tag in
-/// `tags`, so a tag no Space carries matches nothing.
-#[derive(Clone, PartialEq, Eq, Default, Debug)]
-pub struct SpaceFilter {
-    pub view: SpacesView,
-    pub tags: BTreeSet<TagId>,
-}
 
 /// What `Library::rename_tag` did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -102,33 +78,6 @@ impl<P: Persist> Library<P> {
 
     pub fn tag(&self, id: TagId) -> Option<&Tag> {
         self.tags.get(id)
-    }
-
-    /// The active Spaces `filter` keeps, without the Inbox, in its view's
-    /// order. Recent keeps a Space used at exactly `RECENT_WINDOW_MS` ago.
-    pub fn spaces(&self, filter: &SpaceFilter, now: Timestamp) -> Vec<&Space> {
-        let since = Timestamp::from_millis(now.as_millis().saturating_sub(RECENT_WINDOW_MS));
-        let mut spaces: Vec<&Space> = self
-            .spaces
-            .values()
-            .filter(|space| {
-                space.is_active()
-                    && !space.is_inbox()
-                    && filter.tags.is_subset(space.tags())
-                    && match filter.view {
-                        SpacesView::All => true,
-                        SpacesView::Recent => space.last_used() >= since,
-                        SpacesView::Favorites => space.is_favorite(),
-                    }
-            })
-            .collect();
-        match filter.view {
-            SpacesView::All => spaces.sort_by_key(|s| Reverse((s.created_at(), s.id()))),
-            SpacesView::Recent | SpacesView::Favorites => {
-                spaces.sort_by_key(|s| Reverse((s.last_used(), s.id())))
-            }
-        }
-        spaces
     }
 
     /// Puts the tag whose key matches `name` on the Space, making the tag

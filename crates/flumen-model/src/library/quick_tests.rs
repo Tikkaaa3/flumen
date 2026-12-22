@@ -102,8 +102,8 @@ fn blank_captures_change_nothing() {
         Quick::Code("\n".into()),
         Quick::Cards(vec![(" ".into(), "".into())]),
     ] {
-        assert!(quick.is_blank(), "{quick:?}");
-        assert_eq!(lib.save_quick(&quick, QuickTo::NewNote, t(5)), Ok(None));
+        let saved = lib.save_quick(&quick, QuickTo::NewNote, t(5));
+        assert_eq!(saved, Ok(None), "{quick:?}");
         assert_eq!(
             lib.save_quick(&quick, QuickTo::End(space_id()), t(5)),
             Ok(None)

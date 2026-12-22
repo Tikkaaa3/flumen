@@ -800,24 +800,9 @@ impl<P: Persist> Library<P> {
     }
 
     /// The page directly in `folder`, or at the top level, titled `Index`
-    /// ignoring case, the oldest if several. Any note, shared or not, so
-    /// only for Flumen itself (Connect's copies of `Skills/`); an AI app's
-    /// reply uses `ai_folder_index`, which never names a private note.
-    pub fn folder_index(&self, folder: Option<FolderId>) -> Option<SpaceId> {
-        self.index_among(folder, |_| true)
-    }
-
-    /// `folder_index` among the notes `scope` sees.
+    /// ignoring case, the oldest if several, among the notes `scope` sees.
     pub fn ai_folder_index(&self, folder: Option<FolderId>, scope: &AiScope) -> Option<SpaceId> {
         let sight = self.sight(scope);
-        self.index_among(folder, |note| self.sees(note, &sight))
-    }
-
-    fn index_among(
-        &self,
-        folder: Option<FolderId>,
-        keep: impl Fn(&Space) -> bool,
-    ) -> Option<SpaceId> {
         self.spaces
             .values()
             .filter(|note| {
@@ -828,7 +813,7 @@ impl<P: Persist> Library<P> {
                         .title()
                         .is_some_and(|t| t.as_str().trim().eq_ignore_ascii_case(INDEX_TITLE))
                     && self.space_folder(note.id()) == folder
-                    && keep(note)
+                    && self.sees(note, &sight)
             })
             .min_by_key(|note| (note.created_at(), note.id()))
             .map(Space::id)

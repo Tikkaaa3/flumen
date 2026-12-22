@@ -1,7 +1,6 @@
 //! How long a task is expected to take.
 
 const MINUTES_PER_HOUR: u32 = 60;
-const MS_PER_MINUTE: i64 = 60_000;
 
 /// A length of time above zero, in whole minutes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -46,17 +45,6 @@ impl Estimate {
     /// The estimate as it is typed, such as `1h 15m`, which `parse` reads.
     pub fn typed(self) -> String {
         hours_and_minutes(self.0)
-    }
-
-    /// The time worked beside the estimate, such as "25 of 40 min", or
-    /// "1h 5m of 2h" once the estimate reaches an hour.
-    pub fn progress(self, worked_ms: i64) -> String {
-        let worked = u32::try_from(worked_ms.max(0) / MS_PER_MINUTE).unwrap_or(u32::MAX);
-        if self.0 < MINUTES_PER_HOUR {
-            format!("{worked} of {} min", self.0)
-        } else {
-            format!("{} of {}", hours_and_minutes(worked), self.typed())
-        }
     }
 }
 
@@ -133,17 +121,5 @@ mod tests {
             let estimate = Estimate::from_minutes(total).unwrap();
             assert_eq!(Estimate::parse(&estimate.typed()), Some(estimate));
         }
-    }
-
-    #[test]
-    fn progress_says_the_time_worked_of_the_estimate() {
-        let forty = Estimate::from_minutes(40).unwrap();
-        assert_eq!(forty.progress(25 * MS_PER_MINUTE), "25 of 40 min");
-        assert_eq!(forty.progress(0), "0 of 40 min");
-        assert_eq!(forty.progress(59_999), "0 of 40 min", "whole minutes only");
-        assert_eq!(forty.progress(50 * MS_PER_MINUTE), "50 of 40 min");
-        let two_hours = Estimate::from_minutes(120).unwrap();
-        assert_eq!(two_hours.progress(65 * MS_PER_MINUTE), "1h 5m of 2h");
-        assert_eq!(two_hours.progress(0), "0m of 2h");
     }
 }

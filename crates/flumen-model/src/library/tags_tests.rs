@@ -2,11 +2,9 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::tag::TagName;
-use crate::{Refused, Renamed, SpaceFilter, SpacesView, TagId};
+use crate::{Refused, Renamed, TagId};
 
 type Lib = Library<Vec<Vec<Change>>>;
-
-const DAY: i64 = 24 * 60 * 60 * 1000;
 
 fn t(millis: i64) -> Timestamp {
     Timestamp::from_millis(millis)
@@ -114,17 +112,6 @@ fn tag_names(lib: &Lib) -> Vec<&str> {
 
 fn carried(lib: &Lib, n: u8) -> Vec<TagId> {
     lib.space(sid(n)).unwrap().tags().iter().copied().collect()
-}
-
-fn listed(lib: &Lib, view: SpacesView, tags: &[TagId], now: i64) -> Vec<SpaceId> {
-    let filter = SpaceFilter {
-        view,
-        tags: tags.iter().copied().collect(),
-    };
-    lib.spaces(&filter, t(now))
-        .into_iter()
-        .map(Space::id)
-        .collect()
 }
 
 #[test]
@@ -400,92 +387,5 @@ fn opening_drops_a_tag_no_space_carries() {
         *lib.sink,
         vec![vec![Change::TagRemoved { id: tid(2) }]],
         "the repair is written"
-    );
-}
-
-#[test]
-fn recent_keeps_a_space_used_exactly_fourteen_days_ago() {
-    let now = 100 * DAY;
-    let mut lib = open(
-        vec![
-            space(1, 1, now - 14 * DAY, None),
-            space(2, 1, now - 14 * DAY - 1, None),
-            space(3, 1, 10, Some(now - DAY)),
-            space(4, 1, now - 2 * DAY, None),
-        ],
-        vec![],
-    );
-    lib.trash_space(sid(4), t(now));
-
-    assert_eq!(
-        listed(&lib, SpacesView::Recent, &[], now),
-        vec![sid(3), sid(1)],
-        "opened yesterday, then changed exactly 14 days ago; 1 ms older is out, and so is the Trash"
-    );
-}
-
-#[test]
-fn all_lists_newest_first_and_favorites_by_last_use() {
-    let mut lib = open(
-        vec![
-            space(1, 10, 500, None),
-            space(2, 20, 300, None),
-            space(3, 30, 400, None),
-        ],
-        vec![],
-    );
-    lib.set_favorite(sid(1), true).unwrap();
-    lib.set_favorite(sid(2), true).unwrap();
-
-    assert_eq!(
-        listed(&lib, SpacesView::All, &[], 1000),
-        vec![sid(3), sid(2), sid(1)],
-        "created newest first, without the Inbox"
-    );
-    assert_eq!(
-        listed(&lib, SpacesView::Favorites, &[], 1000),
-        vec![sid(1), sid(2)],
-        "starred, used last first"
-    );
-}
-
-#[test]
-fn picked_tags_keep_only_spaces_that_carry_every_one() {
-    let base = |n: u8| space(n, n.into(), 10, None);
-    let mut lib = open(
-        vec![
-            with(base(1), false, &[tid(1)]),
-            with(base(2), true, &[tid(1), tid(2)]),
-            with(base(3), false, &[tid(2)]),
-            with(base(4), false, &[tid(1), tid(2), tid(3)]),
-        ],
-        vec![tag(1, "a"), tag(2, "b"), tag(3, "c")],
-    );
-
-    assert_eq!(
-        listed(&lib, SpacesView::All, &[tid(1)], 10),
-        vec![sid(4), sid(2), sid(1)]
-    );
-    assert_eq!(
-        listed(&lib, SpacesView::All, &[tid(1), tid(2)], 10),
-        vec![sid(4), sid(2)],
-        "AND, not OR"
-    );
-    assert_eq!(
-        listed(&lib, SpacesView::Favorites, &[tid(1), tid(2)], 10),
-        vec![sid(2)],
-        "tags narrow the tab"
-    );
-    assert_eq!(
-        listed(&lib, SpacesView::All, &[tid(9)], 10),
-        Vec::<SpaceId>::new(),
-        "a tag no Space carries matches nothing"
-    );
-
-    lib.trash_space(sid(4), t(20));
-    assert_eq!(
-        listed(&lib, SpacesView::All, &[tid(3)], 30),
-        Vec::<SpaceId>::new(),
-        "a trashed Space is never listed"
     );
 }

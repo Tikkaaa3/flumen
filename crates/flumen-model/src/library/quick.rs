@@ -150,11 +150,6 @@ impl Quick {
                 .collect(),
         }
     }
-
-    /// Whether saving it would keep nothing.
-    pub fn is_blank(&self) -> bool {
-        self.copies(Timestamp::from_millis(0)).is_empty()
-    }
 }
 
 impl<P: Persist> Library<P> {

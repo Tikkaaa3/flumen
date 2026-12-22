@@ -119,11 +119,11 @@ pub use library::{
     INDEX_TITLE, InsertAt, KnownTitles, LINK_CARD_WIDTH, LabelAt, Library, LinkedFrom, MeasureBox,
     MoveError, NOTE_CARD_SIZE, NeedsDocument, NodeCard, NoteFilter, NoteLinkState, NoteSort,
     PREFERENCES_FOLDER, PROJECT_INDEX_MAX, PROJECTS_FOLDER, PageEdits, PageOp, PathError, Persist,
-    Purged, Quick, QuickRefused, QuickTo, RECENT_WINDOW_MS, Refused, Removed, Renamed, SCRATCH_TAG,
-    SKILLS_FOLDER, ShapeLabel, Snapshot, SpaceFilter, SpacesView, StoredNoteLink,
-    TRASH_RETENTION_DAYS, TRASH_RETENTION_MS, TagMatch, ToTask, UpdatedCanvas, VaultBody,
-    VaultBuild, VaultFile, VaultImported, VersionCard, code_text, file_title, first_line,
-    is_setup_line, label_shape, link_title, parse_allowlist_tag, shape_label, shape_labels,
+    Purged, Quick, QuickRefused, QuickTo, Refused, Removed, Renamed, SCRATCH_TAG, SKILLS_FOLDER,
+    ShapeLabel, Snapshot, StoredNoteLink, TRASH_RETENTION_DAYS, TRASH_RETENTION_MS, TagMatch,
+    ToTask, UpdatedCanvas, VaultBody, VaultBuild, VaultFile, VaultImported, VersionCard, code_text,
+    file_title, first_line, is_setup_line, label_shape, link_title, parse_allowlist_tag,
+    shape_label, shape_labels,
 };
 pub use link::{Link, LinkFrom};
 pub use markdown_import::{

@@ -29,14 +29,6 @@ impl Page {
             _ => Page::ALL.into_iter().find(|page| page.key() == key),
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Page::Spaces => "Notes",
-            Page::Focus => "Focus",
-            Page::Tasks => "Tasks",
-        }
-    }
 }
 
 /// The three lists of the Tasks page, in the order they sit at its top.

@@ -1263,7 +1263,7 @@ pub use quick::{Quick, QuickRefused, QuickTo, code_text};
 use repeats::Completions;
 pub use study::{CardStatus, CopiedBlocks, GradeStep};
 use tags::Tags;
-pub use tags::{RECENT_WINDOW_MS, Refused, Renamed, SpaceFilter, SpacesView};
+pub use tags::{Refused, Renamed};
 use tasks::Tasks;
 pub use vault::{KnownTitles, VaultBody, VaultBuild, VaultFile, VaultImported};
 

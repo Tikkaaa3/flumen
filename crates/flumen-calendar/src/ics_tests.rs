@@ -116,7 +116,6 @@ fn an_event_across_midnight_shows_on_both_days() {
         (release.first_day, release.last_day),
         (d(2026, 11, 20), d(2026, 11, 21))
     );
-    assert!(release.covers(d(2026, 11, 21)));
     let edge = all.iter().find(|o| o.title == "Ends at midnight").unwrap();
     assert_eq!(
         (edge.first_day, edge.last_day),

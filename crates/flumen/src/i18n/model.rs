@@ -34,10 +34,6 @@ pub const MODEL_TEXTS: &[&str] = &[
     tx("Blue"),
     tx("Purple"),
     tx("Pink"),
-    // Pages.
-    tx("Notes"),
-    tx("Focus"),
-    tx("Tasks"),
     // Note orders in the notes bar.
     tx("Last opened"),
     tx("Last changed"),
@@ -50,7 +46,7 @@ pub const MODEL_TEXTS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::MODEL_TEXTS;
-    use flumen_model::{CalloutLook, Grade, NoteSort, Page, TagColor};
+    use flumen_model::{CalloutLook, Grade, NoteSort, TagColor};
 
     #[test]
     fn every_word_the_model_shows_is_listed() {
@@ -59,7 +55,6 @@ mod tests {
             .map(|look| look.label())
             .chain(Grade::ALL.iter().map(|grade| grade.label()))
             .chain(TagColor::ALL.iter().map(|color| color.label()))
-            .chain(Page::ALL.iter().map(|page| page.label()))
             .chain(NoteSort::ALL.iter().map(|sort| sort.label()));
         for word in words {
             assert!(

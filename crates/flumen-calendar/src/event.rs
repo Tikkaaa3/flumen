@@ -107,12 +107,6 @@ pub struct Occurrence {
     pub last_day: Day,
 }
 
-impl Occurrence {
-    pub fn covers(&self, day: Day) -> bool {
-        self.first_day <= day && day <= self.last_day
-    }
-}
-
 fn occurrence(title: &str, start: &When, length: i64, shown_in: &Zone) -> Occurrence {
     match start {
         When::Date(day) => {

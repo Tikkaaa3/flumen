@@ -183,19 +183,6 @@ pub struct Unplain {
     pub why: NotPlain,
 }
 
-impl Unplain {
-    /// It in words, as `line 2 has an emoji (U+1F600)`.
-    pub fn said(&self) -> String {
-        format!(
-            "line {} has {} (U+{:04X}) at character {}",
-            self.line,
-            self.why.what(),
-            self.ch as u32,
-            self.column
-        )
-    }
-}
-
 /// The first character of `text` that isn't plain text.
 pub fn first_unplain(text: &str) -> Option<Unplain> {
     for (ix, line) in text.split('\n').enumerate() {
@@ -441,7 +428,7 @@ mod tests {
     fn the_first_one_is_found_by_line_and_place() {
         let found = first_unplain("Keep it short.\nShip it \u{1F600} now").unwrap();
         assert_eq!((found.line, found.column), (2, 9));
-        assert_eq!(found.said(), "line 2 has an emoji (U+1F600) at character 9");
+        assert_eq!((found.ch, found.why), ('\u{1F600}', NotPlain::Emoji));
     }
 
     #[test]

@@ -56,7 +56,6 @@ A `Tag` has an id, a `TagName`, and a creation time. A Space's record holds its 
 - The `Library` holds every tag. Each tag id on a Space names a held tag, no two tags share a key, and every held tag is on at least one Space, trashed ones included. A verb that takes a tag's last carrier away removes the tag in the same batch, and `Library::open` removes any tag a file holds with no carrier.
 - The Inbox row that old files keep (see "The Inbox, kept for old data") carries no tag and no star. Tagging and starring also refuse a trashed Space. A verb that refuses returns `Refused` and persists nothing.
 - Renaming a tag to the key of another tag merges them. Every Space with either carries the other tag, which keeps its id and takes the name as typed. `rename_tag` returns `Renamed::Merged { into }`.
-- `Library::spaces(&SpaceFilter, now)` lists active Spaces for the Spaces page. `SpacesView::All` orders by creation, newest first. `Recent` keeps Spaces with `last_used` within `RECENT_WINDOW_MS`, 14 days, and `Favorites` keeps starred ones, both ordered by `last_used`. The filter's tags combine with AND.
 
 ### Blocks and marks
 

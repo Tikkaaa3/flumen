@@ -710,18 +710,16 @@ fn an_index_note_is_found_by_title_and_gives_its_first_line() {
     );
     let _later = page(&mut w.lib, "Index", "Later", Some(w.flumen), false);
     assert_eq!(
-        w.lib.folder_index(Some(w.flumen)),
+        w.lib.ai_folder_index(Some(w.flumen), &s),
         Some(index),
         "the oldest"
     );
-    assert_eq!(w.lib.ai_folder_index(Some(w.flumen), &s), Some(index));
     let line = w.lib.index_line(index, &s).unwrap();
     assert_eq!(line.chars().count(), INDEX_LINE_MAX);
     assert!(line.starts_with("word word"));
     assert!(line.ends_with("word…"), "{line}");
     // A private folder's Index is Flumen's to read, not an agent's.
     let hidden = page(&mut w.lib, "Index", "Hidden rules", Some(w.secret), false);
-    assert_eq!(w.lib.folder_index(Some(w.secret)), Some(hidden));
     assert_eq!(w.lib.ai_folder_index(Some(w.secret), &s), None);
     assert_eq!(
         w.lib.index_line(hidden, &s),

@@ -1,9 +1,6 @@
 use std::path::Path;
 
-use flumen_model::{
-    Cover, Layout, Library, Renamed, Snapshot, Space, SpaceFilter, SpaceId, SpacesView, Tag,
-    TagName, Timestamp,
-};
+use flumen_model::{Cover, Layout, Library, Renamed, Snapshot, SpaceId, Tag, TagName, Timestamp};
 use rusqlite::{Connection, params};
 
 use crate::{OpenError, Writer};
@@ -142,18 +139,6 @@ fn tags_and_stars_come_back_the_same_after_a_restart() {
     let library = Library::open(snapshot, writer, t(2000));
 
     assert_eq!(seen(&library, &spaces), before, "the same after a restart");
-    let favorites = SpaceFilter {
-        view: SpacesView::Favorites,
-        tags: [work].into(),
-    };
-    assert_eq!(
-        library
-            .spaces(&favorites, t(2000))
-            .into_iter()
-            .map(Space::id)
-            .collect::<Vec<_>>(),
-        vec![a]
-    );
     drop(library);
     let rows: i64 = Connection::open(&path)
         .unwrap()
