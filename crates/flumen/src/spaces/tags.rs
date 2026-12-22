@@ -18,7 +18,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::bar_pick::Pick;
+use super::bar_pick::{PICK_KEYS, Pick};
 use super::row_menu::NoteItem;
 use super::{Notice, SpacesPage, TOGGLES, display_title};
 use crate::keys;
@@ -53,6 +53,9 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
         KeyBinding::new("menu", TagMenu, Some(CHIP)),
         KeyBinding::new("shift-f10", RowMenu, Some(ROW_MORE)),
         KeyBinding::new("menu", RowMenu, Some(ROW_MORE)),
+        // On a row of the tree, a folder's or a note's.
+        KeyBinding::new("shift-f10", RowMenu, Some(PICK_KEYS)),
+        KeyBinding::new("menu", RowMenu, Some(PICK_KEYS)),
     ]);
 }
 
@@ -105,6 +108,8 @@ pub(super) enum Control {
     ConfirmDelete,
     /// A row's `...`.
     RowMore(SpaceId),
+    /// A folder row's `...`.
+    FolderMore(FolderId),
     /// An item of the open row menu.
     RowItem(NoteItem),
     /// The close button of an export's notice.
@@ -213,6 +218,7 @@ impl Control {
             Control::KeepTag => "confirm-keep".into(),
             Control::ConfirmDelete => "confirm-delete".into(),
             Control::RowMore(id) => format!("row-more:{}", space_name(library, id)),
+            Control::FolderMore(id) => format!("folder-more:{:?}", library.folder_path(id)),
             Control::RowItem(item) => format!("row-item:{}", item.key(false)),
             Control::NoticeDismiss => "notice-dismiss".into(),
             Control::TrashToggle => "trash-toggle".into(),
@@ -780,10 +786,10 @@ impl SpacesPage {
                 ..
             } => None,
             Popover::Manage => Some(Control::Manage),
-            Popover::FolderMenu(_)
-            | Popover::FolderRename { .. }
-            | Popover::PickMenu(_)
-            | Popover::PickPicker { .. } => None,
+            Popover::FolderMenu(folder) | Popover::FolderRename { folder, .. } => {
+                Some(Control::FolderMore(*folder))
+            }
+            Popover::PickMenu(_) | Popover::PickPicker { .. } => None,
             Popover::SaveFilter { at: None, .. } => Some(Control::SaveFilter),
             Popover::SaveFilter { at: Some(k), .. } => Some(Control::Saved(*k)),
             Popover::Menu(tag) | Popover::Rename { tag, .. } | Popover::Delete(tag) => {

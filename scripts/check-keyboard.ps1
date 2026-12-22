@@ -15,7 +15,7 @@
 # its kind in the order they came, so it matches only an action that names
 # After, by coming later than that line. An action whose effect no
 # report line shows names a Dump instead, a regex a line of dump.exe's
-# output must match once the walk has quit. One whose effect is a probe that
+# output, or a settings file's, must match once the walk has quit. One whose effect is a probe that
 # paints ends its keys on a wait for it, which fails the walk if it never
 # paints.
 #
@@ -114,7 +114,7 @@ if (-not $Walk) { Check ($stray.Count -eq 0) "every tab stop gets its ring from 
 # is a replay step as it is.
 function Get-Steps($token) {
     if ($token -is [hashtable]) { return , $token.Clone() }
-    if ($token -match '^((?:shift-)?tab|up|down)\*(\d+)$') { $key = $Matches[1]; return @(1..[int]$Matches[2] | ForEach-Object { Get-Steps $key }) }
+    if ($token -match '^((?:shift-)?tab|up|down|left|right)\*(\d+)$') { $key = $Matches[1]; return @(1..[int]$Matches[2] | ForEach-Object { Get-Steps $key }) }
     if ($token -like 'type:*') { return , @{ text = $token.Substring(5) } }
     if ($token -like 'wait:*') {
         $name, $nth = $token.Substring(5) -split '#'
@@ -276,7 +276,11 @@ foreach ($w in $walks) {
         $wireIx[$a.Action] = $replayIx
         foreach ($token in $a.Keys) { $replayIx += @(Get-Steps $token | Where-Object { -not $_.Contains('pause') }).Count }
     }
-    $dump = if (@($w.Actions | Where-Object { $_.Dump })) { @(& "$examples\dump.exe" $dir 2>$null) } else { @() }
+    $dump = if (@($w.Actions | Where-Object { $_.Dump })) {
+        # Its settings are the files beside the notes.
+        @(& "$examples\dump.exe" $dir 2>$null) + @('appearance', 'drawing', 'mcp', 'tabs' | ForEach-Object { "$dir\$_.json" } | Where-Object { Test-Path $_ } |
+                ForEach-Object { "$(Split-Path $_ -Leaf) $([IO.File]::ReadAllText($_) -replace '\s+', ' ')" })
+    } else { @() }
     $centre = Get-ViewCentre $run.Lines
     foreach ($a in $w.Actions) {
         if (-not $a.Expect -and -not $a.Dump -and @($a.Keys)[-1] -notlike 'wait:*') { throw "$($a.Action) has no Expect or Dump and does not end on a wait" }

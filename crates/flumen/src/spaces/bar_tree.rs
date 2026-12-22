@@ -304,11 +304,14 @@ impl SpacesPage {
                 true => self.row_keys(id, cx),
                 false => self.controls.handle(Control::RowMore(id), cx),
             },
-            Some(Row::Folder { id, .. }) => self
-                .folder_keys
-                .entry(id)
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone(),
+            Some(Row::Folder { id, .. }) => match forward {
+                true => self
+                    .folder_keys
+                    .entry(id)
+                    .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                    .clone(),
+                false => self.controls.handle(Control::FolderMore(id), cx),
+            },
             None => return,
         };
         self.tree_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
@@ -1796,10 +1799,13 @@ impl SpacesPage {
         let more = {
             let ink = theme.ink;
             let shown = menu_open || more_keys;
+            let ring = theme.focus_ring();
             div()
                 .id(SharedString::from(format!("folder-more-{id}")))
+                .track_focus(&self.controls.handle(Control::FolderMore(id), cx))
                 .role(Role::Button)
                 .aria_label(trf!("{name} folder options", name = name))
+                .focus_visible(move |s| s.shadow(ring.clone()))
                 .aria_expanded(menu_open)
                 .relative()
                 .flex()
@@ -1826,10 +1832,11 @@ impl SpacesPage {
                         matches!(page.popover, Some(Popover::FolderMenu(at)) if at == id);
                 }))
                 .cursor_pointer()
-                .on_click(cx.listener(move |page, _, window, cx| {
+                .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
+                    let shut = !page.pressed_open || matches!(event, ClickEvent::Keyboard(_));
                     // On one of several picks, the menu for them all.
-                    if !page.pressed_open && !page.right_click_picks(Pick::Folder(id), window, cx) {
+                    if shut && !page.right_click_picks(Pick::Folder(id), window, cx) {
                         page.open_folder_menu(id, window, cx);
                     }
                 }))
@@ -2058,6 +2065,16 @@ impl SpacesPage {
             .on_action(cx.listener(move |page, _: &TogglePick, _, cx| {
                 page.picks.toggle(pick);
                 cx.notify();
+            }))
+            // `Shift+F10` opens the menu a right-click does.
+            .on_action(cx.listener(move |page, _: &tags::RowMenu, window, cx| {
+                if page.right_click_picks(pick, window, cx) {
+                    return;
+                }
+                match pick {
+                    Pick::Note(id) => page.open_row_menu(id, window, cx),
+                    Pick::Folder(id) => page.open_folder_menu(id, window, cx),
+                }
             }))
             // `F2` renames the row in place.
             .on_action(cx.listener(move |page, _: &super::RenameNote, window, cx| {

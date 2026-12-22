@@ -514,6 +514,24 @@ fn print_focus(snapshot: &Snapshot) {
         );
     }
     // The board's columns as they stand, once someone has changed them.
+    // The folders, by path of names, with whether AI apps see them.
+    let named = |id| snapshot.folders.iter().find(|f| f.id() == id);
+    let mut folders: Vec<String> = (snapshot.folders.iter().filter(|f| f.deleted_at().is_none()))
+        .map(|folder| {
+            let mut path = folder.name().to_owned();
+            let mut up = folder.parent().and_then(named);
+            while let Some(above) = up {
+                path = format!("{}/{path}", above.name());
+                up = above.parent().and_then(named);
+            }
+            let shared = if folder.shared_with_ai() { " shared" } else { "" };
+            format!("folder {path:?}{shared}")
+        })
+        .collect();
+    folders.sort();
+    for folder in folders {
+        println!("{folder}");
+    }
     let mut columns: Vec<_> = snapshot.columns.iter().filter(|c| c.is_live()).collect();
     columns.sort_by(|a, b| a.ord().cmp(b.ord()));
     for column in columns {

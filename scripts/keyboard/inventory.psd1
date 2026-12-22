@@ -454,6 +454,16 @@
                 @{ Page = 'Review'; Action = 'Review again'; Pointer = 'review-restart'
                     Keys = 'enter'
                     Expect = '^review snapshot=\d+ .* state=question .* again=0 ' }
+                # Past End review and the card are Undo, Edit, Skip and Suspend.
+                @{ Page = 'Review'; Action = 'Skip a card'; Pointer = 'review-skip'
+                    Keys = 'tab*5', 'enter', 'pause:200'
+                    Expect = '^review snapshot=\d+ .* state=question ' }
+                @{ Page = 'Review'; Action = 'Suspend a card'; Pointer = 'review-suspend'
+                    Keys = 'tab', 'enter', 'pause:200'
+                    Expect = '^review snapshot=\d+ .* left=1 ' }
+                @{ Page = 'Review'; Action = 'Undo'; Pointer = 'review-undo'
+                    Keys = 'tab*3', 'enter', 'pause:200'
+                    Expect = '^review snapshot=\d+ .* left=2 ' }
                 @{ Page = 'Review'; Action = 'Close the review'; Pointer = 'review-close', 'review-done'
                     Keys = 'escape'
                     Expect = '^review snapshot=\d+ .* state=closed ' }
@@ -591,6 +601,111 @@
                 @{ Page = 'Space'; Action = 'Restore a version'; Pointer = 'history-restore'
                     Keys = 'shift-tab*6', 'enter', 'wait:note-menu-history', 'tab*6', 'enter', 'wait:history-row#2', 'down*2', 'enter', 'wait:history-restore', 'shift-tab*4', 'enter', 'pause:500'
                     Dump = '^p \[\] "Early"$' }
+            )
+        }
+        # A cover changed and taken off, from the menu of the note's row.
+        @{
+            Name = 'cover'
+            Seed = '1'
+            Actions = @(
+                @{ Page = 'Space'; Action = 'Add a cover from a row''s menu'; Pointer = 'row-menu-cover-add'
+                    Keys = 'wait:note-name', 'answer:images\photo.jpg', 'shift-tab*10', 'enter', 'wait:row-menu-cover-add', 'tab*8', 'enter', 'wait:note-cover' }
+                @{ Page = 'Space'; Action = 'Change the cover from the note''s menu'; Pointer = 'note-menu-cover-change'
+                    Keys = 'answer:images\tall.png', 'enter', 'wait:row-menu-cover-change', 'tab*8', 'enter', 'pause:600', 'enter', 'wait:row-menu-cover-change', 'escape'
+                    Dump = '^cover 500$' }
+                @{ Page = 'Space'; Action = 'Take the cover off from a row''s menu'; Pointer = 'row-menu-cover-remove'
+                    Keys = 'enter', 'wait:row-menu-cover-remove', 'tab*10', 'enter', 'pause:300', 'enter', 'wait:row-menu-cover-add' }
+            )
+        }
+        # Folders, by a folder row's ... and its Shift+F10, with AI apps on.
+        @{
+            Name = 'folders'
+            Seed = '2'
+            Actions = @(
+                @{ Page = 'Settings'; Action = 'Turn AI apps on'; Pointer = 'settings-mcp-enabled'
+                    Keys = 'wait:note-name', 'ctrl-p', 'wait:palette-field', 'type:AI apps', 'pause:200', 'enter', 'wait:settings-mcp-enabled', 'tab', 'enter', 'pause:900'
+                    Dump = '^mcp.json .*"enabled": true' }
+                @{ Page = 'Settings'; Action = 'Choose what AI apps do with shared notes'; Pointer = 'settings-mcp-notes'
+                    Keys = 'tab', 'enter', 'tab*3', 'enter', 'pause:300'
+                    Dump = '^mcp.json .*"notes_access": "read_write"' }
+                @{ Page = 'Settings'; Action = 'Let AI apps use the Trash'; Pointer = 'settings-mcp-trash'
+                    Keys = 'tab*2', 'enter', 'pause:300'
+                    Dump = '^mcp.json .*"allow_trash": true' }
+                @{ Page = 'Settings'; Action = 'Change the sharing tag'; Pointer = 'settings-mcp-tag', 'settings-mcp-tag-apply'
+                    Keys = 'tab', 'ctrl-a', 'type:helpers', 'tab', 'enter', 'pause:300'
+                    Dump = '^mcp.json .*"allowlist_tag": "helpers"' }
+                @{ Page = 'Settings'; Action = 'Let AI apps see the tasks and the timer'; Pointer = 'settings-mcp-tasks', 'settings-mcp-timer'
+                    Keys = 'tab', 'enter', 'tab', 'enter', 'pause:300'
+                    Dump = '^mcp.json .*"allow_tasks": true.*"allow_timer": true' }
+                @{ Page = 'Notes bar'; Action = 'Make a folder and name it'; Pointer = 'tree-new-folder', 'folder-rename-field'
+                    Keys = 'escape', 'shift-tab*15', 'enter', 'wait:folder-rename-field', 'type:Work', 'enter', 'pause:300'
+                    Dump = '^folder "Work"' }
+                # The new folder's ... has the keys.
+                @{ Page = 'Notes bar'; Action = 'Share a folder with AI apps'; Pointer = 'folder-more', 'folder-share'
+                    Keys = 'enter', 'wait:folder-share', 'tab*4', 'enter', 'pause:300'
+                    Dump = '^folder "Work" shared$' }
+                @{ Page = 'Notes bar'; Action = 'Make a folder inside'; Pointer = 'folder-new-folder'
+                    Keys = 'shift-f10', 'wait:folder-new-folder', 'tab*2', 'enter', 'wait:folder-rename-field', 'type:Trips', 'enter', 'pause:300'
+                    Dump = '^folder "Work/Trips"' }
+                @{ Page = 'Notes bar'; Action = 'Rename a folder from its row'; Pointer = 'folder-rename'
+                    Keys = 'shift-tab', 'shift-f10', 'wait:folder-rename', 'tab*3', 'enter', 'wait:folder-rename-field', 'type:Journeys', 'enter', 'pause:300'
+                    Dump = '^folder "Work/Journeys"' }
+                @{ Page = 'Notes bar'; Action = 'Make a note in a folder'; Pointer = 'folder-new-page'
+                    Keys = 'enter', 'wait:folder-new-page', 'enter', 'pause:300'
+                    Expect = '^space-tags snapshot=\d+ space="Untitled" ' }
+            )
+        }
+        # The Trash: a note put back, one deleted for good, and the rest.
+        @{
+            Name = 'trash'
+            Seed = '--notes'
+            Actions = @(
+                @{ Page = 'Notes bar'; Action = 'Put a note back from the Trash'; Pointer = 'notes-trash-toggle', 'row-restore'
+                    Keys = 'wait:note-name', 'shift-tab*9', 'enter', 'wait:row-restore', 'shift-tab*2', 'enter', 'pause:300'
+                    Dump = '^space "Old draft"' }
+                @{ Page = 'Notes bar'; Action = 'Delete a note for good'; Pointer = 'row-delete'
+                    Keys = 'shift-tab*6', 'enter', 'wait:note-menu-trash', 'shift-tab', 'enter', 'pause:300', 'READ'
+                    Expect = '^spaces-list snapshot=\d+ view=trash rows=0 trashed=0 ' }
+            )
+        }
+        # The looks: what each choice writes is in its settings file.
+        @{
+            Name = 'looks'
+            Seed = '1'
+            Actions = @(
+                @{ Page = 'Settings'; Action = 'Choose the appearance'; Pointer = 'settings-appearance'
+                    Keys = 'wait:note-name', 'ctrl-,', 'wait:settings-language', 'tab*3', 'enter', 'pause:200'
+                    Dump = '^appearance.json .*"appearance":"dark"' }
+                @{ Page = 'Settings'; Action = 'Choose the accent'; Pointer = 'settings-accent'
+                    Keys = 'tab*5', 'enter', 'pause:200'
+                    Dump = '^appearance.json .*"accent":"teal"' }
+                @{ Page = 'Settings'; Action = 'Choose the toolbar'; Pointer = 'settings-toolbar'
+                    Keys = 'tab*2', 'enter', 'pause:200'
+                    Dump = '^appearance.json .*"toolbar":"ribbon"' }
+                @{ Page = 'Settings'; Action = 'Choose the language'; Pointer = 'settings-language'
+                    Keys = 'tab', 'enter', 'pause:300', 'tab*2', 'enter', 'pause:300'
+                    Dump = '^appearance.json .*"language":"' }
+                @{ Page = 'Settings'; Action = 'Turn Vim keys on'; Pointer = 'settings-vim'
+                    Keys = 'tab*17', 'enter', 'pause:200'
+                    Dump = '^drawing.json .*"vim":true' }
+            )
+        }
+        # Two panes: Split, the divider, a note of the new tab's list, and F6.
+        @{
+            Name = 'panes'
+            Seed = '2'
+            Actions = @(
+                @{ Page = 'Window'; Action = 'Split the window'; Pointer = 'pane-divider'
+                    Keys = 'wait:note-name', 'ctrl-\', 'wait:pane-divider', 'wait:recent-note' }
+                @{ Page = 'Window'; Action = 'Widen a pane'; Pointer = 'pane-divider'
+                    Keys = 'f6', 'shift-tab', 'left*2', 'pause:200'
+                    Dump = '^tabs.json .*"share":0.4[56]' }
+                @{ Page = 'Window'; Action = 'Open a recent note in the other pane'; Pointer = 'recent-note'
+                    Keys = 'tab', 'down', 'enter', 'pause:300', 'type:Beside'
+                    Dump = '^p \[\] "Beside"$' }
+                @{ Page = 'Window'; Action = 'Give the first pane the keys'; Pointer = 'pane'
+                    Keys = 'f6', 'type:First', 'pause:200'
+                    Dump = '^p \[\] "First"$' }
             )
         }
         # The board: a card and its sheet, a column by its menu, and what

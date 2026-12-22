@@ -147,6 +147,12 @@ const CORNER_RIGHT: f32 = 10.;
 /// The editor's context on a canvas with no caret, where `Tab` and
 /// `Shift+Tab` pick the boxes in turn.
 const NO_CARET: &str = "Editor NoCaret";
+/// The editor with the keys on a control drawn in it, such as the page bar's
+/// Undo or a button over the cover: `Tab`, `Enter` and the arrows are then
+/// the control's, and the note's shortcuts still work.
+const ON_CONTROL: &str = "Editor OnControl";
+/// Where the keys write and move the caret.
+const TYPING: &str = "Editor && !OnControl";
 /// The same with a connection picked, whose keys are plain letters that
 /// typing never needs while a connection is picked.
 const LINE_PICKED: &str = "Editor NoCaret LinePicked";
@@ -378,43 +384,45 @@ pub struct QuickTool(pub Tool);
 
 pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     let context = Some(CONTEXT);
+    let typing = Some(TYPING);
     cx.bind_keys([
-        KeyBinding::new("left", Left, context),
-        KeyBinding::new("right", Right, context),
-        KeyBinding::new("up", Up, context),
-        KeyBinding::new("down", Down, context),
-        KeyBinding::new("pageup", PageUp, context),
-        KeyBinding::new("pagedown", PageDown, context),
-        KeyBinding::new("ctrl-left", WordLeft, context),
-        KeyBinding::new("ctrl-right", WordRight, context),
-        KeyBinding::new("home", Home, context),
-        KeyBinding::new("end", End, context),
-        KeyBinding::new("ctrl-home", DocumentStart, context),
-        KeyBinding::new("ctrl-end", DocumentEnd, context),
-        KeyBinding::new("shift-left", SelectLeft, context),
-        KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new("shift-up", SelectUp, context),
-        KeyBinding::new("shift-down", SelectDown, context),
-        KeyBinding::new("shift-pageup", SelectPageUp, context),
-        KeyBinding::new("shift-pagedown", SelectPageDown, context),
-        KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
-        KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
-        KeyBinding::new("shift-home", SelectHome, context),
-        KeyBinding::new("shift-end", SelectEnd, context),
-        KeyBinding::new("ctrl-shift-home", SelectDocumentStart, context),
-        KeyBinding::new("ctrl-shift-end", SelectDocumentEnd, context),
-        KeyBinding::new("ctrl-a", SelectAll, context),
-        KeyBinding::new("backspace", Backspace, context),
-        KeyBinding::new("delete", Delete, context),
-        KeyBinding::new("ctrl-backspace", DeleteWordBack, context),
-        KeyBinding::new("ctrl-delete", DeleteWordForward, context),
-        KeyBinding::new("enter", Newline, context),
-        KeyBinding::new("ctrl-enter", ToggleDone, context),
+        KeyBinding::new("left", Left, typing),
+        KeyBinding::new("right", Right, typing),
+        KeyBinding::new("up", Up, typing),
+        KeyBinding::new("down", Down, typing),
+        KeyBinding::new("pageup", PageUp, typing),
+        KeyBinding::new("pagedown", PageDown, typing),
+        KeyBinding::new("ctrl-left", WordLeft, typing),
+        KeyBinding::new("ctrl-right", WordRight, typing),
+        KeyBinding::new("home", Home, typing),
+        KeyBinding::new("end", End, typing),
+        KeyBinding::new("ctrl-home", DocumentStart, typing),
+        KeyBinding::new("ctrl-end", DocumentEnd, typing),
+        KeyBinding::new("shift-left", SelectLeft, typing),
+        KeyBinding::new("shift-right", SelectRight, typing),
+        KeyBinding::new("shift-up", SelectUp, typing),
+        KeyBinding::new("shift-down", SelectDown, typing),
+        KeyBinding::new("shift-pageup", SelectPageUp, typing),
+        KeyBinding::new("shift-pagedown", SelectPageDown, typing),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, typing),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, typing),
+        KeyBinding::new("shift-home", SelectHome, typing),
+        KeyBinding::new("shift-end", SelectEnd, typing),
+        KeyBinding::new("ctrl-shift-home", SelectDocumentStart, typing),
+        KeyBinding::new("ctrl-shift-end", SelectDocumentEnd, typing),
+        KeyBinding::new("ctrl-a", SelectAll, typing),
+        KeyBinding::new("backspace", Backspace, typing),
+        KeyBinding::new("delete", Delete, typing),
+        KeyBinding::new("ctrl-backspace", DeleteWordBack, typing),
+        KeyBinding::new("ctrl-delete", DeleteWordForward, typing),
+        KeyBinding::new("enter", Newline, typing),
+        KeyBinding::new("ctrl-enter", ToggleDone, typing),
         KeyBinding::new("ctrl-b", Bold, context),
         // `Ctrl+K` stays the app's search.
         KeyBinding::new("ctrl-shift-k", EditLink, context),
-        KeyBinding::new("tab", Indent, Some("Editor && !NoCaret && !DrawRow")),
-        KeyBinding::new("shift-tab", Outdent, Some("Editor && !NoCaret && !DrawRow")),
+        KeyBinding::new("tab", Indent, Some("Editor && !NoCaret && !DrawRow && !OnControl")),
+        KeyBinding::new("shift-tab", Outdent, Some("Editor && !NoCaret && !DrawRow && !OnControl")),
+        KeyBinding::new("tab", crate::keys::FocusNext, Some("Editor && OnControl")),
         KeyBinding::new("ctrl-i", Italic, context),
         KeyBinding::new("ctrl-`", InlineCode, context),
         KeyBinding::new("ctrl-shift-h", HighlightText, context),
@@ -5157,7 +5165,10 @@ impl Render for DocumentEditor {
         // A press on the toolbar focuses that div, so the keys stay with
         // the editor.
         let no_caret = self.canvas.is_some() && self.selection.is_none();
+        let on_control =
+            !self.focus.is_focused(window) && self.focus.contains_focused(window, cx);
         let key_context = match self.canvas.as_ref().map(|canvas| &canvas.pointer) {
+            _ if on_control => ON_CONTROL,
             Some(Pointer::Line { .. }) if no_caret => LINE_PICKED,
             Some(Pointer::Selected { picked }) if no_caret && connect::lone(picked).is_some() => {
                 BOX_PICKED
@@ -5177,7 +5188,7 @@ impl Render for DocumentEditor {
                 .map(|settings| self.settings_dock(settings, floating_bar.is_some(), &theme, cx)),
         };
         let mut keys = KeyContext::parse(key_context).unwrap_or_default();
-        if self.draw.is_some() {
+        if self.draw.is_some() && !on_control {
             keys.add("DrawRow");
         }
         // With nothing to type into on a note space, a shape tool's letter
@@ -5187,7 +5198,7 @@ impl Render for DocumentEditor {
             self.canvas.as_ref().map(|canvas| &canvas.pointer),
             Some(Pointer::Idle | Pointer::Selected { .. } | Pointer::Line { .. })
         );
-        if !self.pdf && no_caret && resting {
+        if !self.pdf && no_caret && resting && !on_control {
             keys.add("SpaceKeys");
         }
         if matches!(
@@ -5197,6 +5208,7 @@ impl Render for DocumentEditor {
             keys.add("Aiming");
         }
         if self.draw.is_none()
+            && !on_control
             && !self.pdf
             && !self.text_row
             && no_caret
@@ -5553,7 +5565,7 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &find::FindInNote, w, cx| e.open_find(true, w, cx)))
             .on_action(cx.listener(|e, _: &find::FindNext, w, cx| e.step_find(true, w, cx)))
             .on_action(cx.listener(|e, _: &find::FindPrev, w, cx| e.step_find(false, w, cx)))
-            .on_key_down(cx.listener(|e, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|e, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && e.auto.take().is_some() {
                     cx.stop_propagation();
                     cx.notify();
@@ -5569,7 +5581,8 @@ impl Render for DocumentEditor {
                     cx.stop_propagation();
                     return;
                 }
-                if !e.card_key(event, cx) {
+                // `Space` on a control presses it, and doesn't pan.
+                if e.focus.is_focused(window) && !e.card_key(event, cx) {
                     e.canvas_key_down(event, cx)
                 }
             }))
