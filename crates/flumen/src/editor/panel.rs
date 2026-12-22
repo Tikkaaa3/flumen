@@ -384,10 +384,14 @@ fn slider(
     cx: &mut Context<DocumentEditor>,
 ) -> AnyElement {
     let knob = 14.;
+    // The stop the knob stands on, which is the setting now.
+    let steps = stops.len().saturating_sub(1).max(1) as f32;
     let zones: Vec<AnyElement> = stops
         .into_iter()
-        .map(|stop| {
+        .enumerate()
+        .map(|(k, stop)| {
             let Stop { id, ix, name, pick } = stop;
+            let on = (at * steps - k as f32).abs() < 0.01;
             let drag = pick.clone();
             keys::tab_stop(
                 keys::keep_keys_on_click(div().id(ElementId::Name(format!("{id}-{ix}").into()))),
@@ -395,6 +399,7 @@ fn slider(
                 name,
                 theme,
             )
+            .when(on, |stop| stop.aria_toggled(Toggled::True))
             .relative()
             .flex_1()
             .h_full()

@@ -221,5 +221,66 @@
         @{ Name = 'A PDF, Tab to its marks'; Keys = @('tab'); Quick = $true; Focus = 'Edit "Marks on the PDF"' }
         @{ Name = 'A PDF, Tab past its marks'; Keys = @('tab'); Quick = $true; Focus = 'Button "Undo · Ctrl+Z"' }
     ) }
+    # AI apps: the page off and on, a tag it refuses, and a folder's menu
+    # with its Share with AI.
+    @{ Name = 'ai'; Seed = '2'; Stops = @(
+        @{ Name = 'AI apps, off'; Keys = @('ctrl-p', 'wait:palette-field', 'type:AI apps', 'pause:200', 'enter', 'wait:settings-mcp-enabled')
+            Has = 'Button "Let AI apps use Flumen" off', 'Button "Shared notes, Read" disabled collapsed', 'Group "Claude Code"', 'Button "Connect all"', 'Button "Look for AI apps again"' }
+        @{ Name = 'AI apps, on'; Keys = @('tab', 'enter', 'pause:900')
+            Has = 'Button "Shared notes, Read" collapsed', 'Button "Let AI apps move notes to the Trash and back" off', 'Button "Allow Tasks access" off', 'Button "Allow Focus timer access" off'
+            Focus = 'Button "Let AI apps use Flumen" on' }
+        @{ Name = 'A sharing tag refused'; Keys = @('tab*4', 'ctrl-a', 'type:one tag name that is far longer than forty', 'enter', 'pause:200')
+            Has = 'StatusBar "Enter a tag name of 1 to 40 characters."'
+            Focus = 'Edit "Sharing tag"' }
+        @{ Name = 'A new folder'; Keys = @('escape', 'escape', 'shift-tab*15', 'enter', 'wait:folder-rename-field', 'type:Work', 'enter', 'pause:300')
+            Has = 'TreeItem "Work, 0 notes" collapsed'
+            Focus = 'Button "Work folder options" collapsed' }
+        @{ Name = 'A folder''s menu, by Shift+F10'; Keys = @('shift-f10', 'wait:folder-delete')
+            Has = 'MenuItem "Share with AI"'
+            Focus = 'MenuItem "New note page"'; Last = 'MenuItem "Delete folder…"'; First = 'MenuItem "New note page"'; Back = 'Button "Work folder options" collapsed' }
+    ) }
+    # A note's page: its details, its History, its cover's place, and Vim's
+    # mode, which the page says as it changes.
+    @{ Name = 'writing'; Seed = '2'; Images = $true; Stops = @(
+        @{ Name = 'Note details, its names'; Keys = @('type:Early', 'shift-tab*7', 'enter', 'pause:300')
+            Has = 'Window "Note details"', 'Button "Add detail"'
+            Focus = 'Edit "Add a name"' }
+        @{ Name = 'Note details, a name added'; Keys = @('type:Alias', 'enter', 'pause:300')
+            Has = 'Button "Remove the name Alias"' }
+        @{ Name = 'History'; Keys = @('escape', 'escape', 'shift-tab*6', 'enter', 'wait:note-menu-history', 'tab*6', 'enter', 'wait:history-row')
+            Has = 'ListItem "Now" selected'
+            Focus = 'ListItem "Now" selected' }
+        @{ Name = 'A cover to move'; Keys = @('escape', 'answer:images\photo.jpg', 'shift-tab*6', 'enter', 'wait:note-menu-cover-add', 'tab*8', 'enter', 'wait:note-cover', 'enter', 'wait:note-menu-cover-reposition', 'tab*9', 'enter', 'wait:cover-save')
+            Has = 'Button "Cancel"', 'Button "Save"'
+            Focus = 'Slider "Reposition"' }
+        @{ Name = 'Vim on'; Keys = @('escape', 'ctrl-,', 'wait:settings-language', 'tab*28', 'space', 'escape', 'pause:200')
+            Has = 'StatusBar "NORMAL"' }
+        @{ Name = 'Vim, writing'; Keys = @('i', 'pause:100')
+            Has = 'StatusBar "INSERT"'
+            Focus = 'Edit "Page"' }
+        @{ Name = 'Vim, the finder'; Keys = @('escape', 'ctrl-k', 'wait:search-field'); Quick = $true; Focus = 'Edit "Type to search"' }
+        @{ Name = 'Vim, Shift+Tab leaves the page'; Keys = @('escape', 'shift-tab'); Quick = $true; Focus = 'Button "Image: paste or drag one in · Ctrl+V"' }
+    ) }
+    # A note space with the Ribbon: its box's settings, the draw row, and the
+    # width and opacity that are on.
+    @{ Name = 'canvas'; Seed = '3'; Args = '--toolbar', 'ribbon'; Stops = @(
+        @{ Name = 'A box'; Keys = @('enter', 'type:Box one', 'escape')
+            Has = 'ToolBar "This box settings"', 'Button "Write · Enter"', 'Button "Delete · Delete"', 'Button "Hand · hold Space"'
+            Focus = 'Edit "Canvas" value=Box one' }
+        @{ Name = 'The draw row'; Keys = @('escape', 'ctrl-d')
+            Has = 'ToolBar "Draw tools"', 'Button "Pen · P" on', 'Button "Lasso · S"', 'Button "Medium" on', 'Button "Opacity 100%" on', 'Button "Done · Esc"' }
+        @{ Name = 'The note''s menu on the Ribbon'; Keys = @('escape', 'press:note-more')
+            Has = 'MenuItem "History…"' }
+    ) }
+    # The companion's bar: its field, its chips, the types it lists, and
+    # what it saved.
+    @{ Name = 'companion'; Seed = '2'; Companion = $true; Stops = @(
+        @{ Name = 'The bar'; Bar = $true; Keys = @(@{ press = 'float-icon'; window = 'icon'; by = @(1, 1); ms = 300 }, @{ wait = 'float-field'; window = 'popup' })
+            Has = 'Window "Flumen companion"', 'Edit "Capture"', 'Button "Where it goes: New scratch note" collapsed', 'Button "Add a tag (Ctrl+T)" collapsed', 'Button "Timer 25:00"', 'Button "Open Flumen"' }
+        @{ Name = 'The types'; Bar = $true; Keys = @(, @{ text = '/'; window = 'popup' })
+            Has = 'Menu "Capture types"', 'MenuItem "Task"', 'MenuItem "Flashcard"' }
+        @{ Name = 'What it saved'; Bar = $true; Keys = @(@{ key = 'backspace'; window = 'popup' }, @{ text = 'Call Ana'; window = 'popup' }, @{ key = 'enter'; window = 'popup' })
+            Has = 'StatusBar "Saved*"' }
+    ) }
     )
 }

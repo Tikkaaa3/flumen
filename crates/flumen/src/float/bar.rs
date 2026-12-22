@@ -1946,7 +1946,8 @@ impl Bar {
             .map(|c| (c.head.clone(), c.line.clone()))
             .unwrap_or_default();
         let hover = g.hover;
-        div()
+        // Read out whole: what was saved, and where to.
+        crate::ui::says(div().id("float-saved"), format!("{head} {line}"))
             .h(px(46.))
             .flex()
             .size_full()

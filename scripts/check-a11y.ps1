@@ -12,7 +12,8 @@
 # At every stop, every element UIA can focus must have a name, so a new
 # control without one fails on the pages the stops visit. A Quick stop reads
 # only the element with the focus, for a walk's many small steps: where Tab
-# goes in a menu, and where Escape leaves the keys.
+# goes in a menu, and where Escape leaves the keys. A walk with Companion
+# starts the companion too, and its stops with Bar read the bar's window.
 #
 # AccessKit reports focus only while its window is active. The check never
 # takes the foreground: it posts WM_ACTIVATE to the app's own window, the
@@ -115,7 +116,7 @@ $stops = @(foreach ($stop in $checks.Walk.Stops) {
 # answer:<file>, as in check-keyboard.ps1, or a replay step as a table.
 function Get-Steps($token) {
     if ($token -is [hashtable]) { return , $token.Clone() }
-    if ($token -match '^((?:shift-)?tab|up|down)\*(\d+)$') { $key = $Matches[1]; return @(1..[int]$Matches[2] | ForEach-Object { Get-Steps $key }) }
+    if ($token -match '^((?:shift-)?tab|up|down|enter)\*(\d+)$') { $key = $Matches[1]; return @(1..[int]$Matches[2] | ForEach-Object { Get-Steps $key }) }
     if ($token -like 'press:*') {
         $name, $nth = $token.Substring(6) -split '#'
         return , @{ click = $name; nth = [int]$(if ($nth) { $nth } else { 0 }) }
@@ -127,7 +128,7 @@ function Get-Steps($token) {
     }
     if ($token -like 'pause:*') { return , @{ pause = [int]$token.Substring(6) } }
     if ($token -like 'answer:*') { return , @{ answer = (Join-Path $Data $token.Substring(7)) } }
-    if ($token -notmatch '^[a-z0-9`,=\-]+$') { throw "not a key: $token" }
+    if ($token -notmatch '^[a-z0-9`,=/\\\-]+$') { throw "not a key: $token" }
     @(@{ key = $token; gap = 20 }, @{ release = $(if ($token -like "*--") { "-" } else { ($token -split "-")[-1] }) })
 }
 
@@ -208,6 +209,8 @@ foreach ($seed in @($checks.Walk.Seed)) {
     "seed: $seeded"
 }
 
+if ($checks.Walk.Images) { & "$examples\seed.exe" $Data --image-files (Join-Path $Data 'images') | Out-Null }
+
 # Every stop's keys, then a hold the check reads the tree in. A stop's last
 # step is the release of its last key, or its last wait.
 $steps = [Collections.Generic.List[object]]::new()
@@ -239,7 +242,7 @@ $barFile = Join-Path $dir 'tabs.json'
     $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
     $saved['notes_bar'] = $true
     [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
-foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay) + @($checks.Walk.Args)) { if ($a) { $psi.ArgumentList.Add($a) } }
+foreach ($a in @($(if (-not $checks.Walk.Companion) { '--no-companion' }), '--data-dir', $dir, '--no-activate', '--replay', $replay) + @($checks.Walk.Args)) { if ($a) { $psi.ArgumentList.Add($a) } }
 # What the app keeps outside its data folder goes to a folder of the check's.
 $homeDir = Join-Path $Data 'home'
 New-Item -ItemType Directory -Force "$homeDir\Roaming", "$homeDir\Local" | Out-Null
@@ -270,6 +273,15 @@ try {
     $window = $Automation::FromHandle($hwnd)
     [void][A11yWin]::PostMessage($hwnd, $WM_ACTIVATE, [IntPtr]$WA_ACTIVE, [IntPtr]::Zero)
 
+    # The companion's bar is a window of its own, which opens and closes.
+    $ofApp = [Windows.Automation.PropertyCondition]::new($Automation::ProcessIdProperty, $p.Id)
+    $barName = [Windows.Automation.PropertyCondition]::new($Automation::NameProperty, 'Flumen companion')
+    function Get-Bar {
+        foreach ($top in $Automation::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $ofApp)) {
+            if ($top.Current.NativeWindowHandle -ne [int]$hwnd -and $top.FindFirst([Windows.Automation.TreeScope]::Descendants, $barName)) { return $top }
+        }
+    }
+
     $keyed = [Windows.Automation.PropertyCondition]::new($Automation::HasKeyboardFocusProperty, $true)
     foreach ($stop in $stops) {
         $hold = if ($stop.Quick) { $checks.Quick } else { $checks.Hold }
@@ -289,7 +301,7 @@ try {
             $tree = @(if ($stop.Quick) {
                     $el = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $keyed)
                     if ($el) { Read-Element $el }
-                } else { Get-Tree $window })
+                } elseif ($stop.Bar) { $bar = Get-Bar; if ($bar) { Get-Tree $bar } } else { Get-Tree $window })
             $focused = $tree | Where-Object { 'focused' -in $_.States } | Select-Object -First 1
             $missing = @(@($stop.Has) | Where-Object { $_ -and -not (Test-Element $tree $_) })
             $focusOk = -not $stop.Focus -or ($focused -and (Test-Element @($focused) $stop.Focus))
