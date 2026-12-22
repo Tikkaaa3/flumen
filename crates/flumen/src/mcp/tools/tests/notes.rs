@@ -1439,6 +1439,38 @@ fn a_replace_of_too_many_matches_and_a_path_of_any_length_are_refused_at_once() 
     assert_eq!(err, "ops takes at most 200 items, got 201");
 }
 
+/// The rulebook's way to change a preference names the line by its rule
+/// alone. It holds whoever wrote the line, and whenever: another app,
+/// setup, or an import.
+#[test]
+fn a_preference_changes_by_its_rule_whoever_wrote_the_line() {
+    let mut bench = Bench::new();
+    let sources = [
+        "2025-03-04, Flumen setup",
+        "04.03.2025, Codex",
+        "2025-03-04, from .claude/CLAUDE.md",
+    ];
+    for (n, source) in sources.into_iter().enumerate() {
+        let old = format!("- Write dates like 2026-11-26. ({source})");
+        let flumen = bench.world.flumen;
+        let page = bench.page(&format!("Rules {n}"), &old, Some(flumen), true, &[]);
+        let note = page.to_string();
+        // Without a date and source, the new line would lose them.
+        let err = bench.err(
+            "edit_page",
+            json!({ "note": note, "ops": [{ "op": "change", "find": "Write dates like 2026-11-26.", "markdown": "- Write dates like 26 Nov 2026." }] }),
+        );
+        assert!(err.contains("drops most of its other words"), "{err}");
+        assert_eq!(markdown(&mut bench, &note).trim(), old);
+        let new = "- Write dates like 26 Nov 2026. (2026-11-26, Claude Code)";
+        bench.ok(
+            "edit_page",
+            json!({ "note": note, "ops": [{ "op": "change", "find": "Write dates like 2026-11-26.", "markdown": new }] }),
+        );
+        assert_eq!(markdown(&mut bench, &note).trim(), new);
+    }
+}
+
 #[test]
 fn change_by_part_of_a_block_keeps_its_other_words_and_shows_what_it_replaced() {
     let mut bench = Bench::new();

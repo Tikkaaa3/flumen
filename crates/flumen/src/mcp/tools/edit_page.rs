@@ -472,6 +472,19 @@ fn target_of(doc: &Document, op: &Op<'_>) -> Result<Target, String> {
     }
 }
 
+/// Whether `text` is only the date and source that end a preference line,
+/// as in `(2026-11-26, Claude Code)`.
+fn is_date_and_source(text: &str) -> bool {
+    text.trim()
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .filter(|inner| !inner.contains(['(', ')']))
+        .and_then(|inner| inner.split_once(", "))
+        .is_some_and(|(date, source)| {
+            date.contains(|c: char| c.is_ascii_digit()) && !source.trim().is_empty()
+        })
+}
+
 /// The lowercased words of `text`, its runs of letters and digits.
 fn words_of(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -501,7 +514,14 @@ fn keeps_other_words(
     else {
         return Ok(());
     };
-    let mut others = words_of(&text.replacen(form.as_str(), " ", 1));
+    let rest = text.replacen(form.as_str(), " ", 1);
+    // A preference named by its whole rule: the new line brings a date and
+    // source of its own, so the old ones aren't lost words.
+    let new_tail = markdown.trim_end().rfind('(').map(|at| &markdown[at..]);
+    if is_date_and_source(&rest) && new_tail.is_some_and(is_date_and_source) {
+        return Ok(());
+    }
+    let mut others = words_of(&rest);
     others.sort_unstable();
     others.dedup();
     let new = words_of(&unescaped(markdown));
