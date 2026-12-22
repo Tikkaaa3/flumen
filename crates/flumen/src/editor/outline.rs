@@ -8,10 +8,14 @@ use crate::i18n::tr;
 use std::collections::HashSet;
 
 use flumen_model::{BlockKind, HeadingLevel, SpaceId};
-use gpui::{AnyElement, App, Context, Global, Role, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Global, KeyDownEvent, Role, SharedString, Window, div,
+    prelude::*, px,
+};
 
 use super::DocumentEditor;
 use super::surface::Spot;
+use crate::keys;
 use crate::replay::probe;
 use crate::rows::Affinity;
 use crate::theme::Theme;
@@ -89,6 +93,12 @@ impl DocumentEditor {
         (headings, current)
     }
 
+    /// Gives the open outline the keys: it sits past the note's text, which
+    /// keeps `Tab`.
+    pub fn focus_outline(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.outline_keys, cx);
+    }
+
     /// The outline at the page's right edge, while it is open for this
     /// note page.
     pub(super) fn outline(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -107,11 +117,8 @@ impl DocumentEditor {
                 HeadingLevel::Three => 24.,
             };
             let block = heading.block;
-            div()
-                .id(("outline-row", ix))
-                .role(Role::Link)
-                .aria_label(heading.text.clone())
-                .relative()
+            let row = div().id(("outline-row", ix));
+            keys::tab_stop(row, Role::Link, heading.text.clone(), theme)
                 .flex()
                 .items_center()
                 .h(px(24.))
@@ -142,11 +149,8 @@ impl DocumentEditor {
                     window.focus(&editor.focus, cx);
                 }))
         });
-        let close = div()
-            .id("outline-close")
-            .role(Role::Button)
-            .aria_label(tr("Close the outline"))
-            .relative()
+        let close = div().id("outline-close");
+        let close = keys::tab_stop(close, Role::Button, tr("Close the outline"), theme)
             .flex()
             .items_center()
             .justify_center()
@@ -160,12 +164,25 @@ impl DocumentEditor {
             ))
             .child(probe("outline-close", 0))
             .cursor_pointer()
-            .on_click(move |_, _, cx| toggle(space, cx));
+            .on_click(cx.listener(move |editor, event: &ClickEvent, window, cx| {
+                toggle(space, cx);
+                if matches!(event, ClickEvent::Keyboard(_)) {
+                    window.focus(&editor.focus, cx);
+                }
+            }));
         Some(
             div()
                 .id("outline")
                 .role(Role::Navigation)
                 .aria_label(tr("Outline"))
+                .track_focus(&self.outline_keys)
+                // Escape gives the note the keys; the outline stays.
+                .on_key_down(cx.listener(|editor, event: &KeyDownEvent, window, cx| {
+                    if keys::is_escape(event) {
+                        cx.stop_propagation();
+                        window.focus(&editor.focus, cx);
+                    }
+                }))
                 .absolute()
                 .top(px(TOP))
                 .right(px(12.))
@@ -196,6 +213,8 @@ impl DocumentEditor {
                 .child(
                     div()
                         .id("outline-rows")
+                        // Up and Down walk them too.
+                        .key_context(keys::ITEMS)
                         .flex()
                         .flex_col()
                         .overflow_y_scroll()

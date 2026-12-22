@@ -870,6 +870,12 @@ impl SpacesPage {
                     self.edit(cx, |library, now| library.open_space(id, now));
                 }
                 crate::editor::toggle_outline(id, cx);
+                if window.last_input_was_keyboard()
+                    && crate::editor::outline_open(id, cx)
+                    && let Some(editor) = self.workspace.read(cx).editor(id)
+                {
+                    editor.update(cx, |editor, cx| editor.focus_outline(window, cx));
+                }
             }
             NoteItem::Trash => self.trash_with_undo(id, cx),
             NoteItem::Beside => self

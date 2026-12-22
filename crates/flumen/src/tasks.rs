@@ -2897,14 +2897,7 @@ impl TasksPage {
                     }
                     return;
                 }
-                if let Some(insp) = &mut page.inspector
-                    && insp.open.take().is_some()
-                {
-                    insp.note_picker = None;
-                    if !keys::give_back_open(window, cx) {
-                        window.focus(&page.focus, cx);
-                    }
-                    cx.notify();
+                if page.shut_inspector_prop(window, cx) {
                     return;
                 }
                 if page.inspector.is_some() {

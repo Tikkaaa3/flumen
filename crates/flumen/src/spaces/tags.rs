@@ -1625,7 +1625,7 @@ impl SpacesPage {
                     .track_focus(&handle)
                     .role(Role::RadioButton)
                     .aria_label(label)
-                    .aria_selected(on)
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
                     .relative()
                     .flex()
                     .items_center()

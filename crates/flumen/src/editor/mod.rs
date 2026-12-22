@@ -22,7 +22,7 @@ mod find;
 mod gone;
 pub use find::{FindInNote, FindNext, FindPrev};
 pub(crate) use ink::Tool as DrawTool;
-pub use outline::toggle as toggle_outline;
+pub use outline::{is_open as outline_open, toggle as toggle_outline};
 pub use painter::{CHIP_PAD, CHIP_RADIUS};
 mod fit;
 pub mod icons;
@@ -776,6 +776,8 @@ pub struct DocumentEditor {
     cover_edit: Option<cover::CoverEdit>,
     /// The keys of Reposition, on its Cancel and Save.
     cover_keys: FocusHandle,
+    /// The outline, which takes the keys as they open it.
+    outline_keys: FocusHandle,
     /// Whether the Zoom dialog, from the zoom's percent, is open.
     zoom_menu: bool,
     /// Whether the last frame showed the note page at fit width.
@@ -1007,6 +1009,7 @@ impl DocumentEditor {
             cover_tone: Default::default(),
             cover_edit: None,
             cover_keys: cx.focus_handle().tab_stop(true),
+            outline_keys: cx.focus_handle(),
             zoom_menu: false,
             page_fitted: false,
             head_rows: 1,

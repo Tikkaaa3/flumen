@@ -603,7 +603,8 @@ impl TasksPage {
                 name,
                 theme,
             )
-            .aria_selected(on)
+            // A radio button's state is what it is toggled to.
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .relative()
             .p(px(2.))
             .rounded_full()

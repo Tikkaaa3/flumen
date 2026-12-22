@@ -211,6 +211,15 @@ pub fn give_back_open(window: &mut Window, cx: &mut App) -> bool {
     open.iter().any(|id| give_back(id, window, cx))
 }
 
+/// Whether an open menu, popover or dialog has the keys, so `Escape` is
+/// its own and closes nothing under it.
+pub fn held(window: &Window, cx: &App) -> bool {
+    cx.try_global::<Held>().is_some_and(|held| {
+        let mut areas = held.0.values();
+        areas.any(|area| area.keys.contains_focused(window, cx))
+    })
+}
+
 /// `Escape` pressed alone.
 pub fn is_escape(event: &KeyDownEvent) -> bool {
     event.keystroke.key == "escape" && !event.keystroke.modifiers.modified()

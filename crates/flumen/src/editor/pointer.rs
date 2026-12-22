@@ -2600,10 +2600,16 @@ impl DocumentEditor {
     /// picked, and show it. `Shift+Tab` with nothing picked goes on to leave
     /// the editor.
     pub(super) fn pick_in_turn(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        // With nothing to pick, as on an empty note space or an unmarked
+        // PDF, the keys go on to the rest of the window.
+        let leave = |dir, window: &mut Window, cx: &mut Context<Self>| match dir {
+            Dir::Forward => window.focus_next(cx),
+            Dir::Back => window.focus_prev(cx),
+        };
         // In draw mode, and on a note page, `Tab` walks what is drawn.
         if self.draw.is_some() || self.canvas.is_none() {
             if !self.pick_next_drawn(dir == Dir::Forward, window, cx) {
-                cx.propagate();
+                leave(dir, window, cx);
             }
             return;
         }
@@ -2657,7 +2663,7 @@ impl DocumentEditor {
             (Some(ix), Dir::Back) => Some(ix - 1),
         };
         let Some(next) = next else {
-            cx.propagate();
+            leave(dir, window, cx);
             return;
         };
         if let Some(shape) = next

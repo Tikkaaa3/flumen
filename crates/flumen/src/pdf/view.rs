@@ -2421,6 +2421,12 @@ impl PdfView {
                 .child(label)
                 .child(probe(id, 0))
         };
+        let why: SharedString = trf!(
+            "Flumen links to {path}, and nothing is there now. Locate finds it again; \
+             its tags and links stay.",
+            path = path
+        )
+        .into();
         div()
             .relative()
             .flex()
@@ -2432,15 +2438,14 @@ impl PdfView {
             .child(probe("pdf-missing", 0))
             .child(div().text_size(px(18.)).child(tr("File not found")))
             .child(
-                div()
-                    .max_w(px(480.))
-                    .text_size(px(13.))
-                    .text_color(theme.muted)
-                    .child(trf!(
-                        "Flumen links to {path}, and nothing is there now. Locate finds it again; \
-                         its tags and links stay.",
-                        path = path
-                    )),
+                crate::ui::says(
+                    div().id("pdf-missing-text"),
+                    spoken(tr("File not found"), &why),
+                )
+                .max_w(px(480.))
+                .text_size(px(13.))
+                .text_color(theme.muted)
+                .child(why),
             )
             .child(
                 div()
@@ -2476,6 +2481,12 @@ impl PdfView {
                 .child(label)
                 .child(probe(id, 0))
         };
+        let why: SharedString = trf!(
+            "{path} holds other pages than the PDF Flumen last saw. Use it for this \
+             note anyway?",
+            path = path
+        )
+        .into();
         div()
             .relative()
             .flex()
@@ -2491,15 +2502,14 @@ impl PdfView {
                     .child(tr("This isn’t the same file")),
             )
             .child(
-                div()
-                    .max_w(px(480.))
-                    .text_size(px(13.))
-                    .text_color(theme.muted)
-                    .child(trf!(
-                        "{path} holds other pages than the PDF Flumen last saw. Use it for this \
-                         note anyway?",
-                        path = path
-                    )),
+                crate::ui::says(
+                    div().id("pdf-confirm-text"),
+                    spoken(tr("This isn’t the same file"), &why),
+                )
+                .max_w(px(480.))
+                .text_size(px(13.))
+                .text_color(theme.muted)
+                .child(why),
             )
             .child(
                 div()
@@ -2520,8 +2530,18 @@ impl PdfView {
     }
 }
 
+/// A message's title and what it says under it, as a screen reader hears
+/// them.
+fn spoken(title: &str, note: &str) -> SharedString {
+    format!("{title}\n{note}").into()
+}
+
 fn message(title: &'static str, note: Option<SharedString>, theme: &Theme) -> gpui::AnyElement {
-    div()
+    let said = match &note {
+        Some(note) => spoken(title, note),
+        None => title.into(),
+    };
+    crate::ui::says(div().id("pdf-message-text"), said)
         .relative()
         .flex()
         .flex_col()

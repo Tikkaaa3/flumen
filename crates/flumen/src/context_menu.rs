@@ -471,6 +471,10 @@ fn menu_of<V: 'static>(
                     // closes with the row.
                     let swatch = keys::keep_keys_on_click(div().id(id));
                     keys::tab_stop(swatch, Role::MenuItemRadio, name, theme)
+                        .aria_toggled(match on {
+                            true => Toggled::True,
+                            false => Toggled::False,
+                        })
                         .relative()
                         .p(px(2.))
                         .rounded_full()

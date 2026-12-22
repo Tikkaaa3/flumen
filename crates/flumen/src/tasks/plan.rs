@@ -32,6 +32,9 @@ pub(super) enum InspectorProp {
 pub(super) struct InspectorState {
     pub task: TaskId,
     pub open: Option<InspectorProp>,
+    /// The control of each fact, in InspectorProp's order, which the keys
+    /// come back to as its editor closes.
+    prop_keys: [FocusHandle; 5],
     pub title: Entity<TextField>,
     pub title_synced: String,
     pub _title_subs: [Subscription; 3],
@@ -571,11 +574,7 @@ impl TasksPage {
             page.save_inspector_reminder(window, cx);
         });
         let r_cancel = cx.subscribe_in(&rem_time, window, |page, _, _: &Cancelled, window, cx| {
-            if let Some(insp) = &mut page.inspector {
-                insp.open = None;
-            }
-            window.focus(&page.focus, cx);
-            cx.notify();
+            page.shut_inspector_prop(window, cx);
         });
 
         let est_text = task.estimate().map(Estimate::typed).unwrap_or_default();
@@ -593,11 +592,7 @@ impl TasksPage {
             &estimate_field,
             window,
             |page, _, _: &Cancelled, window, cx| {
-                if let Some(insp) = &mut page.inspector {
-                    insp.open = None;
-                }
-                window.focus(&page.focus, cx);
-                cx.notify();
+                page.shut_inspector_prop(window, cx);
             },
         );
 
@@ -610,6 +605,7 @@ impl TasksPage {
                 .any(|(_, rule)| *rule == Some(r.rule()))
         });
         self.inspector = Some(InspectorState {
+            prop_keys: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             from_menu: false,
             snapshot,
             task: id,
@@ -718,6 +714,35 @@ impl TasksPage {
         }
     }
 
+    /// Closes the fact's editor that is open, and gives its control the
+    /// keys. False when none was open.
+    pub(super) fn shut_inspector_prop(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(insp) = &mut self.inspector else {
+            return false;
+        };
+        let Some(prop) = insp.open.take() else {
+            return false;
+        };
+        insp.note_picker = None;
+        window.focus(&insp.prop_keys[prop as usize], cx);
+        cx.notify();
+        true
+    }
+
+    /// A saved fact's control takes the keys its field gave up on Enter.
+    fn after_inspector_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.focused(cx).is_none()
+            && let Some(insp) = &self.inspector
+            && let Some(prop) = insp.open
+        {
+            window.focus(&insp.prop_keys[prop as usize], cx);
+        }
+    }
+
     fn toggle_inspector_prop(
         &mut self,
         prop: InspectorProp,
@@ -728,10 +753,7 @@ impl TasksPage {
             return;
         };
         if insp.open == Some(prop) {
-            insp.open = None;
-            insp.note_picker = None;
-            window.focus(&self.focus, cx);
-            cx.notify();
+            self.shut_inspector_prop(window, cx);
             return;
         }
         insp.open = Some(prop);
@@ -819,14 +841,14 @@ impl TasksPage {
                 })
                 .detach();
                 cx.subscribe_in(&picker, window, |page, _, _: &Dismissed, window, cx| {
-                    if let Some(insp) = &mut page.inspector {
-                        insp.open = None;
-                        insp.note_picker = None;
-                    }
-                    if page.inspector.as_ref().is_some_and(|insp| insp.from_menu) {
+                    let shut = page.shut_inspector_prop(window, cx);
+                    let from_menu = page.inspector.as_ref().is_some_and(|insp| insp.from_menu);
+                    if from_menu {
                         page.dismiss_inspector(cx);
                     }
-                    window.focus(&page.focus, cx);
+                    if from_menu || !shut {
+                        window.focus(&page.focus, cx);
+                    }
                     cx.notify();
                 })
                 .detach();
@@ -943,6 +965,7 @@ impl TasksPage {
         };
         if text.is_empty() {
             self.set_inspector_reminder(task, None, cx);
+            self.after_inspector_save(window, cx);
             return;
         }
         let Some((hour, minute)) = parse_hhmm(&text) else {
@@ -966,6 +989,7 @@ impl TasksPage {
             )))
         };
         self.set_inspector_reminder(task, reminder, cx);
+        self.after_inspector_save(window, cx);
     }
 
     /// Saves the typed estimate. One it can't read keeps the keys in the
@@ -992,6 +1016,7 @@ impl TasksPage {
             insp.estimate_refused = false;
         }
         self.change(cx, |library, now| library.set_estimate(task, estimate, now));
+        self.after_inspector_save(window, cx);
         cx.notify();
     }
 
@@ -1192,7 +1217,7 @@ impl TasksPage {
             let open = insp.open == Some(prop);
             ui::select_frame(
                 keys::tab_stop(
-                    div().id(row_id),
+                    div().id(row_id).track_focus(&insp.prop_keys[prop as usize]),
                     Role::Button,
                     trf!("{label}: {value}", label = label, value = value),
                     theme,
@@ -1377,7 +1402,9 @@ impl TasksPage {
         let notes_open = insp.open == Some(InspectorProp::Notes);
         let add_note = ui::button_frame(
             keys::tab_stop(
-                div().id("inspector-link-note"),
+                div()
+                    .id("inspector-link-note")
+                    .track_focus(&insp.prop_keys[InspectorProp::Notes as usize]),
                 Role::Button,
                 tr("Link a note"),
                 theme,

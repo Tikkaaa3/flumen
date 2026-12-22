@@ -823,7 +823,7 @@ impl SettingsPage {
         }
         if self.recorder == Recorder::Idle {
             // Only while the page or its section list has the keys: an overlay
-            // on top (search, a menu) and the Calendars link field keep their
+            // on top (search, a menu, its own too) and the Calendars link field keep their
             // own `Escape`, so it never closes the page over them.
             let typing = self
                 .calendars
@@ -835,7 +835,7 @@ impl SettingsPage {
                     .is_some_and(|ai| ai.read(cx).typing(window, cx));
             let keyed = self.focus.contains_focused(window, cx)
                 || self.nav_focus.contains_focused(window, cx);
-            let escape = escape && keyed && !typing;
+            let escape = escape && keyed && !typing && !keys::held(window, cx);
             if escape {
                 cx.emit(Dismissed);
             }
@@ -1422,9 +1422,12 @@ impl SettingsPage {
             setting_row(
                 tr("Keyboard shortcuts"),
                 None,
-                button("settings-keys-sheet", tr("Show"), theme).on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(crate::key_sheet::ToggleKeys), cx)
-                }),
+                button("settings-keys-sheet", tr("Show"), theme)
+                    // "Show" alone doesn't say what.
+                    .aria_label(tr("Keyboard shortcuts"))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::key_sheet::ToggleKeys), cx)
+                    }),
             )
             .into_any_element(),
         ];
