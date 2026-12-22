@@ -1384,10 +1384,11 @@ impl PdfView {
 
     fn copy(&mut self, cx: &mut Context<Self>) {
         self.with_selected(cx, |_, runs, cx| {
-            let text = joined(&runs);
-            if text.is_empty() {
+            // Pages with no text, as a scan's, leave the clipboard alone.
+            if runs.iter().all(|run| run.text.is_empty()) {
                 return;
             }
+            let text = joined(&runs);
             PdfReport::copied(cx, &text);
             crate::replay::write_clipboard(ClipboardItem::new_string(text), cx);
         });
