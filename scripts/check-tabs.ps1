@@ -148,6 +148,11 @@ $narrow = try {
     'it shows'
 } catch { $_.Exception.Message -replace '(?s)^.*?\.json: ' }
 Check ($narrow -ceq 'it shows') "the strip scrolls to a tab as it opens past its end ($narrow)"
+$again = try {
+    $null = Invoke-Flumen $narrowDir (Save-Replay 'narrow-again' @(Wait 'note-name'; Wait 'tab' 4))
+    'it shows'
+} catch { $_.Exception.Message -replace '(?s)^.*?\.json: ' }
+Check ($again -ceq 'it shows') "and a restart that opens on that tab shows it in the strip ($again)"
 
 $names = 5..1 | ForEach-Object { "Seeded Space $_" }
 $Space = @{}; foreach ($k in 1..5) { $Space[$k] = "Seeded Space $k" }

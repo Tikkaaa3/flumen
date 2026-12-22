@@ -462,6 +462,16 @@ impl Workspace {
                 .update(cx, |library, _| library.close_space());
         }
         workspace.ensure_shown(window, cx);
+        // The strip knows its own width once it has drawn, so the active tab
+        // comes into view in the frame after the first.
+        cx.on_next_frame(window, |_, window, cx| {
+            cx.on_next_frame(window, |workspace, _, cx| {
+                workspace
+                    .strip_scroll
+                    .scroll_to_item(workspace.tabs.active_index());
+                cx.notify();
+            });
+        });
         workspace.save(cx);
         if session_tabs != SessionTabs::Unchanged {
             workspace.write();
@@ -751,6 +761,7 @@ impl Workspace {
         match (ui.page(), ui.open_space()) {
             (Page::Spaces, Some(id)) if keyed.note() != Some(id) => {
                 self.tabs.open(id);
+                self.strip_scroll.scroll_to_item(self.tabs.active_index());
                 self.switched_at = Some(Instant::now());
                 changed = true;
             }
@@ -1686,16 +1697,14 @@ impl Workspace {
         .child(probe("notes-bar-toggle", 0))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::shell::ToggleNotes), cx));
         let strip_open = self.strip_menu.is_some();
-        let actions = icon_button(
+        let actions = keys::first_stop(icon_button(
             "tab-actions",
             icon::MORE,
             tr("Tab actions"),
             H,
             if strip_open { Lit::Open } else { Lit::Off },
             &theme,
-        )
-        // Out of the Tab walk with the strip's other buttons.
-        .tab_index(-1)
+        ))
         .aria_expanded(strip_open)
         .tooltip(crate::key_sheet::tooltip(tr("Tab actions"), &[]))
         .child(probe("tab-actions", 0))

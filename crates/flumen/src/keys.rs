@@ -80,6 +80,13 @@ pub fn walk<E: InteractiveElement>(element: E) -> E {
         .on_action(|_: &FocusPrev, window: &mut Window, cx: &mut App| window.focus_prev(cx))
 }
 
+/// Puts a control `tab_stop` made before the window's other stops. For one
+/// in the title bar, which is drawn between a note's tools and its text:
+/// there, `Shift+Tab` from the text would meet it before the tools.
+pub fn first_stop<E: InteractiveElement>(control: E) -> E {
+    control.tab_index(-1)
+}
+
 /// Makes a clickable control a tab stop that shows the focus ring while
 /// the keys reach it, and that a screen reader announces as `name`, a
 /// `role`. The ring is a shadow, so it moves nothing.
