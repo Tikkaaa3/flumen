@@ -523,7 +523,11 @@ fn print_focus(snapshot: &Snapshot) {
                 path = format!("{}/{path}", above.name());
                 up = above.parent().and_then(named);
             }
-            let shared = if folder.shared_with_ai() { " shared" } else { "" };
+            let shared = if folder.shared_with_ai() {
+                " shared"
+            } else {
+                ""
+            };
             format!("folder {path:?}{shared}")
         })
         .collect();
