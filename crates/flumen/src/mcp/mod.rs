@@ -12,6 +12,7 @@ mod clients;
 mod connect;
 
 mod images;
+mod json_text;
 mod publish;
 mod settings;
 mod settings_ui;

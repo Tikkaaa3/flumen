@@ -24,6 +24,9 @@ raw-window-handle = "=0.6.2"
 regex = "=1.13.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "=1.0.154"
+# Reads Codex's config.toml before and after Connect edits it; the build
+# already uses this version.
+toml = { version = "=1.2.1", default-features = false, features = ["std", "serde", "parse"] }
 tray-icon = "=0.26.1"
 # Which Windows font covers a typed PDF note's text; GPUI already builds
 # this version.

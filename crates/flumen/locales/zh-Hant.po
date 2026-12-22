@@ -4525,6 +4525,24 @@ msgstr "重新啟動 {app}（或開啟新對話）即可使用 Flumen。"
 msgid "Couldn’t read config: {error}"
 msgstr "無法讀取組態檔：{error}"
 
+#. An error in Settings, AI apps: a part of an AI app's settings file has the
+#. wrong shape. Keep "mcp" in quotes as it is: it is a name in the file.
+#: mcp/clients.rs
+msgid "\"mcp\" must be a JSON object"
+msgstr "\"mcp\" 必須是 JSON 物件"
+
+#. An error in Settings, AI apps: a part of an AI app's settings file has the
+#. wrong shape. Keep "servers" in quotes as it is: it is a name in the file.
+#: mcp/clients.rs
+msgid "\"servers\" must be a JSON object"
+msgstr "\"servers\" 必須是 JSON 物件"
+
+#. An error in Settings, AI apps: a part of an AI app's settings file has the
+#. wrong shape. Keep "mcpServers" in quotes as it is: it is a name in the file.
+#: mcp/clients.rs
+msgid "\"mcpServers\" must be a JSON object"
+msgstr "\"mcpServers\" 必須是 JSON 物件"
+
 #. An error in Settings, AI apps: an AI app's settings file ("config") isn't
 #. valid JSON, so Flumen didn't change it. {error} is the parser's reason, in
 #. English, such as "expected value at line 3 column 5".
@@ -4539,12 +4557,6 @@ msgstr "組態檔中的 JSON 無效（{error}）"
 msgid "Config root must be a JSON object"
 msgstr "組態檔的根必須是 JSON 物件"
 
-#. An error in Settings, AI apps: a part of an AI app's settings file has the
-#. wrong shape. Keep "servers" in quotes as it is: it is a name in the file.
-#: mcp/clients.rs
-msgid "\"servers\" must be a JSON object"
-msgstr "\"servers\" 必須是 JSON 物件"
-
 #. An error in Settings, AI apps: Flumen couldn't write an AI app's settings
 #. file ("config") out as JSON. {error} is the reason, in English.
 #: mcp/clients.rs
@@ -4558,17 +4570,18 @@ msgstr "無法將組態序列化為 JSON：{error}"
 msgid "Couldn’t read {file}: {error}"
 msgstr "無法讀取 {file}：{error}"
 
-#. An error in Settings, AI apps: a part of an AI app's settings file has the
-#. wrong shape. Keep "mcpServers" in quotes as it is: it is a name in the file.
+#. An error in Settings, AI apps, about the Codex settings file. "Inline" and
+#. "dotted keys" are two ways of writing that file (TOML), and a table is a
+#. [section] of it. Keep config.toml and [mcp_servers.flumen] as they are.
 #: mcp/clients.rs
-msgid "\"mcpServers\" must be a JSON object"
-msgstr "\"mcpServers\" 必須是 JSON 物件"
+msgid "config.toml holds its MCP servers, or Flumen’s entry, inline or with dotted keys, so Flumen left the file alone. Give each server a table of its own, as [mcp_servers.flumen], and try again."
+msgstr "config.toml 以行內方式或帶點的鍵寫入了 MCP 伺服器或 Flumen 的項目，因此 Flumen 未更動該檔案。請讓每個伺服器使用單獨的表格，如 [mcp_servers.flumen]，然後重試。"
 
-#. An error in Settings, AI apps: a part of an AI app's settings file has the
-#. wrong shape. Keep "mcp" in quotes as it is: it is a name in the file.
+#. An error in Settings, AI apps or other places that save a file. {file} is a
+#. file path. {error} is the reason from Windows, often in English.
 #: mcp/clients.rs
-msgid "\"mcp\" must be a JSON object"
-msgstr "\"mcp\" 必須是 JSON 物件"
+msgid "Couldn’t save {file}: {error}"
+msgstr "無法儲存 {file}：{error}"
 
 #. An error in Settings, AI apps, about the Codex settings file. Keep
 #. config.toml, "command", "args" and [mcp_servers.flumen] as they are: they are
@@ -4616,12 +4629,6 @@ msgstr "{file} 是指向網路路徑的連結，因此 Flumen 未更動它"
 #: mcp/clients.rs
 msgid "Couldn’t create {folder}: {error}"
 msgstr "無法建立 {folder}：{error}"
-
-#. An error in Settings, AI apps or other places that save a file. {file} is a
-#. file path. {error} is the reason from Windows, often in English.
-#: mcp/clients.rs
-msgid "Couldn’t save {file}: {error}"
-msgstr "無法儲存 {file}：{error}"
 
 #. An error in Settings, AI apps, when the AI apps settings file can't be saved.
 #. Keep mcp.json as it is. {error} is the reason from Windows, often in English.

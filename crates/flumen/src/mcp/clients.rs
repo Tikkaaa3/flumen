@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::McpCommand;
+use super::json_text;
 use super::settings::{McpSettings, WayIn};
 
 /// What an AI app's config holds for Flumen: the program and its arguments.
@@ -832,12 +833,7 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
 pub fn write_mcp_entries(client: &DetectedClient, command: &McpCommand) -> Result<(), String> {
     let entry = entry_of(command, client.kind);
     for path in &client.files.mcp_configs {
-        match client.kind.format() {
-            ConfigFormat::McpServersJson => merge_json_file(path, &entry)?,
-            ConfigFormat::OpenCodeJson => merge_opencode_file(path, &entry)?,
-            ConfigFormat::CodexToml => merge_toml_file(path, &entry)?,
-            ConfigFormat::VsCodeJson => merge_vscode_file(path, &entry)?,
-        }
+        merge_file(client.kind.format(), path, &entry)?;
     }
     Ok(())
 }
@@ -858,18 +854,9 @@ fn entry_of(command: &McpCommand, kind: ClientKind) -> Entry {
 /// atomically, leaving all other MCP servers and settings untouched.
 pub fn remove_mcp_entries(client: &DetectedClient) -> Result<(), String> {
     for path in &client.files.mcp_configs {
-        remove_entry_at(client.kind.format(), path, SERVER_KEY)?;
+        remove_file(client.kind.format(), path, SERVER_KEY)?;
     }
     Ok(())
-}
-
-fn remove_entry_at(format: ConfigFormat, path: &Path, key: &str) -> Result<(), String> {
-    match format {
-        ConfigFormat::McpServersJson => remove_json_file(path, key),
-        ConfigFormat::OpenCodeJson => remove_opencode_file(path, key),
-        ConfigFormat::CodexToml => remove_toml_file(path, key),
-        ConfigFormat::VsCodeJson => remove_vscode_file(path, key),
-    }
 }
 
 /// Whether `found`, under the old `focus` key, is what an older Focus wrote:
@@ -904,7 +891,7 @@ pub fn has_legacy_entry_in(kind: ClientKind, files: &AppFiles) -> bool {
 /// `client` that holds one, leaving every other server as it was.
 pub fn remove_legacy_mcp_entries(client: &DetectedClient) -> Result<(), String> {
     for path in legacy_entry_configs(client.kind.format(), &client.files) {
-        remove_entry_at(client.kind.format(), &path, LEGACY_SERVER_KEY)?;
+        remove_file(client.kind.format(), &path, LEGACY_SERVER_KEY)?;
     }
     Ok(())
 }
@@ -949,11 +936,14 @@ fn read_entry_at(format: ConfigFormat, path: &Path, key: &str) -> Result<Option<
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(trf!("Couldn’t read config: {error}", error = err)),
     };
+    read_entry_in(format, key, &raw)
+}
+
+/// The entry under `key` in a config's text, if it has one.
+fn read_entry_in(format: ConfigFormat, key: &str, raw: &str) -> Result<Option<Entry>, String> {
     match format {
-        ConfigFormat::McpServersJson => read_json_command(key, &raw),
-        ConfigFormat::OpenCodeJson => read_opencode_command(key, &raw),
-        ConfigFormat::CodexToml => Ok(read_toml_command(key, &raw)),
-        ConfigFormat::VsCodeJson => read_vscode_command(key, &raw),
+        ConfigFormat::CodexToml => read_toml_command(key, raw),
+        _ => read_json_entry(format, key, raw),
     }
 }
 
@@ -1000,116 +990,169 @@ fn normalize_path_str(raw: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// VS Code JSON (`servers.flumen = { type: "stdio", command, args }`)
+// JSON configs, edited in their text (`json_text`)
 // ---------------------------------------------------------------------------
 
-fn read_vscode_command(key: &str, raw: &str) -> Result<Option<Entry>, String> {
-    let clean = raw.trim_start_matches('\u{feff}').trim();
-    if clean.is_empty() {
-        return Ok(None);
+impl ConfigFormat {
+    /// The member that holds an app's MCP servers, and what to say when it
+    /// isn't an object. The TOML format has its own.
+    fn servers(self) -> (&'static str, &'static str) {
+        match self {
+            ConfigFormat::OpenCodeJson => ("mcp", tr("\"mcp\" must be a JSON object")),
+            ConfigFormat::VsCodeJson => ("servers", tr("\"servers\" must be a JSON object")),
+            ConfigFormat::McpServersJson | ConfigFormat::CodexToml => {
+                ("mcpServers", tr("\"mcpServers\" must be a JSON object"))
+            }
+        }
     }
-    let val: Value = serde_json::from_str(clean)
-        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
-    let Some(servers_val) = obj.get("servers") else {
+
+    /// The members of Flumen's entry.
+    fn members(self, entry: &Entry) -> Vec<(&'static str, Value)> {
+        match self {
+            ConfigFormat::OpenCodeJson => {
+                let command: Vec<&String> =
+                    std::iter::once(&entry.command).chain(&entry.args).collect();
+                vec![
+                    ("type", json!("local")),
+                    ("command", json!(command)),
+                    ("enabled", json!(true)),
+                ]
+            }
+            ConfigFormat::VsCodeJson => vec![
+                ("type", json!("stdio")),
+                ("command", json!(entry.command)),
+                ("args", json!(entry.args)),
+            ],
+            ConfigFormat::McpServersJson | ConfigFormat::CodexToml => vec![
+                ("command", json!(entry.command)),
+                ("args", json!(entry.args)),
+            ],
+        }
+    }
+}
+
+/// The MCP servers a JSON config holds, `None` when it names none.
+fn json_servers(format: ConfigFormat, raw: &str) -> Result<Option<Map<String, Value>>, String> {
+    let Some(root) =
+        json_text::parse(raw).map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?
+    else {
         return Ok(None);
     };
-    let servers = servers_val
-        .as_object()
-        .ok_or_else(|| tr("\"servers\" must be a JSON object").to_owned())?;
-    let Some(server) = servers.get(key) else {
+    let Value::Object(mut root) = root else {
+        return Err(tr("Config root must be a JSON object").to_owned());
+    };
+    let (name, not_object) = format.servers();
+    match root.remove(name) {
+        None => Ok(None),
+        Some(Value::Object(servers)) => Ok(Some(servers)),
+        Some(_) => Err(not_object.to_owned()),
+    }
+}
+
+fn read_json_entry(format: ConfigFormat, key: &str, raw: &str) -> Result<Option<Entry>, String> {
+    let servers = json_servers(format, raw)?;
+    let Some(server) = servers.as_ref().and_then(|servers| servers.get(key)) else {
         return Ok(None);
     };
-    let command = server
-        .get("command")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
+    if format == ConfigFormat::OpenCodeJson {
+        if server.get("enabled").and_then(Value::as_bool) == Some(false) {
+            // Surface as outdated/needs-update so clicking Update re-enables it.
+            return Ok(Some(Entry {
+                command: String::new(),
+                args: Vec::new(),
+            }));
+        }
+        let mut parts = string_list(server.get("command")).into_iter();
+        return Ok(Some(Entry {
+            command: parts.next().unwrap_or_default(),
+            args: parts.collect(),
+        }));
+    }
     Ok(Some(Entry {
-        command,
+        command: server
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
         args: string_list(server.get("args")),
     }))
 }
 
-fn merge_vscode_str(raw: &str, entry: &Entry) -> Result<String, String> {
-    let clean = raw.trim_start_matches('\u{feff}').trim();
-    let mut root = if clean.is_empty() {
-        Value::Object(Map::new())
-    } else {
-        serde_json::from_str::<Value>(clean)
-            .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?
+fn merge_json_str(format: ConfigFormat, raw: &str, entry: &Entry) -> Result<String, String> {
+    let failed = |e: String| trf!("Failed to serialize JSON config: {error}", error = e);
+    let (name, _) = format.servers();
+    let members = format.members(entry);
+    let whole = || {
+        Value::Object(
+            members
+                .iter()
+                .map(|(k, v)| ((*k).into(), v.clone()))
+                .collect(),
+        )
     };
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
-    let servers = obj
-        .entry("servers".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| tr("\"servers\" must be a JSON object").to_owned())?;
-    match servers.get_mut(SERVER_KEY).and_then(Value::as_object_mut) {
-        Some(existing) => {
-            existing.insert("type".to_owned(), json!("stdio"));
-            existing.insert("command".to_owned(), json!(entry.command));
-            existing.insert("args".to_owned(), json!(entry.args));
+    let servers = json_servers(format, raw)?;
+    if raw.trim_start_matches('\u{feff}').trim().is_empty() {
+        let mut root = Map::new();
+        if format == ConfigFormat::OpenCodeJson {
+            root.insert("$schema".into(), json!("https://opencode.ai/config.json"));
         }
-        None => {
-            servers.insert(
-                SERVER_KEY.to_owned(),
-                json!({ "type": "stdio", "command": entry.command, "args": entry.args }),
-            );
+        root.insert(name.into(), json!({ (SERVER_KEY): whole() }));
+        let mut out = serde_json::to_string_pretty(&root).map_err(|e| failed(e.to_string()))?;
+        out.push('\n');
+        return Ok(out);
+    }
+    let Some(servers) = servers else {
+        return json_text::set(raw, &[], name, &json!({ (SERVER_KEY): whole() })).map_err(failed);
+    };
+    let Some(existing) = servers.get(SERVER_KEY).and_then(Value::as_object) else {
+        return json_text::set(raw, &[name], SERVER_KEY, &whole()).map_err(failed);
+    };
+    // What the user added to Flumen's entry stays.
+    let mut out = raw.to_owned();
+    for (member, value) in &members {
+        if existing.get(*member) != Some(value) {
+            out = json_text::set(&out, &[name, SERVER_KEY], member, value).map_err(failed)?;
         }
     }
-    let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
-    out.push('\n');
     Ok(out)
 }
 
-fn remove_vscode_str(key: &str, raw: &str) -> Result<Option<String>, String> {
-    let clean = raw.trim_start_matches('\u{feff}').trim();
-    if clean.is_empty() {
+fn remove_json_str(format: ConfigFormat, key: &str, raw: &str) -> Result<Option<String>, String> {
+    if json_servers(format, raw)?.is_none_or(|servers| !servers.contains_key(key)) {
         return Ok(None);
     }
-    let mut root: Value = serde_json::from_str(clean)
-        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
-    let Some(servers_val) = obj.get_mut("servers") else {
-        return Ok(None);
-    };
-    let servers = servers_val
-        .as_object_mut()
-        .ok_or_else(|| tr("\"servers\" must be a JSON object").to_owned())?;
-    if servers.remove(key).is_none() {
-        return Ok(None);
-    }
-    let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
-    out.push('\n');
-    Ok(Some(out))
+    json_text::remove(raw, &[format.servers().0], key)
+        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))
 }
 
-fn merge_vscode_file(path: &Path, entry: &Entry) -> Result<(), String> {
+// ---------------------------------------------------------------------------
+// The config files
+// ---------------------------------------------------------------------------
+
+fn merge_file(format: ConfigFormat, path: &Path, entry: &Entry) -> Result<(), String> {
     let raw = read_config(path)?.unwrap_or_default();
-    if holds_entry(read_vscode_command(SERVER_KEY, &raw), entry) {
+    if holds_entry(read_entry_in(format, SERVER_KEY, &raw), entry) {
         return Ok(());
     }
-    let updated = merge_vscode_str(&raw, entry)?;
+    let updated = match format {
+        ConfigFormat::CodexToml => merge_toml_str(&raw, entry)?,
+        _ => merge_json_str(format, &raw, entry)?,
+    };
     write_config_atomic(path, updated.as_bytes())
 }
 
-fn remove_vscode_file(path: &Path, key: &str) -> Result<(), String> {
+fn remove_file(format: ConfigFormat, path: &Path, key: &str) -> Result<(), String> {
     let Some(raw) = read_config(path)? else {
         return Ok(());
     };
-    let Some(updated) = remove_vscode_str(key, &raw)? else {
-        return Ok(());
+    let updated = match format {
+        ConfigFormat::CodexToml => remove_toml_str(key, &raw)?,
+        _ => remove_json_str(format, key, &raw)?,
     };
-    write_config_atomic(path, updated.as_bytes())
+    match updated {
+        Some(updated) => write_config_atomic(path, updated.as_bytes()),
+        None => Ok(()),
+    }
 }
 
 /// Whether a config already holds exactly Flumen's entry, so writing it
@@ -1133,274 +1176,11 @@ fn read_config(path: &Path) -> Result<Option<String>, String> {
 }
 
 // ---------------------------------------------------------------------------
-// JSON config (`mcpServers.flumen`)
-// ---------------------------------------------------------------------------
-
-fn read_json_command(key: &str, raw: &str) -> Result<Option<Entry>, String> {
-    let clean = raw.trim_start_matches('\u{feff}').trim();
-    if clean.is_empty() {
-        return Ok(None);
-    }
-    let val: Value = serde_json::from_str(clean)
-        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
-    let Some(servers_val) = obj.get("mcpServers") else {
-        return Ok(None);
-    };
-    let servers = servers_val
-        .as_object()
-        .ok_or_else(|| tr("\"mcpServers\" must be a JSON object").to_owned())?;
-    let Some(server) = servers.get(key) else {
-        return Ok(None);
-    };
-    let command = server
-        .get("command")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let args = string_list(server.get("args"));
-    Ok(Some(Entry { command, args }))
-}
-
-fn merge_json_str(raw: &str, entry: &Entry) -> Result<String, String> {
-    let clean = raw.trim_start_matches('\u{feff}').trim();
-    let mut root = if clean.is_empty() {
-        Value::Object(Map::new())
-    } else {
-        serde_json::from_str::<Value>(clean)
-            .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?
-    };
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
-    let servers = obj
-        .entry("mcpServers".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| tr("\"mcpServers\" must be a JSON object").to_owned())?;
-
-    if let Some(existing) = servers.get_mut(SERVER_KEY).and_then(Value::as_object_mut) {
-        existing.insert("command".to_owned(), json!(entry.command));
-        existing.insert("args".to_owned(), json!(entry.args));
-    } else {
-        servers.insert(
-            SERVER_KEY.to_owned(),
-            json!({ "command": entry.command, "args": entry.args }),
-        );
-    }
-
-    let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
-    out.push('\n');
-    Ok(out)
-}
-
-fn remove_json_str(key: &str, raw: &str) -> Result<Option<String>, String> {
-    let clean = raw.trim_start_matches('\u{feff}').trim();
-    if clean.is_empty() {
-        return Ok(None);
-    }
-    let mut root: Value = serde_json::from_str(clean)
-        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
-    let Some(servers_val) = obj.get_mut("mcpServers") else {
-        return Ok(None);
-    };
-    let servers = servers_val
-        .as_object_mut()
-        .ok_or_else(|| tr("\"mcpServers\" must be a JSON object").to_owned())?;
-    if servers.remove(key).is_none() {
-        return Ok(None);
-    }
-    let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
-    out.push('\n');
-    Ok(Some(out))
-}
-
-fn merge_json_file(path: &Path, entry: &Entry) -> Result<(), String> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => {
-            return Err(trf!(
-                "Couldn’t read {file}: {error}",
-                file = file_label(path),
-                error = err
-            ));
-        }
-    };
-    if holds_entry(read_json_command(SERVER_KEY, &raw), entry) {
-        return Ok(());
-    }
-    let updated = merge_json_str(&raw, entry)?;
-    write_config_atomic(path, updated.as_bytes())
-}
-
-fn remove_json_file(path: &Path, key: &str) -> Result<(), String> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => {
-            return Err(trf!(
-                "Couldn’t read {file}: {error}",
-                file = file_label(path),
-                error = err
-            ));
-        }
-    };
-    let Some(updated) = remove_json_str(key, &raw)? else {
-        return Ok(());
-    };
-    write_config_atomic(path, updated.as_bytes())
-}
-
-// ---------------------------------------------------------------------------
-// OpenCode JSON (`mcp.flumen = { type: "local", command: ["..."], enabled: true }`)
-// ---------------------------------------------------------------------------
-
-fn read_opencode_command(key: &str, raw: &str) -> Result<Option<Entry>, String> {
-    let clean = raw.trim_start_matches('\u{feff}').trim();
-    if clean.is_empty() {
-        return Ok(None);
-    }
-    let val: Value = serde_json::from_str(clean)
-        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
-    let Some(mcp_val) = obj.get("mcp") else {
-        return Ok(None);
-    };
-    let mcp = mcp_val
-        .as_object()
-        .ok_or_else(|| tr("\"mcp\" must be a JSON object").to_owned())?;
-    let Some(server) = mcp.get(key) else {
-        return Ok(None);
-    };
-    if server.get("enabled").and_then(Value::as_bool) == Some(false) {
-        // Surface as outdated/needs-update so clicking Update re-enables it.
-        return Ok(Some(Entry {
-            command: String::new(),
-            args: Vec::new(),
-        }));
-    }
-    let mut parts = string_list(server.get("command")).into_iter();
-    let command = parts.next().unwrap_or_default();
-    Ok(Some(Entry {
-        command,
-        args: parts.collect(),
-    }))
-}
-
-fn merge_opencode_str(raw: &str, entry: &Entry) -> Result<String, String> {
-    let clean = raw.trim_start_matches('\u{feff}').trim();
-    let mut root = if clean.is_empty() {
-        json!({ "$schema": "https://opencode.ai/config.json" })
-    } else {
-        serde_json::from_str::<Value>(clean)
-            .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?
-    };
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
-    let mcp = obj
-        .entry("mcp".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| tr("\"mcp\" must be a JSON object").to_owned())?;
-
-    let mut parts = vec![entry.command.clone()];
-    parts.extend(entry.args.iter().cloned());
-    if let Some(existing) = mcp.get_mut(SERVER_KEY).and_then(Value::as_object_mut) {
-        existing.insert("type".to_owned(), json!("local"));
-        existing.insert("command".to_owned(), json!(parts));
-        existing.insert("enabled".to_owned(), json!(true));
-    } else {
-        mcp.insert(
-            SERVER_KEY.to_owned(),
-            json!({
-                "type": "local",
-                "command": parts,
-                "enabled": true
-            }),
-        );
-    }
-
-    let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
-    out.push('\n');
-    Ok(out)
-}
-
-fn remove_opencode_str(key: &str, raw: &str) -> Result<Option<String>, String> {
-    let clean = raw.trim_start_matches('\u{feff}').trim();
-    if clean.is_empty() {
-        return Ok(None);
-    }
-    let mut root: Value = serde_json::from_str(clean)
-        .map_err(|e| trf!("Invalid JSON in config ({error})", error = e))?;
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| tr("Config root must be a JSON object").to_owned())?;
-    let Some(mcp_val) = obj.get_mut("mcp") else {
-        return Ok(None);
-    };
-    let mcp = mcp_val
-        .as_object_mut()
-        .ok_or_else(|| tr("\"mcp\" must be a JSON object").to_owned())?;
-    if mcp.remove(key).is_none() {
-        return Ok(None);
-    }
-    let mut out = serde_json::to_string_pretty(&root)
-        .map_err(|e| trf!("Failed to serialize JSON config: {error}", error = e))?;
-    out.push('\n');
-    Ok(Some(out))
-}
-
-fn merge_opencode_file(path: &Path, entry: &Entry) -> Result<(), String> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => {
-            return Err(trf!(
-                "Couldn’t read {file}: {error}",
-                file = file_label(path),
-                error = err
-            ));
-        }
-    };
-    if holds_entry(read_opencode_command(SERVER_KEY, &raw), entry) {
-        return Ok(());
-    }
-    let updated = merge_opencode_str(&raw, entry)?;
-    write_config_atomic(path, updated.as_bytes())
-}
-
-fn remove_opencode_file(path: &Path, key: &str) -> Result<(), String> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => {
-            return Err(trf!(
-                "Couldn’t read {file}: {error}",
-                file = file_label(path),
-                error = err
-            ));
-        }
-    };
-    let Some(updated) = remove_opencode_str(key, &raw)? else {
-        return Ok(());
-    };
-    write_config_atomic(path, updated.as_bytes())
-}
-
-// ---------------------------------------------------------------------------
 // TOML config (Codex `~/.codex/config.toml` -> `[mcp_servers.flumen]`)
+//
+// The file is read with a TOML parser and edited line by line, so comments
+// and layout stay. Every edit is read back before it is written: were
+// anything but Flumen's table to differ, the file is left alone.
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1410,102 +1190,182 @@ enum TomlSection {
     Sub,
 }
 
-fn classify_toml_header(key: &str, line: &str) -> Option<TomlSection> {
+/// The dotted path of a `[table]` or `[[array.of.tables]]` header line, and
+/// whether it is an array; `None` when the line is not a header. Quoted
+/// parts may hold `]`, `.` or `#`, as in `[projects.'C:\work\[id]']`.
+fn toml_header_path(line: &str) -> Option<(Vec<String>, bool)> {
     let trimmed = line.trim();
-    if !trimmed.starts_with('[') || trimmed.starts_with("[[") {
-        return None;
+    let (array, inner) = match trimmed.strip_prefix("[[") {
+        Some(inner) => (true, inner),
+        None => (false, trimmed.strip_prefix('[')?),
+    };
+    let (parts, rest) = parse_toml_key(inner)?;
+    let rest = rest.strip_prefix(if array { "]]" } else { "]" })?.trim();
+    (rest.is_empty() || rest.starts_with('#')).then_some((parts, array))
+}
+
+/// The dotted key at the start of `s`, made of bare, `"basic"` (with
+/// escapes) and `'literal'` parts, and what follows it with spaces
+/// skipped; `None` when `s` doesn't start with a key.
+fn parse_toml_key(s: &str) -> Option<(Vec<String>, &str)> {
+    let mut parts = Vec::new();
+    let mut rest = s.trim_start();
+    loop {
+        let (part, after) = match rest.chars().next()? {
+            '"' | '\'' => parse_toml_string(rest)?,
+            _ => {
+                let end = rest
+                    .find(|c: char| c.is_whitespace() || "[]=.#\"'".contains(c))
+                    .unwrap_or(rest.len());
+                if end == 0 {
+                    return None;
+                }
+                (rest[..end].to_owned(), &rest[end..])
+            }
+        };
+        parts.push(part);
+        rest = after.trim_start();
+        match rest.strip_prefix('.') {
+            Some(next) => rest = next.trim_start(),
+            None => return Some((parts, rest)),
+        }
     }
-    let close = trimmed.find(']')?;
-    let rest = trimmed[close + 1..].trim();
-    if !rest.is_empty() && !rest.starts_with('#') {
-        return None;
+}
+
+/// For each line, whether it starts inside a value that began on a line
+/// above: a `"""` or `'''` string, or an array or inline table still open.
+/// A line there that looks like a header or a key is part of that value.
+fn toml_lines_inside(lines: &[&str]) -> Vec<bool> {
+    let mut open: Option<&str> = None;
+    let mut depth = 0usize;
+    lines
+        .iter()
+        .map(|line| {
+            let inside = open.is_some() || depth > 0;
+            if !inside && toml_header_path(line).is_some() {
+                return false;
+            }
+            let mut rest = *line;
+            loop {
+                if let Some(delim) = open {
+                    let Some(end) = toml_multiline_end(rest, delim) else {
+                        break;
+                    };
+                    open = None;
+                    rest = &rest[end..];
+                    continue;
+                }
+                let Some(ix) = rest.find(['#', '"', '\'', '[', ']', '{', '}']) else {
+                    break;
+                };
+                let tail = &rest[ix..];
+                match tail.as_bytes()[0] {
+                    b'#' => break,
+                    b'[' | b'{' => {
+                        depth += 1;
+                        rest = &tail[1..];
+                    }
+                    b']' | b'}' => {
+                        depth = depth.saturating_sub(1);
+                        rest = &tail[1..];
+                    }
+                    _ => {
+                        let long = ["\"\"\"", "'''"].into_iter().find(|d| tail.starts_with(d));
+                        if let Some(delim) = long {
+                            open = Some(delim);
+                            rest = &tail[3..];
+                        } else if let Some((_, after)) = parse_toml_string(tail) {
+                            rest = after;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            inside
+        })
+        .collect()
+}
+
+/// Where a `"""` or `'''` string that is open at the start of `rest` ends:
+/// the byte just past its closing quotes, which may take up to two more
+/// quotes that belong to the text.
+fn toml_multiline_end(rest: &str, delim: &str) -> Option<usize> {
+    let quote = delim.chars().next()?;
+    let mut chars = rest.char_indices();
+    while let Some((ix, ch)) = chars.next() {
+        if quote == '"' && ch == '\\' {
+            chars.next();
+        } else if rest[ix..].starts_with(delim) {
+            let extra = rest[ix + 3..]
+                .chars()
+                .take(2)
+                .take_while(|c| *c == quote)
+                .count();
+            return Some(ix + 3 + extra);
+        }
     }
-    let header = &trimmed[1..close];
-    let parts: Vec<String> = split_toml_dotted_key(header);
-    if parts.len() == 2 && parts[0] == "mcp_servers" && parts[1] == key {
+    None
+}
+
+fn classify_toml_header(key: &str, line: &str) -> Option<TomlSection> {
+    let (parts, array) = toml_header_path(line)?;
+    let under_key = parts.len() >= 2 && parts[0] == "mcp_servers" && parts[1] == key;
+    if under_key && parts.len() == 2 && !array {
         Some(TomlSection::Main)
-    } else if parts.len() > 2 && parts[0] == "mcp_servers" && parts[1] == key {
+    } else if under_key {
+        // `[mcp_servers.flumen.env]`, or an array of tables inside Flumen's.
         Some(TomlSection::Sub)
     } else {
+        // Every other header, `[[...]]` arrays included, ends Flumen's table.
         Some(TomlSection::Other)
     }
 }
 
-fn split_toml_dotted_key(header: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for ch in header.chars() {
-        if let Some(q) = quote {
-            if escaped {
-                cur.push(ch);
-                escaped = false;
-            } else if q == '"' && ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                quote = None;
-            } else {
-                cur.push(ch);
-            }
-        } else {
-            match ch {
-                '"' | '\'' => quote = Some(ch),
-                '.' => {
-                    parts.push(cur.trim().to_owned());
-                    cur.clear();
-                }
-                _ => cur.push(ch),
-            }
+/// Whether `key` is defined in `raw` without its own `[mcp_servers.<key>]`
+/// header: inline (`flumen = { ... }` under `[mcp_servers]`) or with dotted
+/// keys (`mcp_servers.flumen.command = ...`), or `mcp_servers` itself is
+/// inline. Flumen can't edit those safely, and adding a table beside them
+/// would define the key twice.
+fn toml_entry_is_inline(key: &str, raw: &str) -> bool {
+    let mut table: Vec<String> = Vec::new();
+    let lines: Vec<&str> = raw.trim_start_matches('\u{feff}').lines().collect();
+    let inside = toml_lines_inside(&lines);
+    for (line, inside) in lines.into_iter().zip(inside) {
+        if inside {
+            continue;
+        }
+        if let Some((parts, _)) = toml_header_path(line) {
+            table = parts;
+            continue;
+        }
+        let Some((keys, value)) = toml_key_value(line) else {
+            continue;
+        };
+        let mut path = table.clone();
+        path.extend(keys);
+        if path.first().is_none_or(|first| first != "mcp_servers") {
+            continue;
+        }
+        let ours = table.len() < 2 && path.len() >= 2 && path[1] == key;
+        // `mcp_servers = { ... }` closes the whole table to new entries.
+        let closed = path.len() == 1 && value.starts_with('{');
+        if ours || closed {
+            return true;
         }
     }
-    if !cur.trim().is_empty() || !parts.is_empty() {
-        parts.push(cur.trim().to_owned());
-    }
-    parts
+    false
 }
 
-/// The value of `key = ...` on `line`, unparsed, when the line assigns it.
-fn toml_assignment<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let trimmed = line.trim();
-    if trimmed.starts_with('#') {
-        return None;
-    }
-    let eq = trimmed.find('=')?;
-    (trimmed[..eq].trim() == key).then(|| trimmed[eq + 1..].trim())
+/// The key and the unparsed value of a `key = value` line.
+fn toml_key_value(line: &str) -> Option<(Vec<String>, &str)> {
+    let (keys, rest) = parse_toml_key(line)?;
+    Some((keys, rest.strip_prefix('=')?.trim()))
 }
 
-fn parse_toml_command_assignment(line: &str) -> Option<String> {
-    parse_toml_string_literal(toml_assignment(line, "command")?)
-}
-
-/// `args = ["--mcp", ...]` on one line, as Flumen writes it.
-fn parse_toml_args_assignment(line: &str) -> Option<Vec<String>> {
-    let rhs = toml_assignment(line, "args")?;
-    let inner = rhs.strip_prefix('[')?;
-    let close = inner.rfind(']')?;
-    let mut out = Vec::new();
-    let mut rest = inner[..close].trim();
-    while !rest.is_empty() {
-        let item = parse_toml_string_literal(rest)?;
-        // Skip past the closing quote of this item, then a comma.
-        let quote = rest.chars().next()?;
-        let mut end = 1;
-        let mut escaped = false;
-        for (ix, ch) in rest.char_indices().skip(1) {
-            if escaped {
-                escaped = false;
-            } else if quote == '"' && ch == '\\' {
-                escaped = true;
-            } else if ch == quote {
-                end = ix + ch.len_utf8();
-                break;
-            }
-        }
-        out.push(item);
-        rest = rest[end..].trim_start().trim_start_matches(',').trim();
-    }
-    Some(out)
+/// Whether `line` assigns `key`.
+fn toml_assigns(line: &str, key: &str) -> bool {
+    toml_key_value(line).is_some_and(|(keys, _)| keys.len() == 1 && keys[0] == key)
 }
 
 fn toml_args_line(args: &[String]) -> String {
@@ -1516,43 +1376,47 @@ fn toml_args_line(args: &[String]) -> String {
     format!("args = [{}]", items.join(", "))
 }
 
-fn parse_toml_string_literal(raw: &str) -> Option<String> {
-    let mut chars = raw.chars();
-    let quote = chars.next()?;
+/// The `"basic"` or `'literal'` string at the start of `raw`, and what
+/// follows its closing quote. An escape TOML doesn't know is kept as
+/// written.
+fn parse_toml_string(raw: &str) -> Option<(String, &str)> {
+    let quote = raw.chars().next()?;
+    let body = raw.get(1..)?;
     match quote {
         '\'' => {
-            let mut out = String::new();
-            for ch in chars {
-                if ch == '\'' {
-                    return Some(out);
-                }
-                out.push(ch);
-            }
-            None
+            let end = body.find('\'')?;
+            Some((body[..end].to_owned(), &body[end + 1..]))
         }
         '"' => {
             let mut out = String::new();
-            let mut escaped = false;
-            for ch in chars {
-                if escaped {
-                    match ch {
-                        '\\' => out.push('\\'),
-                        '"' => out.push('"'),
-                        'n' => out.push('\n'),
-                        'r' => out.push('\r'),
-                        't' => out.push('\t'),
-                        other => {
-                            out.push('\\');
-                            out.push(other);
+            let mut chars = body.char_indices();
+            while let Some((ix, ch)) = chars.next() {
+                match ch {
+                    '"' => return Some((out, &body[ix + 1..])),
+                    '\\' => {
+                        let (_, esc) = chars.next()?;
+                        match esc {
+                            '\\' => out.push('\\'),
+                            '"' => out.push('"'),
+                            'n' => out.push('\n'),
+                            'r' => out.push('\r'),
+                            't' => out.push('\t'),
+                            'b' => out.push('\u{8}'),
+                            'f' => out.push('\u{c}'),
+                            'u' | 'U' => {
+                                let len = if esc == 'u' { 4 } else { 8 };
+                                let hex: String =
+                                    chars.by_ref().take(len).map(|(_, c)| c).collect();
+                                let code = u32::from_str_radix(&hex, 16).ok();
+                                out.push(code.and_then(char::from_u32)?);
+                            }
+                            other => {
+                                out.push('\\');
+                                out.push(other);
+                            }
                         }
                     }
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    return Some(out);
-                } else {
-                    out.push(ch);
+                    other => out.push(other),
                 }
             }
             None
@@ -1576,46 +1440,104 @@ fn escape_toml_basic_string(s: &str) -> String {
     out
 }
 
-fn read_toml_command(key: &str, raw: &str) -> Option<Entry> {
+/// What config.toml holds; an error, with its line, when it is no TOML.
+fn parse_toml(raw: &str) -> Result<toml::Table, String> {
     let clean = raw.trim_start_matches('\u{feff}');
-    let mut section = TomlSection::Other;
-    let mut command = None;
-    let mut args = Vec::new();
-    for line in clean.lines() {
-        if let Some(next) = classify_toml_header(key, line) {
-            section = next;
-            continue;
+    clean.parse::<toml::Table>().map_err(|e| {
+        let at = e.span().map_or(0, |span| span.start.min(clean.len()));
+        let line = clean.as_bytes()[..at]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count()
+            + 1;
+        trf!(
+            "Couldn’t read {file}: {error}",
+            file = "config.toml",
+            error = format!("{} (line {line})", e.message())
+        )
+    })
+}
+
+fn read_toml_command(key: &str, raw: &str) -> Result<Option<Entry>, String> {
+    let table = parse_toml(raw)?;
+    let Some(server) = table
+        .get("mcp_servers")
+        .and_then(|servers| servers.get(key))
+    else {
+        return Ok(None);
+    };
+    let args = server.get("args").and_then(toml::Value::as_array);
+    Ok(Some(Entry {
+        command: server
+            .get("command")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        args: args
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    }))
+}
+
+fn inline_toml_entry() -> String {
+    tr("config.toml holds its MCP servers, or Flumen’s entry, inline or with dotted keys, so Flumen left the file alone. Give each server a table of its own, as [mcp_servers.flumen], and try again.").to_owned()
+}
+
+/// Refuses an edit of `raw` into `new` unless everything but the server
+/// `key` reads as it did.
+fn check_toml_edit(key: &str, raw: &str, new: &str) -> Result<(), String> {
+    // As text: a `nan` doesn't equal itself.
+    let others = |text: &str| -> Result<String, String> {
+        let mut table = parse_toml(text)?;
+        if let Some(toml::Value::Table(servers)) = table.get_mut("mcp_servers") {
+            servers.remove(key);
+            // An empty table says as much as none.
+            if servers.is_empty() {
+                table.remove("mcp_servers");
+            }
         }
-        if section != TomlSection::Main {
-            continue;
-        }
-        if command.is_none()
-            && let Some(cmd) = parse_toml_command_assignment(line)
-        {
-            command = Some(cmd);
-        } else if let Some(found) = parse_toml_args_assignment(line) {
-            args = found;
-        }
+        Ok(format!("{table:?}"))
+    };
+    match others(raw)? == others(new)? {
+        true => Ok(()),
+        false => Err(trf!(
+            "Couldn’t save {file}: {error}",
+            file = "config.toml",
+            error = "the change would have altered other settings"
+        )),
     }
-    command.map(|command| Entry { command, args })
 }
 
 fn merge_toml_str(raw: &str, entry: &Entry) -> Result<String, String> {
-    let clean = raw.trim_start_matches('\u{feff}');
+    parse_toml(raw)?;
+    if toml_entry_is_inline(SERVER_KEY, raw) {
+        return Err(inline_toml_entry());
+    }
+    let (bom, clean) = raw.split_at(raw.len() - raw.trim_start_matches('\u{feff}').len());
     let nl = if clean.contains("\r\n") { "\r\n" } else { "\n" };
-    let cmd_line = format!("command = \"{}\"", escape_toml_basic_string(&entry.command));
-    let args_line = toml_args_line(&entry.args);
+    let cmd_line = format!(
+        "command = \"{}\"{nl}",
+        escape_toml_basic_string(&entry.command)
+    );
+    let args_line = format!("{}{nl}", toml_args_line(&entry.args));
 
-    let lines: Vec<&str> = clean.lines().collect();
+    let lines: Vec<&str> = clean.split_inclusive('\n').collect();
     let mut section = TomlSection::Other;
     let mut own_header_idx: Option<usize> = None;
     let mut own_cmd_idx: Option<usize> = None;
     let mut own_args_idx: Option<usize> = None;
+    let inside = toml_lines_inside(&lines);
 
     for (idx, line) in lines.iter().enumerate() {
+        if inside[idx] {
+            continue;
+        }
         if let Some(next) = classify_toml_header(SERVER_KEY, line) {
             section = next;
-            if next == TomlSection::Main && own_header_idx.is_none() {
+            if next == TomlSection::Main {
                 own_header_idx = Some(idx);
             }
             continue;
@@ -1623,161 +1545,122 @@ fn merge_toml_str(raw: &str, entry: &Entry) -> Result<String, String> {
         if section != TomlSection::Main {
             continue;
         }
-        if own_cmd_idx.is_none() && parse_toml_command_assignment(line).is_some() {
+        if toml_assigns(line, "command") {
             own_cmd_idx = Some(idx);
-        } else if own_args_idx.is_none() && toml_assignment(line, "args").is_some() {
+        } else if toml_assigns(line, "args") {
             own_args_idx = Some(idx);
         }
     }
 
     // Flumen rewrites `command` and `args` one line each. A value that goes
     // on over more lines would be left half there, so it is refused.
-    let one_line =
-        |idx: Option<usize>, parse: &dyn Fn(&str) -> bool| idx.is_none_or(|idx| parse(lines[idx]));
-    if !one_line(own_args_idx, &|line| {
-        parse_toml_args_assignment(line).is_some()
-    }) || !one_line(own_cmd_idx, &|line| {
-        parse_toml_command_assignment(line).is_some()
-    }) {
+    let goes_on =
+        |idx: Option<usize>| idx.is_some_and(|idx| inside.get(idx + 1).copied() == Some(true));
+    if goes_on(own_args_idx) || goes_on(own_cmd_idx) {
         return Err(tr("Flumen’s entry in config.toml spans several lines, so Flumen left the file alone. Put its command and args on one line each, or remove [mcp_servers.flumen].").to_owned());
     }
-    let mut out_lines: Vec<String> = lines.into_iter().map(str::to_owned).collect();
+    let mut out: Vec<String> = lines.into_iter().map(str::to_owned).collect();
+    if let Some(last) = out.last_mut()
+        && !last.ends_with('\n')
+    {
+        last.push_str(nl);
+    }
     if let Some(cmd_idx) = own_cmd_idx {
-        out_lines[cmd_idx] = cmd_line;
+        out[cmd_idx] = cmd_line;
         match own_args_idx {
-            Some(args_idx) => out_lines[args_idx] = args_line,
-            None => out_lines.insert(cmd_idx + 1, args_line),
+            Some(args_idx) => out[args_idx] = args_line,
+            None => out.insert(cmd_idx + 1, args_line),
         }
     } else if let Some(hdr_idx) = own_header_idx {
         if let Some(args_idx) = own_args_idx {
-            out_lines.remove(args_idx);
+            out.remove(args_idx);
         }
-        out_lines.insert(hdr_idx + 1, args_line);
-        out_lines.insert(hdr_idx + 1, cmd_line);
+        out.insert(hdr_idx + 1, args_line);
+        out.insert(hdr_idx + 1, cmd_line);
     } else {
-        // Append a fresh `[mcp_servers.flumen]` table cleanly at EOF.
-        while out_lines.last().is_some_and(|l| l.trim().is_empty()) {
-            out_lines.pop();
+        // A new table at the end, after a blank line that goes with it.
+        if !out.is_empty() {
+            out.push(nl.to_owned());
         }
-        if !out_lines.is_empty() {
-            out_lines.push(String::new());
-        }
-        out_lines.push(format!("[mcp_servers.{SERVER_KEY}]"));
-        out_lines.push(cmd_line);
-        out_lines.push(args_line);
+        out.push(format!("[mcp_servers.{SERVER_KEY}]{nl}"));
+        out.push(cmd_line);
+        out.push(args_line);
     }
-
-    let mut out = out_lines.join(nl);
-    out.push_str(nl);
+    let out = format!("{bom}{}", out.concat());
+    check_toml_edit(SERVER_KEY, raw, &out)?;
     Ok(out)
 }
 
-fn remove_toml_str(key: &str, raw: &str) -> Option<String> {
-    let clean = raw.trim_start_matches('\u{feff}');
+/// `raw` without the server `key`, or `None` when it has none.
+fn remove_toml_str(key: &str, raw: &str) -> Result<Option<String>, String> {
+    if read_toml_command(key, raw)?.is_none() {
+        return Ok(None);
+    }
+    if toml_entry_is_inline(key, raw) {
+        return Err(inline_toml_entry());
+    }
+    let (bom, clean) = raw.split_at(raw.len() - raw.trim_start_matches('\u{feff}').len());
     let nl = if clean.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut section = TomlSection::Other;
+    let mut ours = false;
     let mut kept: Vec<&str> = Vec::new();
     // The lines of Flumen's table since its last key: comments and blanks
     // there may be the user's, above the table that follows.
     let mut tail: Vec<&str> = Vec::new();
-    let mut removed_any = false;
+    let lines: Vec<&str> = clean.split_inclusive('\n').collect();
+    let inside = toml_lines_inside(&lines);
 
-    for line in clean.lines() {
-        if let Some(next) = classify_toml_header(key, line) {
-            let leaving = matches!(section, TomlSection::Main | TomlSection::Sub);
-            section = next;
-            if matches!(section, TomlSection::Main | TomlSection::Sub) {
-                removed_any = true;
+    for (line, inside) in lines.into_iter().zip(inside) {
+        let header = match inside {
+            true => None,
+            false => classify_toml_header(key, line),
+        };
+        if let Some(next) = header {
+            let leaving = ours;
+            ours = next != TomlSection::Other;
+            if ours {
                 tail.clear();
-                // Trim one preceding blank separator line if we just left one.
-                if kept.last().is_some_and(|l| l.trim().is_empty()) {
-                    kept.pop();
-                }
                 continue;
             }
             if leaving {
-                keep_comments(&mut kept, &mut tail);
+                keep_comments(&mut kept, &mut tail, nl);
             }
         }
-        if matches!(section, TomlSection::Main | TomlSection::Sub) {
-            removed_any = true;
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                tail.push(line);
-            } else {
-                tail.clear();
-            }
+        if !ours {
+            kept.push(line);
             continue;
         }
-        kept.push(line);
+        let trimmed = line.trim();
+        if !inside && (trimmed.is_empty() || trimmed.starts_with('#')) {
+            tail.push(line);
+        } else {
+            tail.clear();
+        }
     }
-    keep_comments(&mut kept, &mut tail);
-
-    if !removed_any {
-        return None;
+    if ours {
+        if tail.iter().any(|line| !line.trim().is_empty()) {
+            keep_comments(&mut kept, &mut tail, nl);
+        } else if kept.last().is_some_and(|line| line.trim().is_empty()) {
+            // The blank line Connect put above its table at the end.
+            kept.pop();
+        }
     }
-    while kept.last().is_some_and(|l| l.trim().is_empty()) {
-        kept.pop();
-    }
-    if kept.is_empty() {
-        return Some(String::new());
-    }
-    let mut out = kept.join(nl);
-    out.push_str(nl);
-    Some(out)
+    let out = format!("{bom}{}", kept.concat());
+    check_toml_edit(key, raw, &out)?;
+    Ok(Some(out))
 }
 
 /// The comment lines at the end of Flumen's removed table, kept: Flumen
 /// writes no comments, so they are the user's, written above the table
 /// that follows (or at the end of the file). A blank line keeps them
 /// apart from what is kept above.
-fn keep_comments<'a>(kept: &mut Vec<&'a str>, tail: &mut Vec<&'a str>) {
-    let Some(first) = tail.iter().position(|l| l.trim().starts_with('#')) else {
-        tail.clear();
-        return;
-    };
-    if kept.last().is_some_and(|l| !l.trim().is_empty()) {
-        kept.push("");
+fn keep_comments<'a>(kept: &mut Vec<&'a str>, tail: &mut Vec<&'a str>, nl: &'a str) {
+    if let Some(first) = tail.iter().position(|l| l.trim().starts_with('#')) {
+        if kept.last().is_some_and(|l| !l.trim().is_empty()) {
+            kept.push(nl);
+        }
+        kept.extend(tail.drain(first..));
     }
-    kept.extend(tail.drain(first..));
     tail.clear();
-}
-
-fn merge_toml_file(path: &Path, entry: &Entry) -> Result<(), String> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => {
-            return Err(trf!(
-                "Couldn’t read {file}: {error}",
-                file = file_label(path),
-                error = err
-            ));
-        }
-    };
-    if holds_entry(Ok(read_toml_command(SERVER_KEY, &raw)), entry) {
-        return Ok(());
-    }
-    let updated = merge_toml_str(&raw, entry)?;
-    write_config_atomic(path, updated.as_bytes())
-}
-
-fn remove_toml_file(path: &Path, key: &str) -> Result<(), String> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => {
-            return Err(trf!(
-                "Couldn’t read {file}: {error}",
-                file = file_label(path),
-                error = err
-            ));
-        }
-    };
-    let Some(updated) = remove_toml_str(key, &raw) else {
-        return Ok(());
-    };
-    write_config_atomic(path, updated.as_bytes())
 }
 
 // ---------------------------------------------------------------------------
@@ -1942,6 +1825,14 @@ mod tests {
         }
     }
 
+    fn toml_entry(key: &str, raw: &str) -> Option<Entry> {
+        read_toml_command(key, raw).unwrap()
+    }
+
+    fn removed_toml(key: &str, raw: &str) -> Option<String> {
+        remove_toml_str(key, raw).unwrap()
+    }
+
     #[test]
     fn json_merge_preserves_existing_keys_and_servers() {
         let existing = r#"{
@@ -1951,19 +1842,21 @@ mod tests {
   }
 }"#;
         let exe = r"C:\Users\alice\AppData\Local\Programs\Flumen\flumen.exe";
-        let merged = merge_json_str(existing, &entry(exe)).unwrap();
+        let merged = merge_json_str(ConfigFormat::McpServersJson, existing, &entry(exe)).unwrap();
         let val: Value = serde_json::from_str(&merged).unwrap();
         assert_eq!(val["theme"], "dark");
         assert_eq!(val["mcpServers"]["other"]["command"], "npx");
         assert_eq!(val["mcpServers"]["flumen"]["command"], exe);
         assert_eq!(val["mcpServers"]["flumen"]["args"], json!(["--mcp"]));
         assert_eq!(
-            read_json_command(SERVER_KEY, &merged).unwrap(),
+            read_json_entry(ConfigFormat::McpServersJson, SERVER_KEY, &merged).unwrap(),
             Some(entry(exe))
         );
 
         // Disconnecting removes only `flumen` and keeps everything else intact.
-        let removed = remove_json_str(SERVER_KEY, &merged).unwrap().unwrap();
+        let removed = remove_json_str(ConfigFormat::McpServersJson, SERVER_KEY, &merged)
+            .unwrap()
+            .unwrap();
         let val2: Value = serde_json::from_str(&removed).unwrap();
         assert_eq!(val2["theme"], "dark");
         assert_eq!(val2["mcpServers"]["other"]["command"], "npx");
@@ -1985,8 +1878,10 @@ mod tests {
     #[test]
     fn json_merge_refuses_corrupt_json_without_overwriting() {
         let broken = "{ not valid json";
-        assert!(merge_json_str(broken, &entry("flumen.exe")).is_err());
-        assert!(read_json_command(SERVER_KEY, broken).is_err());
+        assert!(
+            merge_json_str(ConfigFormat::McpServersJson, broken, &entry("flumen.exe")).is_err()
+        );
+        assert!(read_json_entry(ConfigFormat::McpServersJson, SERVER_KEY, broken).is_err());
     }
 
     #[test]
@@ -1997,23 +1892,20 @@ mod tests {
         assert!(merged.contains("# User Codex config"));
         assert!(merged.contains("[mcp_servers.github]"));
         assert!(merged.contains("args = [\"--mcp\"]"));
-        assert_eq!(read_toml_command(SERVER_KEY, &merged), Some(entry(exe)));
+        assert_eq!(toml_entry(SERVER_KEY, &merged), Some(entry(exe)));
 
         // Updating an existing `[mcp_servers.flumen]` replaces `command` and
         // `args` and preserves extra keys.
         let with_extra = format!("{merged}startup_timeout_sec = 20\n");
         let new_exe = r"D:\Flumen\flumen.exe";
         let updated = merge_toml_str(&with_extra, &entry(new_exe)).unwrap();
-        assert_eq!(
-            read_toml_command(SERVER_KEY, &updated),
-            Some(entry(new_exe))
-        );
+        assert_eq!(toml_entry(SERVER_KEY, &updated), Some(entry(new_exe)));
         assert_eq!(updated.matches("args = ").count(), 1);
         assert!(updated.contains("startup_timeout_sec = 20"));
 
         // Removing strips `[mcp_servers.flumen]` cleanly and leaves `[mcp_servers.github]`.
-        let removed = remove_toml_str(SERVER_KEY, &updated).unwrap();
-        assert_eq!(read_toml_command(SERVER_KEY, &removed), None);
+        let removed = removed_toml(SERVER_KEY, &updated).unwrap();
+        assert_eq!(toml_entry(SERVER_KEY, &removed), None);
         assert!(removed.contains("# User Codex config"));
         assert!(removed.contains("[mcp_servers.github]"));
         assert!(!removed.contains("startup_timeout_sec = 20"));
@@ -2022,17 +1914,401 @@ mod tests {
     #[test]
     fn a_comment_above_the_table_after_flumens_stays() {
         let raw = "model = \"gpt-5\"\n\n[mcp_servers.flumen]\ncommand = \"C:\\\\F\\\\flumen.exe\"\nargs = [\"--mcp\"]\n\n# My GitHub server, keep it\n# second line\n[mcp_servers.github]\ncommand = \"gh-mcp\"\n# the end\n";
-        let removed = remove_toml_str(SERVER_KEY, raw).unwrap();
+        let removed = removed_toml(SERVER_KEY, raw).unwrap();
         assert_eq!(
             removed,
             "model = \"gpt-5\"\n\n# My GitHub server, keep it\n# second line\n[mcp_servers.github]\ncommand = \"gh-mcp\"\n# the end\n"
         );
         // At the end of the file, a comment after Flumen's keys stays too.
         let last = "[mcp_servers.flumen]\ncommand = \"x\"\n# mine\n";
-        assert_eq!(remove_toml_str(SERVER_KEY, last).unwrap(), "# mine\n");
+        assert_eq!(removed_toml(SERVER_KEY, last).unwrap(), "# mine\n");
         // A key between a comment and the next table takes the comment.
         let inner = "[mcp_servers.flumen]\n# about command\ncommand = \"x\"\n[a]\nb = 1\n";
-        assert_eq!(remove_toml_str(SERVER_KEY, inner).unwrap(), "[a]\nb = 1\n");
+        assert_eq!(removed_toml(SERVER_KEY, inner).unwrap(), "[a]\nb = 1\n");
+    }
+
+    #[test]
+    fn arrays_of_tables_around_flumens_table_are_never_touched() {
+        let flumen = "[mcp_servers.flumen]\nargs = [\"--mcp\"]\n";
+        let before = "[[skills.config]]\nname = \"a\"\ncommand = \"keep-a\"\n";
+        let between = "[[hooks.Stop]]\ncommand = \"notify\"\nargs = [\"done\"]\n";
+        let after = "[[skills.config]]\nname = \"b\"\ncommand = \"keep-b\"\n\n[profiles.work]\nmodel = \"o3\"\n";
+        let raw = format!("{before}\n{flumen}\n{between}\n{after}");
+
+        // Update when Flumen's table lost its `command`: the user's hook keeps
+        // its own `command` and `args`.
+        let exe = r"C:\F\flumen.exe";
+        let updated = merge_toml_str(&raw, &entry(exe)).unwrap();
+        assert_eq!(toml_entry(SERVER_KEY, &updated), Some(entry(exe)));
+        for part in [before, between, after] {
+            assert!(updated.contains(part), "lost {part:?} in {updated}");
+        }
+        assert_eq!(updated.matches("[mcp_servers.flumen]").count(), 1);
+
+        // Remove: only Flumen's table goes.
+        let removed = removed_toml(SERVER_KEY, &updated).unwrap();
+        assert!(!removed.contains("mcp_servers.flumen"));
+        assert!(!removed.contains("flumen.exe"));
+        for part in [before, between, after] {
+            assert!(removed.contains(part), "lost {part:?} in {removed}");
+        }
+
+        // An array of tables appended right after Flumen's table at the end.
+        let tail = format!(
+            "{flumen}command = \"{}\"\n\n[[skills.config]]\nname = \"c\"\n",
+            "x"
+        );
+        let removed = removed_toml(SERVER_KEY, &tail).unwrap();
+        assert_eq!(removed, "[[skills.config]]\nname = \"c\"\n");
+        // One inside Flumen's own table goes with it.
+        let inner = "[mcp_servers.flumen]\ncommand = \"x\"\n[[mcp_servers.flumen.hooks]]\nrun = 1\n[a]\nb = 1\n";
+        assert_eq!(removed_toml(SERVER_KEY, inner).unwrap(), "[a]\nb = 1\n");
+    }
+
+    #[test]
+    fn toml_headers_with_quoted_keys_are_read_whole() {
+        type Header<'a> = Option<(Vec<&'a str>, bool)>;
+        let cases: [(&str, Header); 9] = [
+            (
+                r"[projects.'C:\work\[id]']",
+                Some((vec!["projects", r"C:\work\[id]"], false)),
+            ),
+            (
+                "[ mcp_servers . \"my]srv\" ]  # mine",
+                Some((vec!["mcp_servers", "my]srv"], false)),
+            ),
+            (
+                "[[a.'b]]c'.\"d.e\"]]",
+                Some((vec!["a", "b]]c", "d.e"], true)),
+            ),
+            (r#"["\u0041\"]\\"]"#, Some((vec![r#"A"]\"#], false))),
+            ("[a] # [b]", Some((vec!["a"], false))),
+            ("[a]b", None),
+            ("[\"a]", None),
+            ("[]", None),
+            ("x = [1]", None),
+        ];
+        for (line, want) in cases {
+            let want =
+                want.map(|(parts, array)| (parts.into_iter().map(str::to_owned).collect(), array));
+            assert_eq!(toml_header_path(line), want, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_table_with_a_bracket_in_its_quoted_name_is_kept() {
+        let exe = r"C:\F\flumen.exe";
+        let project = "[projects.'C:\\work\\app\\[id]']\ntrust_level = \"trusted\"\n";
+        let server = "[mcp_servers.\"my]srv\"]\ncommand = \"mine\"\nargs = [\"a\"]\n";
+        let profile = "[profiles.work]\nmodel = \"o3\"\n";
+        // Flumen's table without its `command`, so Update has to add one.
+        let flumen = "[mcp_servers.flumen]\nargs = [\"--mcp\"]\n";
+        let layouts = [
+            format!("{project}\n{flumen}\n{profile}"),
+            format!("{profile}\n{flumen}\n{project}\n{server}"),
+            format!("{flumen}\n{server}\n{project}"),
+            format!("{project}\n{server}\n{flumen}"),
+        ];
+        for raw in layouts {
+            let updated = merge_toml_str(&raw, &entry(exe)).unwrap();
+            assert_eq!(toml_entry(SERVER_KEY, &updated), Some(entry(exe)));
+            assert_eq!(updated.matches("[mcp_servers.flumen]").count(), 1);
+            for part in [project, server, profile] {
+                if raw.contains(part) {
+                    assert!(updated.contains(part), "lost {part:?} in {updated}");
+                }
+            }
+
+            let removed = removed_toml(SERVER_KEY, &updated).unwrap();
+            assert!(!removed.contains("mcp_servers.flumen"), "{removed}");
+            assert!(!removed.contains("flumen.exe"), "{removed}");
+            for part in [project, server, profile] {
+                if raw.contains(part) {
+                    assert!(removed.contains(part), "lost {part:?} in {removed}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_header_inside_a_multiline_string_is_text() {
+        let exe = r"C:\F\flumen.exe";
+        let notes = "[profiles.work]\nnotes = \"\"\"\n[mcp_servers.flumen]\ncommand = \"fake\"\n\"\"\"\nmodel = \"o3\"\nmore = '''\n[x]\n'''\n";
+        assert_eq!(toml_entry(SERVER_KEY, notes), None);
+        assert_eq!(removed_toml(SERVER_KEY, notes), None);
+        let merged = merge_toml_str(notes, &entry(exe)).unwrap();
+        assert!(merged.starts_with(notes), "{merged}");
+        assert_eq!(toml_entry(SERVER_KEY, &merged), Some(entry(exe)));
+        assert_eq!(removed_toml(SERVER_KEY, &merged).unwrap(), notes);
+        // Inside Flumen's own table, the string goes with the table.
+        let own = "[mcp_servers.flumen]\ncommand = \"x\"\ndoc = \"\"\"\n[a]\n# not a comment\n\"\"\"\n[b]\nc = 1\n";
+        assert_eq!(removed_toml(SERVER_KEY, own).unwrap(), "[b]\nc = 1\n");
+    }
+
+    #[test]
+    fn an_inline_or_dotted_flumen_entry_is_refused() {
+        let exe = r"C:\F\flumen.exe";
+        for raw in [
+            "[mcp_servers]\nflumen = { command = \"x\", args = [] }\n",
+            "[mcp_servers]\nflumen.command = \"x\"\n",
+            "mcp_servers.flumen.command = \"x\"\n",
+            "mcp_servers.\"flumen\" = { command = \"x\" }\n",
+            "mcp_servers = { github = { command = \"gh\" } }\n",
+        ] {
+            let err = merge_toml_str(raw, &entry(exe)).unwrap_err();
+            assert!(err.contains("inline"), "{raw}: {err}");
+        }
+        // Other servers written inline are fine, and so is Flumen's own table.
+        for raw in [
+            "[mcp_servers]\ngithub = { command = \"gh\" }\n",
+            "[mcp_servers.flumen]\ncommand = \"x\"\n[mcp_servers.flumen.env]\nA = \"1\"\n",
+            "[mcp_servers.github]\nflumen = 1\n",
+        ] {
+            let merged = merge_toml_str(raw, &entry(exe)).unwrap();
+            assert_eq!(toml_entry(SERVER_KEY, &merged), Some(entry(exe)));
+        }
+    }
+
+    #[test]
+    fn a_codex_config_is_byte_for_byte_the_same_after_connect_and_disconnect() {
+        let exe = r"C:\F\flumen.exe";
+        for raw in [
+            "",
+            "model = \"o3\"\n",
+            // An array over several lines, one of which reads like a header.
+            "notify = [\n  \"x\",\n  # [mcp_servers.flumen]\n]\nm = [\n[\"mcp_servers\"],\n[1, 2],\n]\n[a]\nb = 1\n",
+            // Windows line ends, with a string that has Unix ones.
+            "# mine\r\nx = \"\"\"\na\nb\"\"\"\r\n\r\n[a]\r\nb = 1 # c\r\n",
+            "\u{feff}model = \"o3\"\n",
+            "[a]\nb = 1\n\n\n",
+            "[mcp_servers.github]\ncommand = \"gh\"\n\n# the end\n",
+            "[mcp_servers]\ngithub = { command = \"gh\", args = [\"[x]\"] }\n",
+            "x = nan\ny = 2026-12-22T10:00:00Z\nz = { a = [1, { b = \"]\" }] }\n",
+            "q = \"a # b [c\"\nr = 'C:\\[d'\n\"s]\" = 1\n[[t]]\nu = 1\n[[t]]\nu = 2\n",
+        ] {
+            let with = merge_toml_str(raw, &entry(exe)).unwrap();
+            assert!(with.starts_with(raw), "{with:?}");
+            assert_eq!(toml_entry(SERVER_KEY, &with), Some(entry(exe)));
+            assert_eq!(
+                merge_toml_str(&with, &entry(exe)).unwrap(),
+                with,
+                "again changes nothing"
+            );
+            // Another path, as after a move: only Flumen's line differs.
+            let moved = merge_toml_str(&with, &entry(r"D:\flumen.exe")).unwrap();
+            assert_eq!(removed_toml(SERVER_KEY, &moved).as_deref(), Some(raw));
+            assert_eq!(removed_toml(SERVER_KEY, &with).as_deref(), Some(raw));
+            assert_eq!(removed_toml(SERVER_KEY, raw), None);
+        }
+    }
+
+    #[test]
+    fn a_value_over_several_lines_in_flumens_table_goes_whole() {
+        // The array holds what looks like the next table's header.
+        let raw = "[mcp_servers.flumen]\ncommand = \"x\"\nenv_vars = [\n  [\"a\"],\n[\"b\"],\n]\n\n# next\n[a]\nb = 1\n";
+        assert_eq!(
+            removed_toml(SERVER_KEY, raw).unwrap(),
+            "# next\n[a]\nb = 1\n"
+        );
+        let updated = merge_toml_str(raw, &entry(r"C:\F\flumen.exe")).unwrap();
+        assert!(updated.contains("env_vars = [\n  [\"a\"],\n[\"b\"],\n]\n"));
+        assert_eq!(updated.matches("command = ").count(), 1);
+    }
+
+    #[test]
+    fn an_inline_flumen_entry_is_not_said_to_be_gone() {
+        let raw = "[mcp_servers]\nflumen = { command = \"x\" }\n";
+        assert!(
+            remove_toml_str(SERVER_KEY, raw)
+                .unwrap_err()
+                .contains("inline")
+        );
+        assert_eq!(
+            removed_toml(SERVER_KEY, "[mcp_servers]\nx = { command = \"x\" }\n"),
+            None
+        );
+    }
+
+    /// Every app's config in its own format, with what the user keeps there:
+    /// another server, settings, and comments where the format has them.
+    fn configs() -> [(ConfigFormat, &'static str); 5] {
+        [
+            (
+                ConfigFormat::McpServersJson,
+                "{\n  \"numStartups\": 12,\n  \"mcpServers\": {\n    \"other\": {\n      \"command\": \"npx\"\n    }\n  },\n  \"cost\": 0.10\n}\n",
+            ),
+            (
+                ConfigFormat::McpServersJson,
+                "{\r\n\t// Gemini CLI reads comments\r\n\t\"mcpServers\": {},\r\n\t\"theme\": \"x\",\r\n}\r\n",
+            ),
+            (
+                ConfigFormat::VsCodeJson,
+                "{\n\t// my servers\n\t\"servers\": {\n\t\t\"github\": { \"type\": \"http\", \"url\": \"https://x\" }, // mine\n\t\t/* \"old\": {}, */\n\t},\n\t\"inputs\": []\n}\n",
+            ),
+            (
+                ConfigFormat::OpenCodeJson,
+                "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  // the big one\n  \"model\": \"anthropic/x\",\n  \"mcp\": {\n    \"github\": { \"type\": \"remote\", \"url\": \"https://x//y\" }\n  }\n}\n",
+            ),
+            (
+                ConfigFormat::CodexToml,
+                "# mine\r\nmodel = \"o3\"\r\n\r\n[mcp_servers.github]\r\ncommand = \"gh\"\r\n\r\n[[hooks.Stop]]\r\ncommand = \"notify\"\r\n",
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_config_keeps_the_users_own_bytes_through_connect_update_and_disconnect() {
+        let root = temp_root("keep");
+        for (ix, (format, raw)) in configs().into_iter().enumerate() {
+            let path = root.join(format!("config-{ix}"));
+            touch(&path, raw);
+            let read = || std::fs::read_to_string(&path).unwrap();
+            merge_file(format, &path, &entry(r"C:\F\flumen.exe")).unwrap();
+            let with = read();
+            assert_eq!(
+                read_entry(format, &path).unwrap(),
+                Some(entry(r"C:\F\flumen.exe")),
+                "{with}"
+            );
+            // Every line the user had is still there.
+            for line in raw.lines() {
+                let line = line.trim().trim_end_matches("{},");
+                assert!(with.contains(line), "lost {line:?} in {with}");
+            }
+            merge_file(format, &path, &entry(r"C:\F\flumen.exe")).unwrap();
+            assert_eq!(read(), with, "a second connect writes nothing");
+            merge_file(format, &path, &entry(r"D:\F\flumen.exe")).unwrap();
+            assert_eq!(
+                read(),
+                with.replace("C:\\\\F", "D:\\\\F"),
+                "an update changes only the path"
+            );
+            remove_file(format, &path, SERVER_KEY).unwrap();
+            assert_eq!(read(), raw, "a disconnect gives the file back");
+            remove_file(format, &path, SERVER_KEY).unwrap();
+            assert_eq!(read(), raw);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_the_user_added_to_flumens_entry_stays_when_it_is_updated() {
+        for (format, raw) in [
+            (
+                ConfigFormat::McpServersJson,
+                r#"{"mcpServers":{"flumen":{"command":"old","env":{"A":"1"},"timeout":5}}}"#,
+            ),
+            (
+                ConfigFormat::VsCodeJson,
+                r#"{"servers":{"flumen":{"command":"old","env":{"A":"1"},"timeout":5}}}"#,
+            ),
+            (
+                ConfigFormat::OpenCodeJson,
+                r#"{"mcp":{"flumen":{"command":["old"],"enabled":false,"env":{"A":"1"},"timeout":5}}}"#,
+            ),
+        ] {
+            let out = merge_json_str(format, raw, &entry("new")).unwrap();
+            assert_eq!(
+                read_json_entry(format, SERVER_KEY, &out).unwrap(),
+                Some(entry("new"))
+            );
+            assert!(
+                out.contains(r#""env":{"A":"1"}"#) && out.contains(r#""timeout":5"#),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_config_flumen_cant_read_is_left_as_it_is_and_said() {
+        let root = temp_root("malformed");
+        let new = entry(r"C:\F\flumen.exe");
+        let json: [&[u8]; 5] = [
+            b"{ \"mcpServers\": {",
+            b"{\"mcpServers\":{\"flumen\":{}},\"servers\":{\"flumen\":{}},\"mcp\":{\"flumen\":{}}} trailing",
+            b"[1]",
+            b"{\"mcpServers\":[],\"servers\":[],\"mcp\":[]}",
+            b"{\"a\":\"\xff\"}",
+        ];
+        let toml: [&[u8]; 6] = [
+            b"[mcp_servers.flumen\ncommand = \"x\"\n",
+            b"[mcp_servers.flumen]\ncommand = \"x\"\nargs = [\"a\"\n[a]\nb = 1\n",
+            b"model = \n[mcp_servers.flumen]\ncommand = \"x\"\n",
+            b"[mcp_servers.flumen]\ncommand = \"x\"\n[mcp_servers.flumen]\ncommand = \"y\"\n",
+            b"x = \"open\n[mcp_servers.flumen]\ncommand = \"x\"\n",
+            b"a = \"\xff\"\n",
+        ];
+        let formats = [
+            ConfigFormat::McpServersJson,
+            ConfigFormat::VsCodeJson,
+            ConfigFormat::OpenCodeJson,
+        ];
+        let cases = formats
+            .into_iter()
+            .flat_map(|format| json.map(|bytes| (format, bytes)))
+            .chain(toml.map(|bytes| (ConfigFormat::CodexToml, bytes)));
+        for (format, bytes) in cases {
+            let path = root.join("config");
+            touch(&path, "");
+            std::fs::write(&path, bytes).unwrap();
+            let shown = String::from_utf8_lossy(bytes);
+            assert!(merge_file(format, &path, &new).is_err(), "{shown}");
+            assert!(
+                remove_file(format, &path, SERVER_KEY).is_err(),
+                "{format:?} {shown}"
+            );
+            assert!(
+                matches!(
+                    inspect_status(format, &path, &new),
+                    ClientStatus::ConfigError(_)
+                ),
+                "{shown}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes, "{shown}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_config_that_cant_be_saved_stays_whole_and_a_linked_one_stays_a_link() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = temp_root("save");
+        for (ix, (format, raw)) in configs().into_iter().enumerate() {
+            let path = root.join(format!("held-{ix}")).join("config");
+            touch(&path, raw);
+            // Another program holds the file so that it can be read but not
+            // replaced.
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap();
+            assert!(merge_file(format, &path, &entry("f.exe")).is_err());
+            drop(held);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+            let beside = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+            assert_eq!(beside, 1, "no temporary file stays");
+
+            let link = root.join(format!("link-{ix}"));
+            if std::os::windows::fs::symlink_file(&path, &link).is_err() {
+                // Windows makes links only with Developer Mode or as admin.
+                eprintln!("skipped: this account can't make symbolic links");
+                continue;
+            }
+            let is_link = || {
+                std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            };
+            merge_file(format, &link, &entry("f.exe")).unwrap();
+            assert!(is_link());
+            assert!(read_entry(format, &path).unwrap().is_some());
+            remove_file(format, &link, SERVER_KEY).unwrap();
+            assert!(is_link());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2086,11 +2362,11 @@ mod tests {
     #[test]
     fn an_old_bridge_entry_needs_an_update() {
         let old = "[mcp_servers.flumen]\ncommand = \"C:\\\\Flumen\\\\flumen-mcp.exe\"\n";
-        let found = read_toml_command(SERVER_KEY, old).unwrap();
+        let found = toml_entry(SERVER_KEY, old).unwrap();
         assert!(found.args.is_empty(), "the old bridge took no arguments");
         let updated = merge_toml_str(old, &entry(r"C:\Flumen\flumen.exe")).unwrap();
         assert_eq!(
-            read_toml_command(SERVER_KEY, &updated),
+            toml_entry(SERVER_KEY, &updated),
             Some(entry(r"C:\Flumen\flumen.exe"))
         );
     }
@@ -2112,26 +2388,29 @@ mod tests {
         }
         // Each format reads and removes the old key apart from Flumen's.
         let toml = "[mcp_servers.focus]\ncommand = \"C:\\\\Focus\\\\focus.exe\"\nargs = [\"--mcp\"]\n\n[mcp_servers.flumen]\ncommand = \"C:\\\\Flumen\\\\flumen.exe\"\n";
-        assert!(read_toml_command(LEGACY_SERVER_KEY, toml).is_some_and(|e| is_legacy_entry(&e)));
-        let without = remove_toml_str(LEGACY_SERVER_KEY, toml).unwrap();
+        assert!(toml_entry(LEGACY_SERVER_KEY, toml).is_some_and(|e| is_legacy_entry(&e)));
+        let without = removed_toml(LEGACY_SERVER_KEY, toml).unwrap();
         assert!(!without.contains("mcp_servers.focus") && without.contains("[mcp_servers.flumen]"));
         let json =
             r#"{"mcpServers":{"focus":{"command":"focus.exe"},"flumen":{"command":"flumen.exe"}}}"#;
-        let val: Value =
-            serde_json::from_str(&remove_json_str(LEGACY_SERVER_KEY, json).unwrap().unwrap())
-                .unwrap();
+        let val: Value = serde_json::from_str(
+            &remove_json_str(ConfigFormat::McpServersJson, LEGACY_SERVER_KEY, json)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
         assert!(
             val["mcpServers"].get("focus").is_none() && val["mcpServers"].get("flumen").is_some()
         );
         let open = r#"{"mcp":{"focus":{"type":"local","command":["focus.exe","--mcp"]}}}"#;
         assert!(
-            read_opencode_command(LEGACY_SERVER_KEY, open)
+            read_json_entry(ConfigFormat::OpenCodeJson, LEGACY_SERVER_KEY, open)
                 .unwrap()
                 .is_some_and(|e| is_legacy_entry(&e))
         );
         let vscode = r#"{"servers":{"focus":{"type":"stdio","command":"focus.exe"}}}"#;
         assert!(
-            remove_vscode_str(LEGACY_SERVER_KEY, vscode)
+            remove_json_str(ConfigFormat::VsCodeJson, LEGACY_SERVER_KEY, vscode)
                 .unwrap()
                 .is_some()
         );
@@ -2154,7 +2433,7 @@ mod tests {
   }
 }"#;
         let exe = r"C:\Users\alice\AppData\Local\Programs\Flumen\flumen.exe";
-        let merged = merge_opencode_str(existing, &entry(exe)).unwrap();
+        let merged = merge_json_str(ConfigFormat::OpenCodeJson, existing, &entry(exe)).unwrap();
         let val: Value = serde_json::from_str(&merged).unwrap();
         assert_eq!(val["model"], "anthropic/claude-sonnet-4-5");
         assert_eq!(val["mcp"]["github"]["type"], "remote");
@@ -2162,11 +2441,13 @@ mod tests {
         assert_eq!(val["mcp"]["flumen"]["command"], json!([exe, "--mcp"]));
         assert_eq!(val["mcp"]["flumen"]["enabled"], json!(true));
         assert_eq!(
-            read_opencode_command(SERVER_KEY, &merged).unwrap(),
+            read_json_entry(ConfigFormat::OpenCodeJson, SERVER_KEY, &merged).unwrap(),
             Some(entry(exe))
         );
 
-        let removed = remove_opencode_str(SERVER_KEY, &merged).unwrap().unwrap();
+        let removed = remove_json_str(ConfigFormat::OpenCodeJson, SERVER_KEY, &merged)
+            .unwrap()
+            .unwrap();
         let val2: Value = serde_json::from_str(&removed).unwrap();
         assert_eq!(val2["mcp"]["github"]["type"], "remote");
         assert!(val2["mcp"].get("flumen").is_none());
@@ -2234,7 +2515,7 @@ mod tests {
         let root = temp_root("unchanged");
         let path = root.join("config.toml");
         touch(&path, multi);
-        assert!(merge_toml_file(&path, &entry(r"D:\F\flumen.exe")).is_err());
+        assert!(merge_file(ConfigFormat::CodexToml, &path, &entry(r"D:\F\flumen.exe")).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), multi, "left alone");
         // A config that already holds Flumen's entry, in the app's own
         // layout, isn't written again.
@@ -2242,9 +2523,19 @@ mod tests {
         let compact =
             r#"{"mcpServers":{"flumen":{"command":"C:\\F\\flumen.exe","args":["--mcp"]}},"x":1}"#;
         touch(&json, compact);
-        merge_json_file(&json, &entry(r"C:\F\flumen.exe")).unwrap();
+        merge_file(
+            ConfigFormat::McpServersJson,
+            &json,
+            &entry(r"C:\F\flumen.exe"),
+        )
+        .unwrap();
         assert_eq!(std::fs::read_to_string(&json).unwrap(), compact);
-        merge_json_file(&json, &entry(r"D:\F\flumen.exe")).unwrap();
+        merge_file(
+            ConfigFormat::McpServersJson,
+            &json,
+            &entry(r"D:\F\flumen.exe"),
+        )
+        .unwrap();
         assert_ne!(std::fs::read_to_string(&json).unwrap(), compact);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2253,20 +2544,27 @@ mod tests {
     fn vscode_merge_uses_servers_with_stdio_and_keeps_the_rest() {
         let existing =
             r#"{"inputs":[{"id":"x"}],"servers":{"github":{"type":"http","url":"https://x"}}}"#;
-        let merged = merge_vscode_str(existing, &entry(r"C:\F\flumen.exe")).unwrap();
+        let merged = merge_json_str(
+            ConfigFormat::VsCodeJson,
+            existing,
+            &entry(r"C:\F\flumen.exe"),
+        )
+        .unwrap();
         let val: Value = serde_json::from_str(&merged).unwrap();
         assert_eq!(val["inputs"][0]["id"], "x");
         assert_eq!(val["servers"]["github"]["type"], "http");
         assert_eq!(val["servers"]["flumen"]["type"], "stdio");
         assert_eq!(
-            read_vscode_command(SERVER_KEY, &merged).unwrap(),
+            read_json_entry(ConfigFormat::VsCodeJson, SERVER_KEY, &merged).unwrap(),
             Some(entry(r"C:\F\flumen.exe"))
         );
-        let removed = remove_vscode_str(SERVER_KEY, &merged).unwrap().unwrap();
+        let removed = remove_json_str(ConfigFormat::VsCodeJson, SERVER_KEY, &merged)
+            .unwrap()
+            .unwrap();
         let val: Value = serde_json::from_str(&removed).unwrap();
         assert!(val["servers"].get("flumen").is_none());
         assert_eq!(val["servers"]["github"]["type"], "http");
-        assert!(merge_vscode_str("[1]", &entry("f")).is_err());
+        assert!(merge_json_str(ConfigFormat::VsCodeJson, "[1]", &entry("f")).is_err());
     }
 
     #[test]

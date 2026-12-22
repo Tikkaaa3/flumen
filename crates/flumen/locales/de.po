@@ -4547,6 +4547,24 @@ msgstr "Starte {app} neu (oder öffne eine neue Unterhaltung), um Flumen zu nutz
 msgid "Couldn’t read config: {error}"
 msgstr "Konfiguration konnte nicht gelesen werden: {error}"
 
+#. An error in Settings, AI apps: a part of an AI app's settings file has the
+#. wrong shape. Keep "mcp" in quotes as it is: it is a name in the file.
+#: mcp/clients.rs
+msgid "\"mcp\" must be a JSON object"
+msgstr "\"mcp\" muss ein JSON-Objekt sein"
+
+#. An error in Settings, AI apps: a part of an AI app's settings file has the
+#. wrong shape. Keep "servers" in quotes as it is: it is a name in the file.
+#: mcp/clients.rs
+msgid "\"servers\" must be a JSON object"
+msgstr "\"servers\" muss ein JSON-Objekt sein"
+
+#. An error in Settings, AI apps: a part of an AI app's settings file has the
+#. wrong shape. Keep "mcpServers" in quotes as it is: it is a name in the file.
+#: mcp/clients.rs
+msgid "\"mcpServers\" must be a JSON object"
+msgstr "\"mcpServers\" muss ein JSON-Objekt sein"
+
 #. An error in Settings, AI apps: an AI app's settings file ("config") isn't
 #. valid JSON, so Flumen didn't change it. {error} is the parser's reason, in
 #. English, such as "expected value at line 3 column 5".
@@ -4561,12 +4579,6 @@ msgstr "Ungültiges JSON in der Konfiguration ({error})"
 msgid "Config root must be a JSON object"
 msgstr "Die Wurzel der Konfiguration muss ein JSON-Objekt sein"
 
-#. An error in Settings, AI apps: a part of an AI app's settings file has the
-#. wrong shape. Keep "servers" in quotes as it is: it is a name in the file.
-#: mcp/clients.rs
-msgid "\"servers\" must be a JSON object"
-msgstr "\"servers\" muss ein JSON-Objekt sein"
-
 #. An error in Settings, AI apps: Flumen couldn't write an AI app's settings
 #. file ("config") out as JSON. {error} is the reason, in English.
 #: mcp/clients.rs
@@ -4580,17 +4592,18 @@ msgstr "JSON-Konfiguration konnte nicht serialisiert werden: {error}"
 msgid "Couldn’t read {file}: {error}"
 msgstr "{file} konnte nicht gelesen werden: {error}"
 
-#. An error in Settings, AI apps: a part of an AI app's settings file has the
-#. wrong shape. Keep "mcpServers" in quotes as it is: it is a name in the file.
+#. An error in Settings, AI apps, about the Codex settings file. "Inline" and
+#. "dotted keys" are two ways of writing that file (TOML), and a table is a
+#. [section] of it. Keep config.toml and [mcp_servers.flumen] as they are.
 #: mcp/clients.rs
-msgid "\"mcpServers\" must be a JSON object"
-msgstr "\"mcpServers\" muss ein JSON-Objekt sein"
+msgid "config.toml holds its MCP servers, or Flumen’s entry, inline or with dotted keys, so Flumen left the file alone. Give each server a table of its own, as [mcp_servers.flumen], and try again."
+msgstr "In config.toml stehen die MCP-Server oder der Flumen-Eintrag inline oder mit Punkt-Schlüsseln, daher hat Flumen die Datei nicht angerührt. Gib jedem Server eine eigene Tabelle wie [mcp_servers.flumen] und versuche es erneut."
 
-#. An error in Settings, AI apps: a part of an AI app's settings file has the
-#. wrong shape. Keep "mcp" in quotes as it is: it is a name in the file.
+#. An error in Settings, AI apps or other places that save a file. {file} is a
+#. file path. {error} is the reason from Windows, often in English.
 #: mcp/clients.rs
-msgid "\"mcp\" must be a JSON object"
-msgstr "\"mcp\" muss ein JSON-Objekt sein"
+msgid "Couldn’t save {file}: {error}"
+msgstr "{file} konnte nicht gespeichert werden: {error}"
 
 #. An error in Settings, AI apps, about the Codex settings file. Keep
 #. config.toml, "command", "args" and [mcp_servers.flumen] as they are: they are
@@ -4638,12 +4651,6 @@ msgstr "{file} ist ein Link auf einen Netzwerkpfad, daher hat Flumen die Datei n
 #: mcp/clients.rs
 msgid "Couldn’t create {folder}: {error}"
 msgstr "{folder} konnte nicht erstellt werden: {error}"
-
-#. An error in Settings, AI apps or other places that save a file. {file} is a
-#. file path. {error} is the reason from Windows, often in English.
-#: mcp/clients.rs
-msgid "Couldn’t save {file}: {error}"
-msgstr "{file} konnte nicht gespeichert werden: {error}"
 
 #. An error in Settings, AI apps, when the AI apps settings file can't be saved.
 #. Keep mcp.json as it is. {error} is the reason from Windows, often in English.
