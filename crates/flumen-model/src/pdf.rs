@@ -281,8 +281,8 @@ impl Markup {
         &self.text
     }
 
-    pub(crate) fn set_color(&mut self, color: [u8; 3]) -> bool {
-        std::mem::replace(&mut self.color, color) != color
+    pub(crate) fn with_color(self, color: [u8; 3]) -> Markup {
+        Markup { color, ..self }
     }
 
     /// Whether a point on its page, in points, is on one of its lines.
@@ -364,6 +364,39 @@ impl PdfMarks {
         self.base
     }
 
+    /// Puts one mark into `state`, and returns the state it was in. `None`
+    /// when that changes nothing.
+    pub(crate) fn put(&mut self, state: MarkState) -> Option<MarkState> {
+        match state {
+            MarkState::Markup { id, is } => {
+                let at = self.markups.iter().position(|m| m.id == id);
+                let was = match (at, is) {
+                    (None, None) => return None,
+                    (None, Some((at, markup))) => {
+                        self.markups.insert(at.min(self.markups.len()), markup);
+                        None
+                    }
+                    (Some(at), None) => Some((at, self.markups.remove(at))),
+                    (Some(at), Some((_, markup))) if self.markups[at] == markup => return None,
+                    (Some(at), Some((_, markup))) => {
+                        Some((at, std::mem::replace(&mut self.markups[at], markup)))
+                    }
+                };
+                Some(MarkState::Markup { id, is: was })
+            }
+            MarkState::Foreign { key, dropped } => {
+                let changed = match dropped {
+                    true => self.dropped.insert(key.clone()),
+                    false => self.dropped.remove(&key),
+                };
+                changed.then_some(MarkState::Foreign {
+                    key,
+                    dropped: !dropped,
+                })
+            }
+        }
+    }
+
     pub(crate) fn markups_mut(&mut self) -> &mut Vec<Markup> {
         &mut self.markups
     }
@@ -379,6 +412,19 @@ impl PdfMarks {
     pub(crate) fn set_base(&mut self, base: Option<ImageHash>) -> bool {
         std::mem::replace(&mut self.base, base) != base
     }
+}
+
+/// One mark of `PdfMarks` in one state, which an undo step keeps to put it
+/// back.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum MarkState {
+    /// A markup and its place in the list, or `None` while it isn't there.
+    Markup {
+        id: MarkupId,
+        is: Option<(usize, Markup)>,
+    },
+    /// Whether another app's annotation is deleted, by its `foreign_key`.
+    Foreign { key: String, dropped: bool },
 }
 
 /// The key an annotation from another app goes by in `PdfMarks::dropped`:

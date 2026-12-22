@@ -18,7 +18,7 @@ use gpui::{
     rgb, size,
 };
 
-use super::{PdfView, State};
+use super::{PdfView, Run, State};
 use crate::editor::DocumentEditor;
 use crate::keys;
 use crate::pdf::annots::Annot;
@@ -267,39 +267,59 @@ impl PdfView {
     }
 
     /// Marks the selected text with a highlight, an underline, or a
-    /// strike-out, one per page, each line its own box.
+    /// strike-out, one per page, each line its own box. One undo takes back
+    /// all of them.
     pub fn mark_selection(&mut self, kind: MarkupKind, cx: &mut gpui::Context<Self>) {
-        let Some((a, b)) = self.selection else { return };
-        let (from, to) = (a.min(b), a.max(b));
-        let mut made = 0;
-        for page in from.page..=to.page {
-            let Some(chars) = self.texts.get(&page).cloned() else {
-                continue;
-            };
-            let start = if page == from.page { from.index } else { 0 };
-            let end = if page == to.page {
-                to.index
-            } else {
-                chars.len()
-            };
-            let run = &chars[start.min(chars.len())..end.min(chars.len())];
-            let text: String = run.iter().map(|c| c.c).collect();
-            let rects = line_boxes(run.iter().filter(|c| c.has_box()).map(|c| c.rect));
-            let Some(markup) =
-                Markup::new(page, kind, kind.default_color(), rects, text.trim().into())
-            else {
-                continue;
-            };
-            let space = self.space;
-            self.library
-                .update(cx, |library, _| library.add_markup(space, markup));
-            made += 1;
-        }
-        if made > 0 {
+        let selection = self.selection;
+        let done = self.with_selected(cx, move |view, runs, cx| {
+            let markups: Vec<Markup> = runs
+                .into_iter()
+                .filter_map(|Run { page, text, boxes }| {
+                    let rects = line_boxes(boxes.into_iter());
+                    Markup::new(page, kind, kind.default_color(), rects, text.trim().into())
+                })
+                .collect();
+            let made = markups.len();
+            if made > 0 {
+                let space = view.space;
+                view.library
+                    .update(cx, |library, _| library.add_markups(space, markups));
+                if view.selection == selection {
+                    view.selection = None;
+                }
+                PdfReport::marked(cx, kind, made);
+            }
+            cx.notify();
+        });
+        if !done {
+            // Pressed again while the pages are read, it marks nothing.
             self.selection = None;
-            PdfReport::marked(cx, kind, made);
+            cx.notify();
         }
-        cx.notify();
+    }
+
+    /// Takes in what an undo or a redo did to the marks, from the pages or
+    /// their editor: a markup that is gone is no longer picked, and the file
+    /// opens again when another app's annotation came or went, since the
+    /// pages are drawn from it.
+    pub(super) fn follow_marks(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.doc().is_none() {
+            return;
+        }
+        let marks = self.marks(cx);
+        let gone = matches!(self.picked, Some(Picked::Markup(id))
+            if marks.is_none_or(|marks| marks.markup(id).is_none()));
+        let same = match marks {
+            Some(marks) => *marks.dropped() == self.left_out,
+            None => self.left_out.is_empty(),
+        };
+        if gone {
+            self.picked = None;
+        }
+        if !same {
+            let keep = (self.scroll, self.own.unwrap_or(self.zoom), self.fit);
+            self.reopen(keep, cx);
+        }
     }
 
     pub(super) fn recolor_picked(&mut self, color: [u8; 3], cx: &mut gpui::Context<Self>) {
@@ -327,18 +347,18 @@ impl PdfView {
                 self.library
                     .update(cx, |library, _| library.drop_foreign(space, key.clone()));
                 PdfReport::with(cx, |r| r.lines.push(format!("pdf-foreign-deleted {key:?}")));
-                // The file opens again without it.
-                let keep = (self.scroll, self.own.unwrap_or(self.zoom), self.fit);
-                self.reopen(keep, cx);
+                self.follow_marks(cx);
             }
             None => {}
         }
         cx.notify();
     }
 
-    /// Opens the file again where the view is, as a deleted annotation of
-    /// another app's needs.
+    /// Opens the file again where the view is, as deleting another app's
+    /// annotation or bringing it back needs.
     fn reopen(&mut self, keep: (gpui::Point<f32>, f32, bool), cx: &mut gpui::Context<Self>) {
+        // What it opens with is this, until the file is read.
+        self.left_out = self.dropped(cx);
         let Some(file) = self.file(cx) else { return };
         let path = match file.is_kept() {
             true => cx.global::<PdfFiles>().0.path(file.hash()),
@@ -547,10 +567,14 @@ impl PdfView {
                 ("pdf-underline", tr("Underline"), MarkupKind::Underline),
                 ("pdf-strike", tr("Strike out"), MarkupKind::Strike),
             ] {
-                row =
-                    row.child(small(id, label).cursor_pointer().on_click(
-                        cx.listener(move |view, _, _, cx| view.mark_selection(kind, cx)),
-                    ));
+                row = row.child(small(id, label).cursor_pointer().on_click(cx.listener(
+                    move |view, _, window, cx| {
+                        // The button pressed goes with the selection, so
+                        // the pages keep the keys, Ctrl+Z among them.
+                        window.focus(&view.focus, cx);
+                        view.mark_selection(kind, cx)
+                    },
+                )));
             }
         }
         any |= self.picked.is_some();
@@ -722,6 +746,14 @@ impl PdfView {
                 let space = view.space;
                 // Marks made or deleted while it saved aren't in the file.
                 let behind = view.annots(window, cx) != wrote;
+                let wrote_file = matches!(saved, Ok(Saved::Linked(_) | Saved::Kept(..)));
+                // An annotation an undo brought back while it saved went
+                // from the file, so the pages go without it too.
+                let dropped = view.dropped(cx);
+                let late = wrote_file && cleared.iter().any(|key| !dropped.contains(key));
+                if wrote_file {
+                    view.left_out.retain(|key| !cleared.contains(key));
+                }
                 match saved {
                     Ok(Saved::Changed) => {
                         view.saving = Saving::Changed;
@@ -750,6 +782,10 @@ impl PdfView {
                             Some(trf!("The PDF wasn’t saved: {error}", error = error).into());
                         PdfReport::with(cx, |r| r.lines.push(format!("pdf-save-failed {error:?}")));
                     }
+                }
+                if late {
+                    let keep = (view.scroll, view.own.unwrap_or(view.zoom), view.fit);
+                    view.reopen(keep, cx);
                 }
                 cx.notify();
             });
@@ -1238,7 +1274,7 @@ mod tests {
         )
         .unwrap();
         let mine = markup.id();
-        lib.add_markup(space, markup);
+        lib.add_markups(space, vec![markup]);
         let hex =
             |id: MarkupId| -> String { id.to_bytes().iter().map(|b| format!("{b:02x}")).collect() };
         let payload = |id: String| format!("focus1\tmarkup\t{id}\thighlight\t#010203\t1,1,5,5\tx");

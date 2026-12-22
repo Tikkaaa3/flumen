@@ -414,7 +414,7 @@ fn markups_and_deleted_annotations_put_the_file_behind_until_a_save() {
     )
     .unwrap();
     let markup_id = markup.id();
-    assert!(lib.add_markup(id, markup));
+    assert!(lib.add_markups(id, vec![markup]));
     assert!(lib.pdf_behind(id));
     assert!(lib.recolor_markup(id, markup_id, [9, 9, 9]));
     assert!(
@@ -629,4 +629,149 @@ fn a_save_clears_only_what_it_wrote_and_marks_made_meanwhile_stay_behind() {
         "marks made while it saved aren't in the file"
     );
     assert_eq!(marks.base(), Some(ImageHash::from_bytes([8; 32])));
+}
+
+/// A PDF note with nothing on it, its id, and highlights to put on it, one
+/// a page.
+fn pdf_and_highlights(pages: u32) -> (Lib, SpaceId, Vec<crate::Markup>) {
+    let mut lib = empty();
+    let id = lib.add_pdf(seen(r"C:\Docs.pdf", 1), false, t(10)).id();
+    let markups = (0..pages)
+        .map(|page| {
+            crate::Markup::new(
+                page,
+                crate::MarkupKind::Highlight,
+                [1, 2, 3],
+                vec![[10., 10., 50., 22.]],
+                format!("page {page}"),
+            )
+            .unwrap()
+        })
+        .collect();
+    (lib, id, markups)
+}
+
+fn draw(lib: &mut Lib, id: SpaceId, now: i64) {
+    let stroke = crate::Edit::AddStroke {
+        anchor: crate::InkAnchor::Canvas { origin: [0., 0.] },
+        width: crate::InkWidth::Bold,
+        color: crate::InkColor::Blue,
+        points: vec![[0., 0.], [40., 12.5]],
+    };
+    lib.edit(id, crate::Selected::Nothing, stroke, t(now))
+        .unwrap();
+}
+
+#[test]
+fn undo_takes_back_the_last_mark_on_a_pdf_whatever_its_kind() {
+    let (mut lib, id, markups) = pdf_and_highlights(1);
+    let held = |lib: &Lib| {
+        (
+            lib.document(id).unwrap().strokes().len(),
+            lib.pdf_marks(id).map_or(0, |m| m.markups().len()),
+        )
+    };
+    draw(&mut lib, id, 20);
+    assert!(lib.add_markups(id, markups));
+    assert_eq!(held(&lib), (1, 1));
+    changes(&mut lib);
+
+    assert!(lib.undo(id, t(30)).is_some());
+    assert_eq!(held(&lib), (1, 0), "the highlight goes, the drawing stays");
+    let saved = marks_changes(&changes(&mut lib)).pop().unwrap();
+    assert!(saved.markups().is_empty(), "and that is saved");
+    lib.undo(id, t(31)).unwrap();
+    assert_eq!(held(&lib), (0, 0), "the drawing is next");
+    assert!(lib.undo(id, t(32)).is_none());
+
+    lib.redo(id, t(33)).unwrap();
+    lib.redo(id, t(34)).unwrap();
+    assert_eq!(held(&lib), (1, 1), "redo puts both back");
+    lib.undo(id, t(35)).unwrap();
+    draw(&mut lib, id, 40);
+    assert!(!lib.has_redo(id), "a new mark ends what redo held");
+}
+
+#[test]
+fn one_undo_takes_back_a_highlight_over_several_pages() {
+    let (mut lib, id, markups) = pdf_and_highlights(4);
+    let rest = markups[1..].to_vec();
+    lib.add_markups(id, markups[..1].to_vec());
+    lib.add_markups(id, rest);
+    lib.undo(id, t(20)).unwrap();
+    assert_eq!(lib.pdf_marks(id).unwrap().markups(), &markups[..1]);
+    lib.redo(id, t(21)).unwrap();
+    assert_eq!(
+        lib.pdf_marks(id).unwrap().markups(),
+        &markups[..],
+        "redo puts them back in their order"
+    );
+}
+
+#[test]
+fn undo_brings_back_a_deleted_or_recoloured_highlight_where_it_was() {
+    let (mut lib, id, markups) = pdf_and_highlights(3);
+    lib.add_markups(id, markups.clone());
+    let middle = markups[1].id();
+    lib.recolor_markup(id, middle, [9, 9, 9]);
+    lib.remove_markup(id, middle);
+    lib.undo(id, t(20)).unwrap();
+    let marks = lib.pdf_marks(id).unwrap().markups();
+    assert_eq!((marks[1].id(), marks[1].color()), (middle, [9, 9, 9]));
+    lib.undo(id, t(21)).unwrap();
+    assert_eq!(lib.pdf_marks(id).unwrap().markups(), &markups[..]);
+    lib.redo(id, t(22)).unwrap();
+    lib.redo(id, t(23)).unwrap();
+    assert!(lib.pdf_marks(id).unwrap().markup(middle).is_none());
+}
+
+#[test]
+fn undo_after_a_save_puts_the_file_behind_but_never_names_what_it_took_out() {
+    let (mut lib, id, markups) = pdf_and_highlights(1);
+    let (gone, kept) = ("0:5:1.0,2.0,3.0,4.0", "0:5:9.0,9.0,9.0,9.0");
+    lib.add_markups(id, markups);
+    lib.drop_foreign(id, kept.into());
+    lib.undo(id, t(20)).unwrap();
+    assert!(
+        lib.pdf_marks(id).unwrap().dropped().is_empty(),
+        "undo brings another app's annotation back"
+    );
+    lib.redo(id, t(21)).unwrap();
+    assert!(lib.pdf_marks(id).unwrap().dropped().contains(kept));
+    lib.undo(id, t(22)).unwrap();
+
+    lib.drop_foreign(id, gone.into());
+    lib.pdf_saved(id, seen(r"C:\Docs.pdf", 7));
+    assert!(!lib.pdf_behind(id));
+    lib.undo(id, t(23)).unwrap();
+    let marks = lib.pdf_marks(id).unwrap();
+    assert!(
+        marks.markups().is_empty() && marks.dropped().is_empty(),
+        "the annotation is gone from the file, so the highlight is next"
+    );
+    assert!(marks.is_behind(), "the file still has the highlight");
+    assert!(lib.undo(id, t(24)).is_none());
+}
+
+#[test]
+fn a_hold_with_marks_in_it_is_one_step_and_survives_a_save() {
+    let (mut lib, id, markups) = pdf_and_highlights(2);
+    let gone = "0:5:1.0,2.0,3.0,4.0";
+    lib.drop_foreign(id, gone.into());
+    lib.hold_step(id);
+    lib.add_markups(id, markups[..1].to_vec());
+    draw(&mut lib, id, 20);
+    // The step before the hold goes, and the hold still knows its own.
+    lib.pdf_saved(id, seen(r"C:\Docs.pdf", 7));
+    lib.add_markups(id, markups[1..].to_vec());
+    lib.recolor_markup(id, markups[0].id(), [9, 9, 9]);
+    lib.release_step(id);
+    lib.undo(id, t(30)).unwrap();
+    assert!(lib.pdf_marks(id).unwrap().markups().is_empty());
+    assert_eq!(lib.document(id).unwrap().strokes().len(), 0);
+    assert!(lib.undo(id, t(31)).is_none());
+    lib.redo(id, t(32)).unwrap();
+    let marks = lib.pdf_marks(id).unwrap().markups();
+    assert_eq!((marks.len(), marks[0].color()), (2, [9, 9, 9]));
+    assert_eq!(marks[1], markups[1]);
 }

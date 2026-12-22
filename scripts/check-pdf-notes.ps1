@@ -11,6 +11,9 @@
 # the other app's annotation is deleted; Save a copy writes an annotated
 # copy elsewhere. A restart finds the same marks. Last, a file changed by
 # another app makes Save ask first, and a kept copy saves as a new copy.
+# Then undo and redo by keys on the pages: marks on the text, the drawing
+# under them, and the other app's annotation; and Select all of a PDF whose
+# later pages were never in view.
 #   pwsh -File scripts/check-pdf-notes.ps1
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion, drives the window with
@@ -256,6 +259,40 @@ Check ($hashes.Count -eq 2 -and (Hash $paper) -ne $changed) "told to, Save write
 $keptHash = ($hashes[1] -replace '.*hash=', '')
 $store = Join-Path $dir 'pdfs'
 Check ((Test-Path (Join-Path $store $keptHash)) -and @(Get-ChildItem $store -File | Where-Object { $_.Name -notlike '*.part' }).Count -eq 1) "the kept copy is stored under its new hash and the old copy goes ($(@(Get-ChildItem $store -File).Name -join ', '))"
+
+# 9. Ctrl+Z on the pages, with the keys where the button pressed left them,
+# takes back the last mark whatever its kind, and Ctrl+Y puts it back. Copy
+# and a mark on Select all take every page, read or not, as one undo step.
+$long = Join-Path $files 'long.pdf'
+& "$examples\make_pdf.exe" $long 20 foreign | Out-Null
+$steps = @(
+    Wait 'note-name'
+    @{ pdf = 'open'; path = $long }; Wait 'pdf-ready'; Pause 500
+    Click 'bar-draw'; Pause 200; Key 'p'; Drag @(330, 240) @(420, 262); Pause 150; Click 'bar-done'; Pause 300
+    # A highlight, undone at once: the drawing before it stays.
+    Drag @(74, 117) @(300, 117); Click 'pdf-highlight'; Pause 200; Key 'ctrl-z'; Pause 200
+    # An underline turned green, then deleted: both undone, it is as it was.
+    Drag @(74, 149) @(300, 149); Click 'pdf-underline'; Pause 200
+    Drag @(150, 149) @(150, 149); Pause 150; Click 'pdf-color-1'; Pause 150; Click 'pdf-delete-picked'; Pause 200
+    Key 'ctrl-z'; Key 'ctrl-z'; Pause 200
+    # The other app's square, deleted and back.
+    Drag @(490, 172) @(490, 172); Pause 150; Click 'pdf-delete-picked'; Pause 800; Wait 'pdf-ready'
+    Key 'ctrl-z'; Pause 800; Wait 'pdf-ready'
+    Key 'ctrl-a'; Key 'ctrl-c'; Pause 600
+    Click 'pdf-strike'; Pause 600; Key 'ctrl-z'; Pause 200
+    # The underline goes, and comes back.
+    Key 'ctrl-z'; Pause 150; Key 'ctrl-y'; Pause 300
+)
+$run = Invoke-Flumen (Join-Path $Data 'undo') (Save-Replay 'undo' $steps)
+Check (Ran $run $steps) 'the undo replay ran all its steps and quit'
+$view = View $run
+Check ((Field $view 'strokes') -eq '1') "undo takes back the highlight and not the drawing under it ($view)"
+Check ((Field $view 'markup-colors') -eq 'underline:#1e6fd9') 'undo brings back a deleted mark and its colour, and redo an undone one'
+Check ((Lines $run 'pdf-foreign-deleted *').Count -eq 1 -and (Field $view 'dropped') -eq '0' -and (Field $view 'foreign') -eq '1') "undo brings back another app's deleted annotation"
+$copied = @(Lines $run 'pdf-copied *')
+$pages = @(1..20 | Where-Object { $copied[0] -like "*Page $_ of the sample*" })
+Check ($copied.Count -eq 1 -and $pages.Count -eq 20) "Select all copies the text of every page ($($pages.Count) of 20)"
+Check ((Lines $run 'pdf-marked kind=strike count=20').Count -eq 1) "Select all marks every page ($(@(Lines $run 'pdf-marked kind=strike*') -join '; '))"
 
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 "$script:passes passed, $script:failures failed"

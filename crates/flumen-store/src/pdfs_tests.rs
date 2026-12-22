@@ -206,7 +206,7 @@ fn a_pdfs_marks_and_save_state_are_written_and_read_back_with_its_drawn_marks() 
         "struck words".into(),
     )
     .unwrap();
-    library.add_markup(id, markup);
+    library.add_markups(id, vec![markup]);
     library.drop_foreign(id, "0:5:400.0,600.0,500.0,700.0".into());
     library.drop_foreign(id, "1:15:1.0,2.0,3.0,4.0".into());
     writer.flush(Duration::from_secs(5)).unwrap();
@@ -270,7 +270,7 @@ fn a_markup_id_another_note_holds_is_taken_afresh_and_saving_goes_on() {
         .unwrap()
     };
     let same: MarkupId = id_of(9);
-    library.add_markup(a, mk(same));
+    library.add_markups(a, vec![mk(same)]);
     writer
         .flush(Duration::from_secs(5))
         .expect("first flush fine");
@@ -285,7 +285,7 @@ fn a_markup_id_another_note_holds_is_taken_afresh_and_saving_goes_on() {
     ));
     let r = writer.flush(Duration::from_secs(5));
     // An unrelated edit afterwards.
-    library.add_markup(a, mk(id_of(10)));
+    library.add_markups(a, vec![mk(id_of(10))]);
     let r2 = writer.flush(Duration::from_secs(3));
     assert!(
         r.is_ok() && r2.is_ok(),

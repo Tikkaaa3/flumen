@@ -287,10 +287,12 @@ Undo restores records. It does not invert operations. A step holds the before-st
 | Adding a box with its first text, and a move, resize, or delete of a pick | The arrival of a moved capture in its target Space |
 | One add of images, however many it lands, a resize of an image, and a cut of a picked image | Copying a picked image |
 | A capture, and the removal of a capture from the Inbox | Timer, prefs, navigation, and Space changes |
-| Checking or renaming a joined task from the Tasks page, as a step in its Space | |
+| Checking or renaming a joined task from the Tasks page, as a step in its Space | Saving a PDF's marks into its file |
+| On a PDF, one highlight, underline, or strike-out, over however many pages, a change of its colour, its deletion, and the deletion of another app's annotation | |
 
 - Typing joins the open step when the class matches, the edit starts at the caret the last one left, less than 1 s has passed, and it is not whitespace typed right after a word. "hello world" is two steps.
 - Each step stores the `Selected` before and after it. Undo of a group move leaves those objects picked.
+- A mark on a PDF's own text is not a record of the document: `PdfMarks` holds it. A step keeps those marks as `MarkState`s beside its records, and `PdfMarks::put` puts one into its state and returns the one it was in, so the marks and the drawing on a PDF share one history. Once a Save took another app's annotation out of the file, `History::forget_foreign` drops it from the steps, for nothing can bring it back.
 - An empty box's removal joins the step that emptied the box when that step is still the latest.
 - A capture that arrives in a Space empties that Space's undo and redo history. `Ctrl+Z` in the Inbox brings a moved capture back and leaves the copy where it is.
 - History is per Space, holds 500 steps, lives in memory, and is empty after a restart. Any new edit clears redo. A note's history of versions, which outlives a restart, is in "Note history".

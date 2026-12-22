@@ -905,11 +905,21 @@ impl<P: Persist> Library<P> {
             tx.restore(record);
         }
         let records = tx.finish();
+        let mut batch = vec![];
         if !records.is_empty() {
-            let mut batch = changes(document, &records, tasks, now);
+            batch = changes(document, &records, tasks, now);
             prune_card_study(document, &records, card_study, &mut batch);
             notes::touched(spaces, document, now, &mut batch);
             pdfs::mark_behind(pdfs, pdf_marks, &mut batch);
+        }
+        let mut marks = vec![];
+        if let Some(held) = pdf_marks.get_mut(&space) {
+            marks = pdfs::put_all(held, step.marks);
+            if !marks.is_empty() {
+                batch.push(Change::PdfMarks(held.clone()));
+            }
+        }
+        if !batch.is_empty() {
             sink.persist(batch);
         }
         let restored = step.restore.clone();
@@ -917,6 +927,7 @@ impl<P: Persist> Library<P> {
             history,
             Step {
                 records,
+                marks,
                 restore: step.other,
                 other: step.restore,
             },

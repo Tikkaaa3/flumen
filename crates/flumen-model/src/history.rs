@@ -1,6 +1,9 @@
+use std::collections::BTreeSet;
+
 use crate::document::{Document, Point, Record, Records, Selected, Selection};
 use crate::edit::Class;
 use crate::id::{BlockId, BoxId};
+use crate::pdf::MarkState;
 use crate::time::Timestamp;
 
 const GROUP_PAUSE_MS: i64 = 1_000;
@@ -36,6 +39,9 @@ const HELD_MOST: usize = 100;
 #[derive(Clone)]
 pub(crate) struct Step {
     pub(crate) records: Records,
+    /// The marks on a PDF's own text the edits changed, as they were, in the
+    /// order to put them back.
+    pub(crate) marks: Vec<MarkState>,
     /// What to select when this step is applied.
     pub(crate) restore: Selected,
     /// What to select when the step built from this one is applied.
@@ -90,33 +96,16 @@ impl History {
                 top.other = after;
             }
             _ => {
-                self.undo.push(Step {
+                self.push(Step {
                     records,
+                    marks: vec![],
                     restore: at,
                     other: after,
                 });
-                if let Some(&from) = self.held.first()
-                    && self.undo.len().saturating_sub(from) > HELD_MOST
-                {
-                    self.merge(from, from + 2);
-                }
-                // An open outer hold becomes one step when it ends, so it
-                // counts as one here: a long Insert or macro doesn't push
-                // older steps out.
-                let counted = self
-                    .held
-                    .first()
-                    .map_or(self.undo.len(), |&from| self.undo.len().min(from + 1));
-                if counted > MAX_STEPS {
-                    self.undo.remove(0);
-                    for from in &mut self.held {
-                        *from = from.saturating_sub(1);
-                    }
-                }
             }
         }
         let top = self.undo.last().expect("a step was just pushed or joined");
-        if top.records.iter().all(|record| doc.holds(record)) {
+        if top.changes_nothing(doc) {
             self.undo.pop();
             self.clamp_held();
             return;
@@ -145,6 +134,65 @@ impl History {
         });
     }
 
+    /// Records a change to the marks on a PDF's own text, as they were
+    /// before it: always a step of its own. Clears redo.
+    pub(crate) fn record_marks(&mut self, marks: Vec<MarkState>) {
+        self.redo.clear();
+        self.open = None;
+        self.relabeled = None;
+        self.push(Step {
+            records: vec![],
+            marks,
+            restore: Selected::Nothing,
+            other: Selected::Nothing,
+        });
+    }
+
+    /// Adds a new step, merging or dropping the oldest past the most kept.
+    fn push(&mut self, step: Step) {
+        self.undo.push(step);
+        if let Some(&from) = self.held.first()
+            && self.undo.len().saturating_sub(from) > HELD_MOST
+        {
+            self.merge(from, from + 2);
+        }
+        // An open outer hold becomes one step when it ends, so it counts as
+        // one here: a long Insert or macro doesn't push older steps out.
+        let counted = self
+            .held
+            .first()
+            .map_or(self.undo.len(), |&from| self.undo.len().min(from + 1));
+        if counted > MAX_STEPS {
+            self.undo.remove(0);
+            for from in &mut self.held {
+                *from = from.saturating_sub(1);
+            }
+        }
+    }
+
+    /// A Save took the other apps' annotations in `gone` out of the PDF, so
+    /// no step can bring them back or delete them again. A step left with
+    /// nothing goes.
+    pub(crate) fn forget_foreign(&mut self, gone: &BTreeSet<String>) {
+        if gone.is_empty() {
+            return;
+        }
+        let mut kept = 0;
+        let held = &mut self.held;
+        self.undo.retain_mut(|step| {
+            let stays = step.forget_foreign(gone);
+            match stays {
+                true => kept += 1,
+                false => held
+                    .iter_mut()
+                    .filter(|from| **from > kept)
+                    .for_each(|from| *from -= 1),
+            }
+            stays
+        });
+        self.redo.retain_mut(|step| step.forget_foreign(gone));
+    }
+
     /// Adds what a follow-up change touched to the latest step, as part of
     /// the edit that step made, so one undo takes back both. The typing that
     /// step may join stays open. With no step to join, it is one of its own.
@@ -165,6 +213,7 @@ impl History {
                 self.redo.clear();
                 self.undo.push(Step {
                     records,
+                    marks: vec![],
                     restore: Selected::Nothing,
                     other: Selected::Nothing,
                 });
@@ -187,12 +236,7 @@ impl History {
         };
         self.open = None;
         self.merge(from, self.undo.len());
-        if self.undo.len() > from
-            && self.undo[from]
-                .records
-                .iter()
-                .all(|record| doc.holds(record))
-        {
+        if self.undo.len() > from && self.undo[from].changes_nothing(doc) {
             self.undo.remove(from);
         }
     }
@@ -248,7 +292,8 @@ impl History {
     }
 
     /// Merges the steps `at..to` into one at `at`: the first's records of
-    /// each block, the first's selection to restore and the last's after.
+    /// each block, every one's marks, the last's first, and the first's
+    /// selection to restore and the last's after.
     /// A hold that began inside the merged ones begins after it.
     fn merge(&mut self, at: usize, to: usize) {
         let to = to.min(self.undo.len());
@@ -259,7 +304,9 @@ impl History {
         let Some(mut first) = steps.next() else {
             return;
         };
-        for step in steps {
+        for mut step in steps {
+            step.marks.append(&mut first.marks);
+            first.marks = step.marks;
             for record in step.records {
                 if !first.records.iter().any(|seen| seen.id() == record.id()) {
                     first.records.push(record);
@@ -299,6 +346,20 @@ impl History {
 }
 
 impl Step {
+    /// Whether the document still is as the step found it.
+    fn changes_nothing(&self, doc: &Document) -> bool {
+        self.marks.is_empty() && self.records.iter().all(|record| doc.holds(record))
+    }
+
+    /// Takes the annotations in `gone` out of the step. False when that
+    /// leaves it empty.
+    fn forget_foreign(&mut self, gone: &BTreeSet<String>) -> bool {
+        let before = self.marks.len();
+        self.marks
+            .retain(|mark| !matches!(mark, MarkState::Foreign { key, .. } if gone.contains(key)));
+        self.marks.len() == before || !self.marks.is_empty() || !self.records.is_empty()
+    }
+
     /// True when the step changed text of the box that was there before it.
     /// Called while the box is empty, so the step left it empty.
     /// Whether this step made block `id`.

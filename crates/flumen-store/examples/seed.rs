@@ -1241,7 +1241,7 @@ fn seed_pdfs<P: Persist>(library: &mut Library<P>, dir: &Path) -> usize {
         "Page 1 of the sample".into(),
     )
     .expect("a highlight over the heading");
-    library.add_markup(paper, heading);
+    library.add_markups(paper, vec![heading]);
     add(library, "Seeded handbook", 5, None, true);
     let (_, moved) = add(library, "Seeded moved", 3, None, false);
     std::fs::remove_file(moved).expect("move the file away");

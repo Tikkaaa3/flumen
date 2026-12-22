@@ -12,7 +12,7 @@
 pub(crate) mod annotate;
 
 use crate::i18n::{tr, tx};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -81,6 +81,10 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
         KeyBinding::new("ctrl-f", PdfFind, context),
         KeyBinding::new("ctrl-c", PdfCopy, pane),
         KeyBinding::new("ctrl-a", PdfSelectAll, pane),
+        KeyBinding::new("ctrl-z", crate::editor::Undo, pane),
+        // The later binding is the one the menus and tooltips show.
+        KeyBinding::new("ctrl-shift-z", crate::editor::Redo, pane),
+        KeyBinding::new("ctrl-y", crate::editor::Redo, pane),
         KeyBinding::new("pagedown", PdfPageDown, pane),
         KeyBinding::new("space", PdfPageDown, pane),
         KeyBinding::new("pageup", PdfPageUp, pane),
@@ -177,6 +181,40 @@ struct At {
     index: usize,
 }
 
+/// The selected text of one page, and the box of each character that has
+/// one.
+struct Run {
+    page: u32,
+    text: String,
+    boxes: Vec<[f32; 4]>,
+}
+
+impl Run {
+    /// The part of page `page`, whose characters are `chars`, between two
+    /// places in the text.
+    fn new(page: u32, chars: &[TextChar], (from, to): (At, At)) -> Run {
+        let start = if page == from.page { from.index } else { 0 };
+        let end = if page == to.page {
+            to.index
+        } else {
+            usize::MAX
+        };
+        let end = end.min(chars.len());
+        let run = &chars[start.min(end)..end];
+        Run {
+            page,
+            text: run.iter().map(|c| c.c).collect(),
+            boxes: run.iter().filter(|c| c.has_box()).map(|c| c.rect).collect(),
+        }
+    }
+}
+
+/// Selected text as it is copied: each page's from a new line.
+fn joined(runs: &[Run]) -> String {
+    let pages: Vec<&str> = runs.iter().map(|run| run.text.as_str()).collect();
+    pages.join("\n").replace("\r\n", "\n").replace('\r', "\n")
+}
+
 struct Find {
     field: Entity<TextField>,
     query: String,
@@ -254,6 +292,12 @@ pub struct PdfView {
     /// The other apps' annotations on the pages in view, by page.
     foreign: HashMap<u32, Vec<Foreign>>,
     foreign_asked: HashSet<u32>,
+    /// The other apps' annotations the open file was opened without, by
+    /// key.
+    left_out: BTreeSet<String>,
+    /// Counts the times the file was opened, so of two under way at once
+    /// only the later one shows.
+    opening: u64,
     /// A markup or another app's annotation picked with a click.
     picked: Option<annotate::Picked>,
     /// Where the left button went down on a page, to tell a click.
@@ -330,6 +374,8 @@ impl PdfView {
             sideways_grab: Default::default(),
             foreign: HashMap::new(),
             foreign_asked: HashSet::new(),
+            left_out: BTreeSet::new(),
+            opening: 0,
             picked: None,
             pressed_at: None,
             saving: annotate::Saving::Idle,
@@ -430,6 +476,9 @@ impl PdfView {
     /// out first, since Flumen draws its own.
     fn open_bytes(&mut self, seen: PdfSeen, bytes: Vec<u8>, reindex: bool, cx: &mut Context<Self>) {
         let dropped = self.dropped(cx);
+        self.left_out.clone_from(&dropped);
+        self.opening += 1;
+        let opening = self.opening;
         if !super::annots::may_hold_marks(&bytes) && dropped.is_empty() {
             self.open_shown(seen, bytes, reindex, vec![], cx);
             return;
@@ -441,6 +490,9 @@ impl PdfView {
         cx.spawn(async move |view, cx| {
             let scanned = answer.recv().await;
             let _ = view.update(cx, |view, cx| {
+                if view.opening != opening {
+                    return;
+                }
                 let (shown, found) = match scanned {
                     Ok(Ok(scanned)) => (scanned.shown, scanned.flumen),
                     _ => (None, vec![]),
@@ -471,12 +523,17 @@ impl PdfView {
     ) {
         let engine = cx.global::<Engine>().clone();
         let (key, answer) = engine.open(bytes);
+        let opening = self.opening;
         cx.spawn(async move |view, cx| {
             let opened = answer
                 .recv()
                 .await
                 .unwrap_or_else(|_| Err(OpenFailed::Broken("PDFium stopped.".into())));
             let _ = view.update(cx, |view, cx| {
+                if view.opening != opening {
+                    cx.global::<Engine>().close(key);
+                    return;
+                }
                 match opened {
                     Ok(pages) => {
                         let mut seen = seen;
@@ -852,10 +909,25 @@ impl PdfView {
             PaneDoes::Undo | PaneDoes::Redo => {
                 if let Some(editor) = self.editor.clone() {
                     editor.update(cx, |editor, cx| editor.press_pane(does, window, cx));
+                    cx.notify();
                 }
             }
         }
         window.focus(&self.focus, cx);
+    }
+
+    /// `Ctrl+Z` and `Ctrl+Y` on the pages, as the pane's undo and redo do.
+    /// An earlier version in History has nothing to undo.
+    fn press_history(
+        &mut self,
+        does: crate::editor::PaneDoes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.in_history {
+            true => cx.propagate(),
+            false => self.press_pane(does, window, cx),
+        }
     }
 
     /// The pane's foot in the Dock style: Save to file, then its undo and
@@ -1251,52 +1323,85 @@ impl PdfView {
         })
     }
 
+    /// The selected text of the pages whose text is here.
     fn selected_text(&self) -> String {
         let Some((a, b)) = self.selection else {
             return String::new();
         };
-        let (from, to) = (a.min(b), a.max(b));
-        let mut text = String::new();
-        for page in from.page..=to.page {
-            let Some(chars) = self.texts.get(&page) else {
-                continue;
-            };
-            let start = if page == from.page { from.index } else { 0 };
-            let end = if page == to.page {
-                to.index
-            } else {
-                chars.len()
-            };
-            if page != from.page {
-                text.push('\n');
-            }
-            text.extend(
-                chars[start.min(chars.len())..end.min(chars.len())]
-                    .iter()
-                    .map(|c| c.c),
-            );
+        let range = (a.min(b), a.max(b));
+        let runs: Vec<Run> = (range.0.page..=range.1.page)
+            .filter_map(|page| Some(Run::new(page, self.texts.get(&page)?, range)))
+            .collect();
+        joined(&runs)
+    }
+
+    /// Does `then` with the selected text of every page, as it is selected
+    /// now: at once when each page's text is here, and otherwise once the
+    /// pages that were never in view are read, one after another so the
+    /// pages on screen still draw. Their text is let go again, for a long
+    /// PDF's is large. A page that can't be read counts as empty. Returns
+    /// whether it was done at once.
+    fn with_selected(
+        &mut self,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Vec<Run>, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let (Some((a, b)), Some(key)) = (self.selection, self.doc().map(|doc| doc.key)) else {
+            return true;
+        };
+        let range = (a.min(b), a.max(b));
+        let pages = range.0.page..=range.1.page;
+        if pages.clone().all(|page| self.texts.contains_key(&page)) {
+            let runs = pages
+                .map(|page| Run::new(page, &self.texts[&page], range))
+                .collect();
+            then(self, runs, cx);
+            return true;
         }
-        text.replace("\r\n", "\n").replace('\r', "\n")
+        let here = self.texts.clone();
+        let engine = cx.global::<Engine>().clone();
+        cx.spawn(async move |view, cx| {
+            let mut runs = vec![];
+            for page in pages {
+                runs.push(match here.get(&page) {
+                    Some(chars) => Run::new(page, chars, range),
+                    None => match engine.text(key, page).recv().await {
+                        Ok(Ok(chars)) => Run::new(page, &chars, range),
+                        _ => Run::new(page, &[], range),
+                    },
+                });
+            }
+            let _ = view.update(cx, |view, cx| {
+                // A file closed or opened again meanwhile read as empty.
+                if view.doc().is_some_and(|doc| doc.key == key) {
+                    then(view, runs, cx);
+                }
+            });
+        })
+        .detach();
+        false
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
-        let text = self.selected_text();
-        if text.is_empty() {
-            return;
-        }
-        PdfReport::copied(cx, &text);
-        crate::replay::write_clipboard(ClipboardItem::new_string(text), cx);
+        self.with_selected(cx, |_, runs, cx| {
+            let text = joined(&runs);
+            if text.is_empty() {
+                return;
+            }
+            PdfReport::copied(cx, &text);
+            crate::replay::write_clipboard(ClipboardItem::new_string(text), cx);
+        });
     }
 
+    /// Selects every page's text, whether it was read yet or not.
     fn select_all(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.doc() else { return };
         let last = doc.pages.len().saturating_sub(1) as u32;
-        let end = self.texts.get(&last).map_or(0, |c| c.len());
         self.selection = Some((
             At { page: 0, index: 0 },
             At {
                 page: last,
-                index: end,
+                index: usize::MAX,
             },
         ));
         cx.notify();
@@ -1921,6 +2026,7 @@ impl Render for PdfView {
         let started = Instant::now();
         // Scrolling redraws only the pages, so the bar settles here too.
         self.settle_bar(self.bar_held, window, cx);
+        self.follow_marks(cx);
         let theme = *cx.global::<Theme>();
         let body = match &self.state {
             State::Ready(_) => self.pages(window, cx),
@@ -1974,6 +2080,12 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &PdfFind, w, cx| v.open_find(w, cx)))
             .on_action(cx.listener(|v, _: &PdfCopy, _, cx| v.copy(cx)))
             .on_action(cx.listener(|v, _: &PdfSelectAll, _, cx| v.select_all(cx)))
+            .on_action(cx.listener(|v, _: &crate::editor::Undo, w, cx| {
+                v.press_history(crate::editor::PaneDoes::Undo, w, cx)
+            }))
+            .on_action(cx.listener(|v, _: &crate::editor::Redo, w, cx| {
+                v.press_history(crate::editor::PaneDoes::Redo, w, cx)
+            }))
             .on_action(cx.listener(|v, _: &PdfPageDown, _, cx| {
                 let (_, h) = v.view_size();
                 v.scroll_by(h * 0.9, cx)

@@ -9,7 +9,7 @@ use crate::document::Document;
 use crate::id::{Id, MarkupId, SpaceId};
 use crate::image::ImageHash;
 use crate::ink::InkAnchor;
-use crate::pdf::{KeptCopy, Located, Markup, PdfFile, PdfMarks, PdfSeen};
+use crate::pdf::{KeptCopy, Located, MarkState, Markup, PdfFile, PdfMarks, PdfSeen};
 use crate::space::{Layout, Lifecycle, Space, Title};
 use crate::time::Timestamp;
 
@@ -278,52 +278,51 @@ impl<P: Persist> Library<P> {
         true
     }
 
-    /// Adds a highlight, an underline, or a strike-out, which puts the file
-    /// behind.
-    pub fn add_markup(&mut self, space: SpaceId, markup: Markup) -> bool {
-        self.change_marks(space, |marks| {
-            marks.markups_mut().push(markup);
-            marks.set_behind(true);
-            true
-        })
+    /// Puts marks into the states given, as one undo step of the note, which
+    /// puts the file behind. False when that changes nothing. A note whose
+    /// document isn't in memory has no undo to add the step to.
+    fn put_marks(&mut self, space: SpaceId, states: Vec<MarkState>) -> bool {
+        let mut was = vec![];
+        let changed = self.change_marks(space, |marks| {
+            was = put_all(marks, states);
+            !was.is_empty()
+        });
+        if changed && let Some(loaded) = self.documents.get_mut(&space) {
+            loaded.history.record_marks(was);
+        }
+        changed
+    }
+
+    /// Adds highlights, underlines, or strike-outs, one per page of the text
+    /// marked, which puts the file behind. One undo step takes back all of
+    /// them.
+    pub fn add_markups(&mut self, space: SpaceId, markups: Vec<Markup>) -> bool {
+        let states = markups
+            .into_iter()
+            .map(|markup| MarkState::Markup {
+                id: markup.id(),
+                is: Some((usize::MAX, markup)),
+            })
+            .collect();
+        self.put_marks(space, states)
     }
 
     pub fn remove_markup(&mut self, space: SpaceId, id: MarkupId) -> bool {
-        self.change_marks(space, |marks| {
-            let before = marks.markups().len();
-            marks.markups_mut().retain(|m| m.id() != id);
-            let removed = marks.markups().len() != before;
-            if removed {
-                marks.set_behind(true);
-            }
-            removed
-        })
+        self.put_marks(space, vec![MarkState::Markup { id, is: None }])
     }
 
     pub fn recolor_markup(&mut self, space: SpaceId, id: MarkupId, color: [u8; 3]) -> bool {
-        self.change_marks(space, |marks| {
-            let changed = marks
-                .markups_mut()
-                .iter_mut()
-                .find(|m| m.id() == id)
-                .is_some_and(|m| m.set_color(color));
-            if changed {
-                marks.set_behind(true);
-            }
-            changed
-        })
+        let Some(markup) = self.pdf_marks(space).and_then(|marks| marks.markup(id)) else {
+            return false;
+        };
+        let is = Some((usize::MAX, markup.clone().with_color(color)));
+        self.put_marks(space, vec![MarkState::Markup { id, is }])
     }
 
     /// Deletes another app's annotation, by its `foreign_key`: it goes from
-    /// the file at the next Save.
+    /// the file at the next Save, and until then an undo brings it back.
     pub fn drop_foreign(&mut self, space: SpaceId, key: String) -> bool {
-        self.change_marks(space, |marks| {
-            let added = marks.dropped_mut().insert(key);
-            if added {
-                marks.set_behind(true);
-            }
-            added
-        })
+        self.put_marks(space, vec![MarkState::Foreign { key, dropped: true }])
     }
 
     /// What opening the file found: its hash, and whether the file holds
@@ -350,8 +349,9 @@ impl<P: Persist> Library<P> {
 
     /// `pdf_saved` for a Save that wrote the marks as they were when it
     /// began: the deleted annotations it took out, `cleared`, are gone from
-    /// the file, and any deleted since stay to go at the next Save. The file
-    /// stays `behind` when the marks changed while it saved.
+    /// the file, so no undo brings them back, and any deleted since stay to
+    /// go at the next Save. The file stays `behind` when the marks changed
+    /// while it saved.
     pub fn pdf_saved_with(
         &mut self,
         space: SpaceId,
@@ -376,6 +376,9 @@ impl<P: Persist> Library<P> {
         marks.dropped_mut().retain(|key| !cleared.contains(key));
         marks.set_behind(behind || !marks.dropped().is_empty());
         batch.push(Change::PdfMarks(marks.clone()));
+        if let Some(loaded) = self.documents.get_mut(&space) {
+            loaded.history.forget_foreign(cleared);
+        }
         self.commit(batch);
         self.sink.commit_now();
         true
@@ -487,6 +490,21 @@ impl<P: Persist> Library<P> {
             self.commit(vec![Change::PdfText { space, pages }]);
         }
     }
+}
+
+/// Puts each mark into its state, which puts the file behind when anything
+/// changed, and returns the states that put all of them back, in the order
+/// to put them.
+pub(super) fn put_all(marks: &mut PdfMarks, states: Vec<MarkState>) -> Vec<MarkState> {
+    let mut was: Vec<MarkState> = states
+        .into_iter()
+        .filter_map(|state| marks.put(state))
+        .collect();
+    was.reverse();
+    if !was.is_empty() {
+        marks.set_behind(true);
+    }
+    was
 }
 
 /// `Library::mark_pdfs_behind` over the two maps it reads, for the verbs
