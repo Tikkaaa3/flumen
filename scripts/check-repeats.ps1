@@ -156,8 +156,8 @@ $steps = @(
     Menu 1; Wait 'task-menu-repeat'; Click 'task-menu-repeat'; Wait 'repeat-preset' 0
     Click 'repeat-preset' 0; Pause 200
 
-    # 4. A check moves the date and lists the completion in Done. The task's
-    # sheet is closed first, as the line with Undo is under it (see below).
+    # 4. A check moves the date and lists the completion in Done, with the
+    # task's sheet closed. Undo beside an open one is checked below.
     Click 'inspector-close'; Pause 300
     Click 'task-check' 1; Wait 'tasks-undo'; Wait 'completion-check' 0; Pause 200
 
