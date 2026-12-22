@@ -4724,7 +4724,7 @@ impl Frame {
                             fill(screen, gpui::transparent_black())
                                 .corner_radii(radius)
                                 .border_widths(px(1.5) * style.scale * view.zoom)
-                                .border_color(theme.ink_4.opacity(1. - fill_alpha)),
+                                .border_color(theme.ink_3.opacity(1. - fill_alpha)),
                         );
                     }
                     window.paint_quad(
@@ -4756,7 +4756,7 @@ impl Frame {
                         fill(screen, gpui::transparent_black())
                             .corner_radii(radius)
                             .border_widths(px(1.5) * style.scale * view.zoom)
-                            .border_color(theme.ink_4),
+                            .border_color(theme.ink_3),
                     );
                 }
             }

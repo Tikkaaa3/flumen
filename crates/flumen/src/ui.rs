@@ -175,6 +175,20 @@ pub fn icon_button(
     .child(self::glyph(glyph, icon))
 }
 
+/// Hides a tab stop of a row until the pointer is on the row, `group`, or
+/// the keys are on the control.
+pub fn on_hover(
+    control: Stateful<Div>,
+    group: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let ring = theme.focus_ring();
+    control
+        .opacity(0.)
+        .group_hover(group, |s| s.opacity(1.))
+        .focus_visible(move |s| s.opacity(1.).shadow(ring.clone()))
+}
+
 /// An icon button's frame with no glyph, for a control that draws its own
 /// mark, such as the notes bar's toggle.
 pub fn icon_frame(control: Stateful<Div>, size: f32, lit: Lit, theme: &Theme) -> Stateful<Div> {
@@ -451,7 +465,7 @@ pub fn switch(on: bool, theme: &Theme) -> Div {
         )
 }
 
-/// A checkbox, 16 px with a 4 px corner: an `ink_4` edge that takes the
+/// A checkbox, 16 px with a 4 px corner: an `ink_3` edge that takes the
 /// accent under the pointer, filled with the accent and a check in the
 /// text on it while `on`.
 pub fn checkbox(on: bool, theme: &Theme) -> Div {
@@ -479,7 +493,7 @@ pub fn checkbox(on: bool, theme: &Theme) -> Div {
                     theme.on_accent,
                 )),
             false => check
-                .border_color(theme.ink_4)
+                .border_color(theme.ink_3)
                 .hover(move |s| s.border_color(accent)),
         })
 }

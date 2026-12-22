@@ -525,7 +525,7 @@ impl Theme {
     /// The Flumen light palette: paper sheets on a cool grey chrome, as the
     /// redesign gives it, with the Indigo accent.
     pub fn light() -> Theme {
-        let (ink, ink_3) = (rgb(0x181b26).into(), rgb(0x656d82).into());
+        let (ink, ink_3) = (rgb(0x181b26).into(), rgb(0x596174).into());
         let (line, line_2) = (rgb(0xe3e6ee).into(), rgb(0xcdd2de).into());
         let (sheet, raised) = (rgb(0xffffff).into(), rgb(0xffffff).into());
         let press = rgba(0x1820421c).into();
@@ -584,7 +584,7 @@ impl Theme {
             press,
             accent_ink: rgb(0x3549c2).into(),
             accent_soft_2: rgba(0x4057d833).into(),
-            ring: rgba(0x4057d88c).into(),
+            ring: rgba(0x4057d8e6).into(),
             scrim: rgba(0x14182829).into(),
             mark: rgb(0xffe9a8).into(),
             danger: rgb(0xc23535).into(),
@@ -592,7 +592,7 @@ impl Theme {
             warn: rgb(0x9a5b00).into(),
             tip_bg: rgb(0x1d2130).into(),
             tip_ink: rgb(0xf2f4fa).into(),
-            glass: rgba(0x1014288c).into(),
+            glass: rgba(0x1014289c).into(),
             on_glass: rgb(0xffffff).into(),
         }
         .with_accent(Accent::Indigo)
@@ -602,7 +602,7 @@ impl Theme {
     /// sheet a step up and what is raised a step above that, with the
     /// Indigo accent.
     pub fn dark() -> Theme {
-        let (ink, ink_3) = (rgb(0xeceef5).into(), rgb(0x9098ac).into());
+        let (ink, ink_3) = (rgb(0xeceef5).into(), rgb(0xa2aabd).into());
         let (line, line_2) = (rgb(0x2a2d39).into(), rgb(0x3c4152).into());
         let (sheet, raised) = (rgb(0x1a1c24).into(), rgb(0x232631).into());
         let press = rgba(0xd2dcff21).into();
@@ -661,7 +661,7 @@ impl Theme {
             press,
             accent_ink: rgb(0xa9b8ff).into(),
             accent_soft_2: rgba(0x93a6ff33).into(),
-            ring: rgba(0x93a6ff8c).into(),
+            ring: rgba(0x93a6ffe6).into(),
             scrim: rgba(0x0000006b).into(),
             mark: rgba(0xf5b7554d).into(),
             danger: rgb(0xff938b).into(),
@@ -669,7 +669,7 @@ impl Theme {
             warn: rgb(0xf5b755).into(),
             tip_bg: rgb(0xeceef5).into(),
             tip_ink: rgb(0x14161d).into(),
-            glass: rgba(0x1014288c).into(),
+            glass: rgba(0x1014289c).into(),
             on_glass: rgb(0xffffff).into(),
         }
         .with_accent(Accent::Indigo)
@@ -687,7 +687,7 @@ impl Theme {
             on_accent: rgb(colors.on_solid).into(),
             accent_soft: solid.opacity(0.13),
             accent_soft_2: solid.opacity(0.20),
-            ring: solid.opacity(0.55),
+            ring: solid.opacity(0.9),
             selection: solid.opacity(0.20),
             link: ink,
             accent_ink: ink,
@@ -740,15 +740,18 @@ impl Theme {
     }
 
     /// The focus ring, drawn inside a control's edge so it moves nothing
-    /// and never paints under a control with no fill of its own.
+    /// and never paints under a control with no fill of its own. On a
+    /// control filled with the accent the ring is the fill's own colour, so
+    /// a line in `on_accent` runs inside it.
     pub fn focus_ring(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color: self.ring,
+        let line = |color, width| BoxShadow {
+            color,
             offset: point(px(0.), px(0.)),
             blur_radius: px(0.),
-            spread_radius: px(2.),
+            spread_radius: px(width),
             inset: true,
-        }]
+        };
+        vec![line(self.on_accent, 3.), line(self.ring, 2.)]
     }
 
     /// `color` mixed into `base` by `amount` (0 is `base`), as the design's
@@ -1120,6 +1123,82 @@ mod tests {
                 assert!(contrast(theme.ink, ground) >= 7.);
                 assert!(contrast(theme.ink_2, ground) >= 4.5);
                 assert!(contrast(theme.ink_3, ground) >= 4.5);
+            }
+        }
+    }
+
+    /// `top`, which may be see-through, painted over the opaque `ground`.
+    fn over(top: Hsla, ground: Hsla) -> Hsla {
+        Theme::mix(ground, top.opacity(1. / top.a), top.a).opacity(1.)
+    }
+
+    /// Every palette a person can choose, with its name.
+    fn palettes() -> Vec<(String, Theme)> {
+        [Theme::light(), Theme::dark()]
+            .into_iter()
+            .flat_map(|base| {
+                Accent::ALL.map(|accent| {
+                    let shade = if base.dark { "dark" } else { "light" };
+                    (format!("{accent:?} {shade}"), base.with_accent(accent))
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn muted_text_reads_on_a_field_and_on_a_hovered_or_selected_row() {
+        for (name, theme) in palettes() {
+            for (at, ground) in [
+                ("chrome", theme.chrome),
+                ("sheet", theme.sheet),
+                ("raised", theme.raised),
+            ] {
+                for (row, fill) in [
+                    ("hovered", theme.hover),
+                    ("selected", theme.selected),
+                    ("accent", theme.accent_soft),
+                ] {
+                    let ratio = contrast(theme.ink_3, over(fill, ground));
+                    assert!(ratio >= 4.5, "{name}, {row} on {at}: {ratio:.2}");
+                }
+            }
+            let ratio = contrast(theme.ink_3, theme.well);
+            assert!(ratio >= 4.5, "{name}, a field: {ratio:.2}");
+        }
+    }
+
+    #[test]
+    fn the_focus_ring_shows_on_every_surface_and_on_an_accent_button() {
+        for (name, theme) in palettes() {
+            for (at, ground) in [
+                ("chrome", theme.chrome),
+                ("sheet", theme.sheet),
+                ("raised", theme.raised),
+                ("well", theme.well),
+                ("a selected row", over(theme.selected, theme.chrome)),
+            ] {
+                let ratio = contrast(over(theme.ring, ground), ground);
+                assert!(ratio >= 3., "{name}, on {at}: {ratio:.2}");
+            }
+            // The widest line paints first, so its last pixel stays in view.
+            let ring = theme.focus_ring();
+            assert!(
+                ring.windows(2)
+                    .all(|w| w[0].spread_radius > w[1].spread_radius)
+            );
+            let seen = ring
+                .iter()
+                .map(|line| contrast(over(line.color, theme.accent), theme.accent))
+                .fold(0., f32::max);
+            assert!(seen >= 3., "{name}, on an accent button: {seen:.2}");
+        }
+    }
+
+    #[test]
+    fn a_covers_buttons_read_over_a_white_and_a_black_picture() {
+        for theme in [Theme::light(), Theme::dark()] {
+            for picture in [gpui::white(), gpui::black()] {
+                assert!(contrast(theme.on_glass, over(theme.glass, picture)) >= 4.5);
             }
         }
     }
