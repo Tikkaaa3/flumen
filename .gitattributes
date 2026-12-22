@@ -3,3 +3,5 @@
 # core.autocrlf says, makes the notices file the same on every machine.
 installer/about.hbs text eol=lf
 vendor/**/LICENSE* text eol=lf
+# A data folder as a release left it: every byte counts, the text ones too.
+crates/flumen-store/tests/data/** -text

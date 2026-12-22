@@ -1,0 +1,23 @@
+# Fills a library with every kind of content through a public release's own code, and
+# backs it up with that release's own backup, for the tests in
+# crates/flumen-store/tests/release_data.rs. Not part of the workspace.
+#
+#   git worktree add scripts/release-data/release flumen-v1.0.0
+#   cargo run --release --manifest-path scripts/release-data/Cargo.toml -- <out-dir>
+#   git worktree remove scripts/release-data/release
+#
+# <out-dir> must not exist. It gets `data/` (flumen.db, images/ and pdfs/, as the release
+# leaves them) and `backup.zip` (that release's Settings backup of the folder).
+[package]
+name = "release-data"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+exclude = ["release"]
+
+[dependencies]
+flumen-model = { path = "release/crates/flumen-model" }
+flumen-store = { path = "release/crates/flumen-store" }
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
