@@ -14,7 +14,7 @@ use super::*;
 use crate::context_menu::{MenuRow, Swatch, menu};
 use crate::editor::icons::menu as icon;
 use crate::focus_page::minutes;
-use crate::text_field::Edited;
+use crate::text_field::{Edited, on_left};
 
 /// The key context of a card, for the keys that move it.
 const BOARD_CARD: &str = "BoardCard";
@@ -103,7 +103,7 @@ pub(super) struct BoardField {
     field: Entity<TextField>,
     /// What opened a rename by the keys, which has them again after it.
     opener: Option<FocusHandle>,
-    _subs: [Subscription; 3],
+    _subs: [Subscription; 4],
 }
 
 /// What the status line can take back on the board.
@@ -426,8 +426,16 @@ impl TasksPage {
             page.end_board_field(false, cx);
             window.focus(&opener.unwrap_or_else(|| page.focus.clone()), cx);
         });
-        let blur = cx.on_blur(&field.focus_handle(cx), window, |page, _, cx| {
+        let left = on_left(&field, window, cx, |page, _, cx| {
             page.end_board_field(true, cx);
+        });
+        // Text typed is kept as the window goes behind another one. A field
+        // with nothing typed waits for the person to come back.
+        let behind = cx.observe_window_activation(window, move |page, window, cx| {
+            let typed = |f: &BoardField| f.field.read(cx).text() != text;
+            if !window.is_window_active() && page.board.field.as_ref().is_some_and(typed) {
+                page.end_board_field(true, cx);
+            }
         });
         let opener = window
             .focused(cx)
@@ -438,7 +446,7 @@ impl TasksPage {
             of,
             field,
             opener,
-            _subs: [submitted, cancelled, blur],
+            _subs: [submitted, cancelled, left, behind],
         });
         cx.notify();
     }

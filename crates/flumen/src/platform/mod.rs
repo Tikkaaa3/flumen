@@ -38,7 +38,7 @@ pub use art::{Glyph, mix_oklab, spectrum, tile_rgba};
 pub use desk::{
     Applied, Effect, Effects, FirstInstance, Hwnd, Instance, Monitor, Outline, PhysRect, RoundRect,
     SeatKind, apply, claim_instance, dpi_of, is_hidden, monitor_of, monitors, request_close,
-    watch_drag_end, window_rect,
+    tell_active, watch_drag_end, window_rect,
 };
 pub use desk::{
     Foreground, foreground, monitor_holding, pointer_in_client, pointer_monitor, pointer_on_shape,

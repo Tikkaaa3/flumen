@@ -4,13 +4,15 @@
 //! edit. IME composition emits only when the composed text is committed.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
     GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, Role, SharedString, Style, TextRun, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    MouseUpEvent, PaintQuad, Pixels, Point, Role, SharedString, Style, Subscription, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
+    relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -295,6 +297,43 @@ fn plain_run(len: usize, font: Font, color: gpui::Hsla) -> TextRun {
         underline: None,
         strikethrough: None,
     }
+}
+
+/// Runs `left` once the keys go from `field` to something else in its
+/// window. GPUI also calls it a blur when the whole window goes behind
+/// another one, but the field still has the keys then, so it stays open
+/// for what the person types when they come back.
+pub fn on_left<T: 'static>(
+    field: &Entity<TextField>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    left: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> Subscription {
+    let keys = field.focus_handle(cx);
+    let left = Rc::new(left);
+    let blurred = cx.on_blur(&keys, window, {
+        let (keys, left) = (keys.clone(), left.clone());
+        move |this, window, cx| {
+            if !keys.is_focused(window) {
+                left(this, window, cx);
+            }
+        }
+    });
+    // A click elsewhere in the window can bring it back and take the keys
+    // in one frame, which GPUI reports as no blur.
+    let open = field.downgrade();
+    let back = cx.observe_window_activation(window, move |_, window, cx| {
+        if !window.is_window_active() {
+            return;
+        }
+        let (open, keys, left) = (open.clone(), keys.clone(), left.clone());
+        cx.on_next_frame(window, move |this, window, cx| {
+            if open.upgrade().is_some() && !keys.is_focused(window) {
+                left(this, window, cx);
+            }
+        });
+    });
+    Subscription::join(blurred, back)
 }
 
 /// The field's whole text after an accepted edit.

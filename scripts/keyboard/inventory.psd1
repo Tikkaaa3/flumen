@@ -340,7 +340,7 @@
                 # What isn't an address is refused with the keys still in the
                 # field, so the right one is typed over it.
                 @{ Page = 'Space'; Action = 'Link an address after one it can''t read'; Pointer = 'link-field'
-                    Keys = 'ctrl-end', 'enter', 'ctrl-shift-k', 'wait:link-field', 'type:not an address', 'enter', 'ctrl-a', 'type:example.com', 'enter'
+                    Keys = 'ctrl-end', 'enter', 'ctrl-shift-k', 'wait:link-field', 'type:not an address', 'enter', 'ctrl-a', 'type:example', 'away', 'type:.com', 'enter'
                     Dump = '^p \[l0-11=https://example\.com/?\] "example\.com"$' }
             )
         }
@@ -379,7 +379,7 @@
                     Keys = 'escape', 'tab*3', 'enter'
                     Expect = '^spaces-list snapshot=\d+ view=spaces .* favorites=true ' }
                 @{ Page = 'Notes bar'; Action = 'Rename a tag from the tag list'; Pointer = 'filter-manage', 'manage-rename', 'tag-rename-field'
-                    Keys = 'enter', 'shift-tab*3', 'enter', 'wait:filter-toggle#5', 'tab*12', 'enter', 'wait:manage-rename', 'enter', 'wait:tag-rename-field', 'ctrl-a', 'type:Job', 'enter'
+                    Keys = 'enter', 'shift-tab*3', 'enter', 'wait:filter-toggle#5', 'tab*12', 'enter', 'wait:manage-rename', 'enter', 'wait:tag-rename-field', 'ctrl-a', 'type:Jo', 'away', 'type:b', 'enter'
                     Expect = '^spaces-tag ix=0 name="Job" ' }
                 @{ Page = 'Notes bar'; Action = 'Ask to delete a tag'; Pointer = 'manage-delete'
                     Keys = 'shift-tab*3', 'enter', 'wait:manage-delete', 'tab', 'enter', 'wait:delete-keep'
@@ -668,7 +668,7 @@
                 @{ Page = 'Notes bar'; Action = 'Make a folder inside'; Pointer = 'folder-new-folder'
                     Keys = 'shift-f10', 'wait:folder-new-folder', 'tab*2', 'enter', 'wait:folder-rename-field', 'type:Trips', 'enter', 'wait:tree-folder#1' }
                 @{ Page = 'Notes bar'; Action = 'Rename a folder from its row'; Pointer = 'folder-rename'
-                    Keys = 'shift-tab', 'shift-f10', 'wait:folder-rename', 'tab*3', 'enter', 'wait:folder-rename-field', 'type:Journeys', 'enter', 'pause:300'
+                    Keys = 'shift-tab', 'shift-f10', 'wait:folder-rename', 'tab*3', 'enter', 'wait:folder-rename-field', 'type:Jour', 'away', 'type:neys', 'enter', 'pause:300'
                     Dump = '^folder "Work/Journeys"' }
                 @{ Page = 'Notes bar'; Action = 'Make a note in a folder'; Pointer = 'folder-new-page'
                     Keys = 'enter', 'wait:folder-new-page', 'enter', 'pause:300'
@@ -802,13 +802,15 @@
                     Keys = 'ctrl-shift-right', 'pause:300'
                     Dump = '^card "Pay rent" in "Doing" ' }
                 @{ Page = 'Board'; Action = 'Rename a column from its menu'; Pointer = 'board-column-menu', 'board-menu-rename', 'board-rename'
-                    Keys = 'shift-tab*4', 'enter', 'wait:board-menu-rename', 'tab', 'enter', 'wait:board-rename', 'ctrl-a', 'type:Next', 'enter'
+                    Keys = 'shift-tab*4', 'enter', 'wait:board-menu-rename', 'tab', 'enter', 'wait:board-rename', 'away', 'ctrl-a', 'type:Next', 'enter'
                     Dump = '^column "Next"( done)?$' }
                 @{ Page = 'Board'; Action = 'Make a column the done one'; Pointer = 'board-menu-done'
                     Keys = 'enter', 'wait:board-menu-done', 'tab*2', 'enter', 'pause:300'
                     Dump = '^column "Next" done$' }
+                # The field is still there when the person comes back from another
+                # window, and so is every other field an 'away' follows.
                 @{ Page = 'Board'; Action = 'Add a column'; Pointer = 'board-add-column', 'board-add-column-field'
-                    Keys = 'tab*10', 'enter', 'wait:board-add-column-field', 'type:Later', 'enter', 'pause:300', 'escape', 'pause:200'
+                    Keys = 'tab*10', 'enter', 'wait:board-add-column-field', 'away', 'type:Later', 'enter', 'pause:300', 'escape', 'pause:200'
                     Dump = '^column "Later"$' }
                 @{ Page = 'Board'; Action = 'Show only the cards due today'; Pointer = 'board-filter-dues', 'board-filter-due'
                     Keys = 'tab', 'enter', 'wait:board-filter-due', 'tab*2', 'enter', 'wait:board-filter-clear' }

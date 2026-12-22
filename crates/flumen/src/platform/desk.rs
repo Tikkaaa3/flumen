@@ -38,9 +38,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadImageW, MONITORINFOF_PRIMARY, PostMessageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
     SPI_SETWORKAREA, SW_HIDE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WM_EXITSIZEMOVE, WM_NCDESTROY,
-    WM_NCLBUTTONDOWN, WM_SETICON, WM_SETTINGCHANGE, WS_CAPTION, WS_EX_NOACTIVATE, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_EXITSIZEMOVE,
+    WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_SETICON, WM_SETTINGCHANGE, WS_CAPTION, WS_EX_NOACTIVATE,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR};
 
@@ -264,6 +264,20 @@ pub fn request_close(hwnd: Hwnd) -> bool {
     // SAFETY: PostMessageW only queues the message, and fails for a handle
     // that is no longer a window.
     unsafe { PostMessageW(Some(hwnd.raw()), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
+}
+
+/// Tells a window of this process that it came to the front, or went behind
+/// another one, as Windows does. Only the window's own state changes: the
+/// foreground stays where it is. The replay uses it. False when Windows
+/// refused the message.
+pub fn tell_active(hwnd: Hwnd, active: bool) -> bool {
+    if !hwnd.is_ours() {
+        return false;
+    }
+    // SAFETY: PostMessageW only queues the message, and fails for a handle
+    // that is no longer a window.
+    let active = WPARAM(usize::from(active));
+    unsafe { PostMessageW(Some(hwnd.raw()), WM_ACTIVATE, active, LPARAM(0)) }.is_ok()
 }
 
 /// Which window has the foreground.

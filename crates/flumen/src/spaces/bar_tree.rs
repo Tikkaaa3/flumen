@@ -25,7 +25,7 @@ use super::{BarHit, Notice, SpacesPage, layout_label};
 use crate::picker::popup_frame;
 use crate::replay::probe;
 use crate::tabs::{NoteDrag, Tab};
-use crate::text_field::{Cancelled, Submitted, TextField};
+use crate::text_field::{Cancelled, Submitted, TextField, on_left};
 use crate::theme::Theme;
 
 /// A row of the tree: a folder or a note, 30 px with a 6 px corner.
@@ -1097,7 +1097,7 @@ impl SpacesPage {
             page.close_popover(true, window, cx);
         })
         .detach();
-        let _blur = cx.on_blur(&field.focus_handle(cx), window, move |page, window, cx| {
+        let _blur = on_left(&field, window, cx, move |page, window, cx| {
             if matches!(page.popover, Some(Popover::FolderRename { folder, .. }) if folder == id) {
                 page.popover = None;
                 cx.notify();

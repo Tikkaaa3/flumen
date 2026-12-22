@@ -24,7 +24,7 @@ use super::{Caret, DocumentEditor};
 use crate::clock::Clock;
 use crate::platform::UI_FONT;
 use crate::shell::{AppLibrary, OpenNote};
-use crate::text_field::{Cancelled, Submitted, TextField};
+use crate::text_field::{Cancelled, Submitted, TextField, on_left};
 use crate::theme::Theme;
 
 /// How a link paints: in the link colour, muted for a note in the Trash,
@@ -152,8 +152,8 @@ impl DocumentEditor {
                 editor.close_link(false, window, cx)
             }),
             // Keys that moved on, such as to another note, leave the text
-            // as it was.
-            cx.on_blur(&field.focus_handle(cx), window, |editor, _, cx| {
+            // as it was. A trip to the browser for the address doesn't.
+            on_left(&field, window, cx, |editor, _, cx| {
                 editor.link_edit = None;
                 cx.notify();
             }),

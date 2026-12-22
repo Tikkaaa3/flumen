@@ -139,7 +139,9 @@ $gates = @(
             'crates/flumen/src/main.rs', 'crates/flumen-store/examples/**') }
     @{ Name = 'check-replay'; Run = 'beside'; Args = @()
         Paths = @($float, 'scripts/check-replay.ps1') }
-    @{ Name = 'check-installer'; Run = 'beside'; Args = @()
+    # It builds the exe the other gates launch, as an installer build, which
+    # can't replace it while one of them has it running.
+    @{ Name = 'check-installer'; Run = 'alone'; Args = @()
         Paths = @('installer/**', 'scripts/build-installer.ps1', 'scripts/check-installer.ps1', 'scripts/fetch-pdfium.ps1') }
     @{ Name = 'check-pdfs'; Run = 'beside'; Args = @()
         Paths = @($pdf, $spaces, 'crates/flumen/src/settings.rs', 'crates/flumen/src/search.rs', 'scripts/check-pdfs.ps1') }

@@ -110,6 +110,10 @@
 //! shutdown, restart or sign-out, and prints `session-end allowed=..`; it
 //! never ends the session.
 //!
+//! `{"active": true}` tells the main window it came to the front, and
+//! `false` that it went behind another window, as switching windows does.
+//! Only the window's own state changes: it never takes the foreground.
+//!
 //! `{"close": "main"}` posts `WM_CLOSE` to the main window, as its Close
 //! button does, so the window's own close handler decides what happens.
 //! `{"gone": "main" | "icon" | "popup"}` waits up to 2 seconds until that
@@ -293,6 +297,8 @@ enum Event {
     Wait(ProbeAt),
     Advance(i64),
     Stray(Stray),
+    /// The main window comes to the front, or goes behind another one.
+    Active(bool),
     Close,
     Gone(Target),
     /// The event, and whether the step expects the app to ignore it.
@@ -358,6 +364,7 @@ impl Event {
             Event::Wait(_) => "wait",
             Event::Advance(_) => "advance",
             Event::Stray(_) => "stray",
+            Event::Active(_) => "active",
             Event::Close => "close",
             Event::Gone(_) => "gone",
             Event::Os(..) => "os",
@@ -404,6 +411,7 @@ impl Event {
             Event::Pdf(_) => crate::pdf::replay::FIELDS,
             Event::Advance(_)
             | Event::Stray(_)
+            | Event::Active(_)
             | Event::Close
             | Event::Gone(_)
             | Event::FailSaves(_)
@@ -598,6 +606,8 @@ fn parse_step(step: &Value) -> Result<Step, String> {
             Some("bounds") => Stray::Bounds,
             _ => return Err("stray must be move, exit, or bounds".into()),
         })
+    } else if let Some(active) = step.get("active") {
+        Event::Active(active.as_bool().ok_or("active must be true or false")?)
     } else if let Some(window) = step.get("close") {
         if window.as_str() != Some("main") {
             return Err("close must be main".into());
@@ -1366,6 +1376,7 @@ async fn one_step(
             window.dispatch_event(event, cx);
             Ok(())
         }),
+        Event::Active(active) => tell_active(active, cx).await,
         Event::Close => on(Target::Main, cx, |window, _| {
             if !platform::request_close(platform::Hwnd::of(window)) {
                 return Err("Windows refused WM_CLOSE".into());
@@ -1698,6 +1709,25 @@ async fn wait_for(target: Target, probe: &ProbeAt, cx: &mut AsyncApp) -> Result<
             .timer(Duration::from_millis(8))
             .await;
     }
+}
+
+async fn tell_active(active: bool, cx: &mut AsyncApp) -> Result<(), String> {
+    on(Target::Main, cx, |window, _| {
+        match platform::tell_active(platform::Hwnd::of(window), active) {
+            true => Ok(()),
+            false => Err("Windows refused WM_ACTIVATE".into()),
+        }
+    })?;
+    let started = Instant::now();
+    while on(Target::Main, cx, |window, _| Ok(window.is_window_active()))? != active {
+        if started.elapsed() >= Duration::from_secs(2) {
+            return Err("the main window did not hear it within 2 seconds".into());
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(8))
+            .await;
+    }
+    Ok(())
 }
 
 async fn gone(target: Target, cx: &mut AsyncApp) -> Result<(), String> {
@@ -2303,6 +2333,8 @@ mod tests {
                 {"at": 9, "os": "click-away"},
                 {"at": 10, "os": "drag-icon", "by": [-40, 120]},
                 {"at": 11, "os": "displays-changed"},
+                {"at": 12, "active": true},
+                {"at": 12, "active": false},
                 {"at": 12, "close": "main"},
                 {"at": 13, "gone": "popup"},
                 {"at": 14, "gone": "main"},
@@ -2346,6 +2378,8 @@ mod tests {
                 os(OsEvent::ClickAway),
                 os(OsEvent::DragIcon { dx: -40, dy: 120 }),
                 os(OsEvent::DisplaysChanged),
+                (Target::Main, Event::Active(true)),
+                (Target::Main, Event::Active(false)),
                 (Target::Main, Event::Close),
                 (Target::Main, Event::Gone(Target::Popup)),
                 (Target::Main, Event::Gone(Target::Main)),
@@ -2405,6 +2439,10 @@ mod tests {
         assert_eq!(
             bad(r#"[{"at": 0, "os": "drag-icon", "by": [3, 0.5]}]"#),
             "step 0: drag-icon needs by: [dx, dy] in whole pixels"
+        );
+        assert_eq!(
+            bad(r#"[{"at": 0, "active": "main"}]"#),
+            "step 0: active must be true or false"
         );
         assert_eq!(
             bad(r#"[{"at": 0, "close": "popup"}]"#),

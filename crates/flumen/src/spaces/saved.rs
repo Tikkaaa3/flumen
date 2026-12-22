@@ -17,7 +17,7 @@ use super::tags::{Control, Popover};
 use super::{BAR_WIDTH, Notice, SpacesPage};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
-use crate::text_field::{Cancelled, Submitted, TextField};
+use crate::text_field::{Cancelled, Submitted, TextField, on_left};
 use crate::theme::Theme;
 
 /// The notes bar's least and most width, which its right edge drags
@@ -561,7 +561,7 @@ impl SpacesPage {
             page.close_popover(true, window, cx);
         })
         .detach();
-        let _blur = cx.on_blur(&field.focus_handle(cx), window, |page, window, cx| {
+        let _blur = on_left(&field, window, cx, |page, window, cx| {
             if matches!(page.popover, Some(Popover::SaveFilter { .. })) {
                 page.popover = None;
                 cx.notify();

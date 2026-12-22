@@ -25,7 +25,7 @@ use crate::keys;
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
-use crate::text_field::{Cancelled, Submitted, TextField};
+use crate::text_field::{Cancelled, Submitted, TextField, on_left};
 use crate::theme::Theme;
 
 actions!(spaces, [Dismiss, RenameTag, DeleteTag, TagMenu, RowMenu]);
@@ -1933,7 +1933,7 @@ impl SpacesPage {
         })
         .detach();
         // A rename can merge two tags, so only Enter applies it.
-        let _blur = cx.on_blur(&field.focus_handle(cx), window, |page, window, cx| {
+        let _blur = on_left(&field, window, cx, |page, window, cx| {
             if matches!(page.popover, Some(Popover::Rename { .. })) {
                 page.popover = None;
                 page.clear_notice(cx);
