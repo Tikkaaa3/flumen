@@ -1,5 +1,5 @@
-# Proves Pages behaves as it did before the canvas editor came.
-#   pwsh -File scripts/compare-pages.ps1 [-Baseline <commit>]
+# Proves Pages behaves as it did in the first public release.
+#   pwsh -File scripts/compare-pages.ps1 [-Baseline <tag or commit>]
 # It builds -Baseline in a separate worktree with its own target directory,
 # seeds the same 20-page document with 200 strokes through each build's own
 # seed, and runs the same replay on both: it scrolls, clicks, types, adds a
@@ -8,23 +8,12 @@
 # sends no input through Windows and never takes the foreground. The two
 # outputs and the two dumps must be identical once the parts that differ by
 # nature are left out: the replay's wall-clock lines, block ids, which each
-# seed draws at random, the ink-paint and ink-landed lines, which count
-# frames and which older builds don't print, and the
-# clock-offset line, which the earliest builds don't print. The head build's
-# layout differs from the baseline's: its 36 px title bar holds
-# the tabs, the toolbar floats over the note, and no band sits over or under
-# the sheets. Its window opens at the size that gives its sheets the
-# baseline's area, 806 by 504 px, with the notes bar open, as a tabs file
-# says, so the sheets sit right of the 52 px rail and the 232 px bar, near
-# where they sat in the baseline. Where the document sits in the window changes
-# how a stroke's points round from screen to page units: with the bar
-# folded one point of the loop is stored as 30 rather than 29.999985. A named note's first sheet leaves 26 px for its heading,
-# which Focus 1.0 never did, so the head build seeds the note --unnamed: its name
-# follows its first line and its sheet has no such room. That changes the
-# dump's one `space` line, the note's name, which is mapped back to the
-# baseline's "20 pages" and compared like every other line.
+# seed draws at random, and the ink-paint and ink-landed lines, which count
+# frames.
+# A baseline once built is kept in target\compare-pages and used again, so
+# only the first run waits for its build.
 param(
-    [string]$Baseline = '28aa981f',
+    [string]$Baseline = 'flumen-v1.0.0',
     [string]$Data = (Join-Path ([IO.Path]::GetTempPath()) 'flumen-compare-pages')
 )
 
@@ -32,22 +21,32 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 $utf8 = [Text.UTF8Encoding]::new($false)
 
+$commit = git rev-parse -q --verify "$Baseline^{commit}"
+if ($LASTEXITCODE -ne 0) { throw "this clone has no $Baseline to compare with. Fetch the release tags with: git fetch --tags" }
 cargo build --release -q -p flumen -p flumen-store --bins --examples
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
-$source = Join-Path $Data 'baseline-src'
-git worktree remove --force $source 2>$null
-git worktree prune
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $Data | Out-Null
-git worktree add --detach $source $Baseline 2>&1 | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "no worktree for $Baseline" }
-$baselineCommit = (git -C $source log --oneline -1)
-cargo build --release -q -p flumen -p flumen-store --bins --examples --manifest-path (Join-Path $source 'Cargo.toml') --target-dir 'target\compare-pages'
-if ($LASTEXITCODE -ne 0) { throw "the baseline $Baseline did not build" }
-git worktree remove --force $source
-$builds = [ordered]@{
-    baseline = 'target\compare-pages\release'
-    head     = 'target\release'
+$homeDir = Join-Path $Data 'home'
+New-Item -ItemType Directory -Force "$homeDir\Roaming", "$homeDir\Local" | Out-Null
+$kept = 'target\compare-pages'
+$builds = [ordered]@{ baseline = "$kept\release"; head = 'target\release' }
+# Names the commit the kept build is of, written once it has built whole.
+$stamp = "$kept\built-commit.txt"
+$whole = 'flumen.exe', 'examples\seed.exe', 'examples\dump.exe' | ForEach-Object { Test-Path "$kept\release\$_" }
+if ($whole -contains $false -or -not (Test-Path $stamp) -or (Get-Content -Raw $stamp).Trim() -ne $commit) {
+    Remove-Item -Force $stamp -ErrorAction SilentlyContinue
+    $source = Join-Path $Data 'baseline-src'
+    git worktree prune
+    try {
+        git worktree add --detach $source $commit 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "no worktree for $Baseline" }
+        cargo build --release -q -p flumen -p flumen-store --bins --examples --manifest-path (Join-Path $source 'Cargo.toml') --target-dir $kept
+        if ($LASTEXITCODE -ne 0) { throw "the baseline $Baseline did not build" }
+        [IO.File]::WriteAllText((Join-Path $PWD $stamp), $commit, $utf8)
+    } finally {
+        git worktree remove --force $source 2>&1 | Out-Null
+        git worktree prune
+    }
 }
 
 $steps = [Collections.Generic.List[object]]::new()
@@ -79,9 +78,13 @@ Add-Step @{ quit = $true } 0
 $replay = Join-Path $Data 'replay.json'
 [IO.File]::WriteAllText($replay, (ConvertTo-Json -InputObject $steps.ToArray() -Depth 6 -Compress), $utf8)
 
-function Invoke-Flumen([string]$exe, [string]$dir, [string[]]$Extra = @()) {
+function Invoke-Flumen([string]$exe, [string]$dir) {
     $psi = [Diagnostics.ProcessStartInfo]::new((Resolve-Path $exe).Path)
-    foreach ($a in @('--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-pages', '--report-ink') + $Extra) { $psi.ArgumentList.Add($a) }
+    foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-pages', '--report-ink')) { $psi.ArgumentList.Add($a) }
+    # What an app keeps outside its data folder goes to a folder of the check's.
+    $psi.Environment['USERPROFILE'] = $psi.Environment['HOME'] = $homeDir
+    $psi.Environment['APPDATA'] = "$homeDir\Roaming"
+    $psi.Environment['LOCALAPPDATA'] = "$homeDir\Local"
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false
@@ -99,7 +102,7 @@ function Invoke-Flumen([string]$exe, [string]$dir, [string[]]$Extra = @()) {
 
 function Get-Kept([string[]]$lines) {
     @($lines |
-            Where-Object { $_ -notlike 'replay step=*' -and $_ -notlike 'ink-paint *' -and $_ -notlike 'ink-landed *' -and $_ -notlike 'clock-offset=*' -and $_ -notlike 'probes-painted *' -and $_ -notlike 'pages-layout *' -and $_ -notlike 'pages-across *' } |
+            Where-Object { $_ -notlike 'replay step=*' -and $_ -notlike 'ink-paint *' -and $_ -notlike 'ink-landed *' } |
             ForEach-Object { $_ -replace ':[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '' })
 }
 
@@ -107,39 +110,18 @@ $runs = [ordered]@{}
 foreach ($name in $builds.Keys) {
     $bin = $builds[$name]
     $dir = Join-Path $Data $name
-    [string[]]$unnamed = if ($name -eq 'head') { @('--unnamed') } else { @() }
-    $seeded = & (Join-Path $bin 'examples\seed.exe') $dir --document 20 --strokes 200 @unnamed
+    $seeded = & (Join-Path $bin 'examples\seed.exe') $dir --document 20 --strokes 200
     if ($LASTEXITCODE -ne 0) { throw "seeding with $name failed" }
-    # The baseline build is from before --no-companion, --window-size, and
-    # the toolbar. 1040 by 680 is the baseline's window, whose sheets take
-    # 806 by 504 px. 1090 by 540 gives the head build the same: 806 beside
-    # the rail and the open notes bar, and 504 under the 36 px title bar.
-    # The pages-layout lines are the head's own, which the baseline never
-    # printed.
-    [string[]]$flags = @()
-    if ($name -eq 'head') {
-        $flags = @('--no-companion', '--window-size', '1090x540')
-        [IO.File]::WriteAllText((Join-Path $dir 'tabs.json'), '{"notes_bar":true}')
-    }
-    $lines = Invoke-Flumen (Join-Path $bin 'flumen.exe') $dir $flags
+    $lines = Invoke-Flumen (Join-Path $bin 'flumen.exe') $dir
     $dump = & (Join-Path $bin 'examples\dump.exe') $dir 2>$null
     if ($LASTEXITCODE -ne 0) { throw "dump with $name failed" }
-    # The baseline is from before code languages, so it prints a plain code
-    # block as `code`.
-    if ($name -eq 'head') { $dump = @($dump | ForEach-Object { $_ -replace '^(\s*)code:plain ', '$1code ' }) }
-    # The head's note is unnamed, so its name is its first line.
-    if ($name -eq 'head') {
-        $named = @($dump | Where-Object { $_ -like 'space "*' })
-        if ($named.Count -ne 1) { throw "the head's dump names $($named.Count) notes, not one" }
-        $dump = @($dump | ForEach-Object { $_ -replace '^space ".*"$', 'space "20 pages"' })
-    }
     $runs[$name] = [pscustomobject]@{
         Seeded = $seeded; Steps = @($lines | Where-Object { $_ -like 'replay step=*' }).Count
         Report = Get-Kept $lines; Dump = @($dump)
     }
     "${name}: $seeded; $($runs[$name].Steps) replay steps, $($runs[$name].Report.Count) report lines, $($runs[$name].Dump.Count) dump lines"
 }
-"baseline: $baselineCommit"
+"baseline: $Baseline, $(git log --oneline -1 $commit)"
 
 $failures = 0
 function Check([bool]$ok, [string]$what) { if ($ok) { "PASS $what" } else { "FAIL $what"; $script:failures++ } }
