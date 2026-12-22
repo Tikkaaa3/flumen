@@ -33,18 +33,18 @@ All record types are in `flumen-model`. Their fields are private. Each type that
 
 ### Identity and time
 
-- `Id<K>` is a UUIDv7 typed by its kind. The aliases are `SpaceId`, `BlockId`, `BoxId`, `StrokeId`, `TaskId`, `SessionId`, `LinkId`, and `TagId`. A `TaskId` cannot be passed where a `SpaceId` belongs, and a `compile_fail` doctest proves it.
+- `Id<K>` is a UUIDv7 typed by its kind. The aliases include `SpaceId`, `BlockId`, `BoxId`, `StrokeId`, `TaskId`, `SessionId`, `LinkId`, and `TagId`. A `TaskId` cannot be passed where a `SpaceId` belongs, and a `compile_fail` doctest proves it.
 - The model creates ids. The UI never waits on the database for one.
 - `Timestamp` is UTC Unix milliseconds. Every verb takes `now` as an argument, so the model never reads a clock.
 - `Day` is a calendar date with no time zone, stored as days since 1970-01-01. The app asks the platform module for today's local date and passes it in.
 
 ### Spaces
 
-A `Space` has a `Layout` (`Pages` or `Canvas`), an optional `Title`, a `Lifecycle` (`Active` or `Trashed { at }`), three times (created, updated, and last opened), a star, and a set of tag ids.
+A `Space` has a `Layout` (`Pages`, `Canvas`, or `Pdf`), an optional `Title`, a `Lifecycle` (`Active` or `Trashed { at }`), three times (created, updated, and last opened), a star, and a set of tag ids.
 
 - The layout is a constructor argument with no setter. A database trigger also refuses a layout change. See [decision 0003](decisions/0003-space-layout-fixed-at-creation.md).
 - A `Title` is trimmed, non-empty, and one line. `Title::parse` turns each run of white space or control characters into one space, so "Q3  plan" typed is "Q3 plan". `Title::from_stored` keeps a file's text exactly when it is non-empty, trimmed, and free of control characters, so a title stored before runs were collapsed still opens. An untitled Space stores no title. The app shows "Untitled" without storing that word.
-- A Space is never deleted. Trashing sets `Trashed`, and restoring clears it.
+- Trashing a Space sets `Trashed`, and restoring clears it. Only a trashed Space is deleted: by hand from the Trash, or by the app once it has been there 30 days (`purge_expired_trash`).
 - `last_used` is the later of the opened and updated times. `Library::recent` orders by it.
 - Starring, tagging, and untagging don't change `updated_at`, so they don't move a Space in Recent.
 
@@ -71,6 +71,11 @@ A document is an ordered list of blocks. A `Block` has an id, its Space, an `Ord
 | `Code(CodeLang)` | Its text may hold `'\n'`. It has no marks. `CodeLang` is `Plain` or one of 14 languages |
 | `Card` | A flashcard. Its text may hold `'\n'`, and marks may span it |
 | `Image { image, fit }` | A picture. It holds no text and no marks. See "Images" below |
+| `Divider` | A line across the column, with no text and no marks |
+| `Callout(Callout)` | Its text is the title, then optionally `'\n'` and body lines, which may hold marks |
+| `Table(Table)` | Its text holds the cells, parted by `'\t'`, and the rows, parted by `'\n'` |
+| `NoteCard { target }` | Another note shown in a box on a canvas, alone in its box |
+| `LinkCard` | A web address shown in a box on a canvas, alone in its box |
 
 - `CodeLang::ALL` is the one table of languages, each with its stored key and its display name. Three backticks make `Code(Plain)`. `SetKind(Code(lang))` on a code block changes only its language, as one undo step.
 - A card's question is its text before the first `'\n'`, and its answer is everything after it, which may be empty or hold more lines. Every text is a valid card. `CardParts::of` is the one function that splits it.
@@ -140,7 +145,7 @@ On a canvas every block belongs to one `TextBox`, which has an origin, a width, 
 
 ### Strokes and ink anchors
 
-A `Stroke` has a width (`Fine` 1.5, `Medium` 3, `Bold` 6 page units), a colour (`Ink`, `Red`, `Blue`, `Green`), a paint order `seq`, points, and an `InkAnchor`. The points are simplified once when the pen lifts and are stored relative to the anchor's origin. See [decision 0005](decisions/0005-ink-anchors-to-text.md).
+A `Stroke` has a width (`Fine` 1.5, `Medium` 3, `Bold` 6 page units), a colour (`Ink`, `Red`, `Blue`, `Green`, a palette `Tint`, or a `Custom` one), a paint order `seq`, points, and an `InkAnchor`. The points are simplified once when the pen lifts and are stored relative to the anchor's origin. See [decision 0005](decisions/0005-ink-anchors-to-text.md).
 
 | Anchor | Used on | Resolves to |
 |---|---|---|
@@ -634,7 +639,7 @@ A decode reads the file, takes its first frame, turns it upright by its EXIF ori
 - On a canvas the landing is fixed when the add starts, since the view and a pending click can change while files are stored. A paste puts the first image's top-left at a pending click, or else centres it in the view. A drop centres it on the drop point, and the button centres it in the view. Later images of one add stack 24 units below, left edges lined up.
 - What isn't stored is named at the editor's foot for 8 seconds, through the status the Inbox's captures use: "Not an image", "Too large to show", or "Couldn't be read", each with its file names. When nothing was stored, nothing lands.
 
-**Copy and cut.** `Ctrl+C` on a Pages pick, or on a canvas pick of exactly one image box, reads the file on the background executor, turns it upright by its EXIF orientation, encodes it as PNG there, and writes only that PNG to the clipboard. GPUI turns any other format into PNG on the main thread when it writes the clipboard, so a photo's original format is not offered. The canvas keeps that pick through `Ctrl+C` and `Ctrl+X`. `Ctrl+X` copies and then removes the image as one undo step. A replay leaves the clipboard alone and only reports the copy.
+**Copy and cut.** `Ctrl+C` on a Pages pick, or on a canvas pick of exactly one image box, reads the file on the background executor, turns it upright by its EXIF orientation, encodes it as PNG there, and writes only that PNG to the clipboard, or, for a canvas box, the PNG with a mark of Flumen's own, so a paste in Flumen gives the box as it was. GPUI turns any other format into PNG on the main thread when it writes the clipboard, so a photo's original format is not offered. The canvas keeps that pick through `Ctrl+C` and `Ctrl+X`. `Ctrl+X` copies and then removes the image as one undo step. A replay leaves the clipboard alone and only reports the copy.
 
 ### Pages are a view over the block flow
 
@@ -682,7 +687,7 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 - A press anywhere on a box that isn't being written in picks it up, so a drag moves it; released without moving, it is a click, which leaves it picked. A double-click writes in it, with the caret where it landed, `Enter` at the end of its text, and `Esc` from the caret picks the box with its group again. A click in the box with the caret places the caret, and there a drag selects text, except in an empty card or code block, which it moves. A click on a checkbox ticks it without writing (`Moving`'s `Click`, which `release_click` takes), a flashcard's face takes a click as it always has, and on a PDF a click writes in a box, as before. `Ctrl`+click opens a link. A screen reader reads a box picked alone by its text, through the editor node's value. A box picked alone shows square handles on its outline, as a picked shape does: a text box's left and right edges resize it from either side, its corners (`Handle::Size`) set its width and its least height, and those handles take a press before its connection handles, which sit just past them at any zoom. A box on a PDF keeps no least height, so its corners take its edges. A box narrower than a drag's 80 units, as a short fitting one is, may stay that narrow; it widens to a new panel's 320 when it becomes a card or a code block. The box under the pointer shows only its outline.
 - A box's least height (`TextBox::min_height`, migration 40) is the least height of its text's rectangle, as its stored x, y, and width are its text's; the frame pads it as it pads the text, and its text can still make it taller (`place_canvas` takes the taller, for a box that holds text; a flashcard, code, or an image alone keeps its own height). A corner drag no taller than the text keeps none. `Alt+Down` and `Alt+Up` grow and shrink it by 10. The tools' `height` on a box counts its frame, as a read gives a box's height back, so a read sent back changes nothing; `null` keeps none. An imported canvas file's text node keeps its height so, and the export writes the stored one, frame and all, never below its guess.
 - **Zoom to it** (`Shift+2`), **Write** (`Enter`), and **Delete** act on a pick: buttons in the settings row in both toolbar styles (`pick_actions`, a `Section` shown in the row itself), rows of the right-click menu, and palette entries, which the canvas takes only while there is a pick. **Fit** takes `Shift+1`. Both keys bind with the characters Windows may report for them, in the `SpaceKeys` context, which a pending click leaves out so `!` and `@` still start a box there.
-- A line pulled from a box's or a shape's handle and let go on empty canvas, 24 px or more from where it starts, opens a small menu there (`editor/joined.rs`): **Box** and **Flashcard**, and the place Round D adds **Note card**. Choosing one is `Edit::AddJoinedBox`, one undo step that makes the box at the drop, the side facing back the way the line came, and joins it, with the caret in it; `Many` can't, since the new box's id is made inside the step. `Esc` or a press elsewhere makes nothing. While `Ctrl+L` aims, `N` makes a joined box 80 units to the right of the box it aims from, even with no other box to aim at.
+- A line pulled from a box's or a shape's handle and let go on empty canvas, 24 px or more from where it starts, opens a small menu there (`editor/joined.rs`): **Box**, **Flashcard**, and **Note card**. Choosing one is `Edit::AddJoinedBox`, one undo step that makes the box at the drop, the side facing back the way the line came, and joins it, with the caret in it; `Many` can't, since the new box's id is made inside the step. `Esc` or a press elsewhere makes nothing. While `Ctrl+L` aims, `N` makes a joined box 80 units to the right of the box it aims from, even with no other box to aim at.
 
 ### Ink
 
@@ -1012,11 +1017,11 @@ AI apps on the PC use Flumen through one set of tools. When **Let AI apps use Fl
 
 The monitor key is made in one place, `monitor_key` in `desk.rs`, from the monitor's GDI device name, such as `\\.\DISPLAY1`. It stays the same across runs while Windows keeps its display numbering.
 
-All of the app crate's `unsafe` code is in this module, in `mod.rs`, `desk.rs`, `cursors.rs`, and `path_env.rs`. `mod.rs` hand-declares two `kernel32` calls and one `winmm` call, and `desk.rs` calls Win32 through the `windows` crate. The module also holds the font names and the Segoe Fluent Icons glyph constants. Under a replay the chime and the toast are report lines and nothing plays, and the registry is left alone.
+Most of the app crate's `unsafe` code is in this module. The rest is PDFium's calls (`pdf/mod.rs`, `pdf/annots.rs`) and four small Windows calls beside their one use: the display languages (`i18n/system.rs`), a short path name (`mcp/connect.rs`), a drive's type (`mcp/images.rs`), and random bytes (`mcp/settings.rs`). `mod.rs` hand-declares two `kernel32` calls and one `winmm` call, and `desk.rs` calls Win32 through the `windows` crate. The module also holds the font names and the Segoe Fluent Icons glyph constants. Under a replay the chime and the toast are report lines and nothing plays, and the registry is left alone.
 
 ### The installer
 
-`pwsh -File scripts/build-installer.ps1` builds the release exe and runs `iscc` from Inno Setup 6.3 or newer on `installer/flumen.iss`, which writes `target\installer\Flumen-<version>-setup.exe`. The version comes from `crates/flumen/Cargo.toml`. The script finds `iscc` on the PATH or through Inno Setup's uninstall entry, and names the `winget` command when it is missing. `.cargo/config.toml` links the C runtime statically, so the exe needs no VC++ redistributable, which a clean PC lacks. The setup is unsigned and per user. It installs `flumen.exe` to `%LOCALAPPDATA%\Programs\Flumen` with no admin rights, adds a Start menu shortcut, offers a desktop shortcut unticked, and lists an uninstaller in Settings > Apps. The `flumen` command goes beside it as `bin\flumen.exe`, built from `flumen-cli` with the same `FLUMEN_INSTALLER_BUILD` flag as the app, in a folder of its own so only it goes on the PATH. Setup never changes the PATH: Flumen adds `<app>\bin` to the per-user PATH (`HKCU\Environment\Path`) when an app is connected by the command (`platform/path_env.rs`), and an upgrade leaves an entry an older setup added. Uninstall removes only that entry, matched without case, quotes, or a trailing backslash, keeps every other entry and its order, and `ChangesEnvironment=yes` makes running programs read the PATH again. `scripts/check-installer.ps1` checks that setup leaves the user's PATH as it was. The data folder is `%APPDATA%\Flumen`, which nothing in the setup names, so an uninstall keeps it. Setup closes a running Flumen through Restart Manager. It keeps Focus's AppId, so it upgrades an installed Focus: it installs into `Programs\Flumen`, and `PrepareToInstall` closes the Focus in its old folder through Restart Manager (`focus.exe`, its command, and an old `focus-mcp.exe`), runs that install's uninstaller silently, and waits until the uninstaller's own file is gone, so its shortcuts, Open with entries, and PATH entry go with it. No Focus uninstaller ever named the data folder. `[Registry]` also deletes the `Focus.PDF` and `Focus.File` ProgIDs and their Open with values in case an older uninstaller left them; the check passes its own names for those. An installed Flumen is updated in the folder it is in, which the person may have chosen (`DefaultDir`), so nothing is uninstalled and its PATH entry stays. Uninstall does the same from its `[Code]`, a running `bin\flumen.exe` included, and gives up with a message when Flumen will not quit. Flumen quits on the `WM_ENDSESSION` this sends, even hidden to the tray, through GPUI's quit path, so the writer flushes first. The exe has no icon resource, because the repo has no icon file, so Windows shows its default icon.
+`pwsh -File scripts/build-installer.ps1` builds the release exe and runs `iscc` from Inno Setup 6.3 or newer on `installer/flumen.iss`, which writes `target\installer\Flumen-<version>-setup.exe`. The version comes from `crates/flumen/Cargo.toml`. The script finds `iscc` on the PATH or through Inno Setup's uninstall entry, and names the `winget` command when it is missing. `.cargo/config.toml` links the C runtime statically, so the exe needs no VC++ redistributable, which a clean PC lacks. The setup is unsigned and per user. It installs `flumen.exe` to `%LOCALAPPDATA%\Programs\Flumen` with no admin rights, adds a Start menu shortcut, offers a desktop shortcut unticked, and lists an uninstaller in Settings > Apps. The `flumen` command goes beside it as `bin\flumen.exe`, built from `flumen-cli` with the same `FLUMEN_INSTALLER_BUILD` flag as the app, in a folder of its own so only it goes on the PATH. Setup never changes the PATH: Flumen adds `<app>\bin` to the per-user PATH (`HKCU\Environment\Path`) when an app is connected by the command (`platform/path_env.rs`), and an upgrade leaves an entry an older setup added. Uninstall removes only that entry, matched without case, quotes, or a trailing backslash, keeps every other entry and its order, and `ChangesEnvironment=yes` makes running programs read the PATH again. `scripts/check-installer.ps1` checks that setup leaves the user's PATH as it was. The data folder is `%APPDATA%\Flumen`, which nothing in the setup names, so an uninstall keeps it. Setup closes a running Flumen through Restart Manager. It keeps Focus's AppId, so it upgrades an installed Focus: it installs into `Programs\Flumen`, and `PrepareToInstall` closes the Focus in its old folder through Restart Manager (`focus.exe`, its command, and an old `focus-mcp.exe`), runs that install's uninstaller silently, and waits until the uninstaller's own file is gone, so its shortcuts, Open with entries, and PATH entry go with it. No Focus uninstaller ever named the data folder. `[Registry]` also deletes the `Focus.PDF` and `Focus.File` ProgIDs and their Open with values in case an older uninstaller left them; the check passes its own names for those. An installed Flumen is updated in the folder it is in, which the person may have chosen (`DefaultDir`), so nothing is uninstalled and its PATH entry stays. Uninstall does the same from its `[Code]`, a running `bin\flumen.exe` included, and gives up with a message when Flumen will not quit. Flumen quits on the `WM_ENDSESSION` this sends, even hidden to the tray, through GPUI's quit path, so the writer flushes first. `build.rs` compiles the four icons in `crates/flumen/assets` into the exe, and the setup exe uses `flumen.ico`.
 
 ### Texts and languages
 
@@ -1037,7 +1042,7 @@ A reviewer can check a change against this list.
 3. `flumen-model` reads no clock, no time zone, and no file. Time and today's date are arguments. No `flumen-model` code calls `Timestamp::now`. Only the app's `Clock` and the store's examples and tests call it.
 4. A Space's layout never changes. A block's Space and text box never change.
 5. `ui.open_space` names an active Space or is `None`.
-6. A Pages document always has at least one block. Only a `Code` or `Card` block's text contains `'\n'`, and a `Code` block has no marks.
+6. A Pages document always has at least one block. Only a `Code`, `Card`, `Callout`, or `Table` block's text contains `'\n'`, and a `Code` block has no marks.
 7. On a canvas each box's blocks are one contiguous, non-empty run. In a Pages document no block has a box.
 8. Every `Text` and `Margin` anchor names a block that exists. No edit path leaves a stroke on a removed block.
 9. A `Margin` anchor appears only on Pages and a `Canvas` anchor only on a canvas.
@@ -1049,7 +1054,7 @@ A reviewer can check a change against this list.
 15. A shipped migration and its fixture are never edited. Schema changes are new numbered migrations.
 16. A commit applies releases before claims, by the tiers above.
 17. The app reads the time only through `Clock`. The one exception is the `unix-ms` of a report line or a replay step line, which `report.rs` reads from the system clock directly.
-18. Every Windows API call is in the platform module, `crates/flumen/src/platform/`.
+18. Every Windows API call that touches a window, the desktop, or the registry is in the platform module, `crates/flumen/src/platform/`. "The platform module" above names the few other calls.
 19. Page geometry and the zoom formula stay inside `editor/surface.rs`. Window pixels and page units convert only through `ViewMap`.
 20. Estimated or stale layout is never painted, and neither is ink whose text is not measured.
 21. Frame-time work that can grow with the document has a per-frame budget and asks for another frame when it defers.
@@ -1061,7 +1066,7 @@ A reviewer can check a change against this list.
 27. A companion window opens with explicit bounds and the `display_id` of its monitor, and its `Seat` sets its exact rectangle. Nothing calls `Window::resize` on it afterwards.
 28. Nothing assumes the main window is visible. With the companion on it may be hidden, and the app quits only when no `Shell` window remains.
 29. An image block holds no text and no marks. On a canvas it is the only block in its box and fills it, and on Pages it has its own width.
-30. An image's file is written, synced, and in place before any edit names it. No code deletes an image file.
+30. An image's file is written, synced, and in place before any edit names it. Only the clean-up at launch (`remove_unused_images`) deletes an image file, one no block names.
 31. No image is decoded on the main thread, and at most `UPLOADS_PER_FRAME` images paint for the first time in one frame.
 
 ## Verification
@@ -1073,7 +1078,7 @@ Run every command from the repository root on Windows, in PowerShell 7.
 - `flumen-model` tests call `Library<Vec<Vec<Change>>>` and assert the state and the exact batches recorded.
 - `flumen-store` tests use real SQLite files: round trips, coalescing, the deadline, batch atomicity, the commit tiers, failure and recovery, a second instance, the WAL checkpoints, and every migration against its fixture.
 - `crates/flumen` tests cover layout, placement, the report line formats, the replay parser, the companion's geometry on both reference displays, the hotkey recorder and key map, and the single-instance claim.
-- Two `crates/flumen` tests are `#[ignore]`, because each needs the desktop. One shows a real toast. `companion_windows_seat_and_move_across_two_scales` seats and moves real windows on two displays at different scales.
+- Some `crates/flumen` tests are `#[ignore]`. Four need the desktop: one shows a real toast, two open a real save dialog, and `companion_windows_seat_and_move_across_two_scales` seats and moves real windows on two displays at different scales. The rest are measurements or write files for a look.
 
 ### The replay format
 
@@ -1136,7 +1141,9 @@ Each flag keeps values in memory and prints when the app quits. A snapshot is ke
 
 `edit-latency` runs from an input reaching the editor to the start of the frame after the one that drew it. `editor-frame-ms` is the editor's prepaint and paint, CPU only. The `-gap-ms` lines are intervals between consecutive frames, so they span scene submission, the GPU, and presentation. Frame-time rules are judged on the gap lines.
 
-Other launch flags are `--data-dir <path>`, `--exit-after-first-frame`, `--theme light|dark`, `--no-activate`, `--no-companion`, `--hotkey-taken <hotkey>`, `--slow-loads <ms>`, and `--window-size <w>x<h>`.
+`--report-pdf` prints what the PDF pane drew and saved, which the PDF checks read.
+
+Other launch flags are `--data-dir <path>`, `--exit-after-first-frame`, `--theme light|dark`, `--toolbar dock|ribbon`, `--language <code>`, `--tray`, `--clock-offset <ms>`, `--google-endpoint <link>`, `--google-task-calendar <name>`, `--no-activate`, `--no-companion`, `--hotkey-taken <hotkey>`, `--slow-loads <ms>`, and `--window-size <w>x<h>`.
 
 - `--window-size <w>x<h>`, such as `1040x716`, opens the main window at that size in logical pixels instead of 1040 by 680, so a check can give the editor the viewport an older build had. Each side must be a finite number at least the window's minimum, 640 by 420, and anything else makes the app print why and exit with code 2, as any bad flag does.
 
@@ -1145,7 +1152,7 @@ Other launch flags are `--data-dir <path>`, `--exit-after-first-frame`, `--theme
 - `--hotkey-taken <hotkey>`, such as `Ctrl+Alt+N`, makes the pretended hotkey registration refuse that hotkey as taken, as Windows does when another app holds it. It can be given more than once.
 - Under `--replay` and `--exit-after-first-frame` the tray icon and the hotkey are recorded and never registered with Windows.
 
-Four examples in `crates/flumen-store/examples/` support the checks. `seed` fills a data folder with a generated document, canvas, tasks, or Inbox, and `seed --cards <n>` makes a Pages Space with n cards among paragraphs and one code block with real lines of each language. `dump` and the reports print a card as `card` and a code block as `code:<key>`. `seed --tasks` takes today's date in UTC, so near midnight its "today" can be a day off the app's local date. `dump` prints every document in a canonical form that compares with a plain diff. After the prefs it prints `companion on|off icon shown|hidden hotkey <hotkey>` when the record differs from a new file's, and one `icon-place "<monitor>" <x>,<y>` line per stored place, by monitor, the latest ending in `last`. Fresh data prints neither. `seed --images <n>` stores n generated files through `ImageStore::put` and adds them through `Edit::AddImages`, as the app would, to a Pages Space "Images", one per line after a paragraph each, and a canvas "Image board", a grid of five columns. The files cycle through seven kinds, from a 640 by 480 PNG to a 4,000 by 3,000 JPEG, a two-frame GIF, and a WebP. `seed --image-files <folder>` writes six sample images and a text file there and prints each image's path and SHA-256. `dump` prints an image as `image <first 12 hex digits> <w>x<h> own=<width>` on Pages and `box` on a canvas. `check_db` opens a folder read-only and prints `integrity=ok foreign-key-problems=0 task-problems=0`. When an image block's file is missing it adds ` missing-images=<n>`, names each hash on stderr, and exits with code 1. The field is absent otherwise, because every script compares the clean line exactly. `fixture <data-dir> <version>` writes a data folder at an older schema version from the shipped fixture, so a check can open data from before a migration.
+The examples in `crates/flumen-store/examples/` support the checks. `seed` fills a data folder with a generated document, canvas, tasks, or Inbox, and `seed --cards <n>` makes a Pages Space with n cards among paragraphs and one code block with real lines of each language. `dump` and the reports print a card as `card` and a code block as `code:<key>`. `seed --tasks` takes today's date in UTC, so near midnight its "today" can be a day off the app's local date. `dump` prints every document in a canonical form that compares with a plain diff. After the prefs it prints `companion on|off icon shown|hidden hotkey <hotkey>` when the record differs from a new file's, and one `icon-place "<monitor>" <x>,<y>` line per stored place, by monitor, the latest ending in `last`. Fresh data prints neither. `seed --images <n>` stores n generated files through `ImageStore::put` and adds them through `Edit::AddImages`, as the app would, to a Pages Space "Images", one per line after a paragraph each, and a canvas "Image board", a grid of five columns. The files cycle through seven kinds, from a 640 by 480 PNG to a 4,000 by 3,000 JPEG, a two-frame GIF, and a WebP. `seed --image-files <folder>` writes six sample images and a text file there and prints each image's path and SHA-256. `dump` prints an image as `image <first 12 hex digits> <w>x<h> own=<width>` on Pages and `box` on a canvas. `check_db` opens a folder read-only and prints `integrity=ok foreign-key-problems=0 task-problems=0`. When an image block's file is missing it adds ` missing-images=<n>`, names each hash on stderr, and exits with code 1. The field is absent otherwise, because every script compares the clean line exactly. `fixture <data-dir> <version>` writes a data folder at an older schema version from the shipped fixture, so a check can open data from before a migration. `stage_restore` readies a restore without starting the app, and `search_latency` times the search.
 
 ### The check scripts
 
@@ -1211,7 +1218,7 @@ Four examples in `crates/flumen-store/examples/` support the checks. `seed` fill
 The folders hold what the scripts read: `scripts/float/` and `scripts/images/` are the sections of `check-float.ps1` and `check-images.ps1`, run in name order; `scripts/keyboard/inventory.psd1` and `scripts/a11y/checks.psd1` are the lists `check-keyboard.ps1` and `check-a11y.ps1` walk; `scripts/v1-data/` is a small Rust program that fills a Focus 1.0 data folder through 1.0's own code, for the upgrade test; and `scripts/release-data/` is one that fills a folder with every kind of content through a public release's own code, and backs it up. `crates/flumen-store/tests/release_data.rs` opens that folder and that backup and compares every table row by row, and every picture and PDF, with what the release left. Migrations change tables on purpose, so a migration that adds or changes one says so there.
 
 - A replay script passes `--no-activate` and sends no input through Windows, so it can run while someone uses the PC.
-- Every script that launches the app passes `--no-companion`, except `check-float.ps1`, `check-float-real.ps1`, and `check-installer.ps1`, which turns the icon off at once to hide the window to the tray. Seven scripts end the app with `WM_CLOSE` or `Alt+F4`, which would only hide the window with the companion on, and no other check should put an icon on the screen of a PC in use. `measure-startup.ps1 -BeforeCompanion` leaves it out, for a build older than the flag.
+- Every script that launches the app passes `--no-companion`, except `check-float.ps1`, `check-float-real.ps1`, and `check-installer.ps1`, which turns the icon off at once to hide the window to the tray, and the companion's walk in `check-a11y.ps1`. Seven scripts end the app with `WM_CLOSE` or `Alt+F4`, which would only hide the window with the companion on, and no other check should put an icon on the screen of a PC in use. `measure-startup.ps1 -BeforeCompanion` leaves it out, for a build older than the flag.
 - `check-float.ps1` puts a real topmost icon on the screen and hides and shows a real main window. Every launch in it but one passes `--no-activate` and runs a replay, so it takes no foreground and registers no tray icon or hotkey. The other is a second process on a folder a replay already runs on, which only wakes the first and exits. Each run uses its own data folder, named after the process, because two runs on one folder would be each other's second launch.
 - A real-input script takes the foreground and sends keys through `scripts/win.ps1`. Nobody may use the mouse or keyboard while it runs. Every input function in `win.ps1` refuses to send unless the Flumen window is the foreground window.
 - The measure scripts in timing mode need a quiet PC and an active window.
@@ -1219,15 +1226,15 @@ The folders hold what the scripts read: `scripts/float/` and `scripts/images/` a
 
 ### The crash suite checks what the store committed
 
-`crates/flumen-store/tests/crash.rs` runs five kill tests. Each spawns a child that works through `Library<Writer>`, kills it 100 times, and checks the file after each kill. The children write Spaces, typed text, canvas boxes and ink, tasks with a running timer, and captures that are moved and deleted. A child reports each verb with the value of `Writer::batches_sent` when the verb returned. A thread in the child reports each rise of `Writer::batches_committed`.
+`crates/flumen-store/tests/crash.rs` runs six kill tests. Each spawns a child that works through `Library<Writer>`, kills it 100 times, and checks the file after each kill. The children write Spaces, typed text, canvas boxes and ink, tasks with a running timer, captures that are moved and deleted, and notes with text, tables, callouts, ink, and history. A child reports each verb with the value of `Writer::batches_sent` when the verb returned. A thread in the child reports each rise of `Writer::batches_committed`.
 
 The parent kills by the child's progress, not by its own clock. For three kills in four it draws N, from 1 to 50 verbs (2 to 100 for captures, two verbs each), waits until the child reports that the store committed its Nth verb, and then waits up to 150 ms more, longer than one autosave cycle. The kill then lands anywhere in the cycle: between a verb and its commit, during a commit, or between a commit and the child's report of it. The fourth kill waits for no verb and up to 50 ms, so it lands before the child's first commit. A slow child is killed as far into its work as a fast one. A child that gets nowhere in 30 seconds fails its test with a message saying it made no progress. The draws come from a fixed seed per test.
 
-After each kill, `integrity_check` must be `ok`, nothing may be half applied, and earlier commits must still be there. Every verb whose batch the store reported committed must be in the file. For the first four tests, what is stored must be a prefix of what was reported. For captures, each must be whole, and a moved one must be in exactly one of the Inbox and its target. None of these rules reads a clock. Each test also requires its children to do a minimum of work, which the kills' draws reach without counting the extra wait.
+After each kill, `integrity_check` must be `ok`, nothing may be half applied, and earlier commits must still be there. Every verb whose batch the store reported committed must be in the file. For every test but the captures, what is stored must be a prefix of what was reported. For captures, each must be whole, and a moved one must be in exactly one of the Inbox and its target. None of these rules reads a clock. Each test also requires its children to do a minimum of work, which the kills' draws reach without counting the extra wait.
 
 The autosave window is checked as a statistic. The child's thread times each verb, on the child's own monotonic clock, from its return to the moment it sees the verb's batch committed. Over a test's 100 kills, the median wait must be within the window and the 95th percentile within twice the window. The capture test applies the same check to its captures alone, with bounds of 25 ms and 50 ms, and that is the test of `commit_now` under a kill. One late commit moves neither number. A deadline that steady typing moves, or a commit that never comes, leaves the children with no committed batches and fails the test.
 
-The five kill tests take about 30 seconds side by side, so they are marked `#[ignore]`, and `cargo test` and `scripts/check.ps1` skip them. `scripts/check-crash.ps1` runs them, prints each test's median, 95th percentile, and worst wait, and how many of its kills cut off verbs the store had not yet committed and how many came before the first commit. It fails unless all five ran. It can run beside other work.
+The six kill tests take about 30 seconds side by side, so they are marked `#[ignore]`, and `cargo test` and `scripts/check.ps1` skip them. `scripts/check-crash.ps1` runs them, prints each test's median, 95th percentile, and worst wait, and how many of its kills cut off verbs the store had not yet committed and how many came before the first commit. It fails unless all six ran. It can run beside other work.
 
 ### Standing gates
 
@@ -1312,7 +1319,7 @@ These numbers are a record: they were measured from 11 to 16 November 2026 on th
 - `` Ctrl+` `` maps to a key that is not backtick on every keyboard layout.
 - GPUI shows a new cursor at the next mouse move, so a cursor that depends on a repaint lags while the pointer is still.
 - Idle CPU does not drop while the window is minimized.
-- A canvas box or image moves and resizes, and a canvas pans and zooms, only with the pointer or the wheel. Ink stays pointer-only.
+- Ink stays pointer-only.
 - The Focus history builds lines only for the range in view, so `Tab` stops at the last session drawn.
 - The companion's bar was not walked by `check-keyboard.ps1`, which runs with `--no-companion`. `check-float.ps1` covers the bar's captures and its timer.
 - Typing straight after a normal launch into the new scratch note was not confirmed by hand. The checks prove the note has the caret in a window opened without activation.
@@ -1321,17 +1328,17 @@ These numbers are a record: they were measured from 11 to 16 November 2026 on th
 
 Every control a key or the pointer reaches has a role, a name, and its state, and UI Automation reports the control `Tab` reaches as focused. What a screen reader user can't hear or do:
 
-- Text that isn't a control is silent, apart from the page names. GPUI gives a plain string no node, so the timer's face, the Focus history's day lines, Tasks' and the editor's status lines, notices such as a finished backup, and the restore dialog's details aren't read.
-- Nothing is announced on its own. GPUI has no setter for a live region, so the save banner, the timer reaching zero, an undo notice, and a review's next card wait to be found.
+- Text that isn't a control is silent, apart from the page names and the notices drawn with `ui::says`, such as a failed save, a finished backup, and Tasks' status line. GPUI gives a plain string no node, so the timer's face, the Focus history's day lines, and the restore dialog's details aren't read.
+- Only those notices, and a few statuses such as the box `Ctrl+L` aims at, are announced on their own. The timer's face reaching zero and a review's next card wait to be found.
 - The editor and the text fields give their text as one value: the field's text, or the block the caret is in. GPUI builds a text range only from text runs an element adds itself, and Flumen adds none yet, so a screen reader can't read by character or word at the caret, hear the selection, or read the blocks around the caret's.
 - Moving through search results or a picker with the arrows isn't announced, because the keys stay in the field. GPUI reports a picked row as focused only when it sits inside the focused element, and the list sits beside the field. Each row reports whether it is picked.
-- A canvas's boxes and ink have no nodes: picking a box with `Tab` says nothing, and a drawing has no text.
+- A canvas's boxes and ink have no nodes. Picking a box with `Tab` makes its text the editor's value, and a drawing has no text.
 - Dialogs aren't modal to a screen reader: GPUI has no setter for it, so its browse mode can leave a popover.
-- AccessKit reports focus only while the window is active, so `check-a11y.ps1` posts `WM_ACTIVATE` to the window rather than take the foreground. The companion's bar isn't checked, because the check runs with `--no-companion`. Narrator itself was not run.
+- AccessKit reports focus only while the window is active, so `check-a11y.ps1` posts `WM_ACTIVATE` to the window rather than take the foreground. Narrator itself was not run.
 
 **Editor**
 
-- Text formatting is the nine block kinds and three marks. Lists are flat.
+- Text formatting is the block kinds and the five marks: bold, italic, code, highlight, and strike.
 - The model works on char boundaries. A selection can split a grapheme, though the arrow keys and `Backspace` move by grapheme.
 - One huge block is unbounded. It is cloned per undo step, reshaped per keystroke, and shaped in one go, which can take more than a frame.
 - A big paste above the view pulls the view up to the first pasted block until it is measured.
@@ -1342,7 +1349,6 @@ Every control a key or the pointer reaches has a role, a name, and its state, an
 
 **Cards and code**
 
-- A review shows card text plain, without its marks, and keeps no history. Spaced repetition is out of scope.
 - Highlight and strike don't show on card faces, in Study, or in PNG and SVG export, and a Flashcards (TSV) export drops them.
 - HTML's `<script>` and `<style>` contents are not highlighted, because no injections are loaded.
 - The language label paints over the end of a code block's first line when that line reaches it.
@@ -1355,12 +1361,11 @@ Every control a key or the pointer reaches has a role, a name, and its state, an
 - A circled word that wraps onto two rows keeps the circle with the character nearest its centre.
 - A stroke on Pages is clipped to the sheet it started on.
 - Deleting text leaves its ink at the deletion point, where it can sit over other words.
-- Choosing a width or a colour does not restyle a selection.
+- The colour and width keys set what the pen draws next. Picked ink is restyled in the settings panel.
 - The vertex budget is an estimate with no hysteresis. While panning far out, strokes that enter the view can turn others from paths to dots.
 
 **Canvas**
 
-- Boxes can overlap, with no "bring to front". There is no snapping.
 - A PDF note's payload keeps a box's border, but not its background or the look of its text.
 - Text selection stays inside one box.
 - A box out of view whose real height reaches into view can stay hidden for the first frames after opening.
@@ -1386,7 +1391,7 @@ Every control a key or the pointer reaches has a role, a name, and its state, an
 **Tasks and Focus**
 
 - Changes on the Tasks page are not undoable, except the 8-second Undo after a delete and a joined task's check or rename, which are steps in its Space.
-- Tasks list by creation time, with no manual order. The list draws every row, so ten thousand tasks would be slow to draw.
+- The Tasks list goes by creation time, with no manual order; only the board's cards are placed by hand. The list draws every row, so ten thousand tasks would be slow to draw.
 - A task's title is plain text. A tracked line's marks do not show on the Tasks page, and renaming a joined task drops the line's marks.
 - Breaks are not recorded in the history.
 - A deleted task stays in the timer's picks, shown struck through, until it is cleared.

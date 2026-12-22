@@ -19,8 +19,8 @@
 #
 # AccessKit reports focus only while its window is active. The check never
 # takes the foreground: it posts WM_ACTIVATE to the app's own window, the
-# message Windows sends when it activates it, at launch and at each stop. The launch passes
-# --no-activate and --no-companion like the other checks. Without -Walk the
+# message Windows sends when it activates it, at launch and at each stop. The
+# launch passes --no-activate, and --no-companion but for a Companion walk. Without -Walk the
 # walks run two at a time, each by a copy of this script.
 param(
     [string]$Exe = 'target\release\flumen.exe',
