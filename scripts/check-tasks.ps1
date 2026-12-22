@@ -627,6 +627,18 @@ $null = Invoke-Flumen $reveal (Save-Replay 'canvas-reveal' @(
 $revealDump = @(Get-Dump $reveal | Where-Object { $_ -match '^(box|p|done|check) ' -and $_ -cne 'p [] ""' })
 Check (Test-DumpLines $revealDump @('box 0 200,107 196', 'done [] "Feed the cat"', 'done [] "Fix the tap soon"', 'box 1 200,347 196', 'p [] "Box A"')) "opening a canvas line from Tasks after picking another box leaves that box to Delete, and after a click on empty canvas types at the line's end ($($revealDump -join ' / '))"
 
+# The board's empty Add column field: still there when the window comes back
+# from behind another one, and closed by a click elsewhere, also when that
+# click is what brings the window back.
+$left = New-Data 'left' 'spaces'
+$leftSteps = @(
+    Open-Tasks; Click 'tasks-mode' 1; Wait 'board'
+    Click 'board-add-column'; Wait 'board-add-column-field'
+    @{ active = $true }; @{ active = $false }; Wait 'board-add-column-field'
+    @{ active = $true; by = 'board-filter-dues' }; Wait 'board-add-column')
+[void](Invoke-Flumen $left (Save-Replay 'left' $leftSteps))
+Check $true 'the Add column field waits while the window is behind another one, and a click elsewhere closes it'
+
 if ($Shots) {
     . "$PSScriptRoot\win.ps1"
     New-Item -ItemType Directory -Force $Shots | Out-Null

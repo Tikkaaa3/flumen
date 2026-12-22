@@ -113,6 +113,8 @@
 //! `{"active": true}` tells the main window it came to the front, and
 //! `false` that it went behind another window, as switching windows does.
 //! Only the window's own state changes: it never takes the foreground.
+//! With `"by": "<probe>"` a click on that probe is what brings it there,
+//! and lands before the window draws again.
 //!
 //! `{"close": "main"}` posts `WM_CLOSE` to the main window, as its Close
 //! button does, so the window's own close handler decides what happens.
@@ -298,7 +300,7 @@ enum Event {
     Advance(i64),
     Stray(Stray),
     /// The main window comes to the front, or goes behind another one.
-    Active(bool),
+    Active(bool, Option<ProbeAt>),
     Close,
     Gone(Target),
     /// The event, and whether the step expects the app to ignore it.
@@ -364,7 +366,7 @@ impl Event {
             Event::Wait(_) => "wait",
             Event::Advance(_) => "advance",
             Event::Stray(_) => "stray",
-            Event::Active(_) => "active",
+            Event::Active(..) => "active",
             Event::Close => "close",
             Event::Gone(_) => "gone",
             Event::Os(..) => "os",
@@ -405,13 +407,13 @@ impl Event {
             ],
             Event::Scroll(..) => &["nth", "notches", "shift", "window"],
             Event::Drag(..) => &["nth", "to", "to_nth", "dx"],
+            Event::Active(..) => &["by"],
             Event::Os(OsEvent::TrayMenu(_), _) => &["expect", "item"],
             Event::Os(OsEvent::DragIcon { .. }, _) => &["expect", "by"],
             Event::Os(..) => &["expect"],
             Event::Pdf(_) => crate::pdf::replay::FIELDS,
             Event::Advance(_)
             | Event::Stray(_)
-            | Event::Active(_)
             | Event::Close
             | Event::Gone(_)
             | Event::FailSaves(_)
@@ -607,7 +609,14 @@ fn parse_step(step: &Value) -> Result<Step, String> {
             _ => return Err("stray must be move, exit, or bounds".into()),
         })
     } else if let Some(active) = step.get("active") {
-        Event::Active(active.as_bool().ok_or("active must be true or false")?)
+        let by = match step.get("by") {
+            None => None,
+            Some(probe) => Some(ProbeAt {
+                name: probe.as_str().ok_or("by must name a probe")?.to_owned(),
+                nth: 0,
+            }),
+        };
+        Event::Active(active.as_bool().ok_or("active must be true or false")?, by)
     } else if let Some(window) = step.get("close") {
         if window.as_str() != Some("main") {
             return Err("close must be main".into());
@@ -1376,7 +1385,7 @@ async fn one_step(
             window.dispatch_event(event, cx);
             Ok(())
         }),
-        Event::Active(active) => tell_active(active, cx).await,
+        Event::Active(active, by) => tell_active(active, by, cx).await,
         Event::Close => on(Target::Main, cx, |window, _| {
             if !platform::request_close(platform::Hwnd::of(window)) {
                 return Err("Windows refused WM_CLOSE".into());
@@ -1711,11 +1720,14 @@ async fn wait_for(target: Target, probe: &ProbeAt, cx: &mut AsyncApp) -> Result<
     }
 }
 
-async fn tell_active(active: bool, cx: &mut AsyncApp) -> Result<(), String> {
-    on(Target::Main, cx, |window, _| {
-        match platform::tell_active(platform::Hwnd::of(window), active) {
-            true => Ok(()),
-            false => Err("Windows refused WM_ACTIVATE".into()),
+async fn tell_active(active: bool, by: Option<ProbeAt>, cx: &mut AsyncApp) -> Result<(), String> {
+    on(Target::Main, cx, |window, cx| {
+        if !platform::tell_active(platform::Hwnd::of(window), active) {
+            return Err("Windows refused WM_ACTIVATE".into());
+        }
+        match by {
+            Some(probe) => click(&probe, 1, MouseButton::Left, window, cx),
+            None => Ok(()),
         }
     })?;
     let started = Instant::now();
@@ -2333,7 +2345,7 @@ mod tests {
                 {"at": 9, "os": "click-away"},
                 {"at": 10, "os": "drag-icon", "by": [-40, 120]},
                 {"at": 11, "os": "displays-changed"},
-                {"at": 12, "active": true},
+                {"at": 12, "active": true, "by": "board"},
                 {"at": 12, "active": false},
                 {"at": 12, "close": "main"},
                 {"at": 13, "gone": "popup"},
@@ -2378,8 +2390,17 @@ mod tests {
                 os(OsEvent::ClickAway),
                 os(OsEvent::DragIcon { dx: -40, dy: 120 }),
                 os(OsEvent::DisplaysChanged),
-                (Target::Main, Event::Active(true)),
-                (Target::Main, Event::Active(false)),
+                (
+                    Target::Main,
+                    Event::Active(
+                        true,
+                        Some(ProbeAt {
+                            name: "board".into(),
+                            nth: 0
+                        })
+                    )
+                ),
+                (Target::Main, Event::Active(false, None)),
                 (Target::Main, Event::Close),
                 (Target::Main, Event::Gone(Target::Popup)),
                 (Target::Main, Event::Gone(Target::Main)),
