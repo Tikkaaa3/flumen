@@ -115,7 +115,7 @@ if (-not $Walk) { Check ($stray.Count -eq 0) "every tab stop gets its ring from 
 # the app's clock on and sends no input, or paste-image:<file>, Ctrl+V with
 # one of seed.exe's image files on the clipboard, which the replay hands the
 # editor without touching the real clipboard, or answer:<file>, which answers
-# the next save or open picker with that file and presses nothing, or away,
+# the next save or open picker with that file and presses nothing, or window:away,
 # which has the window come to the front and go behind another one. A table
 # is a replay step as it is.
 function Get-Steps($token) {
@@ -129,7 +129,7 @@ function Get-Steps($token) {
     if ($token -like 'pause:*') { return , @{ pause = [int]$token.Substring(6) } }
     if ($token -like 'advance:*') { return , @{ advance = $token.Substring(8) } }
     if ($token -like 'answer:*') { return , @{ answer = (Join-Path $Data $token.Substring(7)) } }
-    if ($token -eq 'away') { return @(@{ active = $true }, @{ active = $false }) }
+    if ($token -eq 'window:away') { return @(@{ active = $true }, @{ active = $false }) }
     if ($token -like 'paste-image:*') { return , @{ paste = @{ image = (Join-Path $images $token.Substring(12)) } } }
     if ($token -notmatch '^[a-z0-9`,=/\\\-]+$') { throw "not a key: $token" }
     @(@{ key = $token; gap = 20 }, @{ release = $(if ($token -like "*--") { "-" } else { ($token -split "-")[-1] }) })
