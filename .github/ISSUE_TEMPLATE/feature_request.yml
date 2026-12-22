@@ -5,19 +5,19 @@ body:
   - type: textarea
     id: problem
     attributes:
-      label: The problem
+      label: Problem
       description: What are you trying to do, and what gets in the way today?
     validations:
       required: true
   - type: textarea
     id: idea
     attributes:
-      label: Your idea
+      label: Proposed solution
       description: How would you like Flumen to help? Sketches and screenshots are welcome.
     validations:
       required: true
   - type: textarea
     id: workaround
     attributes:
-      label: What you do now
+      label: Current workaround
       description: Optional. How you work around it today.
