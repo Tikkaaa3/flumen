@@ -799,6 +799,9 @@ impl DocumentEditor {
                 {
                     let slot = custom.slot;
                     editor.take_color(slot, InkColor::Custom(rgb), window, cx);
+                } else {
+                    // A code it can't read stays, to be typed again.
+                    window.focus(&field.focus_handle(cx), cx);
                 }
             }),
             // The field opens filled with the colour now; a new code typed

@@ -90,8 +90,8 @@ impl LocalAiSettings {
                 this.redetect(cx);
                 cx.notify();
             }),
-            cx.subscribe_in(&tag_field, window, |this, _, _: &Submitted, _, cx| {
-                this.apply_tag(cx);
+            cx.subscribe_in(&tag_field, window, |this, _, _: &Submitted, window, cx| {
+                this.apply_tag(window, cx);
             }),
             // The line on the notes a new tag would share follows typing.
             cx.observe(&tag_field, |_, _, cx| cx.notify()),
@@ -357,13 +357,16 @@ impl LocalAiSettings {
         });
     }
 
-    fn apply_tag(&mut self, cx: &mut Context<Self>) {
+    /// Saves the typed AI tag. While it is refused, or asks for a second
+    /// `Enter`, the field keeps the keys.
+    fn apply_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.mcp.read(cx).settings().enabled {
             return;
         }
         let raw = self.tag_field.read(cx).text().to_owned();
         let Some(parsed) = parse_allowlist_tag(&raw) else {
             self.tag_error = Some(tr("Enter a tag name of 1 to 40 characters."));
+            window.focus(&self.tag_field.focus_handle(cx), cx);
             cx.notify();
             return;
         };
@@ -379,6 +382,7 @@ impl LocalAiSettings {
             .notes_joining_ai_tag(&clean);
         if joining > 0 && self.tag_asked.as_deref() != Some(clean.as_str()) {
             self.tag_asked = Some(clean);
+            window.focus(&self.tag_field.focus_handle(cx), cx);
             cx.notify();
             return;
         }
@@ -948,7 +952,7 @@ impl Render for LocalAiSettings {
         .child(probe("settings-mcp-tag-apply", 0))
         .child(tr("Save"))
         .when(enabled, |el| {
-            el.on_click(cx.listener(|this, _, _, cx| this.apply_tag(cx)))
+            el.on_click(cx.listener(|this, _, window, cx| this.apply_tag(window, cx)))
         });
         let tag_box: AnyElement = if enabled {
             div()

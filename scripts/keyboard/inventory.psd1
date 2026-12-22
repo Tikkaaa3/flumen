@@ -337,6 +337,11 @@
                 @{ Page = 'Space'; Action = 'Delete a table'; Pointer = 'table-grip', 'menu-table-delete'
                     Keys = 'ctrl-end', 'enter', 'type:|f|g|', 'enter', 'ctrl-p', 'wait:palette-field', 'type:Delete table', 'enter', 'type:gone'
                     Dump = '^p \[\] "gone"$' }
+                # What isn't an address is refused with the keys still in the
+                # field, so the right one is typed over it.
+                @{ Page = 'Space'; Action = 'Link an address after one it can''t read'; Pointer = 'link-field'
+                    Keys = 'ctrl-end', 'enter', 'ctrl-shift-k', 'wait:link-field', 'type:not an address', 'enter', 'ctrl-a', 'type:example.com', 'enter'
+                    Dump = '^p \[l0-11=https://example\.com/?\] "example\.com"$' }
             )
         }
         @{

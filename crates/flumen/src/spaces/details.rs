@@ -123,8 +123,8 @@ impl Details {
                     let _ = library.add_space_name(id, &text);
                 });
                 field.update(cx, |field, cx| field.set_text("", cx));
-                window.focus(&field.focus_handle(cx), cx);
             }
+            window.focus(&field.focus_handle(cx), cx);
         })
         .detach();
         cx.subscribe_in(&add, window, |page, field, _: &Submitted, window, cx| {
@@ -138,8 +138,8 @@ impl Details {
                     let _ = library.add_space_detail(id, &key, &value);
                 });
                 field.update(cx, |field, cx| field.set_text("", cx));
-                window.focus(&field.focus_handle(cx), cx);
             }
+            window.focus(&field.focus_handle(cx), cx);
         })
         .detach();
         cx.subscribe_in(&edit, window, |page, field, _: &Submitted, window, cx| {

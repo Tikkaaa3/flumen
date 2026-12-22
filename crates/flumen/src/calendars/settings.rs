@@ -44,8 +44,8 @@ impl CalendarSettings {
         let subscriptions = vec![
             cx.observe(&calendars, |_, _, cx| cx.notify()),
             cx.observe(&library, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&field, window, |this, _, _: &Submitted, _, cx| {
-                this.subscribe(cx)
+            cx.subscribe_in(&field, window, |this, _, _: &Submitted, window, cx| {
+                this.subscribe(window, cx)
             }),
             cx.subscribe_in(&field, window, |this, _, _: &Cancelled, _, cx| {
                 this.close_adding(cx)
@@ -82,9 +82,12 @@ impl CalendarSettings {
         cx.notify();
     }
 
-    fn subscribe(&mut self, cx: &mut Context<Self>) {
+    /// Adds the typed link. While the dialog stays open, on a blank or a
+    /// refused one, the field has the keys.
+    fn subscribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.field.read(cx).text().to_owned();
         if text.trim().is_empty() {
+            window.focus(&self.field.focus_handle(cx), cx);
             return;
         }
         let result = self.calendars.update(cx, |c, cx| c.subscribe(&text, cx));
@@ -92,6 +95,8 @@ impl CalendarSettings {
         if self.refused.is_none() {
             self.field.update(cx, |field, cx| field.set_text("", cx));
             self.adding = false;
+        } else {
+            window.focus(&self.field.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -439,7 +444,9 @@ impl Render for CalendarSettings {
                                 &theme,
                             )
                             .child(probe("calendar-add", 0))
-                            .on_click(cx.listener(|this, _, _, cx| this.subscribe(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.subscribe(window, cx)),
+                            ),
                         ),
                 )
                 .children(refused);

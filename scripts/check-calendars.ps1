@@ -152,9 +152,10 @@ try {
     Write-Feed 'Planning'
 
     # 1-3. Subscribe in Settings, then see the events in Today, Upcoming, and Focus.
+    # What isn't a link is refused with the keys still in the field.
     $r = Invoke-Flumen (Save-Replay 'subscribe' @(
             (Wait 'rail-gear'), (Click 'rail-gear'), (Calendars), (Wait 'calendar-link'), (Click 'calendar-link'),
-            (Text $url), (Key 'enter'), (Pause 1500), (Wait 'calendar-row'), (Key 'escape'),
+            (Text 'not a link'), (Key 'enter'), (Wait 'calendar-refused'), (Key 'ctrl-a'), (Text $url), (Key 'enter'), (Pause 1500), (Wait 'calendar-row'), (Key 'escape'),
             (Upcoming), (Wait 'calendar-event'), (Today), (Key 'ctrl-3'), (Wait 'focus-next-event')
         ))
     $settings = $r.settings[-1]

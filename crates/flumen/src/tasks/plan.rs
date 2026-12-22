@@ -567,8 +567,8 @@ impl TasksPage {
             field.set_text(&rem_text, cx);
             field
         });
-        let r_sub = cx.subscribe_in(&rem_time, window, |page, _, _: &Submitted, _, cx| {
-            page.save_inspector_reminder(cx);
+        let r_sub = cx.subscribe_in(&rem_time, window, |page, _, _: &Submitted, window, cx| {
+            page.save_inspector_reminder(window, cx);
         });
         let r_cancel = cx.subscribe_in(&rem_time, window, |page, _, _: &Cancelled, window, cx| {
             if let Some(insp) = &mut page.inspector {
@@ -584,9 +584,11 @@ impl TasksPage {
             field.set_text(&est_text, cx);
             field
         });
-        let e_sub = cx.subscribe_in(&estimate_field, window, |page, _, _: &Submitted, _, cx| {
-            page.save_inspector_estimate(cx);
-        });
+        let e_sub = cx.subscribe_in(
+            &estimate_field,
+            window,
+            |page, _, _: &Submitted, window, cx| page.save_inspector_estimate(window, cx),
+        );
         let e_cancel = cx.subscribe_in(
             &estimate_field,
             window,
@@ -926,7 +928,9 @@ impl TasksPage {
         cx.notify();
     }
 
-    fn save_inspector_reminder(&mut self, cx: &mut Context<Self>) {
+    /// Saves the typed reminder. A time it can't read keeps the keys in the
+    /// field, to be typed again.
+    fn save_inspector_reminder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((task, day, offset, text)) = self.inspector.as_ref().map(|insp| {
             (
                 insp.task,
@@ -944,6 +948,7 @@ impl TasksPage {
         let Some((hour, minute)) = parse_hhmm(&text) else {
             if let Some(insp) = &mut self.inspector {
                 insp.rem_refused = true;
+                window.focus(&insp.rem_time.focus_handle(cx), cx);
             }
             cx.notify();
             return;
@@ -963,7 +968,9 @@ impl TasksPage {
         self.set_inspector_reminder(task, reminder, cx);
     }
 
-    fn save_inspector_estimate(&mut self, cx: &mut Context<Self>) {
+    /// Saves the typed estimate. One it can't read keeps the keys in the
+    /// field, to be typed again.
+    fn save_inspector_estimate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((task, text)) = self.inspector.as_ref().map(|insp| {
             (
                 insp.task,
@@ -976,6 +983,7 @@ impl TasksPage {
         if estimate.is_none() && !text.is_empty() {
             if let Some(insp) = &mut self.inspector {
                 insp.estimate_refused = true;
+                window.focus(&insp.estimate_field.focus_handle(cx), cx);
             }
             cx.notify();
             return;
@@ -1997,8 +2005,8 @@ impl TasksPage {
                     .child(
                         save_pill("reminder-save", tr("Save"), theme)
                             .cursor_pointer()
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.save_inspector_reminder(cx);
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.save_inspector_reminder(window, cx);
                             })),
                     ),
             );
@@ -2488,8 +2496,8 @@ impl TasksPage {
                     .child(
                         save_pill("estimate-save", tr("Save"), theme)
                             .cursor_pointer()
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.save_inspector_estimate(cx);
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.save_inspector_estimate(window, cx);
                             })),
                     ),
             )

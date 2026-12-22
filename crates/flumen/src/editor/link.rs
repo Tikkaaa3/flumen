@@ -171,7 +171,7 @@ impl DocumentEditor {
 
     /// Closes the field. With `keep`, links the text to what the field
     /// says, or takes the link off when it says nothing. An address a link
-    /// can't open keeps the field open.
+    /// can't open keeps the field open, with the keys.
     pub(super) fn close_link(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.link_edit.as_ref() else {
             return;
@@ -179,6 +179,7 @@ impl DocumentEditor {
         let typed = edit.field.read(cx).text().trim().to_owned();
         let url = WebUrl::from_typed(&typed);
         if keep && url.is_none() && !(typed.is_empty() && edit.existing) {
+            window.focus(&edit.field.focus_handle(cx), cx);
             return;
         }
         let edit = self.link_edit.take().expect("the field is open");

@@ -122,10 +122,11 @@ if ($shapes[0] -notmatch 'size=([\d.]+),([\d.]+)') { throw 'no size' }
 Check ([Math]::Abs((Num $Matches[1]) - 180 / $zoom) -lt 1 -and [Math]::Abs((Num $Matches[2]) - 90 / $zoom) -lt 1) "it is as big as the drag ($($Matches[1]) by $($Matches[2]))"
 
 # A hex code typed into the custom colour's field reaches the picked shape.
-# Every key used to drop the pick, and the field with it.
+# Every key used to drop the pick, and the field with it. A code it can't
+# read leaves the keys in the field, so the next one needs no click.
 $edgeMid = ($rect[1] + $rect[3]) / 2
 $hexPick = @((Move-To $rect[0] $edgeMid), (Down $rect[0] $edgeMid), (Up $rect[0] $edgeMid))
-Invoke-Flumen $dir 'hex' ($hexPick + @((Click 'chip-stroke'), (Click 'panel-custom-color'), @{ wait = 'panel-hex' }, (Click 'panel-hex'), @{ text = '#c03a2b' }, (Key 'enter'), (Key 'escape'), (Key 'escape'))) | Out-Null
+Invoke-Flumen $dir 'hex' ($hexPick + @((Click 'chip-stroke'), (Click 'panel-custom-color'), @{ wait = 'panel-hex' }, (Click 'panel-hex'), @{ text = '#c0' }, (Key 'enter'), @{ text = '#c03a2b' }, (Key 'enter'), (Key 'escape'), (Key 'escape'))) | Out-Null
 $hexed = Shapes (Get-Dump $dir)
 Check ($hexed.Count -eq 1 -and $hexed[0] -match 'stroke=#c03a2b ') "a typed hex code colours the picked shape ($($hexed[0]))"
 
