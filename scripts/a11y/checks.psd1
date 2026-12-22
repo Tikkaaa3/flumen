@@ -16,7 +16,7 @@
 @{
     Settle = 3000
     Hold   = 1500
-    Quick  = 500
+    Quick  = 900
     Walks  = @(@{ Name = 'pages'; Seed = '2'; Stops = @(
         @{ Name = 'Start'; Keys = @()
             Has = 'Tab "Pages"', 'TabItem "Scratch (Ctrl+1)" unselected', 'TabItem "Notes (Ctrl+2)" selected',
