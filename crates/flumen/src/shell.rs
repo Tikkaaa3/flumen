@@ -454,6 +454,9 @@ impl Shell {
         // buttons or a closed popover's do. Its nearest focusable ancestor
         // takes them, else the page.
         cx.on_focus_lost(window, |shell, window, cx| {
+            if keys::give_back_lost(window, cx) {
+                return;
+            }
             let page = shell.library.read(cx).ui().page();
             // A focusable ancestor of what left, such as the settings
             // popover around its confirm, keeps the keys where they were.

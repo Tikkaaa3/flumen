@@ -123,9 +123,16 @@ where
         .keys
         .clone();
     let (next, prev, seen) = (keys.clone(), keys.clone(), keys.clone());
+    let (pressed, area) = (keys.clone(), id.clone());
     // A press on its bare parts leaves the keys where they are.
     keep_keys_on_click(frame)
         .track_focus(&keys)
+        // A press can close the area before it paints again, as a step of the
+        // Zoom dialog does, so what the press gave the keys is noted at once.
+        .capture_any_mouse_down(move |_, window, cx| {
+            let (pressed, area) = (pressed.clone(), area.clone());
+            window.defer(cx, move |window, cx| note_last(&area, &pressed, window, cx));
+        })
         .on_action(move |_: &FocusNext, window: &mut Window, cx: &mut App| {
             walk_inside(&next, true, window, cx)
         })
@@ -169,9 +176,14 @@ fn watch(id: ElementId, keys: &FocusHandle, take: bool, window: &mut Window, cx:
         });
         return;
     }
+    note_last(&id, keys, window, cx);
+}
+
+/// Notes what has the keys inside the area, if something does.
+fn note_last(id: &ElementId, keys: &FocusHandle, window: &Window, cx: &mut App) {
     if keys.contains_focused(window, cx) {
         let last = window.focused(cx);
-        if let Some(area) = cx.default_global::<Held>().0.get_mut(&id) {
+        if let Some(area) = cx.default_global::<Held>().0.get_mut(id) {
             area.last = last;
         }
     }
@@ -202,6 +214,26 @@ pub fn give_back(id: &ElementId, window: &mut Window, cx: &mut App) -> bool {
         }
         None => false,
     }
+}
+
+/// For when what had the keys is gone from the window. If it went with the
+/// menu, popover or dialog around it, as a step of the Zoom dialog does when
+/// it is pressed, the keys go back to what had them before that opened.
+/// Whether they did.
+pub fn give_back_lost(window: &mut Window, cx: &mut App) -> bool {
+    let Some(lost) = window.focused(cx) else {
+        return false;
+    };
+    let kept = window.focus_lost_restore_target(cx);
+    let areas = &cx.default_global::<Held>().0;
+    let closed = areas.iter().find(|(_, area)| {
+        (area.keys == lost || area.last.as_ref() == Some(&lost))
+            && !(kept.as_ref()).is_some_and(|kept| area.keys.contains(kept, window))
+    });
+    let Some(id) = closed.map(|(id, _)| id.clone()) else {
+        return false;
+    };
+    give_back(&id, window, cx)
 }
 
 /// Gives the keys back as the menu or popover that has them closes, for a

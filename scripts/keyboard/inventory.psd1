@@ -699,7 +699,11 @@
                     Keys = 'wait:note-name', 'ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*10', 'enter', 'pause:300', 'ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*10', 'enter', 'wait:pdf-ready' }
                 @{ Page = 'PDF'; Action = 'Zoom from the PDF''s bar'; Pointer = 'zoom-percent'
                     Keys = 'tab*4', 'enter', 'wait:zoom-step', 'escape' , 'wait:pdf-ready' }
-                @{ Page = 'PDF'; Action = 'Find in a PDF and close it'; Pointer = 'pdf-find-close'
+                # Past the dialog's Close is 50%.
+                @{ Page = 'PDF'; Action = 'Pick a step of the zoom'; Pointer = 'zoom-step', 'zoom-fit'
+                    Keys = 'tab*4', 'enter', 'wait:zoom-step', 'tab*2', 'enter', 'pause:300'
+                    Dump = '^tabs.json .*"zooms": ?\{[^}]*: ?0\.5' }
+                @{ Page = 'PDF'; Action = 'Find in a PDF and close it'; Pointer = 'pdf-find-button', 'pdf-find-close'
                     Keys = 'ctrl-f', 'type:the', 'enter', 'wait:pdf-find-count', 'wait:pdf-find-close', 'escape', 'wait:pdf-ready' }
                 @{ Page = 'PDF'; Action = 'Take a drawing tool on a PDF'; Pointer = 'bar-highlighter'
                     Keys = 'ctrl-d', 'wait:bar-highlighter', 'h', 'wait:bar-medium' }
@@ -722,8 +726,16 @@
                 @{ Page = 'Settings'; Action = 'Choose the language'; Pointer = 'settings-language'
                     Keys = 'tab', 'enter', 'pause:300', 'tab*2', 'enter', 'pause:300'
                     Dump = '^appearance.json .*"language":"' }
-                @{ Page = 'Settings'; Action = 'Turn Vim keys on'; Pointer = @()
-                    Keys = 'tab*17', 'enter', 'pause:200'
+                # Past Language are the companion's four, the reminders' ten,
+                # then the dots, the grid and Vim.
+                @{ Page = 'Settings'; Action = 'Hide the dots'; Pointer = 'settings-dots'
+                    Keys = 'tab*15', 'enter', 'pause:200'
+                    Dump = '^drawing.json .*"dots":false' }
+                @{ Page = 'Settings'; Action = 'Snap to the grid'; Pointer = 'settings-snap'
+                    Keys = 'tab', 'enter', 'pause:200'
+                    Dump = '^drawing.json .*"snap":true' }
+                @{ Page = 'Settings'; Action = 'Turn Vim keys on'; Pointer = 'settings-vim'
+                    Keys = 'tab', 'enter', 'pause:200'
                     Dump = '^drawing.json .*"vim":true' }
             )
         }
@@ -922,6 +934,8 @@
             Reason = 'Ctrl+O and the list''s last row, Browse files, open the same open dialog; check-search.ps1 walks the rows to it by the arrows.' }
         @{ Page = 'Notes bar'; Action = 'Dismiss a notice'; Pointer = 'notice-dismiss'
             Reason = 'The notice floats over the window, so its Undo and x are the last tab stops, past the bar''s rows; check-notes.ps1 and check-tags.ps1 press them.' }
+        @{ Page = 'Settings'; Action = 'The reminders'' switches and their test'; Pointer = 'settings-reminder-test', 'settings-reminder-hold', 'settings-move-every', 'settings-move-sound'
+            Reason = 'The looks walk passes them on its way to the drawing settings; Test would show a real Windows notification.' }
         @{ Page = 'Settings'; Action = 'Restore and restart'; Pointer = 'settings-restore-yes'
             Reason = 'The walk to Cancel passes it; pressing it restarts Flumen, which check-backup.ps1 covers.' }
         @{ Page = 'Floating mode'; Action = 'The bar''s time, Open Flumen, chips, type list, and timer buttons'; Pointer = 'float-time', 'float-back', 'float-open', 'float-start', 'float-kind', 'float-dest', 'float-due',
@@ -1024,8 +1038,8 @@
         'google-sign-out', 'google-privacy', 'google-calendar', 'google-problem',
         'storage-summary', 'storage-copy', 'pdf-view', 'pdf-ready', 'pdf-missing', 'pdf-message', 'pdf-confirm', 'pdf-notice',
         'pdf-find-count', 'pdf-app-notice', 'pdf-app-notice-details',
-        # The details panel, which the walk opens by its line.
-        'note-details-panel',
+        # The details panel and the Zoom dialog, which the walks open.
+        'note-details-panel', 'zoom-dialog',
         # A table's outline, which a replay hovers to show its handles.
         'table-band',
         # The keys sheet's rows, and its line when nothing matches.

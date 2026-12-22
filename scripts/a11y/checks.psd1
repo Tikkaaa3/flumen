@@ -135,6 +135,12 @@
     ) }
     # Each menu, popover and dialog of a note, its bar and its tab strip.
     @{ Name = 'popovers'; Seed = '2'; Stops = @(
+        # What a press picks closes the menu or dialog with the item that had
+        # the keys, and they go back to what had them before.
+        @{ Name = 'A zoom step, pressed'; Keys = @('press:zoom-percent', 'wait:zoom-fit', 'press:zoom-step#3', 'pause:200'); Quick = $true
+            Focus = 'Edit "Page"' }
+        @{ Name = 'A sort order, by Enter'; Keys = @('press:notes-sort', 'wait:notes-sort-item', 'down*2', 'enter', 'pause:200'); Quick = $true
+            Focus = 'Button "Sort notes" collapsed' }
         @{ Name = 'The note menu'; Keys = @('press:note-more', 'wait:note-menu-star')
             Focus = 'MenuItem "Star"'; Last = 'MenuItem "Move to Trash"'; First = 'MenuItem "Star"'; Back = 'Button "Note menu" collapsed' }
         @{ Name = 'The New menu'; Keys = @('press:notes-new', 'wait:new-pages')
@@ -146,7 +152,7 @@
         @{ Name = 'Note details'; Keys = @('press:note-details', 'wait:note-details-panel')
             Focus = 'Window "Note details"'; Last = 'Button "Add detail"'; First = 'Button "Close"'; Back = 'Button "Note details" collapsed' }
         @{ Name = 'Zoom'; Keys = @('press:zoom-percent', 'wait:zoom-fit')
-            Focus = 'Window "Zoom"'; Last = 'Button "Fit width"'; First = 'Button "Close"'; Back = 'Pane "Pane, Seeded Space 2"' }
+            Focus = 'Window "Zoom"'; Last = 'Button "Fit width"'; First = 'Button "Close"'; Back = 'Edit "Page"' }
         # The card of filters sits in the bar, so Tab goes on past it; Escape
         # closes it and gives its button the keys.
         @{ Name = 'The filter card'; Keys = @('press:notes-filter', 'wait:filter-toggle', 'tab*3'); Quick = $true
