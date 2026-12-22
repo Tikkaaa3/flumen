@@ -69,6 +69,7 @@ if (-not $Walk) {
     $names = @($checks.Walks.Name)
     $next = 0
     $running = @()
+    $read = 0
     while ($next -lt $names.Count -or $running) {
         while ($next -lt $names.Count -and $running.Count -lt 2) {
             $name = $names[$next++]
@@ -83,7 +84,9 @@ if (-not $Walk) {
             $running += [pscustomobject]@{ Name = $name; P = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
         }
         Start-Sleep -Milliseconds 100
-        foreach ($r in @($running | Where-Object { $_.P.HasExited })) {
+        # Looked at once: a walk that ends in the meantime waits its turn.
+        $ended = @($running | Where-Object { $_.P.HasExited })
+        foreach ($r in $ended) {
             $lines = @($r.Out.Result -split "`r?`n" | Where-Object { $_ })
             "== $($r.Name)"
             $lines | Where-Object { $_ -notmatch '^(\d+) passed, (\d+) failed$' }
@@ -93,8 +96,10 @@ if (-not $Walk) {
             }
             if (-not $lines -or $lines[-1] -notmatch ' failed$') { Check $false "walk $($r.Name) ran to the end: $($r.Err.Result.Trim())" }
         }
-        $running = @($running | Where-Object { -not $_.P.HasExited })
+        $read += $ended.Count
+        $running = @($running | Where-Object { $_ -notin $ended })
     }
+    Check ($read -eq $names.Count) "every walk was read ($read of $($names.Count))"
     "$script:passes passed, $script:failures failed"
     if ($script:failures -gt 0) { exit 1 }
     exit 0
@@ -310,7 +315,14 @@ try {
             $described = if ($stop.Description -and $focused) { Get-Description $focused.Element }
             $describedOk = -not $stop.Description -or $described -ceq $stop.Description
             $extra = @(@($stop.HasNot) | Where-Object { $_ -and (Test-Element $tree $_) })
-            if (-not $missing -and -not $extra -and $focusOk -and $describedOk) { break }
+            # A control scrolls into view in the frame after it takes the keys.
+            $inView = -not $checks.Walk.InView -or -not $focused -or $(
+                $at = $focused.Element.Current.BoundingRectangle; $in = $window.Current.BoundingRectangle
+                $both = [Windows.Rect]::Intersect($at, $in)
+                -not $both.IsEmpty -and ($both.Height -ge $at.Height - 2 -or $at.Height -gt $in.Height))
+            if (-not $missing -and -not $extra -and $focusOk -and $describedOk -and $inView) { break }
+            # Someone clicking another window takes the activation back.
+            if (-not $focused) { [void][A11yWin]::PostMessage($hwnd, $WM_ACTIVATE, [IntPtr]$WA_ACTIVE, [IntPtr]::Zero) }
             Start-Sleep -Milliseconds 50
         } while ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -lt $holdEnds - $hold / 5)
         $late = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $holdEnds
@@ -323,9 +335,6 @@ try {
             Check $focusOk "$($stop.Name): focus on $($stop.Focus)$(if (-not $focusOk) { ', not ' + $(if ($focused) { Format-Element $focused } else { 'any element' }) })"
         }
         if ($checks.Walk.InView -and $focused) {
-            $at = $focused.Element.Current.BoundingRectangle; $in = $window.Current.BoundingRectangle
-            $both = [Windows.Rect]::Intersect($at, $in)
-            $inView = -not $both.IsEmpty -and ($both.Height -ge $at.Height - 2 -or $at.Height -gt $in.Height)
             Check $inView "$($stop.Name): $(Format-Element $focused) is in view ($([int]$at.Top)..$([int]$at.Bottom) in $([int]$in.Top)..$([int]$in.Bottom))"
         }
         if ($stop.Description) {

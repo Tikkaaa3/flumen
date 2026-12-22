@@ -70,6 +70,7 @@ if (-not $Walk) {
     New-Item -ItemType Directory -Force $Data | Out-Null
     $waiting = [Collections.Generic.Queue[string]]::new([string[]]$walks.Name)
     $running = @()
+    $read = 0
     while ($waiting.Count -or $running) {
         while ($waiting.Count -and $running.Count -lt 3) {
             $name = $waiting.Dequeue()
@@ -84,20 +85,24 @@ if (-not $Walk) {
             $running += [pscustomobject]@{ Name = $name; P = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
         }
         Start-Sleep -Milliseconds 100
-        foreach ($r in @($running | Where-Object { $_.P.HasExited })) {
+        # Looked at once: a walk that ends in the meantime waits its turn.
+        $ended = @($running | Where-Object { $_.P.HasExited })
+        foreach ($r in $ended) {
             $lines = @($r.Out.Result -split "`r?`n" | Where-Object { $_ })
-            $ended = $lines -and $lines[-1] -match '^(\d+) passed, (\d+) failed$'
-            if ($ended) { $script:passes += [int]$Matches[1]; $script:failures += [int]$Matches[2] }
+            $whole = $lines -and $lines[-1] -match '^(\d+) passed, (\d+) failed$'
+            if ($whole) { $script:passes += [int]$Matches[1]; $script:failures += [int]$Matches[2] }
             foreach ($line in $lines) {
                 if ($line -match '^painted (\d+) (.*)$') {
                     $reachable += [int]$Matches[1]
                     foreach ($n in $Matches[2] -split ',') { if ($n) { [void]$painted.Add($n) } }
                 } elseif ($line -notmatch '^\d+ passed, \d+ failed$') { $line }
             }
-            if (-not $ended) { Check $false "walk $($r.Name) ran to the end: $($r.Err.Result.Trim())" }
+            if (-not $whole) { Check $false "walk $($r.Name) ran to the end: $($r.Err.Result.Trim())" }
         }
-        $running = @($running | Where-Object { -not $_.P.HasExited })
+        $read += $ended.Count
+        $running = @($running | Where-Object { $_ -notin $ended })
     }
+    Check ($read -eq $walks.Count) "every walk was read ($read of $($walks.Count))"
     $walks = @()
 }
 
