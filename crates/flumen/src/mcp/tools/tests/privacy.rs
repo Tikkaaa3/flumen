@@ -1301,3 +1301,292 @@ fn multilingual_private_titles_never_produce_search_hits() {
     let found = bench.ok("search", json!({"query":"visible"}));
     assert!(!found.to_string().contains("東京"));
 }
+
+/// Everything the user would see changed on a note an app may not touch:
+/// its title, folder, tags, star, cover, place, last change, and text.
+fn note_as_it_is(bench: &mut Bench, note: SpaceId) -> String {
+    bench.host.reopen();
+    let loaded = super::block_on(super::Host::load(&mut bench.host, note));
+    loaded.unwrap();
+    let lib = bench.host.library();
+    let space = lib.space(note).unwrap();
+    let folder = lib.space_folder(note).map(|f| lib.folder_path(f));
+    let blocks: Vec<String> = lib
+        .document(note)
+        .unwrap()
+        .iter()
+        .map(|(block, _)| format!("{:?}", block))
+        .collect();
+    format!("{space:?} {folder:?} {blocks:?}")
+}
+
+/// One call after the user took sharing back: whether it is done or
+/// refused, what it says beyond the call's own words names nothing private.
+fn ask_private(bench: &mut Bench, tool: &str, args: Value, sent: &[&str]) -> (String, bool) {
+    bench.said.clear();
+    let (parts, failed) = bench.call_parts(tool, args.clone());
+    assert!(
+        parts.iter().all(|part| part["type"] == "text"),
+        "{tool} {args} sent a picture"
+    );
+    for word in sent {
+        bench.said = bench.said.replace(word, "");
+    }
+    bench.assert_nothing_private();
+    let text = parts[0]["text"].as_str().unwrap_or_default().to_owned();
+    (text, failed)
+}
+
+/// The user shares a folder, an app works in it, and then the user stops
+/// sharing it; or takes the tag off one note of a folder that stays
+/// shared. Ids, picture hashes, and undo calls the app still holds give it
+/// nothing and change nothing, by the command and by MCP.
+#[test]
+fn a_note_made_private_after_an_app_used_it_is_gone_for_that_app() {
+    for via in ["command", "mcp"] {
+        for whole_folder in [true, false] {
+            made_private_after(via, whole_folder);
+        }
+    }
+}
+
+fn made_private_after(via: &str, whole_folder: bool) {
+    let mut bench = Bench::new();
+    bench.client["via"] = json!(via);
+    let now = bench.host.now;
+    let picture = bench.host.dir.0.join("shot.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 30, 30, 255]))
+        .save(&picture)
+        .unwrap();
+    let (folder, home) = match whole_folder {
+        true => {
+            let lib = bench.host.library();
+            let trips = lib.create_folder("Secret trips", None, now).unwrap();
+            lib.set_folder_shared(trips, true, now).unwrap();
+            lib.create_folder("Inner", Some(trips), now).unwrap();
+            (trips, "Secret trips/Inner")
+        }
+        false => (bench.world.flumen, "Projects/Flumen/Plans"),
+    };
+    // What the app does while it may: it makes two notes, links one from a
+    // note that stays shared, sees its picture, moves and renames it, and
+    // trashes the other.
+    let markdown = format!(
+        "The xylophone plan.\n\n- [ ] Pack the xylophone\n\n![The xylophone]({})",
+        picture.display()
+    );
+    for (title, text) in [
+        ("Hidden list", markdown.as_str()),
+        ("Hidden things", "Old xylophone."),
+    ] {
+        bench.ok(
+            "create_page",
+            json!({ "title": title, "folder": home, "markdown": text }),
+        );
+    }
+    bench.ok(
+        "edit_page",
+        json!({ "note": "Loose note", "ops": [{ "op": "append", "markdown": "See [[Hidden list]]." }] }),
+    );
+    let scope = flumen_model::AiScope::new("ai");
+    let find = |bench: &mut Bench, title: &str| {
+        let path = format!("{home}/{title}");
+        bench.host.library().ai_resolve_note(&path, &scope).unwrap()
+    };
+    let (note, gone) = (
+        find(&mut bench, "Hidden list"),
+        find(&mut bench, "Hidden things"),
+    );
+    let read = bench.ok(
+        "read",
+        json!({ "note": note.to_string(), "detail": "full" }),
+    );
+    let hash = read["images"][0]["image_hash"].as_str().unwrap().to_owned();
+    let linked = bench.ok("read", json!({ "note": "Loose note", "detail": "full" }));
+    assert!(
+        linked["links"].to_string().contains("Hidden list"),
+        "{linked}"
+    );
+    bench.ok(
+        "organize",
+        json!({ "notes": [format!("{home}/Hidden list")], "move_to": "Projects/Flumen" }),
+    );
+    bench.ok(
+        "organize",
+        json!({ "notes": [note.to_string()], "move_to": home }),
+    );
+    bench.ok("trash", json!({ "notes": [gone.to_string()] }));
+    let task = {
+        let lib = bench.host.library();
+        let block = lib
+            .document(note)
+            .unwrap()
+            .iter()
+            .find(|(block, _)| matches!(block.kind(), flumen_model::BlockKind::Check { .. }))
+            .map(|(block, _)| block.id())
+            .unwrap();
+        lib.promote_line(note, block, now).unwrap()
+    };
+    let listed = bench.ok("tasks", json!({ "detail": "full" }));
+    assert!(
+        listed.to_string().contains("Pack the xylophone"),
+        "{listed}"
+    );
+
+    // The user takes it back.
+    {
+        let lib = bench.host.library();
+        if whole_folder {
+            lib.set_folder_shared(folder, false, now).unwrap();
+        } else {
+            let tag = lib.ai_tag_id("ai").unwrap();
+            lib.untag_space(note, tag).unwrap();
+            // A note in the Trash keeps its tags until it is back.
+            lib.restore_space(gone, now);
+            lib.untag_space(gone, tag).unwrap();
+            lib.trash_space(gone, now);
+        }
+    }
+    let before = [note, gone].map(|id| note_as_it_is(&mut bench, id));
+    let task_before = format!("{:?}", bench.host.library().task(task).unwrap());
+    let loose = bench.world.loose;
+    let loose_before = note_as_it_is(&mut bench, loose);
+
+    let (id, gone_id, task_id) = (note.to_string(), gone.to_string(), task.to_string());
+    let path = format!("{home}/Hidden list");
+    let sent = [
+        id.as_str(),
+        &gone_id,
+        &task_id,
+        &path,
+        "Hidden list",
+        home,
+        "Secret trips",
+    ];
+    let mut refused = vec![
+        ("read", json!({ "note": id })),
+        ("read", json!({ "note": id, "images": true })),
+        ("read", json!({ "note": id, "image": hash })),
+        ("read", json!({ "note": path, "image": hash })),
+        ("read", json!({ "note": id, "render": true })),
+        ("read", json!({ "note": "Loose note", "image": hash })),
+        ("trash", json!({ "notes": [id] })),
+        ("restore", json!({ "notes": [gone_id] })),
+        ("update_task", json!({ "task": "Pack the", "done": true })),
+        ("timer", json!({ "action": "start", "task": task_id })),
+    ];
+    for named in [&id, &path] {
+        refused.extend([
+            (
+                "edit_page",
+                json!({ "note": named, "ops": [{ "op": "append", "markdown": "x" }] }),
+            ),
+            (
+                "edit_page",
+                json!({ "note": named, "ops": [{ "op": "replace", "find": "plan", "with": "x" }] }),
+            ),
+            ("edit_canvas", json!({ "note": named, "remove": ["x"] })),
+            // The undo calls of the move and of a rename.
+            (
+                "organize",
+                json!({ "notes": [named], "move_to": "Projects/Flumen" }),
+            ),
+            ("organize", json!({ "notes": [named], "rename": "Mine" })),
+            ("organize", json!({ "notes": [named], "add_tags": ["ai"] })),
+            ("organize", json!({ "notes": [named], "star": true })),
+            (
+                "organize",
+                json!({ "notes": ["Loose note", named], "move_to": "Projects/Flumen" }),
+            ),
+            ("trash", json!({ "notes": ["Loose note", named] })),
+            ("restore", json!({ "notes": [named] })),
+        ]);
+    }
+    for change in [
+        json!({ "done": true }),
+        json!({ "title": "x" }),
+        json!({ "due": "2026-12-01" }),
+        json!({ "add_checklist": ["x"] }),
+        json!({ "delete": true }),
+    ] {
+        let mut args = change;
+        args["task"] = json!(task_id);
+        refused.push(("update_task", args));
+    }
+    if whole_folder {
+        for change in [
+            json!({ "rename": "Mine" }),
+            json!({ "move_to": "Projects/Flumen" }),
+            json!({ "remove": true }),
+        ] {
+            let mut args = change;
+            args["folders"] = json!(["Secret trips"]);
+            refused.push(("organize", args));
+        }
+        refused.push((
+            "search",
+            json!({ "query": "plan", "folder": "Secret trips" }),
+        ));
+    }
+    for (tool, args) in refused {
+        let (said, failed) = ask_private(&mut bench, tool, args.clone(), &sent);
+        assert!(failed, "{via}: {tool} {args} went through: {said}");
+    }
+    // What only reads answers, and leaves it all out.
+    let made_up = format!("{home}/No such note");
+    let by_path = ask_private(&mut bench, "read", json!({ "note": path }), &sent).0;
+    let missing = ask_private(&mut bench, "read", json!({ "note": made_up }), &sent).0;
+    let bare = |text: &str, name: &str| {
+        let mut answer: Value = serde_json::from_str(text).unwrap();
+        answer.as_object_mut().unwrap().remove("nearest");
+        answer.to_string().replace(name, "X")
+    };
+    assert_eq!(
+        bare(&by_path, "Hidden list"),
+        bare(&missing, "No such note")
+    );
+    for query in ["xylophone", "Hidden list", "Pack", "shot"] {
+        for in_trash in [false, true] {
+            let args = json!({ "query": query, "in_trash": in_trash });
+            let (said, _) = ask_private(&mut bench, "search", args, &["Hidden list", "xylophone"]);
+            let found: Value = serde_json::from_str(&said).unwrap();
+            assert!(!found["hits"].to_string().contains("ylophone"), "{found}");
+        }
+    }
+    for (tool, args) in [
+        ("browse", json!({ "folder": "", "depth": 4 })),
+        ("browse", json!({ "folder": "Projects/Flumen", "depth": 4 })),
+        ("browse", json!({ "trash": true })),
+        ("browse", json!({})),
+        (
+            "read",
+            json!({ "note": "Loose note", "detail": "full", "blocks": true }),
+        ),
+        (
+            "read",
+            json!({ "note": "Projects/Flumen/Roadmap", "detail": "full" }),
+        ),
+        ("read", json!({ "note": "Hidden lis" })),
+        ("tasks", json!({ "include_done": true, "detail": "full" })),
+        (
+            "tasks",
+            json!({ "view": "board", "include_done": true, "detail": "full" }),
+        ),
+        ("timer", json!({})),
+        ("context", json!({ "model": "Test model" })),
+        ("board", json!({ "column": "Doing it" })),
+    ] {
+        let (said, failed) = ask_private(&mut bench, tool, args.clone(), &["Hidden lis\\\""]);
+        assert!(!failed, "{via}: {tool} {args}: {said}");
+    }
+    // And the notes, their task, and the note named beside them are as they
+    // were.
+    for (note, before) in [note, gone].into_iter().zip(before) {
+        assert_eq!(note_as_it_is(&mut bench, note), before, "{via}");
+    }
+    assert_eq!(
+        format!("{:?}", bench.host.library().task(task).unwrap()),
+        task_before
+    );
+    assert_eq!(note_as_it_is(&mut bench, loose), loose_before);
+}
