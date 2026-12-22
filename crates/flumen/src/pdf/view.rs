@@ -2333,7 +2333,7 @@ impl PdfView {
                 .gap(px(6.))
                 .text_size(px(12.))
                 .text_color(theme.muted)
-                .child(text)
+                .child(crate::ui::says(div().id("pdf-notice-text"), text.clone()).child(text))
                 .child(probe("pdf-notice", 0))
                 .child(
                     keys::tab_stop(

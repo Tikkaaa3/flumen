@@ -688,6 +688,14 @@ pub fn toast(theme: &Theme) -> Div {
         .shadow(theme.shadow(3))
 }
 
+/// `el`, which shows the words `said`, as a status a screen reader finds and
+/// says as it appears. Text alone is nothing to it.
+pub fn says(el: Stateful<Div>, said: impl Into<SharedString>) -> Stateful<Div> {
+    el.role(Role::Status)
+        .aria_label(said)
+        .a11y_synthetic_children(|tree| tree.parent_node().set_live(gpui::accesskit::Live::Polite))
+}
+
 /// An action on a toast: 26 px, semibold, a faint fill under the pointer.
 pub fn toast_action(control: Stateful<Div>, theme: &Theme) -> Stateful<Div> {
     let fill = theme.tip_ink.opacity(0.18);

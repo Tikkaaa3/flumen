@@ -822,8 +822,8 @@ impl SettingsPage {
             return escape;
         }
         if self.recorder == Recorder::Idle {
-            // Only while the page has the keys: an overlay on top of it
-            // (search, a menu) and the Calendars link field keep their
+            // Only while the page or its section list has the keys: an overlay
+            // on top (search, a menu) and the Calendars link field keep their
             // own `Escape`, so it never closes the page over them.
             let typing = self
                 .calendars
@@ -833,7 +833,9 @@ impl SettingsPage {
                     .local_ai
                     .as_ref()
                     .is_some_and(|ai| ai.read(cx).typing(window, cx));
-            let escape = escape && self.focus.contains_focused(window, cx) && !typing;
+            let keyed = self.focus.contains_focused(window, cx)
+                || self.nav_focus.contains_focused(window, cx);
+            let escape = escape && keyed && !typing;
             if escape {
                 cx.emit(Dismissed);
             }

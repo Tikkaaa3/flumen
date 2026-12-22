@@ -8361,6 +8361,12 @@ msgstr "노트 정렬"
 msgid "Sort"
 msgstr "정렬"
 
+#. Screen-reader name of the x on the card that says where an export went,
+#. or why it failed.
+#: spaces.rs
+msgid "Dismiss the export notice"
+msgstr "내보내기 알림 무시"
+
 #. Shown in the notes list while it shows the Trash and nothing is in it.
 #: spaces.rs
 msgid "The Trash is empty."

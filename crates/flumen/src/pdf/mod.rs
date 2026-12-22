@@ -534,7 +534,11 @@ pub fn notice_bar(
         .gap(px(8.))
         .px(px(16.))
         .py(px(6.))
-        .child(div().flex_1().child(notice.line.clone()))
+        .child(
+            crate::ui::says(div().id("pdf-app-notice-text"), notice.line.clone())
+                .flex_1()
+                .child(notice.line.clone()),
+        )
         .child(probe("pdf-app-notice", 0))
         .children(show)
         .children(action)

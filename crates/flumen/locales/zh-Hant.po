@@ -8361,6 +8361,12 @@ msgstr "排序筆記"
 msgid "Sort"
 msgstr "排序"
 
+#. Screen-reader name of the x on the card that says where an export went,
+#. or why it failed.
+#: spaces.rs
+msgid "Dismiss the export notice"
+msgstr "關閉匯出通知"
+
 #. Shown in the notes list while it shows the Trash and nothing is in it.
 #: spaces.rs
 msgid "The Trash is empty."

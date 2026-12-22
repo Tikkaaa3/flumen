@@ -1271,14 +1271,24 @@ impl Shell {
             self.workspace.read(cx).view(cx),
             View::Page(Page::Focus | Page::Tasks)
         );
+        let bar = self.spaces.read(cx).bar_keys();
+        let bar_had_keys = bar.contains_focused(window, cx);
         self.workspace.update(cx, |workspace, cx| {
             if on_page {
                 workspace.back_to_tabs(window, cx);
             } else {
-                let open = workspace.bar_open();
-                workspace.set_bar_open(!open, cx);
+                workspace.set_bar_open(!was_open, cx);
             }
         });
+        // A bar that goes with the keys in it gives them to what shows, so
+        // they are never on something that is off the screen.
+        if was_open && !on_page && bar_had_keys {
+            let keys = match self.workspace.read(cx).view(cx) {
+                View::NewTab => Some(self.workspace.read(cx).blank_keys()),
+                _ => self.spaces.read(cx).keys_home(cx),
+            };
+            restore_focus(keys, window, cx);
+        }
         if by_key && !was_open && !on_page {
             // Once the bar has drawn, so its focus handle is in the tree.
             cx.defer_in(window, |shell, window, cx| {

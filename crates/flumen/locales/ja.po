@@ -8361,6 +8361,12 @@ msgstr "ノートを並べ替え"
 msgid "Sort"
 msgstr "並べ替え"
 
+#. Screen-reader name of the x on the card that says where an export went,
+#. or why it failed.
+#: spaces.rs
+msgid "Dismiss the export notice"
+msgstr "エクスポートの通知を閉じる"
+
 #. Shown in the notes list while it shows the Trash and nothing is in it.
 #: spaces.rs
 msgid "The Trash is empty."

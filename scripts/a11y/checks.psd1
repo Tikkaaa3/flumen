@@ -28,6 +28,7 @@
         # From Today: Upcoming, All, Find tasks, List, Board, the field, Add,
         # and the row's box.
         @{ Name = 'Tasks, check a task'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'space')
+            Has = 'StatusBar "*Call mom*"', 'Button "Undo"'
             Focus = 'CheckBox "Call mom" on' }
         @{ Name = 'Tasks, plan a task'; Keys = @('space', 'tab', 'tab', 'tab', 'enter', 'wait:inspector-close')
             Has = 'Group "Task details"', 'Button "Close task details"', 'Edit "Task title" value=Call mom',
@@ -65,11 +66,10 @@
             Has = 'TabItem "Your data" selected', 'Button "Back up now…"', 'Button "Restore…"', 'Button "Export Markdown…"'
             Focus = 'TabItem "Your data" selected' }
         # Escape closes Settings from its section list too, where Tab and
-        # the arrows leave the focus. While it does not, Ctrl+, closes it for
-        # the next stop; once it does, drop that key.
+        # the arrows leave the focus.
         @{ Name = 'Settings, Escape from its sections'; Keys = @('escape')
             Has = 'Button "Settings" collapsed' }
-        @{ Name = 'A note'; Keys = @('ctrl-,', 'wait:settings-closed', 'ctrl-2', 'wait:note-name')
+        @{ Name = 'A note'; Keys = @('wait:settings-closed', 'ctrl-2', 'wait:note-name')
             Has = 'Tab "Tabs"', 'TabItem "Seeded Space 2" selected',
             'Button "Note menu" collapsed', 'Button "Add tag" collapsed', 'Button "Select · Esc" on',
             'Button "Note details" collapsed',
@@ -95,7 +95,7 @@
         @{ Name = 'Notes bar, Tab to a row'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab')
             Focus = 'TreeItem "Seeded Space 2, Note page"' }
         @{ Name = 'Notes bar, an export'; Keys = @('tab', 'shift-f10', 'wait:row-menu-export', 'answer:export.md', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', 'wait:notice-dismiss')
-            Has = 'Button "Dismiss the export notice"' }
+            Has = 'StatusBar "Exported*export.md*"', 'Button "Dismiss the export notice"' }
         @{ Name = 'Search'; Keys = @('ctrl-k', 'wait:search-field', 'type:Seeded', 'wait:search-answer#6')
             Has = 'List "Results"', 'ListItem "Seeded Space 1" selected', 'ListItem "Seeded Space 2" unselected'
             Focus = 'Edit "Type to search" value=Seeded' }
@@ -117,7 +117,10 @@
         @{ Name = 'Tasks, a note linked from the sheet'; Keys = @('ctrl-4', 'wait:tasks-add', 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:inspector-close', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'wait:picker-field', 'enter', 'escape')
             Has = 'Group "Task details"', 'Hyperlink "Seeded Space 2"', 'Button "Unlink note"'
             Focus = 'Group "Tasks"' }
-        @{ Name = 'Tasks, Tab to the row''s Plan'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab')
+        # One stop more than before the sheet: the row now has the linked
+        # note, as the sheet and its edits stay while the keys walk past the
+        # field that adds a task.
+        @{ Name = 'Tasks, Tab to the row''s Plan'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab')
             Focus = 'Button "Plan Call mom"' }
         # Tab from the row's Plan goes on into the open sheet, as it does
         # when Plan has just opened it, so its Save is in reach.

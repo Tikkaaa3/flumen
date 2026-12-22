@@ -935,7 +935,7 @@ impl SpacesPage {
 
     /// Where the keys go back to when the header lets them go: the review
     /// while one is open, else the open note's view on the Spaces page.
-    fn keys_home(&self, cx: &App) -> Option<FocusHandle> {
+    pub fn keys_home(&self, cx: &App) -> Option<FocusHandle> {
         if self.reviewing.is_some() {
             return Some(self.review_focus.clone());
         }
@@ -2096,7 +2096,10 @@ impl SpacesPage {
             .id("notice-dismiss")
             .track_focus(&dismiss)
             .role(Role::Button)
-            .aria_label(tr("Dismiss"));
+            .aria_label(match notice {
+                Notice::Export(_) => tr("Dismiss the export notice"),
+                Notice::Brief(_) | Notice::Undo { .. } => tr("Dismiss"),
+            });
         let close = crate::ui::toast_action(close, theme)
             .justify_center()
             .w(px(26.))
@@ -2122,7 +2125,13 @@ impl SpacesPage {
             .min_h(px(38.))
             .py(px(4.))
             .child(probe("filter-notice", 0))
-            .child(div().flex_1().min_w_0().mr(px(8.)).child(text))
+            .child(
+                crate::ui::says(div().id("notice-text"), text.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .mr(px(8.))
+                    .child(text),
+            )
             .children(undo)
             .child(close);
         let size = window.viewport_size();

@@ -8426,6 +8426,12 @@ msgstr "नोट क्रमबद्ध करें"
 msgid "Sort"
 msgstr "क्रमबद्ध करें"
 
+#. Screen-reader name of the x on the card that says where an export went,
+#. or why it failed.
+#: spaces.rs
+msgid "Dismiss the export notice"
+msgstr "निर्यात सूचना ख़ारिज करें"
+
 #. Shown in the notes list while it shows the Trash and nothing is in it.
 #: spaces.rs
 msgid "The Trash is empty."

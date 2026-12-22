@@ -8491,6 +8491,12 @@ msgstr "Trier les notes"
 msgid "Sort"
 msgstr "Trier"
 
+#. Screen-reader name of the x on the card that says where an export went,
+#. or why it failed.
+#: spaces.rs
+msgid "Dismiss the export notice"
+msgstr "Ignorer l’avis d’exportation"
+
 #. Shown in the notes list while it shows the Trash and nothing is in it.
 #: spaces.rs
 msgid "The Trash is empty."

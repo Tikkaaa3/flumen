@@ -689,12 +689,6 @@ impl TasksPage {
             page.add_typed(window, cx)
         })
         .detach();
-        cx.on_focus(&add.focus_handle(cx), window, |page, _, cx| {
-            if page.inspector.is_some() {
-                page.dismiss_inspector(cx);
-            }
-        })
-        .detach();
         cx.observe(&library, |page, library, cx| {
             let view = shown_view(library.read(cx).ui());
             if view != page.shown {
@@ -2221,6 +2215,8 @@ impl TasksPage {
 
     /// The status line: a small note floating at the bottom-right of the
     /// page, above the board's scrollbar, so it never moves what is under it.
+    /// Beside an open sheet it keeps to the list's side, so the sheet never
+    /// covers its Undo.
     fn status(&self, board: bool, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let column = self.board_status();
         let text: SharedString =
@@ -2248,60 +2244,74 @@ impl TasksPage {
             || self.completed.is_some()
             || self.checked.is_some()
             || self.board.deleted.is_some();
+        let sheet = match self.inspector.is_some() {
+            true => SHEET_ROOM,
+            false => 0.,
+        };
+        let card = div()
+            .id("tasks-status")
+            .cursor_pointer()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .min_w_0()
+            .max_w(px(480.))
+            .h(px(38.))
+            .pl(px(14.))
+            .pr(px(6.))
+            .rounded(px(ui::R_POP))
+            .bg(theme.tip_bg)
+            .text_color(theme.tip_ink)
+            .shadow(theme.shadow(3))
+            .text_size(px(ui::TEXT))
+            .child(
+                ui::says(div().id("tasks-status-text"), text.clone())
+                    .min_w_0()
+                    .truncate()
+                    .child(text),
+            )
+            .when(undoable, |line| {
+                line.child(
+                    toast_button("tasks-undo", tr("Undo"), theme)
+                        .child(probe("tasks-undo", 0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            if page.board.deleted.is_some() {
+                                page.undo_delete_column(cx);
+                            } else if let Some(completion) =
+                                page.checked.as_ref().map(|c| c.completion)
+                            {
+                                page.undo_check(completion, cx);
+                            } else if page.completed.is_some() {
+                                page.undo_completed(cx);
+                            } else {
+                                page.undo_delete(cx);
+                            }
+                        })),
+                )
+            })
+            .when(!undoable, |line| {
+                line.child(
+                    toast_button("tasks-problem", tr("Dismiss"), theme)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.problem = None;
+                            cx.notify();
+                        })),
+                )
+            });
+        // As wide as its words, not the page.
         Some(
             div()
-                .id("tasks-status")
-                .cursor_pointer()
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .gap(px(16.))
-                // As wide as its words, not the page.
                 .absolute()
-                .right(px(24.))
+                .left(px(24.))
+                .right(px(24. + sheet))
                 .bottom(px(if board { 30. } else { 16. }))
-                .max_w(px(480.))
-                .h(px(38.))
-                .pl(px(14.))
-                .pr(px(6.))
-                .rounded(px(ui::R_POP))
-                .bg(theme.tip_bg)
-                .text_color(theme.tip_ink)
-                .shadow(theme.shadow(3))
-                .text_size(px(ui::TEXT))
-                .child(div().min_w_0().truncate().child(text))
-                .when(undoable, |line| {
-                    line.child(
-                        toast_button("tasks-undo", tr("Undo"), theme)
-                            .child(probe("tasks-undo", 0))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                if page.board.deleted.is_some() {
-                                    page.undo_delete_column(cx);
-                                } else if let Some(completion) =
-                                    page.checked.as_ref().map(|c| c.completion)
-                                {
-                                    page.undo_check(completion, cx);
-                                } else if page.completed.is_some() {
-                                    page.undo_completed(cx);
-                                } else {
-                                    page.undo_delete(cx);
-                                }
-                            })),
-                    )
-                })
-                .when(!undoable, |line| {
-                    line.child(
-                        toast_button("tasks-problem", tr("Dismiss"), theme)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.problem = None;
-                                cx.notify();
-                            })),
-                    )
-                })
+                .flex()
+                .justify_end()
+                .child(card)
                 .into_any_element(),
         )
     }

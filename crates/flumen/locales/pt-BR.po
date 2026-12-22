@@ -8491,6 +8491,12 @@ msgstr "Classificar notas"
 msgid "Sort"
 msgstr "Classificar"
 
+#. Screen-reader name of the x on the card that says where an export went,
+#. or why it failed.
+#: spaces.rs
+msgid "Dismiss the export notice"
+msgstr "Dispensar o aviso de exportação"
+
 #. Shown in the notes list while it shows the Trash and nothing is in it.
 #: spaces.rs
 msgid "The Trash is empty."
