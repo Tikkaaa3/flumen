@@ -690,6 +690,21 @@
                     Keys = 'tab*6', 'enter', 'pause:300', 'shift-tab', 'enter', 'wait:row-menu-trash', 'shift-tab', 'enter', 'pause:400', 'tab*7', 'enter', 'wait:trash-empty', 'shift-tab*5', 'enter*2', 'wait:spaces-empty' }
             )
         }
+        # A PDF note: from the bar, past the first, whose file has moved.
+        @{
+            Name = 'pdf'
+            Seed = '--pdfs'
+            Actions = @(
+                @{ Page = 'PDF'; Action = 'Open a PDF note from the bar'; Pointer = @()
+                    Keys = 'wait:note-name', 'ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*10', 'enter', 'pause:300', 'ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*10', 'enter', 'wait:pdf-ready' }
+                @{ Page = 'PDF'; Action = 'Zoom from the PDF''s bar'; Pointer = 'zoom-percent'
+                    Keys = 'tab*4', 'enter', 'wait:zoom-step', 'escape' , 'wait:pdf-ready' }
+                @{ Page = 'PDF'; Action = 'Find in a PDF and close it'; Pointer = 'pdf-find-close'
+                    Keys = 'ctrl-f', 'type:the', 'enter', 'wait:pdf-find-count', 'wait:pdf-find-close', 'escape', 'wait:pdf-ready' }
+                @{ Page = 'PDF'; Action = 'Take a drawing tool on a PDF'; Pointer = 'bar-highlighter'
+                    Keys = 'ctrl-d', 'wait:bar-highlighter', 'h', 'wait:bar-medium' }
+            )
+        }
         # The looks: what each choice writes is in its settings file.
         @{
             Name = 'looks'
