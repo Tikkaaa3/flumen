@@ -275,7 +275,7 @@ $report = Complete-Float (Start-Float $ring 'ring' $steps) 40000
 $at = @{}
 foreach ($line in $report.Lines) { if ($line -match '^replay step=(\d+) \S+ unix-ms=(\d+)$') { $at[[int]$Matches[1]] = [long]$Matches[2] } }
 $icon = @($report.Lines | ForEach-Object {
-        if ($_ -match '^float-face snapshot=\d+ where=icon state=(\w+) shown=(\S+) ring=(\S+) unix-ms=(\d+)$') {
+        if ($_ -match '^float-face snapshot=\d+ where=icon state=(\w+) shown=(\S+) ring=(\S+) clock=\d+ unix-ms=(\d+)$') {
             [pscustomobject]@{ State = $Matches[1]; Shown = $Matches[2]; Ring = $Matches[3]; Time = [long]$Matches[4] }
         } })
 $page = @($report.Lines | ForEach-Object {
