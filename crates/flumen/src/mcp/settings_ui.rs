@@ -799,8 +799,10 @@ fn change_lines(idx: usize, change: &super::changes::Change, theme: &Theme) -> A
     nested(col, false, false, theme)
 }
 
+/// A line about what just happened, which a screen reader hears too.
 fn message(text: impl Into<SharedString>, problem: bool, theme: &Theme) -> AnyElement {
-    div()
+    let text = text.into();
+    crate::ui::says(div().id(text.clone()), text.clone())
         .mt(px(10.))
         .px(px(10.))
         .py(px(7.))
@@ -810,7 +812,7 @@ fn message(text: impl Into<SharedString>, problem: bool, theme: &Theme) -> AnyEl
             true => line.bg(theme.warning).text_color(theme.warning_text),
             false => line.bg(theme.accent_soft).text_color(theme.ink),
         })
-        .child(text.into())
+        .child(text)
         .into_any_element()
 }
 
@@ -1270,6 +1272,9 @@ impl Render for LocalAiSettings {
             client_rows.push(
                 setting_row(title_line, Some(lines), controls)
                     .id(("settings-mcp-app", idx))
+                    // Which app its buttons are for.
+                    .role(Role::Group)
+                    .aria_label(kind.name())
                     .when(both && enabled, |row| {
                         row.on_mouse_down(
                             MouseButton::Right,

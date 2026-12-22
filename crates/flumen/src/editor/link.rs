@@ -338,7 +338,7 @@ impl DocumentEditor {
             .on_click(cx.listener(|editor, _, window, cx| editor.remove_link(window, cx)))
         });
         Some(
-            div()
+            crate::keys::hold(div(), "link-field", false, cx)
                 .id("link-field")
                 .absolute()
                 .left(left)

@@ -434,9 +434,16 @@ pub fn folder_ask_bar(theme: &Theme, cx: &mut App) -> Option<impl IntoElement + 
             .child(probe(id, 0))
     };
     Some(
-        div()
+        // It takes the keys as it asks, so a screen reader reads it out.
+        keys::hold(div(), "folder-ask", true, cx)
             .id("folder-ask")
             .role(Role::AlertDialog)
+            .on_key_down(|event, _, cx| {
+                if keys::is_escape(event) {
+                    cx.stop_propagation();
+                    answer_folder(false, cx);
+                }
+            })
             .aria_label(text.clone())
             .relative()
             .flex()

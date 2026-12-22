@@ -2367,9 +2367,9 @@ pub fn check_box_pop(
     .rounded(px(ui::R1))
     .border(px(1.5))
     .border_color(if done {
-        motion::lerp_hsla(theme.ink_4, theme.accent, fill_alpha)
+        motion::lerp_hsla(theme.ink_3, theme.accent, fill_alpha)
     } else {
-        theme.ink_4
+        theme.ink_3
     })
     .when(!done, |check| {
         let accent = theme.accent;
@@ -2892,14 +2892,18 @@ impl TasksPage {
                     return;
                 }
                 if page.board_dismiss(cx) {
-                    window.focus(&page.focus, cx);
+                    if !keys::give_back_open(window, cx) {
+                        window.focus(&page.focus, cx);
+                    }
                     return;
                 }
                 if let Some(insp) = &mut page.inspector
                     && insp.open.take().is_some()
                 {
                     insp.note_picker = None;
-                    window.focus(&page.focus, cx);
+                    if !keys::give_back_open(window, cx) {
+                        window.focus(&page.focus, cx);
+                    }
                     cx.notify();
                     return;
                 }

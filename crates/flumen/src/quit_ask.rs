@@ -254,9 +254,16 @@ pub fn ask_bar(theme: &Theme, cx: &mut App) -> Option<impl IntoElement + use<>> 
             .child(probe(id, 0))
     };
     Some(
-        div()
+        // It takes the keys as it asks, so a screen reader reads it out.
+        keys::hold(div(), "quit-ask", true, cx)
             .id("quit-ask")
             .role(Role::AlertDialog)
+            .on_key_down(|event, _, cx| {
+                if keys::is_escape(event) {
+                    cx.stop_propagation();
+                    answer(false, cx);
+                }
+            })
             .aria_label(text)
             .relative()
             .flex()

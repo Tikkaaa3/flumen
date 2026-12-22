@@ -532,8 +532,9 @@ impl DocumentEditor {
     /// number is on, with a link to where a capture went.
     pub(super) fn foot_status(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Vim's mode leads the strip while Vim mode is on.
+        // A screen reader hears the mode alone, not each key of a command.
         let vim = self.vim_label(cx).map(|label| {
-            div()
+            crate::ui::says(div().id("vim-mode"), self.vim.label())
                 .flex_none()
                 .font_family(crate::platform::MONO_FONT)
                 .text_color(theme.muted)

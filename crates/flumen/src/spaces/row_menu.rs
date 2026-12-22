@@ -80,9 +80,11 @@ pub enum NoteItem {
     /// corner.
     Options,
     /// A note page's **Add cover...**, a picker for the image above its
-    /// title, and with a cover **Change cover...** and **Remove cover**.
+    /// title, and with a cover **Change cover...**, **Reposition** and
+    /// **Remove cover**.
     AddCover,
     ChangeCover,
+    RepositionCover,
     RemoveCover,
 }
 
@@ -149,6 +151,7 @@ impl NoteItem {
             NoteItem::Trash => icon::TRASH,
             NoteItem::Options => icon::MORE,
             NoteItem::AddCover | NoteItem::ChangeCover => icon::IMAGE,
+            NoteItem::RepositionCover => icon::HAND,
             NoteItem::RemoveCover => icon::CLOSE,
             NoteItem::Keys => icon::KEYBOARD,
         })
@@ -184,6 +187,7 @@ impl NoteItem {
             NoteItem::Options => tr("Note options"),
             NoteItem::AddCover => tr("Add cover\u{2026}"),
             NoteItem::ChangeCover => tr("Change cover\u{2026}"),
+            NoteItem::RepositionCover => tr("Reposition"),
             NoteItem::RemoveCover => tr("Remove cover"),
         }
     }
@@ -219,6 +223,7 @@ impl NoteItem {
             NoteItem::Options => "options",
             NoteItem::AddCover => "cover-add",
             NoteItem::ChangeCover => "cover-change",
+            NoteItem::RepositionCover => "cover-reposition",
             NoteItem::RemoveCover => "cover-remove",
         }
     }
@@ -254,6 +259,9 @@ impl NoteItem {
             NoteItem::Options => ["row-menu-options", "note-menu-options"],
             NoteItem::AddCover => ["row-menu-cover-add", "note-menu-cover-add"],
             NoteItem::ChangeCover => ["row-menu-cover-change", "note-menu-cover-change"],
+            NoteItem::RepositionCover => {
+                ["row-menu-cover-reposition", "note-menu-cover-reposition"]
+            }
             NoteItem::RemoveCover => ["row-menu-cover-remove", "note-menu-cover-remove"],
         };
         match from {
@@ -490,7 +498,11 @@ impl SpacesPage {
             Layout::Pages => {
                 about.push(NoteItem::Outline);
                 match space.cover() {
-                    Some(_) => file.extend([NoteItem::ChangeCover, NoteItem::RemoveCover]),
+                    Some(_) => file.extend([
+                        NoteItem::ChangeCover,
+                        NoteItem::RepositionCover,
+                        NoteItem::RemoveCover,
+                    ]),
                     None => file.push(NoteItem::AddCover),
                 }
             }
@@ -714,6 +726,7 @@ impl SpacesPage {
             | NoteItem::Options
             | NoteItem::AddCover
             | NoteItem::ChangeCover
+            | NoteItem::RepositionCover
             | NoteItem::RemoveCover => {
                 self.popover = None;
                 self.pick_note_item(id, item, window, cx);
@@ -908,16 +921,26 @@ impl SpacesPage {
                 self.popover = None;
                 self.open_details(id, false, window, cx);
             }
-            // The note shows, and the picker for its cover opens.
-            NoteItem::AddCover | NoteItem::ChangeCover => {
+            // The note shows, and the picker for its cover opens, or the
+            // cover moves under the arrows.
+            NoteItem::AddCover | NoteItem::ChangeCover | NoteItem::RepositionCover => {
+                let act =
+                    move |editor: &mut crate::editor::DocumentEditor,
+                          window: &mut Window,
+                          cx: &mut Context<crate::editor::DocumentEditor>| {
+                        match item {
+                            NoteItem::RepositionCover => editor.reposition_cover(window, cx),
+                            _ => editor.pick_cover(window, cx),
+                        }
+                    };
                 if self.library.read(cx).ui().open_space() != Some(id) {
                     self.edit(cx, |library, now| library.open_space(id, now));
                 }
                 match self.workspace.read(cx).editor(id) {
-                    Some(editor) => editor.update(cx, |editor, cx| editor.pick_cover(window, cx)),
+                    Some(editor) => editor.update(cx, |editor, cx| act(editor, window, cx)),
                     None => cx.defer_in(window, move |page, window, cx| {
                         if let Some(editor) = page.workspace.read(cx).editor(id) {
-                            editor.update(cx, |editor, cx| editor.pick_cover(window, cx));
+                            editor.update(cx, |editor, cx| act(editor, window, cx));
                         }
                     }),
                 }

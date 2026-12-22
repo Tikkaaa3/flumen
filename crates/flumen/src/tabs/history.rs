@@ -6,8 +6,8 @@ use crate::i18n::tr;
 use flumen_model::{Day, Space, SpaceId, Timestamp, VersionCard};
 use flumen_store::{VersionId, VersionInfo};
 use gpui::{
-    AnyElement, ClickEvent, Context, KeyDownEvent, Role, ScrollHandle, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, FocusHandle, KeyDownEvent, Role, ScrollHandle, SharedString,
+    Window, div, prelude::*, px,
 };
 
 use super::Workspace;
@@ -37,6 +37,8 @@ pub(super) struct History {
     /// Why the last version picked could not be shown.
     failed: Option<String>,
     scroll: ScrollHandle,
+    /// The keys of the list's first row, which has them as History opens.
+    now_row: FocusHandle,
 }
 
 impl Workspace {
@@ -46,10 +48,12 @@ impl Workspace {
     }
 
     /// Opens History beside `note`, which shows in its tab, lists its
-    /// versions, and gives the note the keys, so `Esc` leaves History
-    /// whatever menu opened it.
+    /// versions, and gives the list the keys: the arrows go through the
+    /// versions, `Enter` shows one, and `Esc` leaves History whatever menu
+    /// opened it.
     pub fn open_history(&mut self, note: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
         self.close_history(cx);
+        let now_row = keys::first_keys(cx);
         let library = self.library.read(cx);
         if library.space(note).is_none_or(|space| !space.is_active()) {
             return;
@@ -62,6 +66,7 @@ impl Workspace {
             reading: None,
             failed: None,
             scroll: ScrollHandle::new(),
+            now_row: now_row.clone(),
         });
         // What was typed in the last moments is a version too, so the list
         // ends where the note is now.
@@ -77,7 +82,8 @@ impl Workspace {
             });
         })
         .detach();
-        self.focus_keyed_soon(window, cx);
+        // After the note, which takes the keys as it shows.
+        cx.defer_in(window, move |_, window, cx| window.focus(&now_row, cx));
         cx.notify();
     }
 
@@ -260,12 +266,12 @@ impl Workspace {
             }
             (None, None) => tr("Pick a version to see it here").into(),
         };
-        let restore = keys::keep_keys_on_click(keys::tab_stop(
+        let restore = keys::first_stop(keys::keep_keys_on_click(keys::tab_stop(
             div().id("history-restore"),
             Role::Button,
             tr("Restore this version"),
             theme,
-        ))
+        )))
         .flex_none()
         .px(px(10.))
         .py(px(4.))
@@ -290,12 +296,12 @@ impl Workspace {
         .child(tr("Restore this version"))
         .child(probe("history-restore", 0));
         let hover = theme.hover;
-        let back = keys::keep_keys_on_click(keys::tab_stop(
+        let back = keys::first_stop(keys::keep_keys_on_click(keys::tab_stop(
             div().id("history-back"),
             Role::Button,
             tr("Back to now"),
             theme,
-        ))
+        )))
         .flex_none()
         .px(px(10.))
         .py(px(4.))
@@ -391,12 +397,15 @@ impl Workspace {
                     Some(tip) => trf!("{label}, by {tip}", label = label, tip = tip),
                     None => label.clone(),
                 };
-                keys::keep_keys_on_click(keys::tab_stop(
+                // Before the note between them, where `Tab` writes, so the
+                // list and the bar's two buttons follow each other.
+                keys::first_stop(keys::keep_keys_on_click(keys::tab_stop(
                     div().id(id),
                     Role::ListBoxOption,
                     name,
                     theme,
-                ))
+                )))
+                .when(nth == 0, |row| row.track_focus(&history.now_row))
                 .aria_selected(on)
                 .flex()
                 .flex_none()
@@ -476,6 +485,7 @@ impl Workspace {
             .id("history-list")
             .role(Role::ListBox)
             .aria_label(tr("Versions"))
+            .key_context(keys::ITEMS)
             .flex()
             .flex_col()
             .flex_none()
@@ -494,7 +504,7 @@ impl Workspace {
 }
 
 fn note_line(text: &str, theme: &Theme) -> AnyElement {
-    div()
+    crate::ui::says(div().id("history-note"), text.to_string())
         .px(px(12.))
         .py(px(6.))
         .text_size(px(12.))

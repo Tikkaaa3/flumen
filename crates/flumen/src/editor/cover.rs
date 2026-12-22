@@ -5,7 +5,8 @@
 //! fades into the sheet at its foot, just above the title. **Add cover** shows in the page's bar while the
 //! pointer is over it, and in the note's `...` menu; over the cover,
 //! **Change**, **Reposition**, and **Remove**. Reposition drags the image
-//! up and down under the banner until **Save** keeps where it sits.
+//! up and down under the banner until **Save** keeps where it sits; `Up`
+//! and `Down` move it too, `Enter` saves and `Esc` cancels.
 //! The buttons that show only under the pointer are no tab stops, so Tab
 //! never lands on one unseen; the note menu's cover items are their keys.
 
@@ -18,8 +19,8 @@ use std::sync::Arc;
 use flumen_model::Cover;
 use gpui::{
     AnyElement, App, Asset, Bounds, Context, Corners, CursorStyle, Hitbox, HitboxBehavior,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, Window, canvas,
-    div, fill, point, prelude::*, px, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, Role, Window,
+    canvas, div, fill, point, prelude::*, px, size,
 };
 
 use super::DocumentEditor;
@@ -56,6 +57,9 @@ const LIGHT_LEAST: f32 = 0.4;
 const TONE_CELL: f32 = 24.;
 /// A cover decodes to at most this many pixels along its longest side.
 const COVER_EDGE: u32 = 2560;
+/// How far one press of `Up` or `Down` moves the image in Reposition, of
+/// all the way it can go.
+const COVER_STEP: f32 = 0.05;
 
 /// How tall the band over a page's title is with the Ribbon, which shows
 /// **Add cover** under the pointer.
@@ -157,27 +161,42 @@ impl DocumentEditor {
         cx.notify();
     }
 
-    /// Reposition: the image follows a drag until Save or Cancel.
-    pub fn reposition_cover(&mut self, cx: &mut Context<Self>) {
+    /// Reposition: the image follows a drag, `Up` and `Down` until Save or
+    /// Cancel. The page goes to its top, where the cover is.
+    pub fn reposition_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(cover) = self.cover_now(cx) {
             self.cover_edit = Some(CoverEdit {
                 focus: cover.focus(),
                 grab: None,
             });
+            self.scroll = super::ScrollAnchor::Start;
+            window.focus(&self.cover_keys, cx);
             cx.notify();
         }
     }
 
-    fn save_cover_focus(&mut self, cx: &mut Context<Self>) {
+    fn save_cover_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(edit), Some(cover)) = (self.cover_edit, self.cover_now(cx)) else {
             return;
         };
         self.set_cover(Some(Cover::new(cover.image, edit.focus)), cx);
+        window.focus(&self.focus, cx);
     }
 
-    fn cancel_cover_focus(&mut self, cx: &mut Context<Self>) {
+    fn cancel_cover_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cover_edit = None;
+        window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// Moves the image a step under the banner: down shows more of its top,
+    /// as a drag down does.
+    fn nudge_cover(&mut self, down: bool, cx: &mut Context<Self>) {
+        if let Some(edit) = self.cover_edit.as_mut() {
+            let by = if down { -COVER_STEP } else { COVER_STEP };
+            edit.focus = (edit.focus + by).clamp(0., 1.);
+            cx.notify();
+        }
     }
 
     /// Where the page's top is this frame, down from the editor's view,
@@ -340,6 +359,7 @@ impl DocumentEditor {
                 .font_weight(crate::ui::MEDIUM)
         };
         let tray = div()
+            .id("cover-tray")
             .absolute()
             .right(px(12.))
             .bottom(px(10.))
@@ -353,35 +373,47 @@ impl DocumentEditor {
                     .child(glass("cover-change", tr("Change")).on_click(
                         cx.listener(|editor, _, window, cx| editor.pick_cover(window, cx)),
                     ))
-                    .child(
-                        glass("cover-reposition", tr("Reposition"))
-                            .on_click(cx.listener(|editor, _, _, cx| editor.reposition_cover(cx))),
-                    )
+                    .child(glass("cover-reposition", tr("Reposition")).on_click(
+                        cx.listener(|editor, _, window, cx| editor.reposition_cover(window, cx)),
+                    ))
                     .child(
                         glass("cover-remove", tr("Remove"))
                             .on_click(cx.listener(|editor, _, _, cx| editor.set_cover(None, cx))),
                     )
             }
-            Some(_) => tray
-                .p(px(2.))
-                .rounded(px(crate::ui::R3))
-                .bg(theme.raised)
-                .shadow(theme.shadow(2))
-                .child(
-                    div()
-                        .px(px(8.))
-                        .text_size(px(12.))
-                        .text_color(theme.muted)
-                        .child(tr("Drag the image up or down")),
-                )
-                .child(
-                    button("cover-cancel", tr("Cancel"))
-                        .on_click(cx.listener(|editor, _, _, cx| editor.cancel_cover_focus(cx))),
-                )
-                .child(
-                    button("cover-save", tr("Save"))
-                        .on_click(cx.listener(|editor, _, _, cx| editor.save_cover_focus(cx))),
+            Some(edit) => crate::keys::tab_stop(
+                tray.track_focus(&self.cover_keys),
+                Role::Slider,
+                tr("Reposition"),
+                theme,
+            )
+            .aria_orientation(gpui::accesskit::Orientation::Vertical)
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(100.)
+            .aria_numeric_value(f64::from((edit.focus * 100.).round()))
+            .on_action(cx.listener(|e, _: &super::Up, _, cx| e.nudge_cover(false, cx)))
+            .on_action(cx.listener(|e, _: &super::Down, _, cx| e.nudge_cover(true, cx)))
+            .on_action(cx.listener(|e, _: &super::Newline, w, cx| e.save_cover_focus(w, cx)))
+            .on_action(cx.listener(|e, _: &super::LeaveDraw, w, cx| e.cancel_cover_focus(w, cx)))
+            .p(px(2.))
+            .rounded(px(crate::ui::R3))
+            .bg(theme.raised)
+            .shadow(theme.shadow(2))
+            .child(
+                div()
+                    .px(px(8.))
+                    .text_size(px(12.))
+                    .text_color(theme.muted)
+                    .child(tr("Drag the image up or down")),
+            )
+            .child(button("cover-cancel", tr("Cancel")).on_click(
+                cx.listener(|editor, _, window, cx| editor.cancel_cover_focus(window, cx)),
+            ))
+            .child(
+                button("cover-save", tr("Save")).on_click(
+                    cx.listener(|editor, _, window, cx| editor.save_cover_focus(window, cx)),
                 ),
+            ),
         };
         Some(
             div()

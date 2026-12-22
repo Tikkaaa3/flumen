@@ -1335,19 +1335,23 @@ impl TasksPage {
             .text_color(theme.ink_3)
             .child(cards.len().to_string());
         let head_group = SharedString::from(format!("board-head-{id}"));
-        let more = ui::icon_button(
-            SharedString::from(format!("board-menu-{id}")),
-            icon::MORE,
-            tr("Column actions"),
-            ui::H_SM,
-            ui::Lit::Off,
+        let menu_open = self.board.menu.is_some_and(|(open, _)| open == id);
+        let more = ui::on_hover(
+            ui::icon_button(
+                SharedString::from(format!("board-menu-{id}")),
+                icon::MORE,
+                tr("Column actions"),
+                ui::H_SM,
+                ui::Lit::Off,
+                theme,
+            ),
+            head_group.clone(),
             theme,
         )
+        .aria_expanded(menu_open)
         // The column's actions show with the pointer on its head; its pen
         // renames it, as the design's does. Drawn unseen otherwise, so
         // their probes stay.
-        .opacity(0.)
-        .group_hover(head_group.clone(), |s| s.opacity(1.))
         .child(probe("board-column-menu", ix))
         .on_mouse_down(
             MouseButton::Left,
@@ -1361,17 +1365,28 @@ impl TasksPage {
             }),
         )
         .cursor_pointer()
-        .on_click(|_, _, cx| cx.stop_propagation());
-        let pen = ui::icon_button(
-            SharedString::from(format!("board-pen-{id}")),
-            icon::PEN,
-            trf!("Rename {title}", title = title),
-            ui::H_SM,
-            ui::Lit::Off,
+        // The mouse opened it as it was pressed.
+        .on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            if matches!(event, ClickEvent::Keyboard(_)) {
+                page.board.menu = Some((id, event.position()));
+                cx.notify();
+            }
+        }));
+        // For the pointer: the title beside it is the keys' way to rename.
+        let pen = ui::on_hover(
+            ui::icon_button(
+                SharedString::from(format!("board-pen-{id}")),
+                icon::PEN,
+                trf!("Rename {title}", title = title),
+                ui::H_SM,
+                ui::Lit::Off,
+                theme,
+            ),
+            head_group,
             theme,
         )
-        .opacity(0.)
-        .group_hover(head_group, |s| s.opacity(1.))
+        .tab_stop(false)
         .child(probe("board-column-rename", ix))
         .tooltip(crate::key_sheet::tooltip(tr("Rename column"), &[]))
         .cursor_pointer()
@@ -2537,7 +2552,7 @@ impl TasksPage {
             cx.notify();
         }));
         let list = open.then(|| {
-            let body = div()
+            let body = keys::hold(div(), key, false, cx)
                 .id(SharedString::from(format!("{key}-menu")))
                 .role(Role::Menu)
                 .aria_label(name)

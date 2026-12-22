@@ -4,9 +4,12 @@
 //! announces. GPUI clicks a focused control when `Enter` or `Space` comes
 //! up, so a tab stop's `on_click` is its keyboard way too.
 
+use std::collections::HashMap;
+
 use gpui::{
-    App, InteractiveElement, KeyBinding, MouseButton, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, actions,
+    App, ElementId, FocusHandle, Global, InteractiveElement, KeyBinding, KeyDownEvent, MouseButton,
+    ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+    actions, canvas,
 };
 
 use crate::theme::Theme;
@@ -80,11 +83,187 @@ pub fn walk<E: InteractiveElement>(element: E) -> E {
         .on_action(|_: &FocusPrev, window: &mut Window, cx: &mut App| window.focus_prev(cx))
 }
 
+/// The menus, popovers and dialogs that hold the keys, by their ids.
+#[derive(Default)]
+struct Held(HashMap<ElementId, Area>);
+
+impl Global for Held {}
+
+struct Area {
+    keys: FocusHandle,
+    /// What had the keys when it opened, if it took them.
+    from: Option<FocusHandle>,
+    /// What had the keys inside it when it last painted.
+    last: Option<FocusHandle>,
+}
+
+/// Holds the keys inside `frame`, a menu, a popover or a dialog, while they
+/// are in it: `Tab` past its last control goes on from its first, and
+/// `Shift+Tab` the other way, so the page behind takes none of them. When
+/// it goes while it has the keys, they go back to what had them.
+///
+/// With `take` it takes the keys as it opens, unless something in it has
+/// them, so one the mouse opened answers `Tab`, the arrows and `Escape`
+/// too.
+pub fn hold<E>(frame: E, id: impl Into<ElementId>, take: bool, cx: &mut App) -> E
+where
+    E: InteractiveElement + ParentElement,
+{
+    let id = id.into();
+    let fresh = cx.focus_handle().tab_index(0).tab_stop(false);
+    let keys = cx
+        .default_global::<Held>()
+        .0
+        .entry(id.clone())
+        .or_insert(Area {
+            keys: fresh,
+            from: None,
+            last: None,
+        })
+        .keys
+        .clone();
+    let (next, prev, seen) = (keys.clone(), keys.clone(), keys.clone());
+    // A press on its bare parts leaves the keys where they are.
+    keep_keys_on_click(frame)
+        .track_focus(&keys)
+        .on_action(move |_: &FocusNext, window: &mut Window, cx: &mut App| {
+            walk_inside(&next, true, window, cx)
+        })
+        .on_action(move |_: &FocusPrev, window: &mut Window, cx: &mut App| {
+            walk_inside(&prev, false, window, cx)
+        })
+        .child(
+            canvas(
+                move |_, window, cx| watch(id, &seen, take, window, cx),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0(),
+        )
+}
+
+/// Marks the area on screen: the first time it notes what has the keys and
+/// takes them, and once it no longer paints it gives them back.
+fn watch(id: ElementId, keys: &FocusHandle, take: bool, window: &mut Window, cx: &mut App) {
+    let mut opened = false;
+    let shown = window.use_keyed_state(id.clone(), cx, |_, _| {
+        opened = true;
+    });
+    if opened {
+        let (gone, keys) = (id.clone(), keys.clone());
+        window
+            .observe_release(&shown, cx, move |_, window, cx| {
+                give_back(&gone, window, cx);
+            })
+            .detach();
+        window.defer(cx, move |window, cx| {
+            let inside = keys.contains_focused(window, cx);
+            let from = window.focused(cx).filter(|_| !inside);
+            if take && !inside {
+                window.focus(&keys, cx);
+            }
+            if let Some(area) = cx.default_global::<Held>().0.get_mut(&id) {
+                area.from = from;
+                area.last = None;
+            }
+        });
+        return;
+    }
+    if keys.contains_focused(window, cx) {
+        let last = window.focused(cx);
+        if let Some(area) = cx.default_global::<Held>().0.get_mut(&id) {
+            area.last = last;
+        }
+    }
+}
+
+/// Gives the keys back to what had them before the area `id` opened, if
+/// the area has them now. Whether it did.
+pub fn give_back(id: &ElementId, window: &mut Window, cx: &mut App) -> bool {
+    let now = window.focused(cx);
+    let Some(area) = cx.default_global::<Held>().0.get_mut(id) else {
+        return false;
+    };
+    let (keys, last) = (area.keys.clone(), area.last.take());
+    let held = now.is_some_and(|now| now == keys || Some(now) == last)
+        || keys.contains_focused(window, cx);
+    if !held {
+        return false;
+    }
+    let from = cx
+        .default_global::<Held>()
+        .0
+        .get_mut(id)
+        .and_then(|area| area.from.take());
+    match from {
+        Some(from) => {
+            window.focus(&from, cx);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Gives the keys back as the menu or popover that has them closes, for a
+/// page that closes it on `Escape` itself. Whether one had them.
+pub fn give_back_open(window: &mut Window, cx: &mut App) -> bool {
+    let open: Vec<ElementId> = cx.default_global::<Held>().0.keys().cloned().collect();
+    open.iter().any(|id| give_back(id, window, cx))
+}
+
+/// `Escape` pressed alone.
+pub fn is_escape(event: &KeyDownEvent) -> bool {
+    event.keystroke.key == "escape" && !event.keystroke.modifiers.modified()
+}
+
+/// Moves the keys to the next stop inside `area`, round its end.
+pub fn walk_inside(area: &FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
+    let inside =
+        |window: &Window, cx: &App| area.contains_focused(window, cx) && !area.is_focused(window);
+    let was = window.focused(cx);
+    match forward {
+        true => window.focus_next(cx),
+        false => window.focus_prev(cx),
+    }
+    if inside(window, cx) {
+        return;
+    }
+    // The area itself comes just before its first stop.
+    window.focus(area, cx);
+    window.focus_next(cx);
+    if !inside(window, cx) {
+        if let Some(was) = was {
+            window.focus(&was, cx);
+        }
+        return;
+    }
+    if forward {
+        return;
+    }
+    let first = window.focused(cx);
+    let mut end = first.clone();
+    loop {
+        window.focus_next(cx);
+        if !inside(window, cx) || window.focused(cx) == first {
+            break;
+        }
+        end = window.focused(cx);
+    }
+    if let Some(end) = end {
+        window.focus(&end, cx);
+    }
+}
+
 /// Puts a control `tab_stop` made before the window's other stops. For one
 /// in the title bar, which is drawn between a note's tools and its text:
 /// there, `Shift+Tab` from the text would meet it before the tools.
 pub fn first_stop<E: InteractiveElement>(control: E) -> E {
     control.tab_index(-1)
+}
+
+/// The keys of such a control, for one the app gives the focus itself.
+pub fn first_keys(cx: &App) -> FocusHandle {
+    cx.focus_handle().tab_index(-1).tab_stop(true)
 }
 
 /// Makes a clickable control a tab stop that shows the focus ring while

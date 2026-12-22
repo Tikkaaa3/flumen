@@ -877,6 +877,7 @@ impl DocumentEditor {
             false => at.y,
         };
         let chosen = pick.pick.min(rows.len().saturating_sub(1));
+        let frame = crate::keys::hold(div(), "card-pick", false, cx);
         let items = rows.into_iter().enumerate().map(|(k, row)| {
             let hover = theme.hover;
             let (label, create) = match &row {
@@ -914,7 +915,7 @@ impl DocumentEditor {
                 )
         });
         Some(
-            div()
+            frame
                 .id("card-pick")
                 .absolute()
                 .left(left)
@@ -1131,7 +1132,7 @@ impl DocumentEditor {
             .cursor_pointer()
             .on_click(cx.listener(|editor, _, window, cx| editor.submit_link_form(window, cx)));
         Some(
-            div()
+            crate::keys::hold(div(), "link-card-form", false, cx)
                 .id("link-card-form")
                 .absolute()
                 .left(left)

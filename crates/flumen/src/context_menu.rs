@@ -6,8 +6,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, Context, FocusHandle, Hsla, Pixels, Point, Role, SharedString, Toggled,
-    Window, anchored, deferred, div, prelude::*, px,
+    Anchor, AnyElement, Context, FocusHandle, Hsla, KeyDownEvent, Pixels, Point, Role,
+    SharedString, Toggled, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use crate::editor::icons::{self, Glyph, Pen};
@@ -420,6 +420,7 @@ fn menu_of<V: 'static>(
     cx: &mut Context<V>,
 ) -> AnyElement {
     let (hover, muted) = (theme.hover, theme.ink_3);
+    let area = gpui::ElementId::from(id);
     let hints: Vec<Option<SharedString>> = rows
         .iter()
         .map(|row| match row.keys? {
@@ -427,138 +428,147 @@ fn menu_of<V: 'static>(
             Keys::Bound(action, place) => crate::key_sheet::first_keys(action, place, cx),
         })
         .collect();
-    let rows = rows.into_iter().enumerate().map(|(k, row)| {
-        let hint = hints.get(k).cloned().flatten();
-        let MenuRow {
-            id,
-            label,
-            keys: _,
-            enabled,
-            rule,
-            act,
-            swatches,
-            lead,
-            icon,
-            checked,
-            focus,
-            danger,
-        } = row;
-        let label = tr(label);
-        if !swatches.is_empty() {
-            let text = theme.ink;
-            let dots = swatches.into_iter().map(|swatch| {
-                let Swatch {
-                    id,
-                    name,
-                    color,
-                    on,
-                    act,
-                } = swatch;
-                let name = tr(name);
-                let dot = div()
-                    .size(px(14.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(color.unwrap_or(muted))
-                    .when_some(color, |dot, color| dot.bg(color));
-                // A press leaves the keys where they were, as the menu
-                // closes with the row.
-                let swatch = keys::keep_keys_on_click(div().id(id));
-                keys::tab_stop(swatch, Role::MenuItemRadio, name, theme)
-                    .relative()
-                    .p(px(2.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if on { text } else { gpui::transparent_black() })
-                    .hover(move |s| s.bg(hover))
-                    .child(dot)
-                    .child(probe(id, 0))
-                    .cursor_pointer()
+    let rows: Vec<_> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(k, row)| {
+            let area = area.clone();
+            let hint = hints.get(k).cloned().flatten();
+            let MenuRow {
+                id,
+                label,
+                keys: _,
+                enabled,
+                rule,
+                act,
+                swatches,
+                lead,
+                icon,
+                checked,
+                focus,
+                danger,
+            } = row;
+            let label = tr(label);
+            if !swatches.is_empty() {
+                let text = theme.ink;
+                let dots = swatches.into_iter().map(|swatch| {
+                    let area = area.clone();
+                    let Swatch {
+                        id,
+                        name,
+                        color,
+                        on,
+                        act,
+                    } = swatch;
+                    let name = tr(name);
+                    let dot = div()
+                        .size(px(14.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(color.unwrap_or(muted))
+                        .when_some(color, |dot, color| dot.bg(color));
+                    // A press leaves the keys where they were, as the menu
+                    // closes with the row.
+                    let swatch = keys::keep_keys_on_click(div().id(id));
+                    keys::tab_stop(swatch, Role::MenuItemRadio, name, theme)
+                        .relative()
+                        .p(px(2.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if on { text } else { gpui::transparent_black() })
+                        .hover(move |s| s.bg(hover))
+                        .child(dot)
+                        .child(probe(id, 0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            close(view, cx);
+                            keys::give_back(&area, window, cx);
+                            act(view, window, cx);
+                            cx.notify();
+                        }))
+                });
+                return div()
+                    .when(rule && k > 0, |group| group.child(menu_rule(theme)))
+                    .child(
+                        div()
+                            .id(id)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .min_h(px(MENU_ROW))
+                            .pl(px(MENU_PAD))
+                            .pr(px(6.))
+                            .text_size(px(MENU_TEXT))
+                            .relative()
+                            .child(label)
+                            .child(div().flex().gap(px(2.)).children(dots))
+                            .child(probe(id, 0)),
+                    );
+            }
+            // A press leaves the keys with what opened the menu, so a row
+            // that edits a note leaves Ctrl+Z and typing with it.
+            let line = keys::keep_keys_on_click(div().id(id));
+            let line = match &focus {
+                Some(focus) => line.track_focus(focus),
+                None => line,
+            };
+            let role = match checked {
+                Some(_) => Role::MenuItemRadio,
+                None => Role::MenuItem,
+            };
+            let lead = lead.or_else(|| icon.map(|glyph| menu_lead(glyph, enabled, danger, theme)));
+            let on = checked == Some(true);
+            let keyed = hint.is_some();
+            let line = menu_line(
+                keys::tab_stop(line, role, label, theme),
+                enabled,
+                danger,
+                theme,
+            )
+            .when_some(checked, |line, on| {
+                line.aria_toggled(match on {
+                    true => Toggled::True,
+                    false => Toggled::False,
+                })
+            })
+            // The choice in use is in the accent's ink, its check at the end.
+            .when(on && enabled, |line| {
+                line.text_color(theme.accent_ink)
+                    .font_weight(crate::ui::MEDIUM)
+            })
+            .children(lead)
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .children(hint.map(|hint| menu_hint(hint, theme)))
+            .when(on, |line| {
+                line.child(
+                    div()
+                        .flex_none()
+                        .when(!keyed, |check| check.ml_auto().pl(px(18.)))
+                        .text_color(theme.accent_ink)
+                        .child(crate::ui::glyph(icons::menu::CHECK, crate::ui::ICON_SM)),
+                )
+            })
+            .child(probe(id, 0));
+            let line = if enabled {
+                line.cursor_pointer()
                     .on_click(cx.listener(move |view, _, window, cx| {
                         close(view, cx);
+                        keys::give_back(&area, window, cx);
                         act(view, window, cx);
                         cx.notify();
                     }))
-            });
-            return div()
+            } else {
+                line
+            };
+            div()
                 .when(rule && k > 0, |group| group.child(menu_rule(theme)))
-                .child(
-                    div()
-                        .id(id)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
-                        .min_h(px(MENU_ROW))
-                        .pl(px(MENU_PAD))
-                        .pr(px(6.))
-                        .text_size(px(MENU_TEXT))
-                        .relative()
-                        .child(label)
-                        .child(div().flex().gap(px(2.)).children(dots))
-                        .child(probe(id, 0)),
-                );
-        }
-        // A press leaves the keys with what opened the menu, so a row
-        // that edits a note leaves Ctrl+Z and typing with it.
-        let line = keys::keep_keys_on_click(div().id(id));
-        let line = match &focus {
-            Some(focus) => line.track_focus(focus),
-            None => line,
-        };
-        let role = match checked {
-            Some(_) => Role::MenuItemRadio,
-            None => Role::MenuItem,
-        };
-        let lead = lead.or_else(|| icon.map(|glyph| menu_lead(glyph, enabled, danger, theme)));
-        let on = checked == Some(true);
-        let keyed = hint.is_some();
-        let line = menu_line(
-            keys::tab_stop(line, role, label, theme),
-            enabled,
-            danger,
-            theme,
-        )
-        .when_some(checked, |line, on| {
-            line.aria_toggled(match on {
-                true => Toggled::True,
-                false => Toggled::False,
-            })
+                .child(line)
         })
-        // The choice in use is in the accent's ink, its check at the end.
-        .when(on && enabled, |line| {
-            line.text_color(theme.accent_ink)
-                .font_weight(crate::ui::MEDIUM)
-        })
-        .children(lead)
-        .child(div().flex_1().min_w_0().truncate().child(label))
-        .children(hint.map(|hint| menu_hint(hint, theme)))
-        .when(on, |line| {
-            line.child(
-                div()
-                    .flex_none()
-                    .when(!keyed, |check| check.ml_auto().pl(px(18.)))
-                    .text_color(theme.accent_ink)
-                    .child(crate::ui::glyph(icons::menu::CHECK, crate::ui::ICON_SM)),
-            )
-        })
-        .child(probe(id, 0));
-        let line = if enabled {
-            line.cursor_pointer()
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    close(view, cx);
-                    act(view, window, cx);
-                    cx.notify();
-                }))
-        } else {
-            line
-        };
-        div()
-            .when(rule && k > 0, |group| group.child(menu_rule(theme)))
-            .child(line)
-    });
+        .collect();
+    let frame = keys::hold(menu_frame(div(), theme), id, true, cx);
     let body = crate::motion::popover_enter(
-        menu_frame(div(), theme)
+        frame
             .id(SharedString::from(id))
             .role(Role::Menu)
             .aria_label(tr(label))
@@ -568,6 +578,14 @@ fn menu_of<V: 'static>(
             .on_mouse_down_out(cx.listener(move |view, _, _, cx| {
                 close(view, cx);
                 cx.notify();
+            }))
+            // Where nothing around the menu hears `Escape`.
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                if keys::is_escape(event) && keys::give_back(&area, window, cx) {
+                    cx.stop_propagation();
+                    close(view, cx);
+                    cx.notify();
+                }
             }))
             .child(probe(id, 0))
             .when(!head.is_empty(), |body| {
@@ -613,10 +631,12 @@ pub fn dialog<V: 'static>(
     let size = window.viewport_size();
     let x = {
         let close = close.clone();
-        let x = div()
-            .id(SharedString::from(format!("{id}-close")))
-            .role(Role::Button)
-            .aria_label(tr("Close"));
+        let x = keys::tab_stop(
+            div().id(SharedString::from(format!("{id}-close"))),
+            Role::Button,
+            tr("Close"),
+            theme,
+        );
         crate::ui::icon_frame(x, crate::ui::H, crate::ui::Lit::Off, theme)
             .child(crate::ui::glyph(icons::menu::CLOSE, crate::ui::ICON))
             .on_click(cx.listener(move |view, _, window, cx| {
@@ -624,9 +644,21 @@ pub fn dialog<V: 'static>(
                 close(view, window, cx);
             }))
     };
-    let card = div()
+    let title: SharedString = title.into();
+    let card = keys::hold(div(), id, true, cx)
         .id(id)
+        .role(Role::Dialog)
+        .aria_label(title.clone())
         .key_context(keys::ITEMS)
+        .on_key_down(cx.listener({
+            let close = close.clone();
+            move |view, event: &KeyDownEvent, window, cx| {
+                if keys::is_escape(event) {
+                    cx.stop_propagation();
+                    close(view, window, cx);
+                }
+            }
+        }))
         .occlude()
         .relative()
         .flex()
@@ -657,7 +689,7 @@ pub fn dialog<V: 'static>(
                         .font_family(crate::ui::display_face())
                         .text_size(px(17.))
                         .font_weight(crate::ui::SEMIBOLD)
-                        .child(title.into()),
+                        .child(title),
                 )
                 .child(x),
         )
@@ -693,7 +725,8 @@ pub fn dialog<V: 'static>(
 /// above a hairline; `body` is the list, 4 px in; `foot` is the hints in
 /// key caps behind a hairline, and its last hint, **Esc** close, is the
 /// close button, `<id>-close`. A press on the backdrop calls `close` too;
-/// Escape is the caller's. `probe` marks the card and `field_probes` the
+/// Escape is the caller's. `title` is what a screen reader calls it.
+/// `probe` marks the card and `field_probes` the
 /// field, as `dialog` and `dialog_field` mark theirs.
 ///
 /// `keys` holds the field, the list and the foot: the caller's key context
@@ -703,6 +736,7 @@ pub fn dialog<V: 'static>(
 #[allow(clippy::too_many_arguments)]
 pub fn finder<V: 'static>(
     id: &'static str,
+    title: impl Into<SharedString>,
     probe_name: &'static str,
     field_probes: &[&'static str],
     lead: Glyph,
@@ -721,10 +755,8 @@ pub fn finder<V: 'static>(
     let shut = {
         let close = close.clone();
         let (hover, ink) = (theme.hover, theme.ink_2);
-        div()
-            .id(SharedString::from(format!("{id}-close")))
-            .role(Role::Button)
-            .aria_label(tr("Close"))
+        let shut = div().id(SharedString::from(format!("{id}-close")));
+        keys::tab_stop(shut, Role::Button, tr("Close"), theme)
             .flex()
             .flex_none()
             .items_center()
@@ -740,9 +772,21 @@ pub fn finder<V: 'static>(
                 close(view, window, cx);
             }))
     };
-    let card = div()
+    let title: SharedString = title.into();
+    let card = keys::hold(div(), id, true, cx)
         .id(id)
+        .role(Role::Dialog)
+        .aria_label(title.clone())
         .key_context(keys::ITEMS)
+        .on_key_down(cx.listener({
+            let close = close.clone();
+            move |view, event: &KeyDownEvent, window, cx| {
+                if keys::is_escape(event) {
+                    cx.stop_propagation();
+                    close(view, window, cx);
+                }
+            }
+        }))
         .occlude()
         .relative()
         .flex()
@@ -916,7 +960,7 @@ pub fn dialog_primary(
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
-    let button = div().id(id).role(Role::Button).aria_label(label.clone());
+    let button = keys::tab_stop(div().id(id), Role::Button, label.clone(), theme);
     crate::ui::button_frame(
         button,
         crate::ui::Kind::Primary,
@@ -936,7 +980,8 @@ pub fn dialog_item(
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
-    let line = div().id(id).role(Role::Button).aria_label(label.clone());
+    let line = keys::keep_keys_on_click(div().id(id));
+    let line = keys::tab_stop(line, Role::Button, label.clone(), theme);
     let danger = is_danger(&label);
     menu_line(line, true, danger, theme)
         .h(px(DIALOG_ROW))

@@ -21,6 +21,7 @@ use gpui::{
 use super::bar_pick::Pick;
 use super::row_menu::NoteItem;
 use super::{Notice, SpacesPage, TOGGLES, display_title};
+use crate::keys;
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
@@ -841,12 +842,27 @@ impl SpacesPage {
         } else if self.popover.is_some() {
             self.close_popover(true, window, cx);
         } else if self.filter_open {
-            self.filter_open = false;
-            cx.notify();
-            window.focus(&self.list_focus, cx);
+            self.shut_filter(window, cx);
         } else if let Some(home) = self.keys_home(cx) {
             window.focus(&home, cx);
         }
+    }
+
+    /// Closes the filter card. The keys go back to its button, and after a
+    /// press to the list, whose rows the arrows walk.
+    fn shut_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_open = false;
+        self.popover = None;
+        match window.last_input_was_keyboard() {
+            true => self.controls.focus(Control::Filter, window, cx),
+            false => window.focus(&self.list_focus, cx),
+        }
+        cx.notify();
+    }
+
+    /// Gives the filter card's button the keys, so `Tab` goes into the card.
+    pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.controls.focus(Control::Filter, window, cx);
     }
 
     /// The tags the filter panel has a chip for: the ones a note the bar
@@ -906,10 +922,7 @@ impl SpacesPage {
         // with the selected tint, in the accent's ink, while on.
         let option = |id: SharedString, label: &'static str, on: bool| {
             let ring = ring.clone();
-            div()
-                .id(id)
-                .role(Role::CheckBox)
-                .aria_label(label)
+            keys::tab_stop(div().id(id), Role::CheckBox, label, theme)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .relative()
                 .flex()
@@ -939,12 +952,10 @@ impl SpacesPage {
         // 1. The header: the design's title, Clear while anything narrows,
         // and close.
         let clear = has_filter.then(|| {
-            div()
-                .id("fp-clear-all")
+            let clear = div().id("fp-clear-all");
+            keys::tab_stop(clear, Role::Button, tr("Clear all filters"), theme)
                 .relative()
                 .child(probe("filter-clear", 0))
-                .role(Role::Button)
-                .aria_label(tr("Clear all filters"))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -963,10 +974,12 @@ impl SpacesPage {
                 }))
         });
         let close = crate::ui::icon_frame(
-            div()
-                .id("fp-done")
-                .role(Role::Button)
-                .aria_label(tr("Close the filter")),
+            keys::tab_stop(
+                div().id("fp-done"),
+                Role::Button,
+                tr("Close the filter"),
+                theme,
+            ),
             crate::ui::H_SM,
             crate::ui::Lit::Off,
             theme,
@@ -976,10 +989,7 @@ impl SpacesPage {
             crate::ui::ICON_SM,
         ))
         .on_click(cx.listener(|page, _, window, cx| {
-            page.filter_open = false;
-            page.popover = None;
-            window.focus(&page.list_focus, cx);
-            cx.notify();
+            page.shut_filter(window, cx);
         }));
         let header = div()
             .flex()
@@ -1167,11 +1177,7 @@ impl SpacesPage {
             let pick = |id: &'static str, label: &'static str, mode: TagMatch| {
                 let on = self.filter.tag_match == mode;
                 crate::ui::segment(
-                    div()
-                        .id(id)
-                        .role(Role::RadioButton)
-                        .aria_label(label)
-                        .aria_selected(on),
+                    keys::tab_stop(div().id(id), Role::RadioButton, label, theme).aria_selected(on),
                     on,
                     true,
                     theme,
@@ -1291,11 +1297,12 @@ impl SpacesPage {
         // follows every pick as it is made.
         let shown = self.listed(self.library.read(cx)).len();
         let show = crate::ui::button_frame(
-            div().id("filter-show").role(Role::Button).aria_label(trn!(
-                "Show {count} note",
-                "Show {count} notes",
-                shown
-            )),
+            keys::tab_stop(
+                div().id("filter-show"),
+                Role::Button,
+                trn!("Show {count} note", "Show {count} notes", shown),
+                theme,
+            ),
             crate::ui::Kind::Primary,
             crate::ui::Size::Medium,
             true,
@@ -1304,10 +1311,7 @@ impl SpacesPage {
         .child(trn!("Show {count} note", "Show {count} notes", shown))
         .child(probe("filter-show", 0))
         .on_click(cx.listener(|page, _, window, cx| {
-            page.filter_open = false;
-            page.popover = None;
-            window.focus(&page.list_focus, cx);
-            cx.notify();
+            page.shut_filter(window, cx);
         }));
 
         div()

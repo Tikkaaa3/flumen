@@ -583,6 +583,11 @@ impl SpacesPage {
         if keystroke.modifiers.modified() {
             return;
         }
+        // On one of its buttons they press it.
+        let on_card = self.review_focus.is_focused(window);
+        if !on_card && matches!(keystroke.key.as_str(), "space" | "enter") {
+            return;
+        }
         match (keystroke.key.as_str(), event.is_held) {
             ("space" | "enter" | "1" | "2" | "3" | "4", true) => {}
             ("space", false) => self.flip_review(cx),
@@ -1261,8 +1266,13 @@ impl SpacesPage {
                     cx.listener(|page, _: &CloseReview, window, cx| page.close_review(window, cx)),
                 )
                 .on_action(cx.listener(|page, _: &UndoGrade, _, cx| page.undo_review(cx)))
-                .on_action(|_: &FocusPrev, _, _| {})
-                .on_action(|_: &FocusNext, _, _| {})
+                // `Tab` goes through the session's buttons and no further.
+                .on_action(cx.listener(|page, _: &FocusPrev, window, cx| {
+                    keys::walk_inside(&page.review_focus, false, window, cx)
+                }))
+                .on_action(cx.listener(|page, _: &FocusNext, window, cx| {
+                    keys::walk_inside(&page.review_focus, true, window, cx)
+                }))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(|page, _, window, cx| window.focus(&page.review_focus, cx)),

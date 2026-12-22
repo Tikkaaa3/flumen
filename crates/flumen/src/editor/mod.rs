@@ -774,6 +774,8 @@ pub struct DocumentEditor {
     cover_tone: cover::ToneCache,
     /// Reposition, while it runs.
     cover_edit: Option<cover::CoverEdit>,
+    /// The keys of Reposition, on its Cancel and Save.
+    cover_keys: FocusHandle,
     /// Whether the Zoom dialog, from the zoom's percent, is open.
     zoom_menu: bool,
     /// Whether the last frame showed the note page at fit width.
@@ -1004,6 +1006,7 @@ impl DocumentEditor {
             cover_shown: None,
             cover_tone: Default::default(),
             cover_edit: None,
+            cover_keys: cx.focus_handle().tab_stop(true),
             zoom_menu: false,
             page_fitted: false,
             head_rows: 1,

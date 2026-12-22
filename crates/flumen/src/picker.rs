@@ -249,6 +249,8 @@ impl Picker {
                 &theme,
             )
             .role(Role::ListBoxOption)
+            // The arrows move through the rows from the field.
+            .tab_stop(false)
             .aria_selected(k == self.pick)
             .when(checked, |item| item.aria_toggled(Toggled::True))
             .when(lit && k == self.pick, |item| item.bg(selected))
@@ -408,6 +410,7 @@ impl Render for Picker {
 /// opens from and kept 8 px inside the window. A top corner opens it
 /// downward and a bottom corner upward, 4 px clear of that element. It
 /// takes the mouse, and a press outside it calls `close`.
+#[track_caller]
 pub fn popup_frame<V: 'static>(
     body: AnyElement,
     anchor: Anchor,
@@ -428,6 +431,7 @@ pub fn popup_frame<V: 'static>(
 /// Like [`popup_frame`], with an explicit entrance animation key so swapping
 /// directly between two different popovers at the same anchor replays the
 /// 120 ms settle.
+#[track_caller]
 pub fn popup_frame_keyed<V: 'static>(
     key: impl Into<gpui::ElementId>,
     body: AnyElement,
@@ -436,7 +440,8 @@ pub fn popup_frame_keyed<V: 'static>(
     cx: &mut Context<V>,
     close: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) -> AnyElement {
-    let menu = div()
+    let place = gpui::ElementId::CodeLocation(*std::panic::Location::caller());
+    let menu = keys::hold(div(), place, false, cx)
         .key_context(keys::ITEMS)
         .occlude()
         .map(|menu| match anchor.is_bottom() {

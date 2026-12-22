@@ -1886,10 +1886,8 @@ pub fn zoom_dialog<V: 'static>(
         .map(|(k, &zoom)| {
             let on = (now - zoom).abs() < 0.005;
             let pick = pick.clone();
-            div()
-                .id(("zoom-step", k))
-                .role(Role::Button)
-                .aria_label(format!("{:.0}%", zoom * 100.))
+            let label = format!("{:.0}%", zoom * 100.);
+            keys::tab_stop(div().id(("zoom-step", k)), Role::Button, label, theme)
                 .when(on, |b| b.aria_toggled(Toggled::True))
                 .relative()
                 .flex()

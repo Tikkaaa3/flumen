@@ -1492,6 +1492,10 @@ impl Render for SearchOverlay {
         });
         context_menu::finder(
             "search-dialog",
+            match commands {
+                true => tr("Commands"),
+                false => tr("Search notes and tasks"),
+            },
             "search-dialog",
             probes,
             glyphs::SEARCH,

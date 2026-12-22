@@ -121,9 +121,14 @@ fn icon(
 }
 
 /// A line under a row's name: what it says, or a problem with its probe.
+/// A screen reader hears it as it appears.
 fn note(text: String, problem: Option<&'static str>, theme: &Theme) -> AnyElement {
+    let line = crate::ui::says(
+        div().id(gpui::SharedString::from(text.clone())),
+        text.clone(),
+    );
     match problem {
-        Some(name) => div()
+        Some(name) => line
             .relative()
             .mt(px(2.))
             .px(px(6.))
@@ -135,7 +140,7 @@ fn note(text: String, problem: Option<&'static str>, theme: &Theme) -> AnyElemen
             .child(probe(name, 0))
             .child(text)
             .into_any_element(),
-        None => detail_text(text, theme).into_any_element(),
+        None => line.child(detail_text(text, theme)).into_any_element(),
     }
 }
 
@@ -176,7 +181,8 @@ impl Render for CalendarSettings {
                 status
             ));
             let status = (!status.is_empty()).then(|| {
-                detail_text(status.clone(), &theme)
+                let line = detail_text(status.clone(), &theme).id(("calendar-status", ix));
+                crate::ui::says(line, status.clone())
                     .relative()
                     .max_w_full()
                     .truncate()

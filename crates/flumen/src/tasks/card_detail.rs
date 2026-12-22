@@ -736,17 +736,19 @@ impl TasksPage {
                 )
                 .child(body)
                 .child(
-                    ui::icon_button(
-                        SharedString::from(format!("card-step-remove-{k}")),
-                        icons::menu::CLOSE,
-                        tr("Remove step"),
-                        ui::H_SM,
-                        ui::Lit::Off,
+                    ui::on_hover(
+                        ui::icon_button(
+                            SharedString::from(format!("card-step-remove-{k}")),
+                            icons::menu::CLOSE,
+                            tr("Remove step"),
+                            ui::H_SM,
+                            ui::Lit::Off,
+                            theme,
+                        ),
+                        group,
                         theme,
                     )
                     .size(px(20.))
-                    .opacity(0.)
-                    .group_hover(group, |s| s.opacity(1.))
                     .child(probe("card-step-remove", k))
                     .cursor_pointer()
                     .on_click(cx.listener(move |page, _, _, cx| {

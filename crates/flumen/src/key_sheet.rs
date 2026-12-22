@@ -1585,6 +1585,7 @@ impl Render for KeySheet {
             );
         crate::context_menu::finder(
             "key-sheet",
+            tr("Keyboard shortcuts"),
             "key-sheet",
             &["keys-sheet-field"],
             crate::editor::icons::menu::KEYBOARD,

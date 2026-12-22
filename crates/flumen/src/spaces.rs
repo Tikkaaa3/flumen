@@ -2262,8 +2262,9 @@ impl SpacesPage {
                                 .focus_visible(move |s| s.border_color(accent))
                                 .child(tr("Cancel"))
                                 .cursor_pointer()
-                                .on_click(cx.listener(|page, _, _, cx| {
+                                .on_click(cx.listener(|page, _, window, cx| {
                                     page.empty_trash_armed = false;
+                                    page.controls.focus(Control::EmptyTrash, window, cx);
                                     cx.notify();
                                 })),
                         )

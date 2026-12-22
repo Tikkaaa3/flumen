@@ -665,20 +665,20 @@ impl Shell {
         on_shell::<crate::palette::OpenLocalAi>(
             shell.clone(),
             main,
-            |s, w, cx| s.open_settings(Section::LocalAi, w, cx),
+            |s, w, cx| s.go_to_settings(Section::LocalAi, w, cx),
             cx,
         );
         // The Focus page's gear: the timer's settings live in Settings.
         on_shell::<crate::palette::OpenTimerSettings>(
             shell.clone(),
             main,
-            |s, w, cx| s.open_settings(Section::Timer, w, cx),
+            |s, w, cx| s.go_to_settings(Section::Timer, w, cx),
             cx,
         );
         on_shell::<crate::palette::OpenLanguage>(
             shell.clone(),
             main,
-            |s, w, cx| s.open_settings(Section::General, w, cx),
+            |s, w, cx| s.go_to_settings(Section::General, w, cx),
             cx,
         );
         on_shell::<crate::palette::QuickCapture>(
@@ -690,7 +690,10 @@ impl Shell {
         on_shell::<crate::palette::FilterNotes>(
             shell.clone(),
             main,
-            |s, w, cx| s.with_notes_bar(SpacesPage::open_filter, w, cx),
+            |s, w, cx| {
+                s.with_notes_bar(SpacesPage::open_filter, w, cx);
+                s.spaces.update(cx, |page, cx| page.focus_filter(w, cx));
+            },
             cx,
         );
         on_shell::<crate::palette::ManageTags>(
@@ -1115,12 +1118,27 @@ impl Shell {
                 self.fold_notes(cx);
                 self.open_settings(Section::General, window, cx);
                 self.settings_keys_from = from;
-                if let Some(page) = &self.settings {
-                    window.focus(&page.focus_handle(cx), cx);
-                }
-                cx.notify();
+                self.give_settings_keys(window, cx);
             }
         }
+    }
+
+    /// Settings on `section` with the keys, from a command or a page's own
+    /// button. Closing it gives them back.
+    fn go_to_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        let from = window.focused(cx).filter(|_| self.settings.is_none());
+        self.open_settings(section, window, cx);
+        if from.is_some() {
+            self.settings_keys_from = from;
+        }
+        self.give_settings_keys(window, cx);
+    }
+
+    fn give_settings_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.settings {
+            window.focus(&page.focus_handle(cx), cx);
+        }
+        cx.notify();
     }
 
     /// Closes Settings the way it opened, by the gear, `Ctrl+,`, or
@@ -1446,7 +1464,7 @@ impl Shell {
             SaveHealth::Stopped => tr("Flumen stopped saving. Changes from now on won’t be kept. Restart Flumen to save again.").into(),
         };
         Some(
-            div()
+            crate::ui::says(div().id("save-problem"), text.clone())
                 .flex_none()
                 .px(px(16.))
                 .py(px(8.))

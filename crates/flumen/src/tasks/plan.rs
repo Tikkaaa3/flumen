@@ -2028,11 +2028,12 @@ impl TasksPage {
             .child(when_row)
             .child(time_row)
             .when(insp.rem_refused, |ed| {
+                let said = tr("Use 24-hour time such as 09:30 or 18:00.");
                 ed.child(
-                    div()
+                    ui::says(div().id("reminder-refused"), said)
                         .text_size(px(ui::TEXT_SM))
                         .text_color(theme.accent)
-                        .child(tr("Use 24-hour time such as 09:30 or 18:00.")),
+                        .child(said),
                 )
             })
             .children(nudge_row)
@@ -2455,6 +2456,9 @@ impl TasksPage {
                     }
                 }))
         };
+        let refused = insp
+            .estimate_refused
+            .then(|| tr("Type a time such as 30m, 1h 15m, or 2h."));
         let worked_note = if worked_ms > 0 {
             trf!("{time} worked on this task", time = minutes(worked_ms))
         } else {
@@ -2509,16 +2513,16 @@ impl TasksPage {
                     .child(
                         div()
                             .text_size(px(ui::TEXT_SM))
-                            .text_color(if insp.estimate_refused {
-                                theme.accent
-                            } else {
-                                theme.ink_3
+                            .text_color(match refused {
+                                Some(_) => theme.accent,
+                                None => theme.ink_3,
                             })
-                            .child(probe("estimate-note", usize::from(insp.estimate_refused)))
-                            .child(if insp.estimate_refused {
-                                tr("Type a time such as 30m, 1h 15m, or 2h.").to_owned()
-                            } else {
-                                worked_note
+                            .child(probe("estimate-note", usize::from(refused.is_some())))
+                            .child(match refused {
+                                Some(said) => ui::says(div().id("estimate-refused"), said)
+                                    .child(said)
+                                    .into_any_element(),
+                                None => worked_note.into_any_element(),
                             }),
                     )
                     .when(has_estimate, |row| {

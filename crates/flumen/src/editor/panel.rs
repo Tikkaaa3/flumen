@@ -2736,6 +2736,7 @@ impl DocumentEditor {
             .role(Role::Toolbar)
             .aria_label(SharedString::from(trf!("{of} settings", of = of)))
             .occlude()
+            .on_key_down(cx.listener(Self::settings_key))
             .relative()
             .flex()
             .flex_none()
@@ -2791,10 +2792,11 @@ impl DocumentEditor {
             // A colour's choices are the design's one strip of swatches,
             // with no title over them.
             let strip = open.colours;
-            div()
+            crate::keys::hold(div(), "settings-popover", false, cx)
                 .id("settings-popover")
                 .role(Role::Dialog)
                 .aria_label(tr(open.title))
+                .on_key_down(cx.listener(Self::settings_key))
                 .occlude()
                 .relative()
                 .flex()
@@ -2961,7 +2963,7 @@ impl DocumentEditor {
                 // in the design, so the line keeps its height.
                 group = group.child(self.chip(&each, lit, true, theme, cx));
                 if lit {
-                    let pop = div()
+                    let pop = crate::keys::hold(div(), "ribbon-colours", false, cx)
                         .id("ribbon-colours")
                         .occlude()
                         .flex()
@@ -3049,6 +3051,7 @@ impl DocumentEditor {
                 .role(Role::Toolbar)
                 .aria_label(SharedString::from(trf!("{of} settings", of = of)))
                 .font_family(UI_FONT)
+                .on_key_down(cx.listener(Self::settings_key))
                 .cursor_default()
                 .when(!of.is_empty() && (named || !drawing), |line| {
                     line.child(
@@ -3064,6 +3067,23 @@ impl DocumentEditor {
                 .children(self.fit_control(theme, cx))
                 .into_any_element(),
         )
+    }
+
+    /// `Escape` on a setting or among its open choices closes them, with
+    /// the keys on the setting.
+    fn settings_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if keys::is_escape(event) && self.panel.open.take().is_some() {
+            for area in ["settings-popover", "ribbon-colours"] {
+                keys::give_back(&area.into(), window, cx);
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     /// Closes the open choices once the settings are of something else, or

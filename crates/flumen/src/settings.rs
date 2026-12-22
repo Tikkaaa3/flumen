@@ -1329,7 +1329,7 @@ impl SettingsPage {
         let status = self.status(enabled, cx);
         let detail: Option<AnyElement> = match status {
             Some((text, Some(name))) => Some(
-                div()
+                crate::ui::says(div().id(name), text)
                     .relative()
                     .mt(px(2.))
                     .px(px(6.))
@@ -1578,7 +1578,7 @@ impl SettingsPage {
                 _ => None,
             };
             let notice = jobs.notice().map(|notice| {
-                div()
+                crate::ui::says(div().id(notice.probe), notice.text.clone())
                     .relative()
                     .mt(px(10.))
                     .px(px(8.))
@@ -1657,7 +1657,7 @@ impl SettingsPage {
         let mut rows = group(tr("Backup"), backups, false, theme);
         rows.extend(group(tr("Export"), export, true, theme));
         rows.extend(busy_text.map(|text| {
-            div()
+            crate::ui::says(div().id("settings-busy"), text)
                 .relative()
                 .mt(px(10.))
                 .text_size(px(crate::ui::TEXT_SM))
