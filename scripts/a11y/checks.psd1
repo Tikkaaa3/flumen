@@ -89,7 +89,7 @@
         @{ Name = 'A note, a card'; Keys = @('enter', 'type:?? Two plus two?', 'enter', 'type:Four', 'wait:space-review')
             Has = 'Button "Study · 1 new"', 'Button "Study due cards"' }
         @{ Name = 'Review'; Keys = @('shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:review-card')
-            Has = 'Button "End review"', 'Button "Show answer"'
+            Has = 'Button "End review"', 'Button "Show answer"'; HasNot = 'ToolBar "Editor toolbar"'
             Focus = 'Window "Review"'; Description = 'Two plus two?' }
         @{ Name = 'Review, the answer'; Keys = @('space', 'wait:review-got-it')
             Has = 'Button "Again"', 'Button "Hard"', 'Button "Good"', 'Button "Easy"'
@@ -271,6 +271,14 @@
             Has = 'ToolBar "Draw tools"', 'Button "Pen · P" on', 'Button "Lasso · S"', 'Button "Medium" on', 'Button "Opacity 100%" on', 'Button "Done · Esc"' }
         @{ Name = 'The note''s menu on the Ribbon'; Keys = @('escape', 'press:note-more')
             Has = 'MenuItem "History…"' }
+    ) }
+    # The narrowest window: what the keys reach on a page or in a menu
+    # taller than it scrolls into view.
+    @{ Name = 'small'; Seed = '2'; Args = '--window-size', '640x420'; InView = $true; Stops = @(
+        @{ Name = 'Settings, far down'; Keys = @('ctrl-,', 'wait:settings-keys', 'tab*13'); Quick = $true; Focus = 'Button "Show floating icon" on' }
+        @{ Name = 'Settings, back up'; Keys = @('shift-tab*12'); Quick = $true; Focus = 'RadioButton "System" selected' }
+        @{ Name = 'A note''s menu, its last row'; Keys = @('escape', 'press:note-more', 'up'); Quick = $true; Focus = 'MenuItem "Move to Trash"' }
+        @{ Name = 'A note''s menu, its first row'; Keys = @('down'); Quick = $true; Focus = 'MenuItem "Star"' }
     ) }
     # The companion's bar: its field, its chips, the types it lists, and
     # what it saved.

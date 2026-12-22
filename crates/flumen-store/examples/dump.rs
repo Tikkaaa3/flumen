@@ -513,7 +513,6 @@ fn print_focus(snapshot: &Snapshot) {
             spaces(LinkFrom::Task(task.id()))
         );
     }
-    // The board's columns as they stand, once someone has changed them.
     // The folders, by path of names, with whether AI apps see them.
     let named = |id| snapshot.folders.iter().find(|f| f.id() == id);
     let mut folders: Vec<String> = (snapshot.folders.iter().filter(|f| f.deleted_at().is_none()))
@@ -532,6 +531,7 @@ fn print_focus(snapshot: &Snapshot) {
     for folder in folders {
         println!("{folder}");
     }
+    // The board's columns as they stand, once someone has changed them.
     let mut columns: Vec<_> = snapshot.columns.iter().filter(|c| c.is_live()).collect();
     columns.sort_by(|a, b| a.ord().cmp(b.ord()));
     for column in columns {

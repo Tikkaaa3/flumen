@@ -748,6 +748,17 @@
         # The board: a card and its sheet, a column by its menu, and what
         # narrows the cards. Escape gives the keys back each time, so each
         # action starts where the one before it began.
+        # A new board's columns are named in the interface's language.
+        @{
+            Name = 'board-german'
+            Seed = '1'
+            Args = '--language', 'de'
+            Actions = @(
+                @{ Page = 'Board'; Action = 'Show the board in German'; Pointer = @()
+                    Keys = 'wait:note-name', 'ctrl-4', 'wait:tasks-add', 'escape', 'tab*6', 'enter', 'wait:board', 'tab*3', 'enter', 'wait:board-add-card-field', 'type:Miete', 'enter', 'escape'
+                    Dump = '^card "Miete" in "Zu erledigen" ' }
+            )
+        }
         @{
             Name = 'board'
             Seed = '1'

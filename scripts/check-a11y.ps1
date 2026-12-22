@@ -5,14 +5,16 @@
 # folder, and their stops. A stop runs its keys through
 # --replay, then holds while the check reads the tree. A stop passes when
 # every line of Has names an element of the window, by control type, name,
-# and states, Focus names the element UIA reports as focused, and
+# and states, no line of HasNot does, Focus names the element UIA reports as focused, and
 # Description is the focused element's description. -Dump
 # prints each stop's tree, to write a new stop from.
 #
 # At every stop, every element UIA can focus must have a name, so a new
 # control without one fails on the pages the stops visit. A Quick stop reads
 # only the element with the focus, for a walk's many small steps: where Tab
-# goes in a menu, and where Escape leaves the keys. A walk with Companion
+# goes in a menu, and where Escape leaves the keys. A walk with InView also
+# fails at a stop whose focused control is outside the window, or taller
+# than it and not in it at all. A walk with Companion
 # starts the companion too, and its stops with Bar read the bar's window.
 #
 # AccessKit reports focus only while its window is active. The check never
@@ -307,16 +309,24 @@ try {
             $focusOk = -not $stop.Focus -or ($focused -and (Test-Element @($focused) $stop.Focus))
             $described = if ($stop.Description -and $focused) { Get-Description $focused.Element }
             $describedOk = -not $stop.Description -or $described -ceq $stop.Description
-            if (-not $missing -and $focusOk -and $describedOk) { break }
+            $extra = @(@($stop.HasNot) | Where-Object { $_ -and (Test-Element $tree $_) })
+            if (-not $missing -and -not $extra -and $focusOk -and $describedOk) { break }
             Start-Sleep -Milliseconds 50
         } while ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -lt $holdEnds - $hold / 5)
         $late = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $holdEnds
         if ($late -gt 0) { Check $false "$($stop.Name): read the tree within the hold, not $late ms after it" }
         if ($Dump) { "--- $($stop.Name)"; foreach ($e in $tree) { "  $(Format-Element $e)" } }
+        foreach ($e in @($stop.HasNot | Where-Object { $_ })) { Check ($e -notin $extra) "$($stop.Name): no $e" }
         foreach ($m in $missing) { Check $false "$($stop.Name): $m" }
         if (-not $missing -and -not $stop.Quick) { Check $true "$($stop.Name): $(@($stop.Has | Where-Object { $_ }).Count) elements" }
         if ($stop.Focus) {
             Check $focusOk "$($stop.Name): focus on $($stop.Focus)$(if (-not $focusOk) { ', not ' + $(if ($focused) { Format-Element $focused } else { 'any element' }) })"
+        }
+        if ($checks.Walk.InView -and $focused) {
+            $at = $focused.Element.Current.BoundingRectangle; $in = $window.Current.BoundingRectangle
+            $both = [Windows.Rect]::Intersect($at, $in)
+            $inView = -not $both.IsEmpty -and ($both.Height -ge $at.Height - 2 -or $at.Height -gt $in.Height)
+            Check $inView "$($stop.Name): $(Format-Element $focused) is in view ($([int]$at.Top)..$([int]$at.Bottom) in $([int]$in.Top)..$([int]$in.Bottom))"
         }
         if ($stop.Description) {
             $instead = if (-not $describedOk) { ", not [$described]" }
