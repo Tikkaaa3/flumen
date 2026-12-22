@@ -17,13 +17,12 @@ use std::fmt;
 use super::ai_home::AiHome;
 use super::folders::AI_FOLDER;
 use super::note_links::{NoteNames, link_title, path_key};
-use super::{AddedCards, CanvasOps, CanvasSpec, PageEdits, PageOp, UpdatedCanvas, touch};
 use super::{AiNoteError, Change, CreatedCanvas, Library, MeasureBox, Persist, Refused};
+use super::{CanvasOps, CanvasSpec, PageEdits, PageOp, UpdatedCanvas, touch};
 use crate::document::{BlockKind, Document};
 use crate::folder::{Folder, folder_name};
 use crate::id::{BlockId, FolderId, SpaceId};
 use crate::markdown_import::{ParsedBlock, link_note_titles};
-use crate::marks::Marks;
 use crate::space::{Layout, Lifecycle, Space};
 use crate::tag::TagName;
 use crate::time::Timestamp;
@@ -450,12 +449,6 @@ impl<P: Persist> Library<P> {
             .collect();
         out.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')).then(a.1.cmp(&b.1)));
         out.into_iter().map(|(_, id)| id).collect()
-    }
-
-    /// The path of a folder that shows to `scope`, as `Projects/Flumen`.
-    pub fn ai_folder_path(&self, id: FolderId, scope: &AiScope) -> Option<String> {
-        self.ai_folder_shows(id, scope)
-            .then(|| self.folder_path(id))
     }
 
     /// The path of a note `scope` sees, active or trashed: its folder's path
@@ -1121,16 +1114,6 @@ impl<P: Persist> Library<P> {
         self.page_ops_gated(AiGate::Scope(scope), space, rename, ops, now)
     }
 
-    /// `find_ai_block` on a note `scope` sees.
-    pub fn ai_find_block(
-        &self,
-        space: SpaceId,
-        scope: &AiScope,
-        find: &str,
-    ) -> Result<BlockId, AiNoteError> {
-        self.find_block_gated(AiGate::Scope(scope), space, find)
-    }
-
     /// `apply_ai_canvas_ops` on a note `scope` sees.
     pub fn ai_apply_canvas_ops(
         &mut self,
@@ -1175,18 +1158,7 @@ impl<P: Persist> Library<P> {
         Ok(())
     }
 
-    /// `add_ai_flashcards` on a note `scope` sees.
-    pub fn ai_add_flashcards(
-        &mut self,
-        space: SpaceId,
-        scope: &AiScope,
-        cards: Vec<(String, Marks)>,
-        now: Timestamp,
-    ) -> Result<AddedCards, AiNoteError> {
-        self.flashcards_gated(AiGate::Scope(scope), space, cards, now)
-    }
-
-    /// `touch_ai_note` on a note `scope` sees.
+    /// Marks a note `scope` sees changed at `now`, as a tag change does.
     pub fn ai_touch_note(&mut self, space: SpaceId, scope: &AiScope, now: Timestamp) {
         self.touch_gated(AiGate::Scope(scope), space, now);
     }

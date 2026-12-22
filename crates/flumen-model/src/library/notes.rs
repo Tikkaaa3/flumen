@@ -470,12 +470,6 @@ impl<P: Persist> Library<P> {
         }
     }
 
-    /// Forgets that `id` was made by a New action: it left its tabs with
-    /// something in it, and stays for good.
-    pub fn forget_made_new(&mut self, id: SpaceId) {
-        self.made_new.remove(&id);
-    }
-
     /// Whether `id` was made by a New action and never touched: no name
     /// typed, nothing in it (text, flashcards, boxes, drawings, images), no
     /// tag, cover or star, still in the folder it was made in, and no task,

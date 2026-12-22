@@ -1211,14 +1211,6 @@ impl Document {
         })
     }
 
-    /// The drawn lines anchored in `block`.
-    pub fn drawn_lines_in(&self, block: BlockId) -> impl Iterator<Item = &Connection> + '_ {
-        self.held_in(block).filter_map(|held| match held {
-            Held::Line(id) => self.connections.get(id),
-            _ => None,
-        })
-    }
-
     fn held_in(&self, block: BlockId) -> impl Iterator<Item = &Held> + '_ {
         self.anchored
             .get(&block)

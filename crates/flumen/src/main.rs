@@ -48,8 +48,6 @@ mod text_field;
 mod theme;
 mod ticker;
 mod titlebar;
-// The shared controls, some waiting for the screens that move onto them.
-#[allow(dead_code)]
 mod ui;
 
 use std::path::{Path, PathBuf};

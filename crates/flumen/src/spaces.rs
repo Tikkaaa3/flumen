@@ -3242,7 +3242,7 @@ impl SpacesPage {
         )
         .into();
         let from_chip = |compact: bool, large: bool, cx: &mut Context<Self>| {
-            crate::ui::count_frame_sized(
+            crate::ui::count_frame(
                 keys::keep_keys_on_click(keys::tab_stop(
                     div().id("linked-from"),
                     Role::Button,
@@ -3276,7 +3276,7 @@ impl SpacesPage {
             .into_any_element()
         };
         let linked_chip = |compact: bool, large: bool, cx: &mut Context<Self>| {
-            crate::ui::count_frame_sized(
+            crate::ui::count_frame(
                 keys::keep_keys_on_click(keys::tab_stop(
                     div().id("linked"),
                     Role::Button,

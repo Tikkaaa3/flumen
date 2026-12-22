@@ -397,8 +397,6 @@ function Send-Text { param($Hwnd, [string]$Text) [FlumenWin]::Text($Hwnd, $Text)
 
 function Send-Typed { param($Hwnd, [string]$Text, [int]$GapMs = 6) [FlumenWin]::Typed($Hwnd, $Text, $GapMs) }
 
-function Get-Foreground { [FlumenWin]::Describe([FlumenWin]::GetForegroundWindow()) }
-
 function Send-Key {
     param($Hwnd, [string]$Combo)
     $parts = $Combo -split '\+'

@@ -252,11 +252,6 @@ impl WebUrl {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// Whether it opens a mail app rather than a page.
-    pub fn is_mail(&self) -> bool {
-        self.0.to_ascii_lowercase().starts_with("mailto:")
-    }
 }
 
 /// A link over the byte range `start..end` of a block's text.

@@ -126,9 +126,6 @@ function Complete-Float($run, [int]$timeoutMs = 20000) {
     }
     $report
 }
-function Stop-Float($run) {
-    if (-not $run.Process.HasExited) { Stop-Process -Id $run.Process.Id -Force; $run.Process.WaitForExit() }
-}
 
 # The companion's report lines: each `float` snapshot, each place of the
 # icon, and the name of each event the controller handled, in order.

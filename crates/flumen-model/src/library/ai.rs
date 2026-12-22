@@ -500,44 +500,6 @@ impl<P: Persist> Library<P> {
         out
     }
 
-    /// When `space` is a trashed, non-Inbox note carrying `allowlist_tag`,
-    /// the note and when it went to the Trash.
-    pub fn trashed_ai_note(
-        &self,
-        space: SpaceId,
-        allowlist_tag: &str,
-    ) -> Option<(&Space, Timestamp)> {
-        let tag_id = self.ai_tag_id(allowlist_tag)?;
-        let note = self.spaces.get(&space)?;
-        match note.lifecycle() {
-            crate::Lifecycle::Trashed { at }
-                if !note.is_inbox() && note.tags().contains(&tag_id) =>
-            {
-                Some((note, at))
-            }
-            _ => None,
-        }
-    }
-
-    /// Every trashed note carrying `allowlist_tag`, with when it went to the
-    /// Trash, the one trashed last first.
-    pub fn trashed_ai_notes(&self, allowlist_tag: &str) -> Vec<(&Space, Timestamp)> {
-        let Some(tag_id) = self.ai_tag_id(allowlist_tag) else {
-            return Vec::new();
-        };
-        let mut out: Vec<(&Space, Timestamp)> = self
-            .spaces
-            .values()
-            .filter(|s| !s.is_inbox() && s.tags().contains(&tag_id))
-            .filter_map(|s| match s.lifecycle() {
-                crate::Lifecycle::Trashed { at } => Some((s, at)),
-                crate::Lifecycle::Active => None,
-            })
-            .collect();
-        out.sort_by_key(|(s, at)| Reverse((*at, s.id())));
-        out
-    }
-
     /// Creates a new Note Page silently (without changing `self.ui`), populates
     /// it with `blocks`, tags it with `allowlist_tag` and `extra_tags`, records
     /// an undo step, and commits immediately.
@@ -752,12 +714,6 @@ impl<P: Persist> Library<P> {
             edge_ids,
             shape_labels,
         }
-    }
-
-    /// Marks an allowlist-tagged note changed at `now`, as an AI apps tag
-    /// change does.
-    pub fn touch_ai_note(&mut self, space: SpaceId, allowlist_tag: &str, now: Timestamp) {
-        self.touch_gated(AiGate::Tag(allowlist_tag), space, now);
     }
 
     pub(super) fn touch_gated(&mut self, gate: AiGate<'_>, space: SpaceId, now: Timestamp) {
@@ -1376,66 +1332,6 @@ impl<P: Persist> Library<P> {
         }
         self.follow_titles(vec![space], now);
         Ok(edits)
-    }
-
-    /// The one block of an allowlist-tagged Note Page whose text contains
-    /// `find`, so a page op can name a block without a read. Image blocks
-    /// aren't searched. No match, or several, is an error that lists them.
-    pub fn find_ai_block(
-        &self,
-        space: SpaceId,
-        allowlist_tag: &str,
-        find: &str,
-    ) -> Result<BlockId, AiNoteError> {
-        self.find_block_gated(AiGate::Tag(allowlist_tag), space, find)
-    }
-
-    pub(super) fn find_block_gated(
-        &self,
-        gate: AiGate<'_>,
-        space: SpaceId,
-        find: &str,
-    ) -> Result<BlockId, AiNoteError> {
-        if !self.gate_allows(gate, space) {
-            return Err(AiNoteError::NotFound);
-        }
-        if self.spaces.get(&space).map(Space::layout) != Some(Layout::Pages) {
-            return Err(AiNoteError::WrongLayout);
-        }
-        let doc = self
-            .documents
-            .get(&space)
-            .map(|loaded| &loaded.document)
-            .ok_or(AiNoteError::NeedsDocument(space))?;
-        if find.is_empty() {
-            return Err(AiNoteError::InvalidOp("find must not be empty".into()));
-        }
-        let hits: Vec<(BlockId, String)> = doc
-            .iter()
-            .filter(|(block, _)| !block.kind().is_image())
-            .filter_map(|(block, _)| {
-                let at = block.text().find(find)?;
-                Some((block.id(), snippet(block.text(), at, find.len())))
-            })
-            .collect();
-        match hits.as_slice() {
-            [(id, _)] => Ok(*id),
-            [] => Err(AiNoteError::InvalidOp(format!(
-                "no block in this note has the text {find:?} (find matches a block's plain text, without Markdown marks such as ## or - [ ]); read the note to see what is there"
-            ))),
-            _ => {
-                let listed: Vec<String> = hits
-                    .iter()
-                    .take(10)
-                    .map(|(id, text)| format!("{id} ({text:?})"))
-                    .collect();
-                Err(AiNoteError::InvalidOp(format!(
-                    "text {find:?} is in {} blocks: {}; make find longer so it names one block, or give the block's id as block",
-                    hits.len(),
-                    listed.join(", ")
-                )))
-            }
-        }
     }
 
     /// Applies ink-safe incremental edits to an allowlist-tagged Note Space
@@ -3565,17 +3461,6 @@ mod tests {
             .unwrap();
         lib.trash_space(gone, Timestamp::from_millis(2500));
         assert!(!lib.is_ai_note(gone, "ai"));
-        // It is still found in the Trash, with when it went there.
-        let (note, at) = lib.trashed_ai_note(gone, "ai").unwrap();
-        assert_eq!((note.id(), at), (gone, Timestamp::from_millis(2500)));
-        assert!(lib.trashed_ai_note(kept, "ai").is_none());
-        let in_trash: Vec<SpaceId> = lib
-            .trashed_ai_notes("ai")
-            .iter()
-            .map(|(s, _)| s.id())
-            .collect();
-        assert_eq!(in_trash, [gone]);
-        assert!(lib.trashed_ai_notes("other").is_empty());
         let listed: Vec<SpaceId> = lib.ai_notes("ai").iter().map(|s| s.id()).collect();
         assert_eq!(listed, [kept]);
         assert_eq!(
@@ -3585,7 +3470,6 @@ mod tests {
         // Restored from the Trash, it is an AI note again, tag and all.
         lib.restore_space(gone, now);
         assert!(lib.is_ai_note(gone, "ai"));
-        assert!(lib.trashed_ai_notes("ai").is_empty());
         assert_eq!(lib.ai_notes("ai").len(), 2);
         // The Inbox is never an AI note, so it can't be trashed this way.
         assert!(!lib.is_ai_note(SpaceId::INBOX, "ai"));
@@ -3847,32 +3731,6 @@ mod tests {
         let kept = doc.block(edits.added[0]).unwrap();
         assert_eq!((kept.kind(), kept.text()), (BlockKind::Paragraph, ""));
         assert_eq!(doc.iter().len(), 1);
-    }
-
-    #[test]
-    fn a_block_is_found_by_text_in_exactly_one_block() {
-        let now = Timestamp::from_millis(3000);
-        let mut lib = fresh_lib();
-        let (space, blocks) = lib
-            .create_ai_page(
-                None,
-                parse_markdown("## Risks\n\nThe **launch** date\n\nA risk\n\nAnother risk"),
-                "ai",
-                &[],
-                now,
-            )
-            .unwrap();
-        assert_eq!(lib.find_ai_block(space, "ai", "Risks"), Ok(blocks[0]));
-        assert_eq!(lib.find_ai_block(space, "ai", "launch date"), Ok(blocks[1]));
-        let err = format!("{:?}", lib.find_ai_block(space, "ai", "risk").unwrap_err());
-        assert!(err.contains("is in 2 blocks"), "{err}");
-        assert!(err.contains(&blocks[2].to_string()), "{err}");
-        let err = format!(
-            "{:?}",
-            lib.find_ai_block(space, "ai", "**launch**").unwrap_err()
-        );
-        assert!(err.contains("no block in this note has the text"), "{err}");
-        assert!(lib.find_ai_block(space, "ai", "").is_err());
     }
 
     #[test]

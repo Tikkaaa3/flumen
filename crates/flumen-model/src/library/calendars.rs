@@ -252,16 +252,6 @@ impl<P: Persist> Library<P> {
         self.commit(batch);
     }
 
-    /// Forgets a calendar's token, so its next read is in full.
-    pub fn reset_calendar_token(&mut self, id: CalendarId) {
-        if let Some(mut calendar) = self.calendars.all.get(&id).cloned() {
-            calendar.token = None;
-            let mut batch = vec![];
-            self.calendars.put(calendar, &mut batch);
-            self.commit(batch);
-        }
-    }
-
     pub fn set_google_account(&mut self, account: Option<GoogleAccount>) {
         if self.calendars.google != account {
             self.calendars.google = account.clone();

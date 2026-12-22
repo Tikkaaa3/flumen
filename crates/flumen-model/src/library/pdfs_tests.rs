@@ -287,15 +287,10 @@ fn a_copy_only_trashed_notes_keep_is_offered_after_ninety_days_unopened() {
     let offered = lib.copies_to_offer(t(92 * DAY));
     assert_eq!(offered.len(), 1, "{offered:?}");
     assert_eq!(offered[0].hash, ImageHash::from_bytes([4; 32]));
-    assert!(
-        lib.remove_unused_copy(ImageHash::from_bytes([3; 32]))
-            .is_err(),
-        "an active note still keeps b's copy"
-    );
     changes(&mut lib);
     assert_eq!(
-        lib.remove_unused_copy(ImageHash::from_bytes([4; 32])),
-        Ok(ImageHash::from_bytes([4; 32]))
+        lib.remove_pdf_copy(id),
+        Ok(Some(ImageHash::from_bytes([4; 32])))
     );
     assert!(
         !lib.pdf(id).unwrap().is_kept(),

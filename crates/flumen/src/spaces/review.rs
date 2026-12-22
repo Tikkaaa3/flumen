@@ -953,7 +953,7 @@ impl SpacesPage {
             n => n,
         };
         let face = |compact: bool, cx: &mut Context<Self>| {
-            crate::ui::count_frame_sized(
+            crate::ui::count_frame(
                 keys::keep_keys_on_click(div().id("review-face")),
                 crate::editor::icons::menu::CARDS,
                 tr("Study"),

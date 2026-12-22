@@ -172,11 +172,6 @@ fn not_plain_in(chars: &[char], ix: usize, strict: bool) -> Option<NotPlain> {
     not_plain(c)
 }
 
-/// Whether `c` is plain text: [`not_plain`] finds nothing wrong with it.
-pub fn plain_char(c: char) -> bool {
-    not_plain(c).is_none()
-}
-
 /// The first character of a text that isn't plain, and where.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Unplain {

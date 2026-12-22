@@ -61,8 +61,6 @@ pub(crate) use guard::digest_of;
 pub(crate) use guard::digest_with;
 pub use host::{AppHost, handle_ipc_request};
 pub(super) use places::home_move_names;
-#[allow(unused_imports)]
-pub use schema::tool_definitions;
 
 use super::images as note_images;
 use super::settings::McpSettings;

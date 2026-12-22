@@ -246,7 +246,6 @@ fn the_trimmed_tree_shows_shared_folders_their_parents_and_folders_of_tagged_not
     );
     for private in [w.secret, w.secret_inner, w.secret_stuff] {
         assert!(!lib.ai_folder_shows(private, &scope()));
-        assert!(lib.ai_folder_path(private, &scope()).is_none());
     }
     // An empty folder inside a shared one is shared, so it shows.
     let mut lib = w.lib;
@@ -604,7 +603,8 @@ fn a_new_or_moved_note_from_an_agent_is_always_tagged() {
 fn scoped_edits_reach_shared_notes_and_never_private_ones() {
     let mut w = world();
     let s = scope();
-    let block = w.lib.ai_find_block(w.roadmap, &s, "one").unwrap();
+    let doc = w.lib.document(w.roadmap).unwrap();
+    let block = doc.iter().find(|(b, _)| b.text() == "one").unwrap().0.id();
     let ops = vec![PageOp::ReplaceText {
         block_id: Some(block),
         find: "one".into(),
@@ -622,10 +622,6 @@ fn scoped_edits_reach_shared_notes_and_never_private_ones() {
         .map(|(b, _)| b.text().to_string())
         .collect();
     assert_eq!(text, ["two"]);
-    assert_eq!(
-        w.lib.ai_find_block(w.hidden_day, &s, "x"),
-        Err(AiNoteError::NotFound)
-    );
     let ops = vec![PageOp::AppendMarkdown {
         markdown: "more".into(),
     }];

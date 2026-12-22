@@ -166,14 +166,6 @@ impl<V: 'static> MenuRow<V> {
         self.rule = true;
         self
     }
-
-    /// Marks a row that deletes or throws something away: red under the
-    /// pointer only. Rows whose words start so are marked already.
-    #[allow(dead_code)]
-    pub fn danger(mut self) -> Self {
-        self.danger = true;
-        self
-    }
 }
 
 /// Whether a menu row's words name an action that deletes or throws

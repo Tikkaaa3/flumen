@@ -17,8 +17,6 @@ mod publish;
 mod settings;
 mod settings_ui;
 mod shared;
-// The skill's template checks are for its tests.
-#[allow(dead_code)]
 mod skill;
 mod tools;
 mod validate;

@@ -74,6 +74,7 @@ impl SkillFlavor {
 }
 
 /// The 21 tools the skill may name.
+#[cfg(test)]
 pub const SKILL_TOOLS: [&str; 21] = [
     "browse",
     "search",
@@ -278,6 +279,7 @@ pub(crate) fn job_templates() -> Vec<&'static str> {
 
 /// Every file of the skill as a template: its path inside the skill's
 /// folder (`SKILL.md`, `rulebooks/setup.md`, ...) and its text.
+#[cfg(test)]
 pub fn skill_files() -> Vec<(&'static str, &'static str)> {
     FILES.iter().map(|&(path, text, _)| (path, text)).collect()
 }
@@ -361,8 +363,9 @@ enum LineKind<'a> {
     Text,
     Start(Block),
     End,
-    /// A line that looks like a block start but names no block.
-    Unknown(&'a str),
+    /// A line that looks like a block start but names no block. Only
+    /// the template checks, which the tests run, read the name.
+    Unknown(#[cfg_attr(not(test), allow(dead_code))] &'a str),
 }
 
 fn line_kind(line: &str) -> LineKind<'_> {
@@ -706,6 +709,7 @@ fn is_list_item(item: &Value) -> bool {
 /// sits in a command block; and a call the command form can reach has no
 /// value the command line can't carry (a line break, a `"`, `$`, or a
 /// backtick in a string, or a `'` in JSON). An error names the line.
+#[cfg(test)]
 pub fn check_template(text: &str) -> Result<(), String> {
     let text = text.replace("\r\n", "\n");
     let mut open: Vec<Block> = Vec::new();
@@ -758,6 +762,7 @@ pub fn check_template(text: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(test)]
 fn check_command_value(key: &str, value: &Arg) -> Result<(), String> {
     match value {
         Arg::Str(text) if text.contains(['\n', '"', '$', '`']) => Err(format!(

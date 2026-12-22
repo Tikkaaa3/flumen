@@ -164,13 +164,6 @@ pub fn canvas_png_fit(
     })
 }
 
-/// Renders an SVG document string produced by `canvas_svg` to PNG bytes at 2x
-/// resolution (capped at `MAX_PNG_SIDE`).
-#[allow(dead_code)]
-pub fn svg_to_png(svg: &str) -> Result<Vec<u8>, String> {
-    svg_to_png_with_bg(svg, CanvasBackground::Transparent)
-}
-
 fn svg_to_png_with_bg(svg: &str, background: CanvasBackground) -> Result<Vec<u8>, String> {
     svg_to_png_sized(svg, background, MAX_PNG_SIDE).map(|(png, _, _)| png)
 }

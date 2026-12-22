@@ -221,8 +221,6 @@ pub const LAYERS: Glyph =
 
 /// The menus' icons, as the design draws each menu item's: the note,
 /// tab, folder, sort, New and filter menus. The paths are the design's own.
-/// Some wait for the views that draw the design's icons next.
-#[allow(dead_code)]
 pub mod menu {
     use super::{Glyph, glyph};
 
@@ -298,26 +296,15 @@ pub mod menu {
     // The redesign's further icons, one style with the rest.
     pub const DOC: Glyph =
         glyph("M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5");
-    pub const REDO: Glyph = glyph("M16 5l4 4-4 4M20 9H10a6 6 0 0 0 0 12h3");
     pub const LINK: Glyph = glyph(
         "M10.5 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M13.5 10.5a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2",
     );
-    pub const INFO: Glyph = glyph("M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 11v5M12 8h.2");
     pub const BELL: Glyph = glyph("M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0");
     pub const KEYBOARD: Glyph = glyph(
         "M5 6h14a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 19 18H5a2.5 2.5 0 0 1-2.5-2.5v-7A2.5 2.5 0 0 1 5 6zM6.5 10h.2M10 10h.2M13.5 10h.2M17 10h.2M7.5 14h9",
     );
-    pub const EXPORT: Glyph =
-        glyph("M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4");
     pub const HISTORY: Glyph = glyph("M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4l3 2");
     pub const CLOCK: Glyph = glyph("M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 7.5V12l3 2");
-    pub const SUN: Glyph = glyph(
-        "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM18.60 12.00L21.00 12.00M16.67 16.67L18.36 18.36M12.00 18.60L12.00 21.00M7.33 16.67L5.64 18.36M5.40 12.00L3.00 12.00M7.33 7.33L5.64 5.64M12.00 5.40L12.00 3.00M16.67 7.33L18.36 5.64",
-    );
-    pub const MOON: Glyph = glyph("M20 14.5A8.5 8.5 0 1 1 9.5 4 7 7 0 0 0 20 14.5z");
-    pub const EYE_OFF: Glyph = glyph(
-        "M4 4l16 16M9.9 6.3A9.8 9.8 0 0 1 12 6c5 0 8.5 6 8.5 6a15 15 0 0 1-2.6 3.3M14.5 14.6A3.5 3.5 0 0 1 9.4 9.5M6.5 8.3A15 15 0 0 0 3.5 12s3.5 6 8.5 6c.8 0 1.6-.1 2.3-.4",
-    );
     pub const SAVE: Glyph = glyph("M5 4h11l3 3v13H5zM8 4v5h7M8 20v-6h8v6");
     pub const ARROW_RIGHT: Glyph = glyph("M5 12h14M13 6l6 6-6 6");
     pub const FOLDER_PLUS: Glyph = glyph(
@@ -326,9 +313,6 @@ pub mod menu {
     pub const SIDEBAR: Glyph = glyph(
         "M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM9.5 4.5v15",
     );
-    pub const SKIP: Glyph = glyph("M6.5 6v12l8.5-6zM18 6v12");
-    pub const STOP: Glyph = glyph("M7 7h10v10H7z");
-    pub const PAUSE: Glyph = glyph("M8 5.5v13M16 5.5v13");
     pub const REPEAT: Glyph =
         glyph("M17 3l3 3-3 3M4 11V9a3 3 0 0 1 3-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 0 1-3 3H4");
     pub const UP: Glyph = glyph("M6 14.5l6-6 6 6");
@@ -337,10 +321,6 @@ pub mod menu {
     pub const HAND: Glyph = glyph(
         "M8 12V6.5a1.5 1.5 0 0 1 3 0V11M11 10.5V5a1.5 1.5 0 0 1 3 0v5.5M14 10.5V6.5a1.5 1.5 0 0 1 3 0V13M17 10a1.5 1.5 0 0 1 3 0v5a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-4.8-2.4L4.6 15a1.5 1.5 0 0 1 2.4-1.8l1 1.3",
     );
-    pub const CURSOR: Glyph = glyph("M5 4l5.5 15 2.3-6.2L19 10.5z");
-    pub const TEXT: Glyph = glyph("M5 6.5V4.5h14v2M12 4.5v15M9 19.5h6");
-    pub const DRAW: Glyph =
-        glyph("M4 20c2.5-.2 3.3-2 5-2M12 17l-3.5 1 1-3.5L18 6a1.8 1.8 0 0 1 2.5 2.5z");
     pub const PAGE: Glyph = glyph(
         "M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5M9 13h6M9 17h4",
     );
@@ -352,31 +332,13 @@ pub mod menu {
     );
     pub const TIMER: Glyph =
         glyph("M12 5.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM12 9v4l2.5 1.5M9.5 2.5h5");
-    pub const GEAR: Glyph = glyph(
-        "M21.19 10.55L21.19 13.45L18.75 13.87L18.09 15.45L19.52 17.47L17.47 19.52L15.45 18.09L13.87 18.75L13.45 21.19L10.55 21.19L10.13 18.75L8.55 18.09L6.53 19.52L4.48 17.47L5.91 15.45L5.25 13.87L2.81 13.45L2.81 10.55L5.25 10.13L5.91 8.55L4.48 6.53L6.53 4.48L8.55 5.91L10.13 5.25L10.55 2.81L13.45 2.81L13.87 5.25L15.45 5.91L17.47 4.48L19.52 6.53L18.09 8.55L18.75 10.13ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
-    );
     pub const CARDS: Glyph = glyph(
         "M5.5 8.5h10a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-6.5a2 2 0 0 1 2-2zM7 8.5V7a2 2 0 0 1 2-2h9.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2h-1",
     );
-    pub const FIT: Glyph = glyph(
-        "M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3",
-    );
-    pub const QUOTE: Glyph = glyph("M5 17v-4a5 5 0 0 1 5-5M14 17v-4a5 5 0 0 1 5-5");
     pub const LIST: Glyph = glyph("M9 6h11M9 12h11M9 18h11M4.5 6h.2M4.5 12h.2M4.5 18h.2");
     pub const CHECKLIST: Glyph = glyph("M3.5 6l1.5 1.5L8 4.5M3.5 16.5L5 18l3-3M12 6h8.5M12 17h8.5");
-    pub const TABLE: Glyph = glyph(
-        "M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM3.5 10h17M3.5 15h17M10 4.5v15",
-    );
     pub const CODE: Glyph = glyph("M8.5 7l-5 5 5 5M15.5 7l5 5-5 5");
-    pub const HEADING: Glyph = glyph("M6 5v14M18 5v14M6 12h12");
     pub const PILCROW: Glyph = glyph("M17 4h-7a4 4 0 0 0 0 8h3M13 4v16M17 4v16");
-    pub const FLIP: Glyph =
-        glyph("M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5");
-    pub const SPARKLE: Glyph = glyph(
-        "M11 3.5l1.9 5.6L18.5 11l-5.6 1.9L11 18.5l-1.9-5.6L3.5 11l5.6-1.9zM18.5 16v4M16.5 18h4",
-    );
-    pub const MINUS_ZOOM: Glyph =
-        glyph("M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM16 16l4.5 4.5M11 8.5v5M8.5 11h5");
     pub const PLAY: Glyph = super::filled("M8 5.5v13l10.5-6.5z", "M8 5.5v13l10.5-6.5z");
 
     /// The design's stroke weight for its menu icons, in 24 units; the

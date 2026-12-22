@@ -30,7 +30,6 @@ const PAD: f32 = 8.0;
 /// Longest side of an exported PNG in pixels; larger drawings scale down.
 const MAX_SIDE: u32 = 8192;
 
-#[allow(dead_code)]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Drawing {
     pub after: Option<BlockId>,

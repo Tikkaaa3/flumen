@@ -130,9 +130,6 @@ function Show-Search($s) {
     if ($s.Tags.Count) { $text += " tags=[$((@($s.Tags | ForEach-Object { "$($_.Name)$(if ($_.Selected) { '*' })" })) -join ' | ')]" }
     $text
 }
-function Has-Search($run, [string]$want) { @($run.Searches | Where-Object { (Show-Search $_) -ceq $want }).Count -gt 0 }
-function Find-Search($run, [string]$want) { @($run.Searches | Where-Object { (Show-Search $_) -ceq $want })[0] }
-function Last-Open($run) { @($run.Searches | Where-Object Open)[-1] }
 # The first snapshot of a kind drawn at or after `$at`.
 function After($list, [long]$at) { @($list | Where-Object { $_.At -ge $at })[0] }
 

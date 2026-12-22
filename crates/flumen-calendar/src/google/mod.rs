@@ -428,16 +428,6 @@ pub const DONE_MARK: char = '\u{2713}';
 /// done, so a title that itself starts with a ✓ isn't read as a check.
 pub const DONE_PROPERTY: &str = "focusDone";
 
-/// An event title as a task's title and done state, from the title alone:
-/// for an event without `DONE_PROPERTY`.
-pub fn split_done(summary: &str) -> (String, bool) {
-    let trimmed = summary.trim();
-    match trimmed.strip_prefix(DONE_MARK) {
-        Some(rest) => (rest.trim().to_owned(), true),
-        None => (trimmed.to_owned(), false),
-    }
-}
-
 /// The done state Flumen last wrote on a task's event, if it wrote one.
 pub fn written_done(event: &Value) -> Option<bool> {
     match event["extendedProperties"]["private"][DONE_PROPERTY].as_str() {

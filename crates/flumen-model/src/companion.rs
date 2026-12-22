@@ -48,11 +48,6 @@ impl Companion {
         self.hotkey
     }
 
-    /// Whether the icon is on screen: `enabled && icon_shown`.
-    pub fn shows_icon(&self) -> bool {
-        self.enabled && self.icon_shown
-    }
-
     pub fn with_enabled(self, enabled: bool) -> Companion {
         Companion { enabled, ..self }
     }
@@ -421,16 +416,12 @@ mod tests {
     fn the_default_companion_is_on_with_ctrl_alt_n() {
         let companion = Companion::default();
         assert_eq!(companion, Companion::DEFAULT);
-        assert!(companion.enabled() && companion.icon_shown() && companion.shows_icon());
+        assert!(companion.enabled() && companion.icon_shown());
         assert_eq!(companion.hotkey().to_string(), "Ctrl+Alt+N");
         assert_eq!(Hotkey::parse("Ctrl+Alt+N"), Some(Hotkey::DEFAULT));
 
         let off = companion.with_enabled(false);
-        assert!(
-            off.icon_shown() && !off.shows_icon(),
-            "off keeps icon_shown"
-        );
-        assert!(!companion.with_icon_shown(false).shows_icon());
+        assert!(off.icon_shown(), "off keeps icon_shown");
         let alt_f9 = Hotkey::parse("Alt+F9").unwrap();
         assert_eq!(companion.with_hotkey(alt_f9).hotkey(), alt_f9);
     }

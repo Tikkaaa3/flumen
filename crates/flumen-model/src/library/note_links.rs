@@ -286,28 +286,6 @@ impl<P: Persist> Library<P> {
         out
     }
 
-    /// `follow_titles` for every note whose title changed since its links
-    /// were last given one, whatever changed it. The AI apps bridge runs
-    /// it as each AI app's call ends, so every link a call's renames
-    /// rewrite is rewritten inside that call, and none later, when the
-    /// note is opened or starred. Returns whether any title moved on.
-    pub fn follow_all_titles(&mut self, now: Timestamp) -> bool {
-        let moved: Vec<SpaceId> = self
-            .spaces
-            .values()
-            .filter(|space| {
-                self.note_links
-                    .titles
-                    .get(&space.id())
-                    .is_some_and(|title| *title != link_title(space))
-            })
-            .map(Space::id)
-            .collect();
-        let any = !moved.is_empty();
-        self.follow_titles(moved, now);
-        any
-    }
-
     /// Keeps the links to each of `ids` showing its title: when a title
     /// changed since its links were last given one, every link to it whose
     /// text is still the old title takes the new one. A note whose document

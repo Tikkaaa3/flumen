@@ -248,37 +248,6 @@ impl<P: Persist> Library<P> {
             .collect()
     }
 
-    /// Removes a copy every note of which is in the Trash, from Storage's
-    /// offer: each of its notes links to the file it came from again.
-    /// Returns the hash, for the caller to delete the file once this has
-    /// committed. Refused while an active note keeps it.
-    pub fn remove_unused_copy(&mut self, hash: ImageHash) -> Result<ImageHash, Refused> {
-        let notes: Vec<SpaceId> = self
-            .pdfs
-            .values()
-            .filter(|pdf| pdf.is_kept() && pdf.hash() == hash)
-            .map(PdfFile::space)
-            .collect();
-        if notes.is_empty()
-            || notes
-                .iter()
-                .any(|id| self.spaces.get(id).is_some_and(Space::is_active))
-        {
-            return Err(Refused);
-        }
-        let mut batch = vec![];
-        for id in notes {
-            if let Some(pdf) = self.pdfs.get_mut(&id)
-                && pdf.set_kept(false)
-            {
-                batch.push(Change::Pdf(pdf.clone()));
-            }
-        }
-        self.commit(batch);
-        self.sink.commit_now();
-        Ok(hash)
-    }
-
     // ---- Marks ----------------------------------------------------------
 
     /// The note's markups and save state. `None` for a note with neither.

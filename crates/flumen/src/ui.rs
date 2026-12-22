@@ -6,7 +6,7 @@
 //!   (tooltips, meta lines, small buttons, shortcut hints), `TEXT` 13 (the
 //!   interface's body: rows, buttons, fields), `TEXT_MD` 14 (a menu or
 //!   dialog's larger rows, the new tab page's actions, a pane's title),
-//!   `TEXT_LG` 16 (a card's question), `TEXT_TITLE` 22 (a page's heading,
+//!   `TEXT_TITLE` 22 (a page's heading,
 //!   a section's title), `TEXT_DISPLAY` 34 (a note's title).
 //! - Weights: `REGULAR` 400, `MEDIUM` 500 (buttons, a selected tab),
 //!   `SEMIBOLD` 600 (a picked option, a primary button, headings), `BOLD`
@@ -22,14 +22,14 @@
 //!   and the title row).
 //! - Icons: `ICON` 16 is the interface's; `ICON_SM` 14 inside small
 //!   controls; `ICON_LG` 18 in the Dock; `ICON_RAIL` 20 on the rail.
-//! - Motion: `FAST` 90 ms (hover), `BASE` 150 ms (menus, popovers), `SLOW`
+//! - Motion: `BASE` 150 ms (menus, popovers), `SLOW`
 //!   240 ms (panels, drawers, dialogs).
 //! - Shadows: `Theme::shadow(1)` a resting card or button, `(2)` the Dock
 //!   and hover cards, `(3)` menus, dialogs and the finder.
 //!
-//! The controls: `icon_button`, `button` in its four kinds and three
-//! sizes, `segments` and `segment` (on settings' `segment` and
-//! `segments`), `field_frame`, `select_frame`, `switch`, `checkbox`,
+//! The controls: `icon_button`, `button_frame` in its three kinds and
+//! three sizes, `segments` and `segment` (on settings' `segment` and
+//! `segments`), `field_frame`, `select_frame`, `switch`,
 //! `key_cap`, `tag_chip`, `tip` for tooltips, `divider`, `toast`, and
 //! `Theme::focus_ring` through `keys::tab_stop`. Menus are
 //! `context_menu`'s.
@@ -44,14 +44,12 @@ use gpui::{
 
 use crate::editor::icons::{self, Glyph};
 use crate::keys;
-use crate::replay::probe;
 use crate::theme::Theme;
 
 pub const TEXT_XS: f32 = 11.;
 pub const TEXT_SM: f32 = 12.;
 pub const TEXT: f32 = 13.;
 pub const TEXT_MD: f32 = 14.;
-pub const TEXT_LG: f32 = 16.;
 pub const TEXT_TITLE: f32 = 22.;
 pub const TEXT_DISPLAY: f32 = 34.;
 
@@ -84,7 +82,6 @@ pub const ICON: f32 = 16.;
 pub const ICON_LG: f32 = 18.;
 pub const ICON_RAIL: f32 = 20.;
 
-pub const FAST: Duration = Duration::from_millis(90);
 pub const BASE: Duration = Duration::from_millis(150);
 pub const SLOW: Duration = Duration::from_millis(240);
 
@@ -225,8 +222,6 @@ pub enum Kind {
     Primary,
     /// No fill until the pointer is on it.
     Quiet,
-    /// As `Default`, red under the pointer: for what deletes.
-    Danger,
 }
 
 /// A button's size: `H_LG` 32 (the default), `H` 28 (small) or `H_XL` 44
@@ -256,10 +251,9 @@ pub fn button_frame(
         Size::Medium => (H_LG, 12., R3, TEXT),
         Size::Large => (H_XL, 26., 11., 15.),
     };
-    let (hover, ink, danger) = (theme.hover, theme.ink, theme.danger);
+    let (hover, ink) = (theme.hover, theme.ink);
     let raised_hover = Theme::mix(theme.raised, theme.ink, 0.08);
     let accent_hover = Theme::mix(theme.accent, theme.ink, 0.10);
-    let danger_fill = theme.danger.opacity(0.10);
     let control = control
         .relative()
         .flex()
@@ -274,7 +268,7 @@ pub fn button_frame(
         .font_weight(MEDIUM)
         .whitespace_nowrap();
     let control = match kind {
-        Kind::Default | Kind::Danger => control
+        Kind::Default => control
             .bg(theme.raised)
             .shadow(theme.shadow(1))
             .text_color(theme.ink),
@@ -292,29 +286,8 @@ pub fn button_frame(
         Kind::Default => control.hover(move |s| s.bg(raised_hover)),
         Kind::Primary => control.hover(move |s| s.bg(accent_hover)),
         Kind::Quiet => control.hover(move |s| s.bg(hover).text_color(ink)),
-        Kind::Danger => control.hover(move |s| s.bg(danger_fill).text_color(danger)),
     };
     control.cursor_pointer()
-}
-
-/// A button: a tab stop named and labelled `label`, with a probe `id`.
-pub fn button(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    kind: Kind,
-    size: Size,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let label = label.into();
-    button_frame(
-        keys::tab_stop(div().id(id), Role::Button, label.clone(), theme),
-        kind,
-        size,
-        true,
-        theme,
-    )
-    .child(probe(id, 0))
-    .child(label)
 }
 
 /// A segmented control's track: the well, 2 px inside, 2 px between its
@@ -468,39 +441,6 @@ pub fn switch(on: bool, theme: &Theme) -> Div {
         )
 }
 
-/// A checkbox, 16 px with a 4 px corner: an `ink_3` edge that takes the
-/// accent under the pointer, filled with the accent and a check in the
-/// text on it while `on`.
-pub fn checkbox(on: bool, theme: &Theme) -> Div {
-    let accent = theme.accent;
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(16.))
-        .rounded(px(R1))
-        .border(px(1.5))
-        .map(|check| match on {
-            true => check
-                .bg(theme.accent)
-                .border_color(theme.accent)
-                .text_color(theme.on_accent)
-                .child(icons::drawn(
-                    icons::menu::CHECK,
-                    icons::Pen {
-                        size: 11.,
-                        weight: 2.6,
-                        dash: None,
-                    },
-                    theme.on_accent,
-                )),
-            false => check
-                .border_color(theme.ink_3)
-                .hover(move |s| s.border_color(accent)),
-        })
-}
-
 /// A key cap holding a whole shortcut, as `Ctrl+K`: 11 px in `ink_3` on
 /// the fainter well, a `line_2` edge twice as thick at its foot.
 pub fn key_cap(keys: impl Into<SharedString>, theme: &Theme) -> Div {
@@ -603,23 +543,10 @@ pub fn split_tip(text: &str) -> (SharedString, Option<SharedString>) {
 /// 12 px medium in `ink_2` and the number semibold in `ink`, all `ink` and
 /// the hover fill under the pointer. `due` puts all of it in the accent's
 /// ink. `compact`, for a narrow pane, drops the word; the tooltip keeps it.
-pub fn count_frame(
-    control: Stateful<Div>,
-    glyph: Glyph,
-    word: &'static str,
-    count: impl Into<SharedString>,
-    due: bool,
-    compact: bool,
-    theme: &Theme,
-) -> Stateful<Div> {
-    count_frame_sized(control, glyph, word, count, due, compact, false, theme)
-}
-
-/// `count_frame`, at the Ribbon's size when `large`: 32 px tall with the
-/// 8 px corner, an 18 px icon and 13 px words, and the same 8 px padding
-/// with or without its word.
+/// `large` is the Ribbon's size: 32 px tall with the 8 px corner, an 18 px
+/// icon and 13 px words, and the same 8 px padding with or without its word.
 #[allow(clippy::too_many_arguments)]
-pub fn count_frame_sized(
+pub fn count_frame(
     control: Stateful<Div>,
     glyph: Glyph,
     word: &'static str,
@@ -675,16 +602,6 @@ pub fn divider(theme: &Theme) -> Div {
         .w(px(1.))
         .h(px(16.))
         .mx(px(4.))
-        .bg(theme.line)
-}
-
-/// A rule across a list or menu: 1 px of `line`, inset 6 px.
-pub fn rule(theme: &Theme) -> Div {
-    div()
-        .flex_none()
-        .h(px(1.))
-        .my(px(4.))
-        .mx(px(6.))
         .bg(theme.line)
 }
 

@@ -9,7 +9,7 @@
 //! The caller keeps the user's own verbs out of an open trial: the app
 //! runs a call to its end without giving the UI a turn.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::ops::{Deref, DerefMut};
 
 use super::{Change, Library, Loaded, Persist};
@@ -249,31 +249,6 @@ impl<P: Persist> Library<P> {
         self.sink.held.is_some()
     }
 
-    /// The notes whose records the open trial changed so far: their Space,
-    /// their document, their tasks or links.
-    pub fn trial_spaces(&self) -> BTreeSet<SpaceId> {
-        let mut out = BTreeSet::new();
-        for call in self.sink.held.iter().flatten() {
-            match call {
-                Call::Persist(batch) => {
-                    out.extend(batch.iter().filter_map(|change| match change {
-                        Change::Space(space) => Some(space.id()),
-                        Change::SpaceRemoved { id } => Some(*id),
-                        _ => None,
-                    }))
-                }
-                Call::KeepVersion(space) | Call::KeepVersionBy(space, _) => {
-                    out.insert(*space);
-                }
-                Call::CommitNow => {}
-            }
-        }
-        if let Some(saved) = &self.documents.saved {
-            out.extend(saved.keys().copied());
-        }
-        out
-    }
-
     /// Ends the open trial and keeps what it did: everything it sent waits
     /// no more, and reaches the store in the order it was sent.
     pub fn keep_trial(&mut self) {
@@ -377,7 +352,6 @@ mod tests {
         assert!(!lib.begin_trial(), "one at a time");
         type_text(&mut lib, at(1, 4), " me", InsertBy::Paste);
         lib.trash_space(space_id(), NOW);
-        assert!(lib.trial_spaces().contains(&space_id()));
         assert!(recorded(&mut lib).is_empty(), "nothing reached the store");
         lib.drop_trial();
         assert!(!lib.in_trial());
