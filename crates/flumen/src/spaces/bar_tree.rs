@@ -1312,8 +1312,9 @@ impl SpacesPage {
                 };
                 item(self, 5, key, label.into(), Some(icon::AI), cx)
                     .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, window, cx| {
-                        page.close_popover(false, window, cx);
+                    .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                        let by_key = matches!(event, ClickEvent::Keyboard(_));
+                        page.close_popover(by_key, window, cx);
                         page.set_shared(id, !shared, cx);
                     }))
                     .into_any_element()

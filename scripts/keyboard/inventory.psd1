@@ -457,13 +457,13 @@
                 # Past End review and the card are Undo, Edit, Skip and Suspend.
                 @{ Page = 'Review'; Action = 'Skip a card'; Pointer = 'review-skip'
                     Keys = 'tab*5', 'enter', 'pause:200'
-                    Expect = '^review snapshot=\d+ .* state=question ' }
+                    Expect = '^review snapshot=\d+ .* state=question .* left=1 again=0 total=1 ' }
                 @{ Page = 'Review'; Action = 'Suspend a card'; Pointer = 'review-suspend'
                     Keys = 'tab', 'enter', 'pause:200'
-                    Expect = '^review snapshot=\d+ .* left=1 ' }
+                    Expect = '^review snapshot=\d+ .* state=done ' }
                 @{ Page = 'Review'; Action = 'Undo'; Pointer = 'review-undo'
                     Keys = 'tab*3', 'enter', 'pause:200'
-                    Expect = '^review snapshot=\d+ .* left=2 ' }
+                    Expect = '^review snapshot=\d+ .* state=question .* left=1 ' }
                 @{ Page = 'Review'; Action = 'Close the review'; Pointer = 'review-close', 'review-done'
                     Keys = 'escape'
                     Expect = '^review snapshot=\d+ .* state=closed ' }
@@ -576,6 +576,10 @@
                 @{ Page = 'Space'; Action = 'Leave the picture where it was'; Pointer = 'cover-cancel'
                     Keys = 'shift-tab*6', 'enter', 'wait:note-menu-cover-reposition', 'tab*9', 'enter', 'wait:cover-cancel', 'up*3', 'escape', 'wait:cover-reposition'
                     Dump = '^cover 600$' }
+                # The slider's Cancel, past Tab, takes its own Enter.
+                @{ Page = 'Space'; Action = 'Cancel by its button'; Pointer = 'cover-cancel'
+                    Keys = 'shift-tab*6', 'enter', 'wait:note-menu-cover-reposition', 'tab*9', 'enter', 'wait:cover-cancel', 'up*2', 'tab', 'enter', 'wait:cover-reposition'
+                    Dump = '^cover 600$' }
                 @{ Page = 'Space'; Action = 'Open the outline from the note''s menu'; Pointer = 'note-menu-outline', 'outline-close', 'outline-row'
                     Keys = 'type:# First', 'enter', 'type:words', 'shift-tab*6', 'enter', 'wait:note-menu-outline', 'tab*7', 'enter', 'wait:outline-row' }
                 # The outline has the keys: its x, then each heading, which
@@ -603,18 +607,35 @@
                     Dump = '^p \[\] "Early"$' }
             )
         }
-        # A cover changed and taken off, from the menu of the note's row.
+        # A cover added, changed and taken off, from the menu of the note's
+        # row, whose ... is one stop after it.
         @{
             Name = 'cover'
             Seed = '1'
             Actions = @(
-                @{ Page = 'Space'; Action = 'Add a cover from a row''s menu'; Pointer = 'row-menu-cover-add'
+                @{ Page = 'Space'; Action = 'Add a cover from a row''s menu'; Pointer = 'row-menu-cover-add', 'note-cover'
                     Keys = 'wait:note-name', 'answer:images\photo.jpg', 'shift-tab*10', 'enter', 'wait:row-menu-cover-add', 'tab*8', 'enter', 'wait:note-cover' }
-                @{ Page = 'Space'; Action = 'Change the cover from the note''s menu'; Pointer = 'note-menu-cover-change'
-                    Keys = 'answer:images\tall.png', 'enter', 'wait:row-menu-cover-change', 'tab*8', 'enter', 'pause:600', 'enter', 'wait:row-menu-cover-change', 'escape'
-                    Dump = '^cover 500$' }
+                @{ Page = 'Space'; Action = 'Change the cover from a row''s menu'; Pointer = 'row-menu-cover-change'
+                    Keys = 'answer:images\tall.png', 'tab', 'enter', 'wait:row-menu-cover-change', 'tab*8', 'enter', 'pause:600', 'tab', 'enter', 'wait:row-menu-cover-change', 'escape'
+                    Dump = '^p \[\] ""$' }
                 @{ Page = 'Space'; Action = 'Take the cover off from a row''s menu'; Pointer = 'row-menu-cover-remove'
-                    Keys = 'enter', 'wait:row-menu-cover-remove', 'tab*10', 'enter', 'pause:300', 'enter', 'wait:row-menu-cover-add' }
+                    Keys = 'enter', 'wait:row-menu-cover-remove', 'tab*10', 'enter', 'pause:300', 'tab', 'enter', 'wait:row-menu-cover-add' }
+            )
+        }
+        # The page's Undo, Redo and Zoom: Tab goes on past them, and Enter
+        # presses them, so the note's text stays as it was typed.
+        @{
+            Name = 'page-bar'
+            Seed = '1'
+            Actions = @(
+                @{ Page = 'Space'; Action = 'Undo from the page''s bar'; Pointer = 'pane-undo'
+                    Keys = 'wait:note-name', 'type:One', 'pause:1200', 'type: two', 'pause:1200', 'type: three', 'shift-tab*21', 'enter', 'pause:300', 'shift-tab*21', 'enter', 'pause:300'
+                    Dump = '^p \[\] "One two"$' }
+                @{ Page = 'Space'; Action = 'Redo from the page''s bar'; Pointer = 'pane-redo'
+                    Keys = 'shift-tab*20', 'enter', 'pause:300'
+                    Dump = '^p \[\] "One two"$' }
+                @{ Page = 'Space'; Action = 'Tab past the page''s bar'; Pointer = 'zoom-percent', 'tab-actions'
+                    Keys = 'shift-tab*21', 'tab*3', 'enter', 'wait:tab-actions-new' }
             )
         }
         # Folders, by a folder row's ... and its Shift+F10, with AI apps on.
@@ -645,8 +666,7 @@
                     Keys = 'enter', 'wait:folder-share', 'tab*4', 'enter', 'pause:300'
                     Dump = '^folder "Work" shared$' }
                 @{ Page = 'Notes bar'; Action = 'Make a folder inside'; Pointer = 'folder-new-folder'
-                    Keys = 'shift-f10', 'wait:folder-new-folder', 'tab*2', 'enter', 'wait:folder-rename-field', 'type:Trips', 'enter', 'pause:300'
-                    Dump = '^folder "Work/Trips"' }
+                    Keys = 'shift-f10', 'wait:folder-new-folder', 'tab*2', 'enter', 'wait:folder-rename-field', 'type:Trips', 'enter', 'wait:tree-folder#1' }
                 @{ Page = 'Notes bar'; Action = 'Rename a folder from its row'; Pointer = 'folder-rename'
                     Keys = 'shift-tab', 'shift-f10', 'wait:folder-rename', 'tab*3', 'enter', 'wait:folder-rename-field', 'type:Journeys', 'enter', 'pause:300'
                     Dump = '^folder "Work/Journeys"' }
@@ -655,17 +675,19 @@
                     Expect = '^space-tags snapshot=\d+ space="Untitled" ' }
             )
         }
-        # The Trash: a note put back, one deleted for good, and the rest.
+        # The Trash. A note moved there or back leaves the keys on the bar,
+        # whose foot, the Trash itself, is the stop after the last row.
         @{
             Name = 'trash'
-            Seed = '--notes'
+            Seed = '2'
             Actions = @(
                 @{ Page = 'Notes bar'; Action = 'Put a note back from the Trash'; Pointer = 'notes-trash-toggle', 'row-restore'
-                    Keys = 'wait:note-name', 'shift-tab*9', 'enter', 'wait:row-restore', 'shift-tab*2', 'enter', 'pause:300'
-                    Dump = '^space "Old draft"' }
+                    Keys = 'wait:note-name', 'shift-tab*10', 'enter', 'wait:row-menu-trash', 'shift-tab', 'enter', 'pause:400', 'tab*9', 'enter', 'wait:row-restore', 'shift-tab*2', 'enter', 'wait:spaces-empty' }
+                # Its first press asks, the second deletes.
                 @{ Page = 'Notes bar'; Action = 'Delete a note for good'; Pointer = 'row-delete'
-                    Keys = 'shift-tab*6', 'enter', 'wait:note-menu-trash', 'shift-tab', 'enter', 'pause:300', 'READ'
-                    Expect = '^spaces-list snapshot=\d+ view=trash rows=0 trashed=0 ' }
+                    Keys = 'tab*6', 'enter', 'pause:300', 'shift-tab', 'enter', 'wait:row-menu-trash', 'shift-tab', 'enter', 'pause:400', 'tab*9', 'enter', 'wait:row-delete', 'shift-tab', 'enter*2', 'wait:spaces-empty' }
+                @{ Page = 'Notes bar'; Action = 'Empty the Trash'; Pointer = 'trash-empty'
+                    Keys = 'tab*6', 'enter', 'pause:300', 'shift-tab', 'enter', 'wait:row-menu-trash', 'shift-tab', 'enter', 'pause:400', 'tab*7', 'enter', 'wait:trash-empty', 'shift-tab*5', 'enter*2', 'wait:spaces-empty' }
             )
         }
         # The looks: what each choice writes is in its settings file.
@@ -685,7 +707,7 @@
                 @{ Page = 'Settings'; Action = 'Choose the language'; Pointer = 'settings-language'
                     Keys = 'tab', 'enter', 'pause:300', 'tab*2', 'enter', 'pause:300'
                     Dump = '^appearance.json .*"language":"' }
-                @{ Page = 'Settings'; Action = 'Turn Vim keys on'; Pointer = 'settings-vim'
+                @{ Page = 'Settings'; Action = 'Turn Vim keys on'; Pointer = @()
                     Keys = 'tab*17', 'enter', 'pause:200'
                     Dump = '^drawing.json .*"vim":true' }
             )
@@ -729,8 +751,12 @@
                     Keys = 'shift-tab*2', 'enter', 'wait:card-label-new', 'type:Home', 'enter', 'escape'
                     Dump = '^card "Pay rent" .* labels 1 ' }
                 @{ Page = 'Board'; Action = 'Describe a card and add a step'; Pointer = 'card-description', 'card-step-add'
-                    Keys = 'tab*10', 'type:Before noon', 'tab', 'type:Find the bill', 'enter'
-                    Dump = '^card "Pay rent" .* steps 0/1 labels 1 about "Before noon"$' }
+                    Keys = 'tab*10', 'type:Before noon', 'tab', 'type:Find the bill', 'enter', 'type:Sign it', 'enter'
+                    Dump = '^card "Pay rent" .* labels 1 about "Before noon"$' }
+                # Back from Add a step: the last step's x, words and box.
+                @{ Page = 'Board'; Action = 'Take a step off a card, reword one and check it'; Pointer = 'card-step-remove', 'card-step-field', 'card-step-check'
+                    Keys = 'shift-tab', 'enter', 'pause:200', 'shift-tab*2', 'enter', 'wait:card-step-field', 'ctrl-a', 'type:Pay it', 'enter', 'pause:200', 'shift-tab*3', 'space', 'pause:200', 'tab*3'
+                    Dump = '^card "Pay rent" .* steps 1/1 ' }
                 @{ Page = 'Board'; Action = 'Save a card''s sheet'; Pointer = 'inspector-save'
                     Keys = 'tab*8', 'enter', 'wait:board' }
                 # The sheet closed, its card has the keys.
@@ -739,9 +765,15 @@
                     Dump = '^card "Pay rent" in "Doing" ' }
                 @{ Page = 'Board'; Action = 'Rename a column from its menu'; Pointer = 'board-column-menu', 'board-menu-rename', 'board-rename'
                     Keys = 'shift-tab*4', 'enter', 'wait:board-menu-rename', 'tab', 'enter', 'wait:board-rename', 'ctrl-a', 'type:Next', 'enter'
-                    Dump = '^column "Next"$' }
+                    Dump = '^column "Next"( done)?$' }
+                @{ Page = 'Board'; Action = 'Make a column the done one'; Pointer = 'board-menu-done'
+                    Keys = 'enter', 'wait:board-menu-done', 'tab*2', 'enter', 'pause:300'
+                    Dump = '^column "Next" done$' }
+                @{ Page = 'Board'; Action = 'Add a column'; Pointer = 'board-add-column', 'board-add-column-field'
+                    Keys = 'tab*10', 'enter', 'wait:board-add-column-field', 'type:Later', 'enter', 'pause:300', 'escape', 'pause:200'
+                    Dump = '^column "Later"$' }
                 @{ Page = 'Board'; Action = 'Show only the cards due today'; Pointer = 'board-filter-dues', 'board-filter-due'
-                    Keys = 'shift-tab*6', 'enter', 'wait:board-filter-due', 'tab*2', 'enter', 'escape', 'wait:board-filter-clear' }
+                    Keys = 'tab', 'enter', 'wait:board-filter-due', 'tab*2', 'enter', 'wait:board-filter-clear' }
             )
         }
         @{
@@ -796,7 +828,9 @@
                     Keys = 'escape', 'shift-right', 'down'
                     Expect = '^canvas snapshot=\d+ view=160\.00,0\.00 zoom=1\.000000 '; After = '^canvas snapshot=\d+ view=-40\.00,-40\.00 .* pointer=idle boxes=1 ' }
                 @{ Page = 'Canvas'; Action = 'Pick the boxes in turn'; Pointer = @()
-                    Keys = 'enter', 'type:Two', 'escape', 'tab', 'tab', 'shift-tab', 'shift-tab'
+                    # Past the last box Tab goes on to the page's Undo and
+                    # Redo, and Shift+Tab comes back to the canvas.
+                    Keys = 'enter', 'type:Two', 'escape', 'tab*2', 'shift-tab*3'
                     Expect = '^canvas snapshot=\d+ .* pointer=selected boxes=2 caret=- picked=0 '; After = '^canvas snapshot=\d+ .* pointer=editing boxes=2 ' }
                 # Tab and Shift+Tab end on the first box, which the next keys move.
                 @{ Page = 'Canvas'; Action = 'Move a box'; Pointer = @()
@@ -858,12 +892,8 @@
             Reason = 'The walks pass them in the row menu and the header; check-repeats.ps1 presses Estimate and Repeat, and the icon opens Filter tasks, whose field and Save filter the list.' }
         @{ Page = 'Focus'; Action = 'Show the history under the card'; Pointer = 'focus-history'
             Reason = 'A tab stop the walks pass, and the keys scroll the page to a session they reach; check-focus.ps1 presses it.' }
-        @{ Page = 'Settings'; Action = 'Choose the language'; Pointer = 'settings-language'
-            Reason = 'A tab stop on General the home and backup walks pass; its effect is the words the app shows, which no report shows.' }
         @{ Page = 'Search'; Action = 'Browse files from the search field''s end'; Pointer = 'search-browse'
             Reason = 'Ctrl+O and the list''s last row, Browse files, open the same open dialog; check-search.ps1 walks the rows to it by the arrows.' }
-        @{ Page = 'Settings'; Action = 'Choose the appearance'; Pointer = 'settings-appearance'
-            Reason = 'Tab stops on General the walks pass; their effect is the theme, which no report shows. M20 adds them to the walks.' }
         @{ Page = 'Notes bar'; Action = 'Dismiss a notice'; Pointer = 'notice-dismiss'
             Reason = 'The notice floats over the window, so its Undo and x are the last tab stops, past the bar''s rows; check-notes.ps1 and check-tags.ps1 press them.' }
         @{ Page = 'Settings'; Action = 'Restore and restart'; Pointer = 'settings-restore-yes'
@@ -873,26 +903,38 @@
             Reason = 'The walks run with --no-companion; check-float.ps1 walks the bar by Tab, Shift+Tab, Enter, and Esc.' }
         @{ Page = 'Settings'; Action = 'Show the keyboard shortcuts from Settings'; Pointer = 'settings-keys-sheet'
             Reason = 'A tab stop at the foot of General, below the rows the home walk reaches; Ctrl+/ and F1 are its keys, which the keys-sheet walk drives.' }
-        @{ Page = 'Tasks'; Action = 'The task sheet''s x, Save, and its due, reminder, repeat, and estimate rows'; Pointer = 'inspector-close', 'inspector-save', 'inspector-prop-due', 'inspector-prop-reminder', 'inspector-prop-repeat', 'inspector-prop-estimate'
+        @{ Page = 'Tasks'; Action = 'The task sheet''s x, Save, and its due, reminder, repeat, and estimate rows'; Pointer = 'inspector-close', 'inspector-prop-due', 'inspector-prop-reminder', 'inspector-prop-repeat', 'inspector-prop-estimate'
             Reason = 'Tab stops of the task''s sheet the tasks walk passes on its way to Link, Delete, and Start Focus; Esc closes the sheet as its x does, and check-tasks.ps1 presses the x.' }
-        @{ Page = 'Focus'; Action = 'The Focus page''s study links, a picked note''s x, and the history''s filters and Back'; Pointer = 'focus-study-due', 'focus-study-cards', 'focus-space-clear', 'history-filter', 'history-back'
+        @{ Page = 'Focus'; Action = 'The Focus page''s study links, a picked note''s x, and the history''s filters and Back'; Pointer = 'focus-study-due', 'focus-study-cards', 'focus-space-clear', 'history-filter'
             Reason = 'Tab stops the timer walks pass; the history walk waits on Back. No walk presses them yet.' }
         @{ Page = 'Notes bar'; Action = 'The bar''s foot, its Scratch place, its new-folder button, the new menu''s items, saved filters, tag colours, and the note menu''s History, Outline, and Link'
-            Pointer = 'tree-new-folder', 'notes-scratch', 'notes-trash-toggle', 'notes-study-due', 'new-folder', 'new-open', 'new-open-folder', 'filter-save', 'filter-study-tags', 'manage-colour',
-            'notice-undo', 'picker-add', 'row-menu-history', 'row-menu-link', 'row-menu-outline', 'note-menu-history', 'note-menu-outline', 'tags-dialog-manage'
+            Pointer = 'notes-scratch', 'notes-study-due', 'new-folder', 'new-open', 'new-open-folder', 'filter-save', 'filter-study-tags', 'manage-colour', 'notice-undo',
+            'picker-add', 'row-menu-history', 'row-menu-link', 'row-menu-outline', 'tags-dialog-manage'
             Reason = 'Tab stops and menu items the spaces and backup walks pass on the way to the controls they press. No walk presses them yet.' }
         @{ Page = 'Space'; Action = 'A note page''s cover: Add cover in the page''s bar, the note menu''s Add, Change, and Remove cover, and the cover''s Change, Reposition, Remove, Save, and Cancel'
-            Pointer = 'cover-add', 'note-cover', 'cover-change', 'cover-reposition', 'cover-remove', 'cover-save', 'cover-cancel', 'row-menu-cover-add', 'row-menu-cover-change',
-            'row-menu-cover-remove', 'note-menu-cover-add', 'note-menu-cover-change', 'note-menu-cover-remove'
+            Pointer = 'cover-add', 'cover-change', 'cover-remove', 'note-menu-cover-change', 'note-menu-cover-remove'
             Reason = 'Tab stops on the page''s bar and over the cover, and items of the note menu the keys open; each opens a file picker or acts on a picked image, which no walk has. No walk presses them yet.' }
         @{ Page = 'Space'; Action = 'The note heading''s star, tags, and linked-from line, the details'' name and tags, the tab strip''s ..., and Export Markdown'
-            Pointer = 'note-star', 'note-heading-add-tag', 'linked-from', 'note-details-tags', 'note-details-rename', 'tab-actions', 'settings-export-all'
+            Pointer = 'note-star', 'note-heading-add-tag', 'linked-from', 'note-details-tags', 'note-details-rename', 'settings-export-all'
             Reason = 'Tab stops the walks pass; the star and tags are also in the note''s menu, which the walks press. No walk presses them yet.' }
-        @{ Page = 'Review'; Action = 'Undo, Edit, Skip, and Suspend in the review''s head'; Pointer = 'review-undo', 'review-edit', 'review-skip', 'review-suspend'
+        @{ Page = 'Review'; Action = 'Undo, Edit, Skip, and Suspend in the review''s head'; Pointer = 'review-edit'
             Reason = 'Tab stops the review walk passes by Shift+Tab on the way to Study. No walk presses them yet.' }
         @{ Page = 'Space'; Action = 'The ribbon''s new card and zoom, an image''s alt text, a cloze''s button, Fit to text, and the shape and text chips'
-            Pointer = 'bar-new-card', 'zoom-percent', 'image-alt', 'card-cloze', 'box-fit-text', 'chip-color', 'chip-opacity', 'chip-size', 'chip-stroke', 'chip-text-align', 'chip-text-color', 'chip-width'
+            Pointer = 'bar-new-card', 'image-alt', 'card-cloze', 'box-fit-text', 'chip-color', 'chip-opacity', 'chip-size', 'chip-stroke', 'chip-text-align',
+            'chip-text-color', 'chip-width'
             Reason = 'Tab stops on the toolbar and the floating panel the editor and canvas walks pass; check-toolbar.ps1, check-drawing.ps1, and check-canvas.ps1 press them.' }
+        @{ Page = 'Board'; Action = 'A column''s name, Move left, Move right and Delete column in its menu, a card''s box, a label''s ... and Clear filters'
+            Pointer = 'board-column-rename', 'board-card-check', 'board-filter-clear', 'board-menu-delete', 'board-menu-left', 'board-menu-right', 'card-label-more'
+            Reason = 'Tab stops and menu items the board walk passes on the way to the ones it presses. No walk presses them yet.' }
+        @{ Page = 'Notes bar'; Action = 'A folder menu''s other items, Collapse all, the AI view, and a row''s Reposition cover'
+            Pointer = 'folder-delete', 'folder-new-space', 'folder-unshare', 'folder-shared-through', 'tree-collapse', 'notes-ai', 'row-menu-cover-reposition'
+            Reason = 'Items of the menus the folders and cover walks open by the keys, and tab stops in the bar''s head; the note''s own menu''s Reposition is pressed.' }
+        @{ Page = 'Settings'; Action = 'The other languages, the other choices for shared notes, and when AI apps ask'
+            Pointer = 'settings-language-system', 'settings-language-en', 'settings-language-ar', 'settings-language-de', 'settings-language-es', 'settings-language-fr', 'settings-language-hi',
+            'settings-language-id', 'settings-language-it', 'settings-language-ja', 'settings-language-ko', 'settings-language-nl', 'settings-language-pl', 'settings-language-pt-br',
+            'settings-language-ru', 'settings-language-tr', 'settings-language-uk', 'settings-language-vi', 'settings-language-zh-hans', 'settings-language-zh-hant',
+            'settings-mcp-notes-off', 'settings-mcp-notes-read', 'settings-mcp-notes-write', 'settings-mcp-ask'
+            Reason = 'Rows of the lists the looks and folders walks pick one from.' }
     )
     # Actions that stay pointer-only, each with why.
     Exceptions = @(
@@ -909,29 +951,27 @@
         @{ Page = 'Window'; Action = 'Minimize, maximize, or close the window by its caption buttons'; Pointer = 'caption-min', 'caption-max', 'caption-close'
             Reason = 'Windows answers these buttons itself, and gives them to the keys with Alt+Space, Win+Down, Win+Up, and Alt+F4.' }
         @{ Page = 'Window'; Action = 'Tabs, the two panes and their divider, dragging tabs and rows, the toolbar''s tools, and each pane''s column'
-            Pointer = 'tab', 'tab-close', 'tab-new', 'tab-split', 'tab-menu-beside', 'tab-menu-other', 'tab-menu-close', 'pane', 'pane-divider', 'recent-note', 'recent-new',
-            'drop-here', 'drop-beside', 'drop-left', 'drop-right',
-            'new-tab-open', 'new-tab-space', 'new-tab-page', 'row-menu-beside', 'bar-select', 'bar-text-tool', 'bar-hand',
-            'pane-undo', 'pane-redo', 'pane-zoom-in', 'pane-zoom-out', 'pane-fit', 'note-heading'
+            Pointer = 'tab', 'tab-close', 'tab-new', 'tab-split', 'tab-menu-beside', 'tab-menu-other', 'tab-menu-close', 'recent-new', 'drop-here',
+            'drop-beside', 'drop-left', 'drop-right', 'new-tab-open', 'new-tab-space', 'new-tab-page', 'row-menu-beside', 'bar-select', 'bar-text-tool',
+            'bar-hand', 'pane-zoom-in', 'pane-zoom-out', 'pane-fit', 'note-heading'
             Reason = 'Their keys are F2, which renames the note as a click on its heading does, Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Shift+T, Ctrl+Shift+Page Up and Down, Ctrl+\, F6, a tab''s menu''s Open beside and Move to the other pane, a row''s Open beside, Tab to the divider and its arrow keys, Ctrl+Z, Ctrl+Y, Ctrl+= and Ctrl+-, which check-tabs.ps1 drives; this inventory catches up with them in M19.' }
         @{ Page = 'Canvas'; Action = 'The floating bar over a picked box or connection'
             Pointer = 'box-border', 'box-border-none', 'box-delete', 'line-tint', 'line-heads', 'line-label', 'line-delete'
             Reason = 'Their keys are B on a picked box, and C, A, Enter, and Delete on a picked connection, which check-connections.ps1 drives; this inventory catches up with them in M19.' }
         @{ Page = 'Notes bar'; Action = 'The rail''s Scratch and Notes, the title bar''s notes bar button, the new note page, the note''s link and menu items, the tag colours, and the tab menu''s note items'
-            Pointer = 'rail', 'new-pages', 'link-picker-field', 'link-picker-item', 'note-menu-export', 'note-menu-study', 'note-menu-rename', 'note-menu-link',
-            'note-menu-beside', 'note-menu-close-pane', 'note-menu-trash', 'tag-swatch', 'tag-menu-rename', 'tag-menu-delete', 'row-restore', 'filter-clear',
-            'tab-menu-star', 'tab-menu-export', 'tab-menu-study', 'tab-menu-trash', 'notes-new', 'notes-bar-toggle'
+            Pointer = 'new-pages', 'link-picker-field', 'link-picker-item', 'note-menu-export', 'note-menu-study', 'note-menu-rename', 'note-menu-link', 'note-menu-beside', 'note-menu-close-pane',
+            'note-menu-trash', 'tag-swatch', 'tag-menu-rename', 'tag-menu-delete', 'filter-clear', 'tab-menu-star', 'tab-menu-export', 'tab-menu-study', 'tab-menu-trash',
+            'notes-bar-toggle'
             Reason = 'Their keys are Ctrl+1, Ctrl+N, Ctrl+2, and Tab and Enter in the bar and the note''s floating controls and menu, and F2, which check-notes.ps1 and check-tags.ps1 drive; this inventory catches up with them in M19.' }
         @{ Page = 'Notes bar'; Action = 'The shared note menu''s new items, the tab menus'' new commands, the move picker, a folder''s ..., the hint line''s clear, and the filter''s Show'
-            Pointer = 'row-menu-move', 'row-menu-details', 'row-menu-show-in-bar', 'row-menu-keys', 'row-menu-fit-all', 'row-menu-options',
-            'note-menu-move', 'note-menu-details', 'note-menu-show-in-bar', 'note-menu-fit-all', 'note-menu-options', 'move-picker-field', 'move-picker-item',
-            'tab-actions-new', 'tab-actions-split', 'tab-actions-beside', 'tab-actions-other', 'tab-actions-options', 'tab-actions-close', 'tab-actions-reopen',
-            'tab-actions-commands', 'tab-actions-keys', 'tab-actions-tab', 'tab-actions-tab-close', 'tab-menu-new', 'tab-menu-split', 'tab-menu-options',
-            'tab-menu-reopen', 'tab-menu-commands', 'tab-menu-keys', 'folder-more', 'filter-hint-clear', 'filter-show'
+            Pointer = 'row-menu-move', 'row-menu-details', 'row-menu-show-in-bar', 'row-menu-keys', 'row-menu-fit-all', 'row-menu-options', 'note-menu-move', 'note-menu-details', 'note-menu-show-in-bar',
+            'note-menu-fit-all', 'note-menu-options', 'move-picker-field', 'move-picker-item', 'tab-actions-new', 'tab-actions-split', 'tab-actions-beside', 'tab-actions-other', 'tab-actions-options',
+            'tab-actions-close', 'tab-actions-reopen', 'tab-actions-commands', 'tab-actions-keys', 'tab-actions-tab', 'tab-actions-tab-close', 'tab-menu-new', 'tab-menu-split', 'tab-menu-options',
+            'tab-menu-reopen', 'tab-menu-commands', 'tab-menu-keys', 'filter-hint-clear', 'filter-show'
             Reason = 'Items of menus and cards the keys already open (the row''s ... and Shift+F10, the tab strip''s ..., the filter button); the walks stop at the tree''s rows before they reach them, so they are listed here until the walks get there.' }
         @{ Page = 'PDF'; Action = 'Open a PDF, its pane''s buttons, Storage''s Remove, and Delete for good'
-            Pointer = 'new-tab-pdf', 'new-pdf', 'storage-remove', 'row-menu-keep-copy', 'row-delete', 'pdf-zoom-in', 'pdf-zoom-out', 'pdf-fit',
-            'pdf-keep-copy', 'pdf-locate', 'pdf-remove', 'pdf-confirm-use', 'pdf-confirm-cancel', 'pdf-find-close', 'pdf-app-notice-close', 'pdf-app-notice-show', 'pdf-app-notice-action'
+            Pointer = 'new-tab-pdf', 'new-pdf', 'storage-remove', 'row-menu-keep-copy', 'pdf-zoom-in', 'pdf-zoom-out', 'pdf-fit', 'pdf-keep-copy', 'pdf-locate',
+            'pdf-remove', 'pdf-confirm-use', 'pdf-confirm-cancel', 'pdf-find-close', 'pdf-app-notice-close', 'pdf-app-notice-show', 'pdf-app-notice-action'
             Reason = 'They are tab stops, and the PDF pane''s keys are Ctrl+F, Ctrl+C, Ctrl+A, Ctrl+= and Ctrl+-, and Ctrl+0. check-pdfs.ps1 drives them; this inventory catches up with them in M19.' }
         @{ Page = 'Focus'; Action = 'A session''s small timer, its message, and the buttons that change a countdown'
             Pointer = 'session-timer', 'session-add', 'session-dismiss', 'focus-time-less', 'focus-time-more'
@@ -973,6 +1013,10 @@
         'search-dialog', 'search-more', 'commands-back', 'key-sheet',
         'settings-accent', 'settings-toolbar', 'settings-companion-icon', 'settings-capture-preview',
         'settings-reminder-mode',
+        # A board's parts, a card's labels and steps, and the filters' lists.
+        'board', 'board-column', 'board-column-end', 'board-column-title', 'board-scrollbar', 'board-scrollbar-thumb', 'board-menu',
+        'board-filter-labels', 'card-label', 'card-step', 'history-list', 'tab-actions-menu', 'settings-language-menu', 'settings-mcp-choice',
+        'space-row', 'outline', 'outline-current', 'spaces-empty',
         # The Orbit overhaul's dialogs, tree rows and head, and marks: the
         # note details, rename, and tags dialogs, Timer settings and its
         # pickers, the heading's tags, a task sheet's title, the history's

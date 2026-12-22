@@ -391,9 +391,19 @@ impl DocumentEditor {
             .aria_min_numeric_value(0.)
             .aria_max_numeric_value(100.)
             .aria_numeric_value(f64::from((edit.focus * 100.).round()))
-            .on_action(cx.listener(|e, _: &super::Up, _, cx| e.nudge_cover(false, cx)))
-            .on_action(cx.listener(|e, _: &super::Down, _, cx| e.nudge_cover(true, cx)))
-            .on_action(cx.listener(|e, _: &super::Newline, w, cx| e.save_cover_focus(w, cx)))
+            // Not on its Cancel or Save, which take their own `Enter`.
+            .on_key_down(cx.listener(|e, event: &gpui::KeyDownEvent, w, cx| {
+                if !e.cover_keys.is_focused(w) || event.keystroke.modifiers.modified() {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "up" => e.nudge_cover(false, cx),
+                    "down" => e.nudge_cover(true, cx),
+                    "enter" => e.save_cover_focus(w, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|e, _: &super::LeaveDraw, w, cx| e.cancel_cover_focus(w, cx)))
             .p(px(2.))
             .rounded(px(crate::ui::R3))

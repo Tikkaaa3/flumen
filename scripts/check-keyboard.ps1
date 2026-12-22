@@ -114,7 +114,7 @@ if (-not $Walk) { Check ($stray.Count -eq 0) "every tab stop gets its ring from 
 # is a replay step as it is.
 function Get-Steps($token) {
     if ($token -is [hashtable]) { return , $token.Clone() }
-    if ($token -match '^((?:shift-)?tab|up|down|left|right)\*(\d+)$') { $key = $Matches[1]; return @(1..[int]$Matches[2] | ForEach-Object { Get-Steps $key }) }
+    if ($token -match '^((?:shift-)?tab|up|down|left|right|enter)\*(\d+)$') { $key = $Matches[1]; return @(1..[int]$Matches[2] | ForEach-Object { Get-Steps $key }) }
     if ($token -like 'type:*') { return , @{ text = $token.Substring(5) } }
     if ($token -like 'wait:*') {
         $name, $nth = $token.Substring(5) -split '#'
@@ -124,7 +124,7 @@ function Get-Steps($token) {
     if ($token -like 'advance:*') { return , @{ advance = $token.Substring(8) } }
     if ($token -like 'answer:*') { return , @{ answer = (Join-Path $Data $token.Substring(7)) } }
     if ($token -like 'paste-image:*') { return , @{ paste = @{ image = (Join-Path $images $token.Substring(12)) } } }
-    if ($token -notmatch '^[a-z0-9`,=/\-]+$') { throw "not a key: $token" }
+    if ($token -notmatch '^[a-z0-9`,=/\\\-]+$') { throw "not a key: $token" }
     @(@{ key = $token; gap = 20 }, @{ release = $(if ($token -like "*--") { "-" } else { ($token -split "-")[-1] }) })
 }
 

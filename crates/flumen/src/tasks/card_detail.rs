@@ -254,11 +254,11 @@ impl TasksPage {
         });
         let done = cx.subscribe_in(&field, window, |page, _, _: &Submitted, window, cx| {
             page.end_step_edit(true, cx);
-            window.focus(&page.focus, cx);
+            page.focus_new_step(window, cx);
         });
         let gone = cx.subscribe_in(&field, window, |page, _, _: &Cancelled, window, cx| {
             page.end_step_edit(false, cx);
-            window.focus(&page.focus, cx);
+            page.focus_new_step(window, cx);
         });
         let left = cx.on_blur(&field.focus_handle(cx), window, |page, _, cx| {
             page.end_step_edit(true, cx);
@@ -272,6 +272,15 @@ impl TasksPage {
             });
         }
         cx.notify();
+    }
+
+    /// Gives the keys to the field below the steps, once what had them left
+    /// with its step.
+    fn focus_new_step(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.board.detail {
+            Some(detail) => window.focus(&detail.step.focus_handle(cx), cx),
+            None => window.focus(&self.focus, cx),
+        }
     }
 
     fn end_step_edit(&mut self, keep: bool, cx: &mut Context<Self>) {
@@ -701,19 +710,24 @@ impl TasksPage {
                     .child(field.clone())
                     .child(probe("card-step-field", 0))
                     .into_any_element(),
-                _ => div()
-                    .id(SharedString::from(format!("card-step-text-{k}")))
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(ui::TEXT))
-                    .when(done, |t| t.line_through().text_color(theme.ink_3))
-                    .child(text.clone())
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, window, cx| {
-                        cx.stop_propagation();
-                        page.edit_step(k, window, cx);
-                    }))
-                    .into_any_element(),
+                _ => keys::tab_stop(
+                    div().id(SharedString::from(format!("card-step-text-{k}"))),
+                    Role::Button,
+                    text.clone(),
+                    theme,
+                )
+                .rounded(px(ui::R1))
+                .flex_1()
+                .min_w_0()
+                .text_size(px(ui::TEXT))
+                .when(done, |t| t.line_through().text_color(theme.ink_3))
+                .child(text.clone())
+                .cursor_pointer()
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    cx.stop_propagation();
+                    page.edit_step(k, window, cx);
+                }))
+                .into_any_element(),
             };
             let group: SharedString = format!("card-step-{k}").into();
             div()
@@ -757,10 +771,16 @@ impl TasksPage {
                     .size(px(20.))
                     .child(probe("card-step-remove", k))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        cx.stop_propagation();
-                        page.change(cx, |library, now| library.remove_card_step(id, k, now));
-                    })),
+                    .on_click(cx.listener(
+                        move |page, event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            page.change(cx, |library, now| library.remove_card_step(id, k, now));
+                            // The step takes its x with it.
+                            if let ClickEvent::Keyboard(_) = event {
+                                page.focus_new_step(window, cx);
+                            }
+                        },
+                    )),
                 )
         });
         let progress = (steps_count > 0).then(|| {
