@@ -52,8 +52,10 @@ VersionInfoProductName={#AppName}
 ; A /SILENT or /VERYSILENT install accepts them without the page.
 LicenseFile={#SourcePath}..\LICENSE-BINARY.txt
 PrivilegesRequired=lowest
-DefaultDirName={autopf}\{#AppName}
-; An installed Focus sits in Programs\Focus; Flumen goes to its own folder.
+; An update stays in the folder the user picked for Flumen (see DefaultDir). An
+; installed Focus sits in Programs\Focus, and Flumen goes to its own folder, which
+; is why setup doesn't take the previous folder by itself.
+DefaultDirName={code:DefaultDir}
 UsePreviousAppDir=no
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
@@ -328,8 +330,30 @@ begin
     Log('Could not remove ' + Dir + ' from the user PATH');
 end;
 
+// The folder of the install of this AppId, or '' when there is none.
+function EarlierInstallDir(): String;
+var
+  Key: String;
+begin
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + ExpandConstant('{#AppId}') + '_is1';
+  if not RegQueryStringValue(HKA, Key, 'InstallLocation', Result) then
+    Result := '';
+  Result := RemoveBackslashUnlessRoot(Trim(Result));
+end;
+
+// Where setup offers to install, and where a silent one does: the folder Flumen
+// is already in, or Programs\Flumen on a first install and in place of a Focus,
+// whose folder has no flumen.exe.
+function DefaultDir(Param: String): String;
+begin
+  Result := EarlierInstallDir();
+  if (Result = '') or not FileExists(AddBackslash(Result) + 'flumen.exe') then
+    Result := ExpandConstant('{autopf}\{#AppName}');
+end;
+
 // The install of this AppId that setup found in another folder than {app}: an
-// installed Focus, before the rename. Its uninstaller removes its files, its
+// installed Focus, before the rename, or a Flumen the user now puts in another
+// folder. Its uninstaller removes its files, its
 // shortcuts, its Open with entries and its PATH entry; no Focus uninstaller ever
 // named the data folder, so the notes stay.
 function EarlierInstallElsewhere(var Dir, Uninstaller: String): Boolean;
@@ -337,10 +361,10 @@ var
   Key: String;
 begin
   Result := False;
-  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + ExpandConstant('{#AppId}') + '_is1';
-  if not RegQueryStringValue(HKA, Key, 'InstallLocation', Dir) or (Trim(Dir) = '') then
+  Dir := EarlierInstallDir();
+  if Dir = '' then
     Exit;
-  Dir := RemoveBackslashUnlessRoot(Trim(Dir));
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + ExpandConstant('{#AppId}') + '_is1';
   if CompareText(Dir, RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0 then
     Exit;
   if not RegQueryStringValue(HKA, Key, 'UninstallString', Uninstaller) or (Trim(Uninstaller) = '') then

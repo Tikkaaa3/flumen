@@ -65,7 +65,8 @@ $pdf = @('crates/flumen/src/pdf/**', 'crates/flumen/build.rs', 'crates/flumen/ex
 #   session needs the real mouse and keyboard, so this script never runs it
 # check is selected by any change outside $needNothing. Its paths are code
 # only tests compile, and a file among them selects only the gates that
-# list it themselves, never through $everyGate.
+# list it themselves, never through $everyGate. A Tag is a release the gate
+# compares with, which the clone must have.
 $gates = @(
     @{ Name = 'check'; Run = 'first'; Args = @()
         Paths = @($embedded, 'crates/*/tests/**', '**/*_tests.rs', 'crates/flumen-model/src/timer/tests.rs',
@@ -141,7 +142,7 @@ $gates = @(
         Paths = @($float, 'scripts/check-replay.ps1') }
     # It builds the exe the other gates launch, as an installer build, which
     # can't replace it while one of them has it running.
-    @{ Name = 'check-installer'; Run = 'alone'; Args = @()
+    @{ Name = 'check-installer'; Run = 'alone'; Args = @(); Tag = 'flumen-v1.0.3'
         Paths = @('installer/**', 'scripts/build-installer.ps1', 'scripts/check-installer.ps1', 'scripts/fetch-pdfium.ps1') }
     @{ Name = 'check-pdfs'; Run = 'beside'; Args = @()
         Paths = @($pdf, $spaces, 'crates/flumen/src/settings.rs', 'crates/flumen/src/search.rs', 'scripts/check-pdfs.ps1') }
@@ -153,7 +154,7 @@ $gates = @(
         Paths = @('crates/flumen/src/**', 'scripts/check-keyboard.ps1', 'scripts/keyboard/**') }
     @{ Name = 'check-a11y'; Run = 'beside'; Args = @()
         Paths = @('crates/flumen/src/**', 'scripts/check-a11y.ps1', 'scripts/a11y/**') }
-    @{ Name = 'compare-pages'; Run = 'beside'; Args = @('-Baseline', '28aa981f')
+    @{ Name = 'compare-pages'; Run = 'beside'; Args = @(); Tag = 'flumen-v1.0.0'
         Paths = @($editor, $spaces, 'scripts/compare-pages.ps1') }
     @{ Name = 'check-pages'; Run = 'session'; Args = @()
         Paths = @($editor, 'scripts/check-pages.ps1') }
@@ -176,7 +177,7 @@ $gates = @(
 ) | ForEach-Object {
     $own = @($_.Paths | ForEach-Object { $_ })
     $paths = if ($_.Run -in 'beside', 'alone') { $everyGate + $own } else { $own }
-    [pscustomobject]@{ Name = $_.Name; Run = $_.Run; Long = [bool]$_.Long; Args = $_.Args; Own = $own; Paths = $paths; Script = "scripts\$($_.Name).ps1" }
+    [pscustomobject]@{ Name = $_.Name; Run = $_.Run; Long = [bool]$_.Long; Tag = $_.Tag; Args = $_.Args; Own = $own; Paths = $paths; Script = "scripts\$($_.Name).ps1" }
 }
 if ($TestGates) {
     $gates = @((Import-PowerShellDataFile (Join-Path $TestGates 'gates.psd1')).Gates | ForEach-Object {
@@ -250,6 +251,10 @@ if ($List) {
     exit 0
 }
 if (-not $selected) { exit 0 }
+foreach ($g in $selected | Where-Object { $_.Tag }) {
+    git rev-parse -q --verify "refs/tags/$($g.Tag)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { "$($g.Name) needs the release $($g.Tag), and this clone doesn't have that tag. Fetch the tags with: git fetch --tags"; exit 1 }
+}
 
 $logs = Join-Path ([IO.Path]::GetTempPath()) ("flumen-gates-{0:yyyyMMdd-HHmmss}-{1}" -f (Get-Date), $PID)
 New-Item -ItemType Directory -Force $logs | Out-Null
