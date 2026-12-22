@@ -1350,6 +1350,75 @@ fn a_note_made_private_after_an_app_used_it_is_gone_for_that_app() {
     }
 }
 
+/// A picture in two notes, one of them made private: an app may still place
+/// it, as it sees it in the other, whether it is in the text, on a card, or
+/// the cover, and whether or not that note was read since the start.
+#[test]
+fn a_picture_an_app_still_sees_in_another_note_can_be_placed_by_its_hash() {
+    for keeps in ["text", "card", "cover"] {
+        let mut bench = Bench::new();
+        let picture = bench.host.dir.0.join("shot.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 30, 30, 255]))
+            .save(&picture)
+            .unwrap();
+        let line = format!("![A shot]({})", picture.display());
+        bench.ok(
+            "create_page",
+            json!({ "title": "First", "folder": "Projects/Flumen", "markdown": line }),
+        );
+        let read = bench.ok(
+            "read",
+            json!({ "note": "Projects/Flumen/First", "detail": "full" }),
+        );
+        let hash = read["images"][0]["image_hash"].as_str().unwrap().to_owned();
+        let second = match keeps {
+            "text" => format!("![A shot](flumen-image:{hash})"),
+            "card" => "?? Which?\nThis.".to_owned(),
+            _ => "No picture.".to_owned(),
+        };
+        bench.ok(
+            "create_page",
+            json!({ "title": "Second", "folder": "Projects/Flumen", "markdown": second }),
+        );
+        if keeps == "cover" {
+            bench.ok(
+                "organize",
+                json!({ "notes": ["Projects/Flumen/Second"], "cover": hash }),
+            );
+        }
+        let scope = flumen_model::AiScope::new("ai");
+        let now = bench.host.now;
+        let lib = bench.host.library();
+        if keeps == "card" {
+            // The user drops the picture on the card.
+            let second = lib
+                .ai_resolve_note("Projects/Flumen/Second", &scope)
+                .unwrap();
+            let doc = lib.document(second).unwrap();
+            let start = doc.start().unwrap();
+            let token = flumen_model::image_token(flumen_model::ImageHash::parse(&hash).unwrap());
+            let edit = flumen_model::Edit::Insert {
+                range: doc.range(start, start).unwrap(),
+                text: token,
+                marks: Default::default(),
+                by: flumen_model::InsertBy::Paste,
+            };
+            let at = flumen_model::Selected::Text(flumen_model::Selection::caret(start));
+            lib.edit(second, at, edit, now).unwrap();
+        }
+        let note = lib
+            .ai_resolve_note("Projects/Flumen/First", &scope)
+            .unwrap();
+        let tag = lib.ai_tag_id("ai").unwrap();
+        lib.untag_space(note, tag).unwrap();
+        bench.host.reopen();
+        bench.ok(
+            "create_page",
+            json!({ "title": "Third", "markdown": format!("![Again](flumen-image:{hash})") }),
+        );
+    }
+}
+
 fn made_private_after(via: &str, whole_folder: bool) {
     let mut bench = Bench::new();
     bench.client["via"] = json!(via);
@@ -1532,6 +1601,47 @@ fn made_private_after(via: &str, whole_folder: bool) {
         let (said, failed) = ask_private(&mut bench, tool, args.clone(), &sent);
         assert!(failed, "{via}: {tool} {args} went through: {said}");
     }
+    // The picture's hash places it nowhere, and is answered as a hash of
+    // nothing is.
+    let file = bench.host.dir.0.join("copied.md");
+    let nothing = "0f".repeat(32);
+    let placed = |bench: &mut Bench, hash: &str| -> Vec<(String, bool)> {
+        std::fs::write(&file, format!("![x](flumen-image:{hash})")).unwrap();
+        [
+            (
+                "create_page",
+                json!({ "title": "Mine", "markdown": format!("![x](flumen-image:{hash})") }),
+            ),
+            ("create_page", json!({ "title": "Mine", "file": file.to_str() })),
+            (
+                "edit_page",
+                json!({ "note": "Loose note", "ops": [{ "op": "append", "markdown": format!("![x]({hash})") }] }),
+            ),
+            (
+                "edit_page",
+                json!({ "note": "Loose note", "ops": [{ "op": "append", "markdown": format!("?? Which? ![x](image:{hash})\nThis.") }] }),
+            ),
+            (
+                "create_canvas",
+                json!({ "title": "Mine", "canvas": { "nodes": [{ "image": hash }] } }),
+            ),
+            ("organize", json!({ "notes": ["Loose note"], "cover": hash })),
+        ]
+        .into_iter()
+        .map(|(tool, args)| {
+            let (said, failed) = ask_private(bench, tool, args, &sent);
+            (said.replace(hash, "HASH"), failed)
+        })
+        .collect()
+    };
+    let private = placed(&mut bench, &hash);
+    for (said, failed) in &private {
+        assert!(
+            *failed && said.contains("no image HASH is stored"),
+            "{via}: {said}"
+        );
+    }
+    assert_eq!(private, placed(&mut bench, &nothing), "{via}");
     // What only reads answers, and leaves it all out.
     let made_up = format!("{home}/No such note");
     let by_path = ask_private(&mut bench, "read", json!({ "note": path }), &sent).0;

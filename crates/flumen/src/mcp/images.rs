@@ -2,13 +2,14 @@
 //! picture itself sized for a model to look at, and images a model adds
 //! from a file on this PC.
 
+use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use flumen_model::export::{Asset, AssetSource};
 use flumen_model::{
-    BlockId, BlockKind, BoxId, Document, Image, ImageHash, ImportNote, ParsedBlock,
+    BlockId, BlockKind, BoxId, Document, Image, ImageHash, ImportNote, ParsedBlock, image_tokens,
 };
 use flumen_store::{ImageStore, PutError, read_image_file};
 use serde_json::{Value, json};
@@ -84,6 +85,69 @@ pub fn find_image(doc: &Document, raw: &str) -> Result<NoteImage, String> {
             ),
         }
     })
+}
+
+/// The stored images `text` names where a link's target goes, as an image
+/// line of a page or in a card's text, in any of the forms Flumen takes.
+pub fn named_in(text: &str) -> BTreeSet<ImageHash> {
+    let lower = text.to_ascii_lowercase();
+    lower
+        .match_indices("](")
+        .filter_map(|(at, open)| {
+            let target = lower[at + open.len()..].trim_start_matches([' ', '\t', '<']);
+            let hex = ["flumen-image:", "focus-image:", "image:"]
+                .iter()
+                .find_map(|scheme| target.strip_prefix(scheme))
+                .unwrap_or(target)
+                .trim_start_matches(' ');
+            ImageHash::parse(hex.get(..64)?)
+        })
+        .collect()
+}
+
+/// The stored images a call's `args` name: in any text, and as the value of
+/// an image, its hash, or a cover.
+pub fn named_by(args: &Value) -> BTreeSet<ImageHash> {
+    fn walk(value: &Value, out: &mut BTreeSet<ImageHash>) {
+        match value {
+            Value::String(text) => out.append(&mut named_in(text)),
+            Value::Array(items) => items.iter().for_each(|item| walk(item, out)),
+            Value::Object(map) => {
+                for (key, value) in map {
+                    if matches!(key.as_str(), "image" | "hash" | "cover")
+                        && let Some(raw) = value.as_str()
+                        && let Ok(Some(Source::Stored(hash))) = source_of(raw)
+                    {
+                        out.insert(hash);
+                    }
+                    walk(value, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(args, &mut out);
+    out
+}
+
+/// Every image in the note's text: its images, and those on its cards.
+pub fn held_by(doc: &Document) -> BTreeSet<ImageHash> {
+    doc.iter()
+        .flat_map(|(block, _)| match block.kind() {
+            BlockKind::Image { image, .. } => vec![image.hash],
+            _ => image_tokens(block.text())
+                .into_iter()
+                .map(|(_, hash)| hash)
+                .collect(),
+        })
+        .collect()
+}
+
+/// What an app hears about an image it can't place: one it can't see is
+/// answered as one Flumen doesn't have.
+pub fn not_stored(hash: ImageHash) -> String {
+    format!("no image {} is stored in Flumen", hash.to_hex())
 }
 
 /// What a model is told about an image without seeing it: its ids, pixel
@@ -314,9 +378,7 @@ fn has_scheme(raw: &str) -> bool {
 /// must be in Flumen.
 pub fn import(store: &ImageStore, source: &Source) -> Result<Image, String> {
     let bytes = match source {
-        Source::Stored(hash) => store
-            .read(*hash)
-            .map_err(|_| format!("no image {} is stored in Flumen", hash.to_hex()))?,
+        Source::Stored(hash) => store.read(*hash).map_err(|_| not_stored(*hash))?,
         Source::File(path) => read_file(path)?,
     };
     store.put(&bytes).map_err(|e| put_error(e, source))
@@ -597,6 +659,28 @@ pub fn resolve_canvas_images(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_names_stored_images_in_every_form_it_may_use() {
+        let hash = |byte: &str| byte.repeat(32);
+        let args = json!({
+            "cover": hash("a1"),
+            "canvas": { "nodes": [
+                { "image": format!("flumen-image:{}", hash("a2")) },
+                { "image": { "hash": hash("a3") } },
+                { "text": format!("?? ![x](image:{}) which?", hash("a4")) },
+                { "text": format!("a checksum {}", hash("ff")) },
+                { "image": r"C:\shots\a.png" },
+            ] },
+            "ops": [{ "markdown": format!(
+                "![one](FOCUS-IMAGE:{})\n![two]( <{}>)\n![web](https://x.test/a.png)",
+                hash("A5"),
+                hash("a6")
+            ) }],
+        });
+        let named: Vec<String> = named_by(&args).into_iter().map(ImageHash::to_hex).collect();
+        assert_eq!(named, ["a1", "a2", "a3", "a4", "a5", "a6"].map(hash));
+    }
 
     #[test]
     fn a_link_that_leads_off_this_pc_is_refused() {

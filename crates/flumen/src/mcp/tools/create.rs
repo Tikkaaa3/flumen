@@ -17,7 +17,7 @@ use super::places::{places, project_places};
 use super::read::PAGE_BLOCKS;
 use super::{
     Call, Host, Reply, auto_layout, call_text, diagram, full, keep_after, keys, load_visible,
-    note_ref, require_write, str_arg, tag_names, tags_normalized, text,
+    may_place, note_ref, require_write, str_arg, tag_names, tags_normalized, text,
 };
 use crate::editor::{check_canvas, measure_box};
 use crate::mcp::canvas_json::{
@@ -262,7 +262,9 @@ pub(super) async fn create_page<H: Host>(host: &mut H, call: &Call, args: &Value
         (Some(_), Some(_)) => return Err("file: give markdown or file, not both".into()),
         (_, Some(path)) => {
             let path = text_file(path)?;
-            Some(host.offload(move || read_text_file(&path)).await?)
+            let text = host.offload(move || read_text_file(&path)).await?;
+            may_place(host, call, note_images::named_in(&text)).await?;
+            Some(text)
         }
         _ => None,
     };

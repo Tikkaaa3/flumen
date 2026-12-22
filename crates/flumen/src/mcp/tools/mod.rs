@@ -41,12 +41,13 @@ mod timer;
 mod view;
 pub(super) mod workspace;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use flumen_model::{
-    AiAuthor, AiScope, BlockId, BoxId, ConnectionId, Day, Layout, ShapeId, Space, SpaceId,
-    TRASH_RETENTION_DAYS, TagName, Timestamp, parse_allowlist_tag,
+    AiAuthor, AiScope, BlockId, BoxId, ConnectionId, Day, ImageHash, Layout, ShapeId, Space,
+    SpaceId, TRASH_RETENTION_DAYS, TagName, Timestamp, parse_allowlist_tag,
 };
 use flumen_store::{ImageStore, Writer};
 use gpui::{TextSystem, WindowTextSystem};
@@ -63,6 +64,7 @@ pub(super) use places::home_move_names;
 #[allow(unused_imports)]
 pub use schema::tool_definitions;
 
+use super::images as note_images;
 use super::settings::McpSettings;
 use super::{connect, validate};
 use crate::shell::AppLibrary;
@@ -655,10 +657,55 @@ fn writes(name: &str, args: &Value) -> bool {
         && (name != "setup" || args.get("answers").is_some_and(|a| !a.is_null()))
 }
 
+/// Refuses a call that would place an image of `wanted` that no note the app
+/// sees now holds: an app keeps the hash of a picture in a note the user has
+/// since made private, and placing it would show it the picture again.
+pub(super) async fn may_place<H: Host>(
+    host: &mut H,
+    call: &Call,
+    mut wanted: BTreeSet<ImageHash>,
+) -> Result<(), String> {
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let notes: Vec<SpaceId> = host.lib(|lib| {
+        let mut unread = Vec::new();
+        for note in lib.ai_visible_notes(&call.scope) {
+            if let Some(cover) = note.cover() {
+                wanted.remove(&cover.image);
+            }
+            match lib.document(note.id()) {
+                Some(doc) => wanted.retain(|hash| !note_images::held_by(doc).contains(hash)),
+                None => unread.push(note.id()),
+            }
+        }
+        unread
+    });
+    for note in notes {
+        if wanted.is_empty() {
+            break;
+        }
+        // A note that can't be read holds nothing the app can see.
+        if host.load(note).await.is_err() {
+            continue;
+        }
+        let held = host.lib(|lib| lib.document(note).map(note_images::held_by));
+        wanted.retain(|hash| held.as_ref().is_none_or(|held| !held.contains(hash)));
+    }
+    match wanted.first() {
+        Some(hash) => Err(note_images::not_stored(*hash)),
+        None => Ok(()),
+    }
+}
+
 /// Runs tool `name` for `call`. The top-level `Index` is loaded first:
 /// its text says whether the home is `AI` or the older top level
 /// (`Library::ai_home`), which every tool's paths hang on.
 async fn run_tool<H: Host>(host: &mut H, call: &Call, name: &str, args: &Value) -> Reply {
+    // A tool that reads finds an image only in a note it may read.
+    if !matches!(name, "browse" | "search" | "read" | "view" | "context") {
+        may_place(host, call, note_images::named_by(args)).await?;
+    }
     let top = host.lib(|lib| lib.ai_folder_index(None, &call.scope));
     if let Some(top) = top
         && host.lib(|lib| lib.needs_document(top))
