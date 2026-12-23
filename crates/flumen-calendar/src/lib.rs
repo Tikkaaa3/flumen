@@ -6,6 +6,7 @@ pub mod event;
 pub mod google;
 pub mod ics;
 pub mod net;
+mod platform;
 pub mod rrule;
 pub mod service;
 pub mod zone;

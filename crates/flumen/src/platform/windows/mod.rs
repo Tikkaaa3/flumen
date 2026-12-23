@@ -12,7 +12,9 @@ use windows::UI::Notifications::{
 };
 use windows::core::HSTRING;
 
-mod art;
+use super::art::{self, Badge};
+use super::tray;
+
 mod backdrop;
 mod clipboard;
 mod cursors;
@@ -24,8 +26,8 @@ mod pipe;
 mod save;
 mod shortcuts;
 mod speech;
+mod system;
 mod toast_click;
-mod tray;
 mod version;
 
 pub use backdrop::acrylic;
@@ -35,8 +37,6 @@ pub use pick::{FileKind, pick_files, pick_folder};
 pub use pipe::PipeServer;
 pub use save::{SaveAsk, SaveKind, save_file};
 
-pub use art::Badge;
-pub use art::{Glyph, mix_oklab, spectrum, tile_rgba};
 pub use desk::{
     Applied, Effect, Effects, FirstInstance, Hwnd, Instance, Monitor, Outline, PhysRect, RoundRect,
     SeatKind, apply, claim_instance, dpi_of, is_hidden, monitor_of, monitors, request_close,
@@ -46,14 +46,14 @@ pub use desk::{
     Foreground, foreground, monitor_holding, pointer_in_client, pointer_monitor, pointer_on_shape,
     pointer_over, primary_button_down,
 };
-pub use desk::{set_window_icon, start_drag};
+pub use desk::{set_window_icon, small_icon_px, start_drag};
 pub use end_session::{
     HeldInput, ask_session_end, guard_session_end, session_end_saved, set_saves_failing,
 };
 pub use shortcuts::sync_app_icon_shortcuts;
 pub use speech::speak;
+pub use system::{file_identity, random_token, remote_drive, short_path, user_path, windows_dark};
 pub use toast_click::{CLICK_ARG, allow as allow_toast_click, serve_toast_click};
-pub use tray::{Hotkeys, OsEvent, OsEvents, OsSender, Refusal, Tray, TrayItem};
 pub use version::{
     caption_font, draws_top_line, pretend_windows_build, pretends_older_windows, windows_build,
 };
@@ -397,7 +397,7 @@ fn register_app_id_as(
     key.set_string("DisplayName", "Flumen")?;
     // The icon in a notification's header, in the tile that suits Windows'
     // own light or dark setting now. Without it the header has none.
-    if let Some(icon) = art::header_icon(art::windows_dark(), blue_accent()) {
+    if let Some(icon) = art::header_icon(windows_dark(), blue_accent()) {
         let _ = key.set_string("IconUri", icon.to_string_lossy().as_ref());
     }
     // Without it a toast still shows, so a failure here is not one.
@@ -455,7 +455,7 @@ fn toast_xml(title: &str, body: &str, badge: Badge) -> windows::core::Result<Xml
     let xml = XmlDocument::new()?;
     // The app's tile with a badge for what happened, beside the text, in
     // the palette of Windows' own light or dark setting.
-    let logo = art::logo(art::windows_dark(), blue_accent(), badge)
+    let logo = art::logo(windows_dark(), blue_accent(), badge)
         .map(|path| {
             format!(
                 "<image placement=\"appLogoOverride\" src=\"{}\"/>",

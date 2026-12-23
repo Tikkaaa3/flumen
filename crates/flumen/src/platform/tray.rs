@@ -13,7 +13,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use super::desk::{FirstInstance, Hwnd};
+use super::{FirstInstance, Hwnd};
 use crate::i18n::{tr, tx};
 
 /// What Windows tells the app.
@@ -298,8 +298,8 @@ impl Tray {
 /// white on a dark taskbar and ink on a light one, by the taskbar's own
 /// theme and not the app's, and the wave keeps the logo's colours.
 fn tray_image() -> Result<Icon, String> {
-    let n = super::desk::small_icon_px().clamp(16, 64);
-    let dark = super::art::windows_dark();
+    let n = super::small_icon_px().clamp(16, 64);
+    let dark = super::windows_dark();
     let ink = if dark { [255.; 3] } else { [27., 31., 46.] };
     Icon::from_rgba(super::art::glyph_rgba(ink, !dark, n), n, n).map_err(|error| error.to_string())
 }

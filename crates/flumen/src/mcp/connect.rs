@@ -20,6 +20,7 @@ use super::settings::McpSettings;
 use super::shared::{Body, Entry, Place, Shared};
 use super::tools::Client;
 use crate::loads;
+use crate::platform::{short_path, user_path};
 use crate::shell::AppLibrary;
 
 /// The most user skills Flumen reads from `Skills/`.
@@ -43,36 +44,6 @@ pub fn command_exe(app_exe: &Path) -> Option<PathBuf> {
     .find(|path| path.is_file())
 }
 
-/// `%VAR%` in a `PATH` entry, expanded from this process's environment.
-fn expand(entry: &str) -> String {
-    let mut out = String::new();
-    let mut rest = entry;
-    while let Some(start) = rest.find('%') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        match after.find('%') {
-            Some(end) => {
-                let name = &after[..end];
-                match std::env::var(name) {
-                    Ok(value) if !name.is_empty() => out.push_str(&value),
-                    _ => {
-                        out.push('%');
-                        out.push_str(name);
-                        out.push('%');
-                    }
-                }
-                rest = &after[end + 1..];
-            }
-            None => {
-                out.push_str(&rest[start..]);
-                rest = "";
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 fn same_dir(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| {
         p.to_string_lossy()
@@ -83,20 +54,6 @@ fn same_dir(a: &Path, b: &Path) -> bool {
             .to_lowercase()
     };
     norm(a) == norm(b)
-}
-
-/// The user's own `PATH`, as Windows keeps it for new terminals.
-fn user_path() -> Vec<PathBuf> {
-    let Ok(key) = windows_registry::CURRENT_USER.open("Environment") else {
-        return Vec::new();
-    };
-    let Ok(raw) = key.get_string("Path") else {
-        return Vec::new();
-    };
-    raw.split(';')
-        .filter(|entry| !entry.trim().is_empty())
-        .map(|entry| PathBuf::from(expand(entry.trim())))
-        .collect()
 }
 
 /// Whether `flumen` typed in a terminal runs `exe`: the first `flumen.exe`
@@ -134,17 +91,6 @@ pub fn command_text(exe: &Path) -> String {
         true => format!("\"{text}\""),
         false => text,
     }
-}
-
-fn short_path(path: &Path) -> Option<String> {
-    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
-    use windows::core::HSTRING;
-    let wide = HSTRING::from(path.as_os_str());
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: `wide` is NUL-terminated and `buf` is a writable buffer of
-    // its stated length.
-    let len = unsafe { GetShortPathNameW(&wide, Some(&mut buf)) } as usize;
-    (len > 0 && len < buf.len()).then(|| String::from_utf16_lossy(&buf[..len]))
 }
 
 /// The `flumen` command as an app should run it: `flumen` when that runs
@@ -585,17 +531,5 @@ mod tests {
             std::slice::from_ref(&root)
         ));
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn path_entries_expand_their_variables() {
-        // SAFETY: tests in this module don't read this variable elsewhere.
-        unsafe { std::env::set_var("FLUMEN_CONNECT_TEST_DIR", r"C:\Users\me") };
-        assert_eq!(
-            expand(r"%FLUMEN_CONNECT_TEST_DIR%\AppData\bin"),
-            r"C:\Users\me\AppData\bin"
-        );
-        assert_eq!(expand("%NOT_SET_ANYWHERE_X%\\x"), "%NOT_SET_ANYWHERE_X%\\x");
-        assert_eq!(expand("100%"), "100%");
     }
 }

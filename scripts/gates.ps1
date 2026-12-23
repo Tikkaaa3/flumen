@@ -47,7 +47,7 @@ $everyGate = @('scripts/notes-bar.ps1',
     'crates/flumen/src/editor/replay.rs', 'crates/flumen/src/report.rs', 'crates/flumen/src/clock.rs',
     'crates/flumen/src/theme.rs', 'crates/flumen/src/titlebar.rs', 'crates/flumen/src/rows.rs',
     'crates/flumen/src/text_field.rs', 'crates/flumen/src/loads.rs', 'crates/flumen/src/error_window.rs',
-    'crates/flumen/src/platform/mod.rs', 'crates/flumen/src/platform/desk.rs',
+    'crates/flumen/src/platform.rs', 'crates/flumen/src/platform/windows/mod.rs', 'crates/flumen/src/platform/windows/desk.rs',
     'scripts/win.ps1', 'scripts/gates.ps1'
 )
 
@@ -126,7 +126,7 @@ $gates = @(
     @{ Name = 'check-backup'; Run = 'beside'; Args = @()
         Paths = @('crates/flumen/src/settings.rs', 'crates/flumen/src/main.rs', 'crates/flumen-store/src/backup.rs', 'scripts/check-backup.ps1') }
     @{ Name = 'check-save-fail'; Run = 'beside'; Args = @()
-        Paths = @('crates/flumen/src/quit_ask.rs', 'crates/flumen/src/platform/end_session.rs', 'crates/flumen/src/settings.rs',
+        Paths = @('crates/flumen/src/quit_ask.rs', 'crates/flumen/src/platform/windows/end_session.rs', 'crates/flumen/src/settings.rs',
             'crates/flumen/src/main.rs', 'crates/flumen/src/float/mod.rs', 'crates/flumen-store/src/writer.rs',
             'crates/flumen-store/src/backup.rs', 'scripts/check-save-fail.ps1') }
     # The crash test kills a real app at random points, so a slow neighbour

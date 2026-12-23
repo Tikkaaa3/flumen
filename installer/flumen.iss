@@ -34,7 +34,7 @@
   #define LegacyFileProgId "Focus.File"
 #endif
 ; The class a click on a notification calls, which the app registers before
-; Windows 11 (crates\flumen\src\platform\toast_click.rs). scripts\check-installer.ps1
+; Windows 11 (crates\flumen\src\platform\windows\toast_click.rs). scripts\check-installer.ps1
 ; passes one of its own, so its uninstall never removes a real one.
 #ifndef ToastClass
   #define ToastClass "{{7E0B9F5C-3C1A-4D0E-9A56-52D1F8C4B7A3}"
@@ -232,7 +232,7 @@ end;
 
 // The flumen command's folder on the per-user PATH (HKCU\Environment). The app
 // adds it when the user connects an AI app that uses the command
-// (crates/flumen/src/platform/path_env.rs, with the same rules); setup never
+// (crates/flumen/src/platform/windows/path_env.rs, with the same rules); setup never
 // adds it, and an upgrade leaves it as it is. Uninstall removes only that one
 // entry: every other entry, its order, and the value's type stay as they were. REG_EXPAND_SZ keeps %USERPROFILE% and
 // the like working; a REG_SZ Path stays REG_SZ, so nothing in it that looks

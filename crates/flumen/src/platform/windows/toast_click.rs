@@ -225,7 +225,7 @@ mod tests {
     /// The installer removes the key of the class the app registers.
     #[test]
     fn the_installer_names_the_same_class() {
-        let script = include_str!("../../../../installer/flumen.iss");
+        let script = include_str!("../../../../../installer/flumen.iss");
         assert!(script.contains(&format!(
             "#define ToastClass \"{{{}\"",
             braced(&CLICK_CLASS)

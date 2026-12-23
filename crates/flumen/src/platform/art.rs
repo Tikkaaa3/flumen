@@ -827,15 +827,6 @@ pub fn logo(dark: bool, blue: bool, badge: Badge) -> Option<PathBuf> {
     Some(path)
 }
 
-/// Whether Windows' own surfaces (the taskbar and notifications) are dark,
-/// which can differ from the apps' setting. Light when Windows won't say.
-pub fn windows_dark() -> bool {
-    windows_registry::CURRENT_USER
-        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-        .and_then(|key| key.get_u32("SystemUsesLightTheme"))
-        .is_ok_and(|light| light == 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

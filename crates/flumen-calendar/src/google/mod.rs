@@ -2,7 +2,6 @@
 //! event's JSON means to Flumen. Flumen asks for exactly two scopes: reading
 //! calendars, and writing only calendars Flumen created.
 
-pub mod credential;
 pub mod oauth;
 pub mod sync;
 
@@ -18,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::event::{Event, When};
 use crate::net::{Http, Request, Response, encode};
+pub use crate::platform::credential;
 use crate::zone::{Local, Zone};
 
 /// What a sign-in asks for, and nothing wider: the list of calendars, the

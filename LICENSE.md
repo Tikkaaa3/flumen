@@ -10,7 +10,7 @@ its own license:
 - `crates/flumen/src/text_field.rs`, adapted from GPUI's `examples/input.rs`,
   including the project's changes to it (Apache-2.0, as in
   `vendor/gpui-pre/LICENSE-APACHE`);
-- the cursor outlines in `crates/flumen/src/platform/cursors.rs`, drawn from
+- the cursor outlines in `crates/flumen/src/platform/windows/cursors.rs`, drawn from
   Phosphor Icons (MIT, notice in `installer/notices/phosphor.txt`);
 - the Flumen skill templates in `crates/flumen/skill/`, which Flumen copies into
   connected AI apps (MIT, `crates/flumen/skill/LICENSE`);

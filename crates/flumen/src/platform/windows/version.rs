@@ -97,7 +97,7 @@ mod tests {
     /// Setup refuses a Windows older than 10 version 1903.
     #[test]
     fn the_installer_names_the_oldest_windows() {
-        let script = include_str!("../../../../installer/flumen.iss").replace('\r', "");
+        let script = include_str!("../../../../../installer/flumen.iss").replace('\r', "");
         assert!(script.contains("\nMinVersion=10.0.18362\n"));
     }
 

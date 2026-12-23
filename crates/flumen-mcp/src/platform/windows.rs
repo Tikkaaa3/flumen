@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Pipes::WaitNamedPipeW;
 use windows::core::HSTRING;
 
+use crate::detect::parent_chain;
+
 /// Maximum IPC frame size (16 MiB, matching Flumen's `PipeServer`).
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
-/// Canonical folder identity matching `flumen`'s `platform::desk::folder_identity`.
+/// Canonical folder identity matching `flumen`'s `platform::windows::desk::folder_identity`.
 pub fn folder_identity(data_dir: &Path) -> String {
     let full = std::fs::canonicalize(data_dir)
         .or_else(|_| std::path::absolute(data_dir))
@@ -476,6 +478,43 @@ unsafe extern "system" fn close_requests(
         // SAFETY: the arguments are the ones Windows passed in.
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
+}
+
+/// The file names of this process's parents, nearest first, read from a
+/// snapshot of the running processes.
+pub fn parent_process_names() -> Vec<String> {
+    use std::collections::HashMap;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut table: HashMap<u32, (u32, String)> = HashMap::new();
+    // SAFETY: the snapshot handle is closed below; each entry is a plain
+    // struct the calls fill in, with its size set as they require.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return Vec::new();
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            table.insert(entry.th32ProcessID, (entry.th32ParentProcessID, name));
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    parent_chain(std::process::id(), &table)
 }
 
 #[cfg(test)]

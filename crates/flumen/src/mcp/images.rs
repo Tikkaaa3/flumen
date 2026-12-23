@@ -15,6 +15,7 @@ use flumen_store::{ImageStore, PutError, read_image_file};
 use serde_json::{Value, json};
 
 use crate::editor::{canvas_image_width, page_image_width, upright_image};
+use crate::platform::remote_drive;
 
 /// The longest side an image is sent at unless the call asks otherwise:
 /// enough to read a screenshot, and about what vision models take in.
@@ -450,17 +451,6 @@ pub fn stays_local(path: &Path) -> Result<(), String> {
         }
     }
     Err(NETWORK_PATH.into())
-}
-
-/// Whether drive `letter` is a network drive, as Windows' own table of
-/// mapped drives says (no host is contacted).
-fn remote_drive(letter: u8) -> bool {
-    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
-    use windows::core::HSTRING;
-    const DRIVE_REMOTE: u32 = 4;
-    let root = HSTRING::from(format!("{}:\\", char::from(letter)));
-    // SAFETY: `root` is a NUL-terminated wide string that lives across the call.
-    unsafe { GetDriveTypeW(&root) == DRIVE_REMOTE }
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>, String> {

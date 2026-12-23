@@ -6,6 +6,7 @@
 //! database.
 
 use crate::i18n::tr;
+pub use crate::platform::random_token;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -434,28 +435,6 @@ impl McpSettings {
             .unwrap_or_else(|_| self.to_json_value().to_string());
         flumen_store::write_atomic(&Self::file_path(data_dir), pretty.as_bytes())
     }
-}
-
-/// A new random token: 32 random bytes from Windows' generator, as hex.
-pub fn random_token() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    use windows::Win32::Security::Cryptography::{
-        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
-    };
-    let mut bytes = [0u8; 32];
-    // SAFETY: the buffer is 32 bytes long, and no algorithm handle is
-    // needed with the system's preferred generator.
-    let status = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
-    if status.is_err() {
-        // Still nothing another process could guess: the standard
-        // library's hash keys come from the system's randomness too.
-        for (ix, chunk) in bytes.chunks_mut(8).enumerate() {
-            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-            hasher.write_usize(ix);
-            chunk.copy_from_slice(&hasher.finish().to_le_bytes());
-        }
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The command an AI app's config runs to reach Flumen: this `flumen.exe`

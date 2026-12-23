@@ -35,7 +35,7 @@ pub use view::{HERO, HERO_TITLE, HERO_TITLE_LINE, PdfView, bind_keys};
 
 use crate::clock::Clock;
 use crate::keys;
-use crate::platform::PathAnswer;
+use crate::platform::{PathAnswer, file_identity};
 use crate::replay::{probe, probing};
 use crate::shell::AppLibrary;
 use crate::theme::Theme;
@@ -377,21 +377,6 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     }
     let full = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_owned());
     flumen_model::same_path(&full(a).to_string_lossy(), &full(b).to_string_lossy())
-}
-
-/// The volume serial number and file index of the file at `path`, which
-/// every name of one file shares. `None` when it can't be opened.
-fn file_identity(path: &Path) -> Option<(u32, u64)> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-    };
-    let file = std::fs::File::open(path).ok()?;
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
-    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    Some((info.dwVolumeSerialNumber, index))
 }
 
 fn file_name(path: &Path) -> String {

@@ -961,7 +961,7 @@ impl FirstInstance {
         rx
     }
 
-    pub(super) fn listen(self, events: OsSender) {
+    pub(in crate::platform) fn listen(self, events: OsSender) {
         let Some(event) = self.event else { return };
         std::thread::Builder::new()
             .name("flumen-instance".into())

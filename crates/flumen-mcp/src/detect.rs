@@ -15,6 +15,8 @@
 //!   `COPILOT_CLI`, or `COPILOT_MODEL`. Pi: its `.pi\agent` folder on `PATH`.
 //! - Windsurf sets nothing known, so only its process name finds it.
 
+pub use crate::platform::parent_process_names;
+
 /// Every app key Flumen knows, with the name note history shows.
 pub const APPS: &[(&str, &str)] = &[
     ("claude", "Claude Code"),
@@ -135,46 +137,12 @@ fn from_process(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The file names of this process's parents, nearest first, read from a
-/// snapshot of the running processes.
-pub fn parent_process_names() -> Vec<String> {
-    use std::collections::HashMap;
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
-
-    let mut table: HashMap<u32, (u32, String)> = HashMap::new();
-    // SAFETY: the snapshot handle is closed below; each entry is a plain
-    // struct the calls fill in, with its size set as they require.
-    unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return Vec::new();
-        };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
-        while more {
-            let len = entry
-                .szExeFile
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            table.insert(entry.th32ProcessID, (entry.th32ParentProcessID, name));
-            more = Process32NextW(snapshot, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snapshot);
-    }
-    parent_chain(std::process::id(), &table)
-}
-
 /// Walks up from `pid`, at most 32 steps, stopping at a loop (a parent id
 /// that Windows has since given to another process can make one).
-fn parent_chain(pid: u32, table: &std::collections::HashMap<u32, (u32, String)>) -> Vec<String> {
+pub(crate) fn parent_chain(
+    pid: u32,
+    table: &std::collections::HashMap<u32, (u32, String)>,
+) -> Vec<String> {
     let mut names = Vec::new();
     let mut seen = std::collections::HashSet::from([pid]);
     let mut current = pid;
