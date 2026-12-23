@@ -4336,6 +4336,22 @@ msgstr ""
 "\n"
 "Dữ liệu của bạn không bị mất: Flumen sẽ thử khôi phục lại vào lần khởi động tới. Nếu lỗi này vẫn lặp lại, hãy đóng mọi chương trình có thể đang dùng thư mục {folder} rồi khởi động lại Flumen."
 
+#. A message box shown when Flumen can't start because Windows can't start
+#. Direct3D, which draws its windows. {error} is the reason, in English.
+#: main.rs
+msgid ""
+"Flumen could not start its graphics (Direct3D).\n"
+"\n"
+"{error}\n"
+"\n"
+"Restart your PC or update its graphics driver, then start Flumen again. Your notes are safe."
+msgstr ""
+"Flumen không thể khởi động đồ họa (Direct3D).\n"
+"\n"
+"{error}\n"
+"\n"
+"Hãy khởi động lại PC hoặc cập nhật trình điều khiển đồ họa, rồi khởi động lại Flumen. Ghi chú của bạn vẫn an toàn."
+
 #. A message box shown when Flumen starts while a restore of a backup waits and
 #. another Flumen window is still open.
 #: main.rs

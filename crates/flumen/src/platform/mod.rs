@@ -24,7 +24,9 @@ mod pipe;
 mod save;
 mod shortcuts;
 mod speech;
+mod toast_click;
 mod tray;
+mod version;
 
 pub use backdrop::acrylic;
 pub use clipboard::{copy_png, holds_box_picture};
@@ -50,7 +52,11 @@ pub use end_session::{
 };
 pub use shortcuts::sync_app_icon_shortcuts;
 pub use speech::speak;
+pub use toast_click::{CLICK_ARG, allow as allow_toast_click, serve_toast_click};
 pub use tray::{Hotkeys, OsEvent, OsEvents, OsSender, Refusal, Tray, TrayItem};
+pub use version::{
+    caption_font, draws_top_line, pretend_windows_build, pretends_older_windows, windows_build,
+};
 
 /// Opens a link's address in the default browser, or a `mailto:` one in
 /// the mail app, through the shell's open verb. Only a `WebUrl` gets here,
@@ -162,7 +168,9 @@ pub const UI_FONT: &str = "Segoe UI";
 pub const MONO_FONT: &str = "Consolas";
 
 /// Windows 11's icon font, the source of the caption button glyphs.
-pub const CAPTION_FONT: &str = "Segoe Fluent Icons";
+pub const FLUENT_ICONS: &str = "Segoe Fluent Icons";
+/// Windows 10's, with the same glyphs. `caption_font` picks between them.
+pub const MDL2_ICONS: &str = "Segoe MDL2 Assets";
 pub const GLYPH_MINIMIZE: &str = "\u{E921}";
 pub const GLYPH_MAXIMIZE: &str = "\u{E922}";
 pub const GLYPH_RESTORE: &str = "\u{E923}";
@@ -346,8 +354,6 @@ fn blue_accent() -> bool {
 /// above the toast from its registry key.
 pub const APP_ID: &str = "Flumen.App";
 
-/// Registers `APP_ID` under the current user, so an unpackaged app can show
-/// toasts under it with the name Flumen. Writing it again changes nothing.
 /// Whether Windows is set to show no animations, under Settings,
 /// Accessibility, Visual effects.
 pub fn reduced_motion() -> bool {
@@ -367,14 +373,40 @@ pub fn reduced_motion() -> bool {
     asked.is_ok() && !animates.as_bool()
 }
 
+/// Registers `APP_ID` under the current user, so an unpackaged app can show
+/// toasts under it with the name Flumen. Writing it again changes nothing.
+/// Before Windows 11 it also names the class a click on a toast calls (see
+/// `toast_click`), which keeps a missed one in Action Center.
 pub fn register_app_id() -> windows::core::Result<()> {
+    let activator = toast_click::registers(windows_build())
+        .then(|| std::env::current_exe().ok())
+        .flatten()
+        .map(|exe| (toast_click::CLICK_CLASS, toast_click::command_for(&exe)));
+    register_app_id_as(APP_ID, activator)
+}
+
+/// Registers `app_id`, and `activator`, a class and the command that serves
+/// it, when there is one. The class goes in first, so the app id never names
+/// one that is not there.
+fn register_app_id_as(
+    app_id: &str,
+    activator: Option<(windows::core::GUID, String)>,
+) -> windows::core::Result<()> {
     let key = windows_registry::CURRENT_USER
-        .create(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
+        .create(format!(r"Software\Classes\AppUserModelId\{app_id}"))?;
     key.set_string("DisplayName", "Flumen")?;
     // The icon in a notification's header, in the tile that suits Windows'
     // own light or dark setting now. Without it the header has none.
     if let Some(icon) = art::header_icon(art::windows_dark(), blue_accent()) {
         let _ = key.set_string("IconUri", icon.to_string_lossy().as_ref());
+    }
+    // Without it a toast still shows, so a failure here is not one.
+    if let Some((class, command)) = activator {
+        let named = toast_click::register_class(&class, &command)
+            .and_then(|()| key.set_string("CustomActivator", toast_click::braced(&class)));
+        if let Err(error) = named {
+            eprintln!("flumen: a click on a notification will not open Flumen: {error}");
+        }
     }
     Ok(())
 }
@@ -686,6 +718,47 @@ mod tests {
         assert_eq!(key.as_deref().ok(), Some("Flumen"));
         assert_eq!(setting.ok(), Some(NotificationSetting::Enabled));
         assert!(shown.is_ok());
+    }
+
+    /// Under an app id and a class of the test's own: the app id names the
+    /// class, and the class its command, only when there is one. Windows 11
+    /// gets the two values it always had and nothing else.
+    #[test]
+    fn an_app_id_names_a_click_class_only_when_given_one() {
+        use windows_registry::CURRENT_USER;
+        let app_id = format!("Flumen.Test.{}", std::process::id());
+        let app_key = format!(r"Software\Classes\AppUserModelId\{app_id}");
+        let class = windows::core::GUID::from_u128(
+            0x5b0e_77d1_2f0c_4a55_8e21_0000_0000_0000 + u128::from(std::process::id()),
+        );
+        let class_key = format!(r"Software\Classes\CLSID\{}", toast_click::braced(&class));
+        struct Gone(Vec<String>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                for key in &self.0 {
+                    let _ = CURRENT_USER.remove_tree(key);
+                }
+            }
+        }
+        let _gone = Gone(vec![app_key.clone(), class_key.clone()]);
+
+        register_app_id_as(&app_id, None).unwrap();
+        let key = CURRENT_USER.open(&app_key).unwrap();
+        let mut names: Vec<String> = key.values().unwrap().map(|(name, _)| name).collect();
+        names.sort();
+        names.retain(|name| name != "IconUri");
+        assert_eq!(names, ["DisplayName"]);
+        assert!(CURRENT_USER.open(&class_key).is_err());
+
+        register_app_id_as(&app_id, Some((class, "a command".into()))).unwrap();
+        assert_eq!(
+            key.get_string("CustomActivator").unwrap(),
+            toast_click::braced(&class)
+        );
+        let server = CURRENT_USER
+            .open(format!(r"{class_key}\LocalServer32"))
+            .unwrap();
+        assert_eq!(server.get_string("").unwrap(), "a command");
     }
 
     fn copy_dir(from: &Path, to: &Path) {

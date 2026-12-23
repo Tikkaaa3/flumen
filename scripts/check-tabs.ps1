@@ -28,6 +28,9 @@
 # the pane's new width in the first frame after each press, and each
 # shown tab's name says its pane. Last, the pointer crosses the caption
 # buttons, each of which lights in turn.
+# The same window as an older Windows shows it has the line along its top
+# edge and Windows 10's icon font for those buttons; without that it has
+# neither.
 # A run on Home: the last tab closed by its x, Ctrl+W and each menu leaves an
 # empty strip, a note opened from anywhere is then the only tab, and Home is
 # still there after a restart.
@@ -434,6 +437,18 @@ $lit = @($splitRun.Lines | Where-Object { $_ -match '^caption-lit ' } | ForEach-
 $order = @($lit | ForEach-Object Lit) -join ' '
 Check ($order -match '(^| )min max close -$') "the pointer over minimize, maximize, and close lights each in turn and only it, and none once it leaves for a tab ($order)"
 "INFO caption button lit after the pointer's move, ms: $(@($lit | Select-Object -Last 4 | ForEach-Object { "$($_.Lit) $($_.Ms)" }) -join ', ')"
+
+# Before Windows 11 the window draws a line along its top edge and takes
+# the caption buttons from the older icon font; on Windows 11 neither.
+$lookSteps = @(Wait 'caption-close'; Pause 300)
+$looks = foreach ($build in '22000', '19045') {
+    $run = Invoke-Flumen (Join-Path $Data "look$build") (Save-Replay "look$build" $lookSteps) @('--windows-build', $build) -Fresh
+    [pscustomobject]@{ Ran = (Ran $run $lookSteps); Look = (Line $run '^window-look '); Painted = (Line $run '^probes-painted ') }
+}
+if ([Environment]::OSVersion.Version.Build -ge 22000) {
+    Check ($looks[0].Ran -and $looks[0].Look -ceq 'window-look build=22000 font="Segoe Fluent Icons" blur=true' -and $looks[0].Painted -notmatch '[=,]top-line(,|$)') "on Windows 11 the caption buttons keep its icon font, the companion its blur, and no line is drawn along the top ($($looks[0].Look))"
+}
+Check ($looks[1].Ran -and $looks[1].Look -ceq 'window-look build=19045 font="Segoe MDL2 Assets" blur=false' -and $looks[1].Painted -match '[=,]top-line(,|$)') "on Windows 10 they take its icon font, the companion has no blur, and a line is drawn along the top ($($looks[1].Look))"
 
 # 16. A note page flows to its pane: split, each pane keeps the note's own
 # zoom, 100% here, and reflows its text, with the same part at the top. A

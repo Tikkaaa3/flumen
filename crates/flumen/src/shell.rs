@@ -1771,6 +1771,7 @@ impl Render for Shell {
                     )
                     .children(edge),
             )
+            .children(crate::titlebar::top_line(window, &theme))
             .children(self.search.clone())
             .children(self.keys_sheet.clone())
             .child(frame_end())

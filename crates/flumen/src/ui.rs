@@ -44,6 +44,7 @@ use gpui::{
 
 use crate::editor::icons::{self, Glyph};
 use crate::keys;
+use crate::platform;
 use crate::theme::Theme;
 
 pub const TEXT_XS: f32 = 11.;
@@ -92,12 +93,15 @@ const DISPLAY_FACE: &str = "Segoe UI Variable Display";
 const FALLBACK_FACE: &str = "Segoe UI";
 
 static FACES: OnceLock<(&'static str, &'static str)> = OnceLock::new();
+static CAPTION_FACE: OnceLock<&'static str> = OnceLock::new();
 
 /// Picks the faces once, from the fonts Windows has, before the first
 /// window draws.
 pub fn init_faces(cx: &App) {
     let names = cx.text_system().all_font_names();
-    let has = |face: &str| names.iter().any(|name| name == face);
+    // A replay that pretends an older Windows has none of 11's fonts.
+    let older = platform::pretends_older_windows();
+    let has = |face: &str| !older && names.iter().any(|name| name == face);
     let text = if has(TEXT_FACE) {
         TEXT_FACE
     } else {
@@ -109,6 +113,18 @@ pub fn init_faces(cx: &App) {
         FALLBACK_FACE
     };
     let _ = FACES.set((text, display));
+    let _ = CAPTION_FACE.set(platform::caption_font(
+        platform::windows_build(),
+        has(platform::FLUENT_ICONS),
+    ));
+}
+
+/// The caption buttons' icon font.
+pub fn caption_face() -> &'static str {
+    CAPTION_FACE
+        .get()
+        .copied()
+        .unwrap_or(platform::FLUENT_ICONS)
 }
 
 /// The interface's text face.

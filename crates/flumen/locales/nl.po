@@ -4358,6 +4358,22 @@ msgstr ""
 "\n"
 "Je gegevens zijn niet verloren: het herstellen wordt opnieuw geprobeerd wanneer Flumen de volgende keer start. Blijft dit gebeuren, sluit dan alle programma’s die de map {folder} kunnen gebruiken en start Flumen opnieuw."
 
+#. A message box shown when Flumen can't start because Windows can't start
+#. Direct3D, which draws its windows. {error} is the reason, in English.
+#: main.rs
+msgid ""
+"Flumen could not start its graphics (Direct3D).\n"
+"\n"
+"{error}\n"
+"\n"
+"Restart your PC or update its graphics driver, then start Flumen again. Your notes are safe."
+msgstr ""
+"Flumen kon de grafische weergave (Direct3D) niet starten.\n"
+"\n"
+"{error}\n"
+"\n"
+"Start je pc opnieuw op of werk het grafische stuurprogramma bij en start Flumen daarna opnieuw. Je notities zijn veilig."
+
 #. A message box shown when Flumen starts while a restore of a backup waits and
 #. another Flumen window is still open.
 #: main.rs

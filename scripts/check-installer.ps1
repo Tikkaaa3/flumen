@@ -65,6 +65,9 @@ $id = "FlumenInstallerCheck$PID"
 $name = "Flumen installer check $PID"
 $progId = "FlumenInstallerCheck$PID.PDF"
 $fileProgId = "FlumenInstallerCheck$PID.File"
+# The key uninstall removes for the click on a notification, which only an
+# installed Flumen before Windows 11 has.
+$toastClass = "FlumenInstallerCheck$PID"
 # What the setup takes out of an install from before Flumen had its name. This
 # run's own, so a real one is never touched.
 $legacyDefines = "LegacyPdfProgId=FlumenInstallerCheck$PID.LegacyPDF", "LegacyFileProgId=FlumenInstallerCheck$PID.LegacyFile"
@@ -92,7 +95,7 @@ if (-not $OldSource) {
     if ($LASTEXITCODE -ne 0) { throw "this clone has no tag $OldTag, whose setup is updated from. Fetch the tags with: git fetch --tags" }
 }
 
-$setup = & "$PSScriptRoot\build-installer.ps1" -OutDir (Join-Path $Data 'out') -Define "AppId=$id", "AppName=$name", "PdfProgId=$progId", "FileProgId=$fileProgId", $legacyDefines[0], $legacyDefines[1] | Select-Object -Last 1
+$setup = & "$PSScriptRoot\build-installer.ps1" -OutDir (Join-Path $Data 'out') -Define "AppId=$id", "AppName=$name", "PdfProgId=$progId", "FileProgId=$fileProgId", "ToastClass=$toastClass", $legacyDefines[0], $legacyDefines[1] | Select-Object -Last 1
 "setup $setup $('{0:N1}' -f ((Get-Item $setup).Length / 1MB)) MB"
 
 # The earlier release's setup, from its own script.

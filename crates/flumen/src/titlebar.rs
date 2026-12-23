@@ -5,9 +5,7 @@ use gpui::{
     Pixels, Styled, Task, Window, WindowControlArea, canvas, div, point, prelude::*, px, white,
 };
 
-use crate::platform::{
-    self, CAPTION_FONT, GLYPH_CLOSE, GLYPH_MAXIMIZE, GLYPH_MINIMIZE, GLYPH_RESTORE,
-};
+use crate::platform::{self, GLYPH_CLOSE, GLYPH_MAXIMIZE, GLYPH_MINIMIZE, GLYPH_RESTORE};
 use crate::replay;
 use crate::report::SplitReport;
 use crate::theme::Theme;
@@ -31,6 +29,7 @@ pub fn title_bar(
     theme: &Theme,
 ) -> impl IntoElement {
     div()
+        .relative()
         .flex()
         .flex_none()
         .h(px(HEIGHT))
@@ -49,6 +48,24 @@ pub fn title_bar(
                 .child(title),
         )
         .child(caption_buttons(resizable, window, cx, theme))
+        .children(top_line(window, theme))
+}
+
+/// The one-pixel line along a window's top edge, over what is there. Windows
+/// frames the other three sides, and from Windows 11 this one too, so there
+/// is none to draw then, nor while the window is maximized. Its parent must
+/// be `relative` and start at the window's top.
+pub fn top_line(window: &Window, theme: &Theme) -> Option<impl IntoElement + use<>> {
+    platform::draws_top_line(platform::windows_build(), window.is_maximized()).then(|| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(1.))
+            .bg(theme.line_2)
+            .child(replay::probe("top-line", 0))
+    })
 }
 
 /// Which caption button is lit, kept here rather than by a GPUI `hover`
@@ -226,7 +243,7 @@ fn caption_button(
         .h_full()
         .items_center()
         .justify_center()
-        .font_family(CAPTION_FONT)
+        .font_family(crate::ui::caption_face())
         .text_size(px(10.))
         .text_color(theme.muted)
         .window_control_area(area)

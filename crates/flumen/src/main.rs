@@ -50,7 +50,10 @@ mod ticker;
 mod titlebar;
 mod ui;
 
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use flumen_model::{Hotkey, Library};
@@ -89,6 +92,8 @@ struct Args {
     replay: Option<Vec<replay::Step>>,
     appearance: Option<WindowAppearance>,
     toolbar: Option<theme::ToolbarStyle>,
+    /// `--windows-build`: the Windows build a replay pretends.
+    windows_build: Option<u32>,
     /// `--language`: the interface language for this launch, unsaved.
     language: Option<i18n::Choice>,
     clock_offset_ms: i64,
@@ -140,6 +145,10 @@ impl Args {
     /// clock that far from the system's, and the app prints the offset as
     /// `clock-offset=<ms>` when it quits, so a check can restart on the
     /// same timeline.
+    /// `--windows-build <build>` makes a replay look as it does on that build
+    /// of Windows, such as 19045 for Windows 10 22H2: the caption buttons'
+    /// font, the line along the window's top, and the companion's tint.
+    /// Without a replay it is refused.
     /// `--google-endpoint <url>` talks to a stand-in for Google on this
     /// computer, such as `http://127.0.0.1:5000`, and takes no other host.
     /// `--google-task-calendar <name>` gives Flumen's own calendar in Google
@@ -164,6 +173,7 @@ impl Args {
         let mut replay = None;
         let mut appearance = None;
         let mut toolbar = None;
+        let mut windows_build = None;
         let mut language = None;
         let mut clock_offset_ms = 0;
         let mut google_endpoint = None;
@@ -252,6 +262,15 @@ impl Args {
                             .ok_or("--toolbar needs dock or ribbon")?,
                     );
                 }
+                Some("--windows-build") => {
+                    let build: u32 = args
+                        .next()
+                        .as_ref()
+                        .and_then(|a| a.to_str())
+                        .and_then(|a| a.parse().ok())
+                        .ok_or("--windows-build needs a build number such as 19045")?;
+                    windows_build = Some(build);
+                }
                 Some("--language") => {
                     let code = args.next();
                     language = Some(
@@ -265,6 +284,9 @@ impl Args {
                 _ if !arg.to_string_lossy().starts_with("--") => open.push(PathBuf::from(arg)),
                 _ => return Err(format!("unknown argument {}", arg.display())),
             }
+        }
+        if windows_build.is_some() && replay.is_none() {
+            return Err("--windows-build is only for a --replay".into());
         }
         let default_data_dir = data_dir.is_none();
         let data_dir = data_dir
@@ -296,6 +318,7 @@ impl Args {
             replay,
             appearance,
             toolbar,
+            windows_build,
             language,
             clock_offset_ms,
             google_endpoint,
@@ -339,9 +362,39 @@ fn restore_failure(error: &std::io::Error, data_dir: &Path) -> String {
 
 /// Reads the Language setting before the app starts, so a box shown before
 /// the window opens speaks the chosen language.
-fn load_language_early(args: &Args) {
-    let text = std::fs::read(args.data_dir.join("appearance.json")).ok();
-    i18n::load(text.as_deref(), args.language);
+fn load_language_early(data_dir: &Path, language: Option<i18n::Choice>) {
+    let text = std::fs::read(data_dir.join("appearance.json")).ok();
+    i18n::load(text.as_deref(), language);
+}
+
+/// Runs the app and returns when it quits. `Err` holds the reason when it
+/// ended before the app's own code began: the framework panics when Direct3D,
+/// which draws every window, can't start. The app sets the flag it is given
+/// as its first step, and a panic after that goes on as it would without this.
+fn run_app(run: impl FnOnce(Rc<Cell<bool>>)) -> Result<(), String> {
+    let begun = Rc::new(Cell::new(false));
+    let flag = begun.clone();
+    let Err(panic) = catch_unwind(AssertUnwindSafe(|| run(flag))) else {
+        return Ok(());
+    };
+    if begun.get() {
+        resume_unwind(panic);
+    }
+    Err(panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+        .unwrap_or_default())
+}
+
+/// What a launch says when the graphics could not start.
+fn graphics_failure(reason: &str) -> String {
+    trf!(
+        "Flumen could not start its graphics (Direct3D).\n\n{error}\n\n\
+         Restart your PC or update its graphics driver, then start Flumen \
+         again. Your notes are safe.",
+        error = reason
+    )
 }
 
 /// What a launch says when a restore is still pending after the old instance
@@ -360,6 +413,14 @@ fn restore_still_waiting(pending_before: bool, pending_after: bool) -> bool {
 }
 
 fn main() {
+    // `flumen.exe --notification-click` answers one click on a notification,
+    // for COM, and opens no window itself.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == platform::CLICK_ARG)
+    {
+        std::process::exit(platform::serve_toast_click());
+    }
     // `flumen.exe --mcp` is the MCP bridge an AI app starts once the user
     // connects it in Settings. It speaks MCP on stdin and stdout and never
     // opens a window, takes the single-instance claim, or opens the store.
@@ -385,6 +446,9 @@ fn main() {
         eprintln!("flumen: {problem}");
         std::process::exit(2);
     });
+    if let Some(build) = args.windows_build {
+        platform::pretend_windows_build(build);
+    }
     let google = calendars::GoogleSetup::from_flags(
         args.google_endpoint.as_deref(),
         args.google_task_calendar.as_deref(),
@@ -438,7 +502,7 @@ fn main() {
                 );
                 // A check or silent tray launch never pops a foreground box.
                 if args.replay.is_none() && !args.exit_after_first_frame && !args.start_in_tray {
-                    load_language_early(&args);
+                    load_language_early(&args.data_dir, args.language);
                     platform::show_fatal_error("Flumen", i18n::tr(RESTORE_STILL_CLOSING));
                 }
                 std::process::exit(1);
@@ -478,7 +542,7 @@ fn main() {
             eprintln!("flumen: restore failed: {error}");
             // A check or silent tray launch never pops a foreground box.
             if args.replay.is_none() && !args.exit_after_first_frame && !args.start_in_tray {
-                load_language_early(&args);
+                load_language_early(&args.data_dir, args.language);
                 platform::show_fatal_error("Flumen", &restore_failure(&error, &args.data_dir));
             }
             std::process::exit(1);
@@ -515,9 +579,18 @@ fn main() {
     // Only this run may put the flumen command on the user's PATH, when an
     // app that uses it is connected.
     platform::path_env::allow(installed_run);
+    // And only this run may have a click on a notification open it.
+    platform::allow_toast_click(installed_run);
     let images = std::sync::Arc::new(flumen_store::ImageStore::new(args.data_dir.join("images")));
 
-    application().run(move |cx: &mut App| {
+    // A check, a silent tray launch, or one that leaves the foreground alone
+    // never pops a box.
+    let quiet = args.replay.is_some()
+        || args.exit_after_first_frame
+        || args.start_in_tray
+        || args.no_activate;
+    let (data_dir, language) = (args.data_dir.clone(), args.language);
+    let on_start = move |cx: &mut App| {
         // The Windows backend keeps running after the last window closes,
         // and a companion window alone does not keep the app open.
         cx.on_window_closed(|cx, _| {
@@ -617,6 +690,7 @@ fn main() {
         // limits only the returned future to 200 ms (gpui `app.rs:1233`), so
         // the blocking flush always gets its full timeout.
         let quit_writer = writer.clone();
+        let windows_build = args.windows_build;
         cx.on_app_quit(move |cx| {
             // A quit with the window still open, as `--replay` and the
             // tray's Quit do, saves the canvas view first. Closing the
@@ -687,6 +761,13 @@ fn main() {
                     println!("{line}");
                 }
             }
+            if let Some(build) = windows_build {
+                println!(
+                    "window-look build={build} font=\"{}\" blur={}",
+                    ui::caption_face(),
+                    platform::acrylic()
+                );
+            }
             if let Some(line) = replay::painted_line(cx) {
                 println!("{line}");
             }
@@ -725,7 +806,21 @@ fn main() {
             cx,
         );
         pdf::open_on_launch(std::mem::take(&mut args.open), opens, cx);
+    };
+    let ran = run_app(|begun| {
+        application().run(move |cx| {
+            begun.set(true);
+            on_start(cx);
+        });
     });
+    if let Err(reason) = ran {
+        eprintln!("flumen: the graphics could not start: {reason}");
+        if !quiet {
+            load_language_early(&data_dir, language);
+            platform::show_fatal_error("Flumen", &graphics_failure(&reason));
+        }
+        std::process::exit(1);
+    }
 
     if replay::failed() {
         std::process::exit(3);
@@ -736,7 +831,35 @@ fn main() {
 mod tests {
     use std::path::Path;
 
-    use super::{RESTORE_STILL_CLOSING, restore_failure, restore_still_waiting, window_size_arg};
+    use super::{
+        RESTORE_STILL_CLOSING, graphics_failure, restore_failure, restore_still_waiting, run_app,
+        window_size_arg,
+    };
+
+    #[test]
+    fn a_panic_before_the_app_begins_gives_its_reason_for_the_box() {
+        let reason = "failed to initialize DirectX: no adapter";
+        let ran = run_app(|_| panic!("failed to initialize DirectX: {}", "no adapter"));
+        assert_eq!(ran.as_ref().map_err(String::as_str), Err(reason));
+        assert_eq!(run_app(|_| panic!("plain")), Err("plain".to_owned()));
+        let text = graphics_failure(reason);
+        assert!(text.contains("could not start its graphics"));
+        assert!(text.contains(reason), "the reason is in the text");
+        assert!(text.contains("graphics driver"), "it says what to do");
+    }
+
+    #[test]
+    fn a_run_that_began_ends_as_it_always_did() {
+        assert_eq!(run_app(|begun| begun.set(true)), Ok(()));
+        let later = std::panic::catch_unwind(|| {
+            run_app(|begun| {
+                begun.set(true);
+                panic!("a fault in the app");
+            })
+        });
+        let panic = later.expect_err("the app's own panic goes on");
+        assert_eq!(panic.downcast_ref(), Some(&"a fault in the app"));
+    }
 
     #[test]
     fn a_stalled_restore_tells_the_person_to_close_every_window_and_start_again() {

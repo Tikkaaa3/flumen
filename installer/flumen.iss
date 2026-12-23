@@ -33,6 +33,12 @@
 #ifndef LegacyFileProgId
   #define LegacyFileProgId "Focus.File"
 #endif
+; The class a click on a notification calls, which the app registers before
+; Windows 11 (crates\flumen\src\platform\toast_click.rs). scripts\check-installer.ps1
+; passes one of its own, so its uninstall never removes a real one.
+#ifndef ToastClass
+  #define ToastClass "{{7E0B9F5C-3C1A-4D0E-9A56-52D1F8C4B7A3}"
+#endif
 
 [Setup]
 AppId={#AppId}
@@ -52,6 +58,8 @@ VersionInfoProductName={#AppName}
 ; A /SILENT or /VERYSILENT install accepts them without the page.
 LicenseFile={#SourcePath}..\LICENSE-BINARY.txt
 PrivilegesRequired=lowest
+; Windows 10 version 1903. On an older Windows setup says so and installs nothing.
+MinVersion=10.0.18362
 ; An update stays in the folder the user picked for Flumen (see DefaultDir). An
 ; installed Focus sits in Programs\Focus, and Flumen goes to its own folder, which
 ; is why setup doesn't take the previous folder by itself.
@@ -132,6 +140,8 @@ Root: HKA; Subkey: "Software\Classes\{#FileProgId}"; ValueType: string; ValueNam
 Root: HKA; Subkey: "Software\Classes\{#FileProgId}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\flumen.exe,0"
 Root: HKA; Subkey: "Software\Classes\{#FileProgId}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"
 Root: HKA; Subkey: "Software\Classes\{#FileProgId}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\flumen.exe"" ""%1"""
+; The app registers this one itself; setup only removes it.
+Root: HKA; Subkey: "Software\Classes\CLSID\{#ToastClass}"; ValueType: none; Flags: uninsdeletekey dontcreatekey
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\flumen.exe"

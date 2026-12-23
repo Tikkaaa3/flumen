@@ -4380,6 +4380,22 @@ msgstr ""
 "\n"
 "I tuoi dati non sono andati persi: il ripristino verrà ritentato al prossimo avvio di Flumen. Se il problema si ripete, chiudi tutti i programmi che potrebbero usare la cartella {folder} e riavvia Flumen."
 
+#. A message box shown when Flumen can't start because Windows can't start
+#. Direct3D, which draws its windows. {error} is the reason, in English.
+#: main.rs
+msgid ""
+"Flumen could not start its graphics (Direct3D).\n"
+"\n"
+"{error}\n"
+"\n"
+"Restart your PC or update its graphics driver, then start Flumen again. Your notes are safe."
+msgstr ""
+"Flumen non è riuscito ad avviare la grafica (Direct3D).\n"
+"\n"
+"{error}\n"
+"\n"
+"Riavvia il PC o aggiorna il driver grafico, poi riavvia Flumen. Le tue note sono al sicuro."
+
 #. A message box shown when Flumen starts while a restore of a backup waits and
 #. another Flumen window is still open.
 #: main.rs

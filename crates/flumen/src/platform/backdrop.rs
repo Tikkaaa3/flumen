@@ -7,6 +7,9 @@
 //! the window's outline, with smooth edges. GPUI then draws the tint, the
 //! edge, and the content on top.
 //!
+//! Before Windows 11 there is no blurred desktop to hold, so nothing here
+//! does anything and the tint is thicker (`float::Glass`).
+//!
 //! Nothing here sends the window a message.
 
 use std::cell::RefCell;
@@ -24,6 +27,7 @@ use windows::core::{BOOL, Interface};
 use windows_numerics::{Vector2, Vector3};
 
 use super::desk::{Hwnd, Outline};
+use super::version::{blurs_behind, windows_build};
 
 struct Composition {
     /// Kept as long as the compositor, which needs a queue on its thread.
@@ -144,8 +148,12 @@ fn draw(
 
 /// Puts the blurred desktop behind `hwnd`, cut to `outline`, in physical
 /// pixels from the window's corner. Forgets the backdrops of windows that
-/// are gone. A failure leaves the window with the tint alone.
+/// are gone. A failure leaves the window with the tint alone, and so does a
+/// Windows that blurs nothing.
 pub fn shape(hwnd: Hwnd, outline: &Outline) {
+    if !blurs_behind(windows_build()) {
+        return;
+    }
     let _ = with_compositor(|compositor| {
         BACKDROPS.with(|backdrops| {
             let mut backdrops = backdrops.try_borrow_mut().ok()?;
@@ -172,9 +180,14 @@ pub fn shape(hwnd: Hwnd, outline: &Outline) {
 }
 
 /// Whether the companion's windows have Acrylic behind them, so the tint
-/// over it can be thinner.
+/// over it can be thinner. A compositor alone is not enough: Windows 10 has
+/// one and blurs nothing.
 pub fn acrylic() -> bool {
-    with_compositor(|_| Some(())).is_some()
+    acrylic_on(windows_build())
+}
+
+fn acrylic_on(build: u32) -> bool {
+    blurs_behind(build) && with_compositor(|_| Some(())).is_some()
 }
 
 #[cfg(test)]
@@ -185,10 +198,16 @@ mod tests {
     /// in use finds the cell free, rather than panicking on a borrow.
     #[test]
     fn asking_for_acrylic_from_inside_a_compositor_call_does_not_panic() {
-        let inner = with_compositor(|_| Some(acrylic()));
+        let inner = with_compositor(|_| Some(acrylic_on(22_000)));
         if let Some(inner) = inner {
             assert!(inner, "the compositor was made, so Acrylic is there");
         }
-        assert_eq!(acrylic(), inner.is_some());
+        assert_eq!(acrylic_on(22_000), inner.is_some());
+    }
+
+    /// The compositor is made on Windows 10 too, but blurs nothing there.
+    #[test]
+    fn there_is_no_acrylic_before_windows_11() {
+        assert!(!acrylic_on(19_045));
     }
 }
