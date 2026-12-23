@@ -263,6 +263,19 @@ Check ($ok -and [int]$Matches[1] -lt 300 -and [double]::Parse($Matches[2], [Glob
 $view = @(Lines $run 'pdf-view space="long" *')
 Check ($view.Count -eq 1 -and $view[0] -like '* page=7' -and $view[0] -notlike '* rendered=0 *') "after the drags the page gone to is drawn ($($view -join '; '))"
 
+# 14. A PDF that fits its pane has its page number and no scrollbar. It
+# opens again at the small zoom it was left at.
+$short = Join-Path $files 'short.pdf'
+& "$examples\make_pdf.exe" $short 1 | Out-Null
+$dir = Join-Path $Data 'short'
+$steps = @(Wait 'home-content'; @{ pdf = 'open'; path = $short }; Wait 'pdf-ready'; Pause 300; foreach ($k in 1..8) { Key 'ctrl--' }; Pause 1200)
+$run = Invoke-Flumen $dir (Save-Replay 'short' $steps)
+Check ((Lines $run 'probes-painted names=*,vscroll,*').Count -eq 1) 'a page taller than the pane has a scrollbar'
+$steps = @(Wait 'pdf-ready'; Pause 500)
+$run = Invoke-Flumen $dir (Save-Replay 'short-again' $steps)
+$painted = @(Lines $run 'probes-painted names=*,page-number,*')
+Check ($painted.Count -eq 1 -and $painted[0] -notlike '*,vscroll,*') "a page that fits has no scrollbar ($painted)"
+
 if ($script:failures -gt 0) { "check-pdfs failed: $script:failures of $($script:passes + $script:failures) checks. Data in $Data"; exit 1 }
 "check-pdfs passed: $script:passes checks"
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
