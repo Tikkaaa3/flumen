@@ -26,3 +26,13 @@ pub use shared::{
     SeatKind, dialog_answer,
 };
 pub use tray::{Hotkeys, OsEvent, OsEvents, OsSender, Refusal, Tray, TrayItem};
+
+/// The system's text system, for tests, each of which runs on a thread of
+/// its own. GPUI makes a Mac's whole platform on the main thread only.
+#[cfg(test)]
+pub fn text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+    #[cfg(target_os = "macos")]
+    return std::sync::Arc::new(gpui_apple::AppleTextSystem::new());
+    #[cfg(windows)]
+    gpui_platform::current_platform(false).text_system()
+}

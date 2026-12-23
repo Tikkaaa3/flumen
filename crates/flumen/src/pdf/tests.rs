@@ -1,5 +1,5 @@
 //! PDFium through the PDF thread, on PDFs `make` writes. These need the
-//! `pdfium.dll` that `scripts/fetch-pdfium.ps1` fetches beside the tests.
+//! PDFium that `scripts/fetch-pdfium.ps1` fetches beside the tests.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
@@ -349,11 +349,11 @@ fn only_a_test_binary_looks_for_pdfium_outside_its_folder() {
     let exe = std::env::current_exe().unwrap();
     let dir = exe.parent().unwrap();
     let paths = super::engine::pdfium_paths();
-    assert!(paths.contains(&dir.join("pdfium.dll")));
+    assert!(paths.contains(&dir.join(super::engine::LIBRARY)));
     // This test runs from `deps`, so it also looks one up; the app's own
     // build has no such lookup at all.
     assert_eq!(
-        paths.contains(&dir.parent().unwrap().join("pdfium.dll")),
+        paths.contains(&dir.parent().unwrap().join(super::engine::LIBRARY)),
         dir.file_name().is_some_and(|n| n == "deps")
     );
 }

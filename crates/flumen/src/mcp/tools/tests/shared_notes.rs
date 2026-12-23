@@ -1051,6 +1051,10 @@ fn look_alike_names_cant_make_a_shared_note() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "AI apps can't reach Flumen on a Mac yet"
+)]
 fn a_files_text_is_what_is_judged_and_a_swapped_file_starts_over() {
     for level in [crate::mcp::AskLevel::Crucial, crate::mcp::AskLevel::Every] {
         let mut bench = sideways_bench(level);

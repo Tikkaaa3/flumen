@@ -6,8 +6,11 @@ pub mod oauth;
 pub mod sync;
 
 #[cfg(test)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) mod fake;
 #[cfg(test)]
+// Calendars don't work on a Mac yet.
+#[cfg(not(target_os = "macos"))]
 mod sync_tests;
 
 use std::time::{Duration, Instant};

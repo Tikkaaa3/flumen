@@ -69,10 +69,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 fn text_system() -> Arc<TextSystem> {
     static TEXT_SYSTEM: OnceLock<Arc<TextSystem>> = OnceLock::new();
     TEXT_SYSTEM
-        .get_or_init(|| {
-            let platform = gpui_platform::current_platform(false);
-            Arc::new(TextSystem::new(platform.text_system()))
-        })
+        .get_or_init(|| Arc::new(TextSystem::new(crate::platform::text_system())))
         .clone()
 }
 

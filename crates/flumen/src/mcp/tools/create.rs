@@ -977,6 +977,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AI apps can't reach Flumen on a Mac yet"
+    )]
     fn a_text_file_is_refused_by_its_path_before_it_is_touched() {
         let err = |raw: &str| text_file(raw).unwrap_err();
         assert!(text_file(r"C:\Users\me\Documents\plan.md").is_ok());
@@ -1023,6 +1027,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AI apps can't reach Flumen on a Mac yet"
+    )]
     fn a_text_file_that_cant_be_read_gets_one_message() {
         let dir = std::env::temp_dir().join(format!("flumen-tools-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

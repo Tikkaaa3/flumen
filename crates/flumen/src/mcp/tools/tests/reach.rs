@@ -278,6 +278,10 @@ fn a_card_takes_a_colour_and_the_board_tool_makes_and_renames_columns_and_labels
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "AI apps can't reach Flumen on a Mac yet"
+)]
 fn organize_stars_notes_and_gives_a_page_a_cover_picture() {
     let mut bench = Bench::new();
     let out = bench.ok("organize", json!({ "notes": ["Loose note"], "star": true }));

@@ -357,6 +357,10 @@ fn marks_land_where_they_show_on_a_turned_and_cropped_page() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "a typed note in a PDF takes no font from a Mac yet"
+)]
 fn a_typed_note_helvetica_cannot_spell_embeds_a_font_that_draws_it() {
     let engine = engine();
     let note = |lines: &[&str], payload: &str| {

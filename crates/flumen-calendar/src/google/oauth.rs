@@ -286,6 +286,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "calendars don't work on a Mac yet")]
     fn a_wrong_state_is_refused_and_the_sign_in_still_waits_for_its_own() {
         let fake = super::super::fake::Fake::start();
         let endpoints = Endpoints::local(&fake.base());
@@ -333,6 +334,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "calendars don't work on a Mac yet")]
     fn a_permission_left_unticked_is_not_a_sign_in() {
         let some = SCOPES.split_whitespace().next().unwrap();
         // Google names the permissions in the browser's answer, in the
@@ -370,6 +372,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "calendars don't work on a Mac yet")]
     fn a_connection_that_sends_nothing_cant_hold_the_sign_in_past_its_wait() {
         let endpoints = Endpoints::local("http://127.0.0.1:9");
         let (sign_in, client, _) = begin(&endpoints);

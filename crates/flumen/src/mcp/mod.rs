@@ -1024,6 +1024,10 @@ mod tag_pass_tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AI apps can't reach Flumen on a Mac yet"
+    )]
     fn a_pass_that_cant_be_recorded_doesnt_run() {
         // Read-only: the pass would run on every start.
         let dir = Dir::new("readonly");

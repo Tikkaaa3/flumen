@@ -357,8 +357,11 @@ fn a_backup_that_leaves_files_out_takes_only_a_free_name() {
     assert_eq!(fs::read(folder.join("inside.txt")).unwrap(), b"kept");
 
     // A path whose state can't be read counts as taken: the backup fails
-    // closed and makes nothing there.
-    let unreadable = temp.path().join("bad<name>.zip");
+    // closed and makes nothing there. A Mac takes `<`, but no name this long.
+    let unreadable = temp.path().join(match cfg!(windows) {
+        true => "bad<name>.zip".to_owned(),
+        false => format!("{}.zip", "long".repeat(80)),
+    });
     let err = src
         .writer
         .backup(&src.dir, &unreadable, t(9_000))

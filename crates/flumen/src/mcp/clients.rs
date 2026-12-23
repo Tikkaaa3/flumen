@@ -2269,6 +2269,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_config_that_cant_be_saved_stays_whole_and_a_linked_one_stays_a_link() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -2417,6 +2418,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AI apps can't reach Flumen on a Mac yet"
+    )]
     fn path_comparison_handles_slashes_and_case() {
         let a = r"C:\Users\Someone\AppData\Local\Programs\Flumen\flumen.exe";
         let b = "c:/users/someone/appdata/local/programs/flumen/flumen.exe";
@@ -2568,6 +2573,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AI apps can't reach Flumen on a Mac yet"
+    )]
     fn every_app_is_found_with_its_own_files() {
         let root = temp_root("detect");
         let home = root.join("home");

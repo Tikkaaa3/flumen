@@ -672,6 +672,7 @@ mod tests {
         assert_eq!(named, ["a1", "a2", "a3", "a4", "a5", "a6"].map(hash));
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_link_that_leads_off_this_pc_is_refused() {
         let dir = std::env::temp_dir().join(format!("flumen-stays-local-{}", std::process::id()));
@@ -700,6 +701,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AI apps can't reach Flumen on a Mac yet"
+    )]
     fn image_lines_split_markdown_and_keep_web_images_as_text() {
         let hash = "ab".repeat(32);
         let md = format!(
@@ -816,6 +821,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AI apps can't reach Flumen on a Mac yet"
+    )]
     fn a_file_that_cant_be_added_says_the_same_whatever_is_there() {
         let dir = std::env::temp_dir().join(format!("flumen-no-probe-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("folder.png")).unwrap();

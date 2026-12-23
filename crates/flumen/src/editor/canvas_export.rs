@@ -2263,10 +2263,7 @@ mod tests {
     fn test_text_system() -> WindowTextSystem {
         static TEXT_SYSTEM: OnceLock<Arc<TextSystem>> = OnceLock::new();
         let text_system = TEXT_SYSTEM
-            .get_or_init(|| {
-                let platform = gpui_platform::current_platform(false);
-                Arc::new(TextSystem::new(platform.text_system()))
-            })
+            .get_or_init(|| Arc::new(TextSystem::new(crate::platform::text_system())))
             .clone();
         WindowTextSystem::new(text_system)
     }
@@ -2515,7 +2512,7 @@ mod tests {
         assert!(svg.contains(r#"font-weight="700""#), "bold mark");
         assert!(svg.contains(r#"font-style="italic""#), "italic mark");
         assert!(
-            svg.contains("Consolas, monospace"),
+            svg.contains(&format!("{MONO_FONT}, monospace")),
             "inline/block code font"
         );
         assert!(svg.contains("Done task"), "checked checklist text");

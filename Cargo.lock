@@ -1552,6 +1552,7 @@ dependencies = [
  "flumen-store",
  "global-hotkey",
  "gpui-pre",
+ "gpui-pre-apple",
  "gpui-pre-platform",
  "image",
  "libc",

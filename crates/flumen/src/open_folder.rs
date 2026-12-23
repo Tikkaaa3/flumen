@@ -882,13 +882,19 @@ mod tests {
         std::fs::create_dir_all(board.join("pics")).unwrap();
         std::fs::write(outside.join("deep/x.png"), b"x").unwrap();
         std::fs::write(board.join("pics/y.png"), b"y").unwrap();
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(board.join("away"))
-            .arg(&outside)
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(board.join("away"))
+                .arg(&outside)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        // A Mac has no junctions, and links a folder the same way as a file.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, board.join("away")).unwrap();
         assert!(
             board.join("away/deep/x.png").exists(),
             "the junction leads out"
@@ -900,6 +906,7 @@ mod tests {
             Some(board.join("pics").join("y.png"))
         );
         assert_eq!(inside(&board, "pics/gone.png"), None);
+        #[cfg(windows)]
         std::fs::remove_dir(board.join("away")).unwrap();
         std::fs::remove_dir_all(&base).unwrap();
     }

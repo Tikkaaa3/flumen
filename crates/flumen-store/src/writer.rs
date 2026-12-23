@@ -1034,11 +1034,11 @@ fn is_refused(error: &rusqlite::Error) -> bool {
 mod order_tests;
 
 #[cfg(test)]
-mod tests {
-    // Inside writer.rs, this path starts from src/writer/tests/.
-    #[path = "../../../tests/support/sample.rs"]
-    mod sample;
+#[path = "../tests/support/sample.rs"]
+mod sample;
 
+#[cfg(test)]
+mod tests {
     use std::collections::{HashMap, HashSet};
     use std::future::Future;
     use std::pin::pin;

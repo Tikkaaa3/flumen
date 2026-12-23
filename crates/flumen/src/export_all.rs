@@ -427,8 +427,11 @@ mod tests {
         assert_eq!(std::fs::read(&at).unwrap(), b"one");
         // `NUL` is the device, never a file, so writing to it fails rather
         // than look written. (Windows 10 takes `NUL.md` for it too, which
-        // `sanitize_file_stem` keeps any note from being named.)
-        assert!(write_new(&dir.join("NUL"), &mut b"lost".as_slice()).is_err());
+        // `sanitize_file_stem` keeps any note from being named.) A Mac has no
+        // such names.
+        if cfg!(windows) {
+            assert!(write_new(&dir.join("NUL"), &mut b"lost".as_slice()).is_err());
+        }
         for name in ["nul.md", "COM1.canvas"] {
             if write_new(&dir.join(name), &mut b"x".as_slice()).is_ok() {
                 assert!(std::fs::symlink_metadata(dir.join(name)).unwrap().is_file());

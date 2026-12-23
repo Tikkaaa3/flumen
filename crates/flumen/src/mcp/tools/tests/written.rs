@@ -235,6 +235,10 @@ fn plan_steps_keep_their_state_and_add_no_structure() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "AI apps can't reach Flumen on a Mac yet"
+)]
 fn create_page_drops_no_argument_without_a_word() {
     let mut bench = in_focus();
     // A plan from a file keeps its goal.

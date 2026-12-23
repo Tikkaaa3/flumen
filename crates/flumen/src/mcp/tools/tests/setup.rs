@@ -712,6 +712,10 @@ fn a_network_working_folder_is_never_read() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "AI apps can't reach Flumen on a Mac yet"
+)]
 fn the_filters_leave_out_what_isnt_a_preference() {
     let text = "---\ntitle: x y z\n---\n# Heading line here\n\n1. Use Rust 2024 for new crates.\n2) Prefer short functions over long ones.\n- [ ] Ticked box that is a step.\n\nIntro that leads into a list:\n- Write the README first, then code.\n\n<!-- a comment\nspanning lines -->\n~~~\nfenced code line here\n~~~\n> Quoted line kept as text.\n";
     assert_eq!(

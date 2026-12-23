@@ -105,5 +105,9 @@ windows-registry = "=0.6.1"
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Text for tests, which don't run on the main thread.
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.10" }
+
 [lints]
 workspace = true

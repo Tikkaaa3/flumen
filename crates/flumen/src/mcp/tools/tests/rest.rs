@@ -849,6 +849,10 @@ fn the_pipe_lists_the_tools_and_no_prompts_or_guide() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "AI apps can't reach Flumen on a Mac yet"
+)]
 fn images_come_in_by_path_get_alt_text_and_are_seen_one_at_a_time() {
     let mut bench = Bench::new();
     let file = bench.host.dir.0.join("shot.png");

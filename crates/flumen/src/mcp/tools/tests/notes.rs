@@ -1195,6 +1195,10 @@ fn organize_moves_renames_and_tags_several_notes_and_the_trash_takes_them_back()
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "AI apps can't reach Flumen on a Mac yet"
+)]
 fn create_page_takes_a_file_a_quick_note_and_the_default_folder() {
     let mut bench = Bench::new();
     // Before setup, with no project and no folder, notes go to AI/.

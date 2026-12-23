@@ -1099,6 +1099,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AI apps can't reach Flumen on a Mac yet"
+    )]
     fn a_flumen_file_goes_once_the_call_is_done_and_stays_after_a_refusal() {
         let tmp = scratch("handoff");
         let handoff = tmp.join(".flumen-k7q2xa.md");
@@ -1180,6 +1184,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AI apps can't reach Flumen on a Mac yet"
+    )]
     fn real_files_are_capped_and_must_be_text() {
         let tmp = scratch("files");
         let mut files = RealFiles::default();
@@ -1206,6 +1214,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "AI apps can't reach Flumen on a Mac yet"
+    )]
     fn the_data_folder_comes_from_the_flag_then_the_variable_then_appdata() {
         let flag = Some(PathBuf::from(r"C:\a"));
         let env = Some(OsString::from(r"C:\b"));

@@ -3355,6 +3355,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let src_dir = temp.path().join("Flumen");
         let (writer, _snapshot) = start(src_dir.join("flumen.db")).wait().unwrap();
+        // SQLite names its file by the resolved path, and the temp folder of a
+        // Mac is behind a link.
+        #[cfg(target_os = "macos")]
+        let src_dir = src_dir.canonicalize().unwrap();
         let zip_path = temp.path().join("Flumen backup.zip");
         let prefix = format!("flumen-backup-{}-", process::id());
         let temp_dbs = || -> Vec<String> {

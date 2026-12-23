@@ -85,6 +85,10 @@ fn flowchart() -> Value {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "AI apps can't reach Flumen on a Mac yet"
+)]
 fn a_twelve_box_flowchart_fits_by_itself_and_answers_short() {
     let mut bench = Bench::new();
     let (made, size) = sized(

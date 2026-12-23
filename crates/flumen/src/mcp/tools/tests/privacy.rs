@@ -1342,6 +1342,10 @@ fn ask_private(bench: &mut Bench, tool: &str, args: Value, sent: &[&str]) -> (St
 /// shared. Ids, picture hashes, and undo calls the app still holds give it
 /// nothing and change nothing, by the command and by MCP.
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "AI apps can't reach Flumen on a Mac yet"
+)]
 fn a_note_made_private_after_an_app_used_it_is_gone_for_that_app() {
     for via in ["command", "mcp"] {
         for whole_folder in [true, false] {
@@ -1354,6 +1358,10 @@ fn a_note_made_private_after_an_app_used_it_is_gone_for_that_app() {
 /// it, as it sees it in the other, whether it is in the text, on a card, or
 /// the cover, and whether or not that note was read since the start.
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "AI apps can't reach Flumen on a Mac yet"
+)]
 fn a_picture_an_app_still_sees_in_another_note_can_be_placed_by_its_hash() {
     for keeps in ["text", "card", "cover"] {
         let mut bench = Bench::new();

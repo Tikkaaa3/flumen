@@ -4,6 +4,7 @@
 //! These need the `pdfium.dll` that `scripts/fetch-pdfium.ps1` fetches.
 
 use std::collections::BTreeSet;
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -268,6 +269,8 @@ fn dir(tag: &str) -> PathBuf {
     d
 }
 
+// Only Windows lets another app hold a file so that it can't be replaced.
+#[cfg(windows)]
 #[test]
 fn a_swap_over_a_file_another_app_holds_open_fails_whole() {
     let d = dir("held");
