@@ -17,7 +17,7 @@ use crate::focus_page::FocusPage;
 use crate::keys;
 use crate::movement::MoveReminder;
 use crate::picker::Dismissed;
-use crate::platform::{KeyBinding, PathAnswer};
+use crate::platform::{self, KeyBinding, PathAnswer};
 use crate::reminders::ReminderScheduler;
 use crate::replay;
 use crate::report::{FocusReport, SearchSnapshot};
@@ -599,19 +599,11 @@ impl Shell {
             });
         });
         let float = cx.new(|cx| Float::new(library.clone(), ticker.clone(), launch, window, cx));
+        let (shell, main) = (cx.weak_entity(), window.window_handle());
         // App-level, so it works wherever the keys are in this window, and
         // the companion's roots can stop it. The key's dispatch holds this
         // window, so the search opens once that dispatch is over.
-        let (shell, main) = (cx.weak_entity(), window.window_handle());
-        let searching = shell.clone();
-        App::on_action(cx, move |_: &ToggleSearch, cx| {
-            let shell = searching.clone();
-            cx.defer(move |cx| {
-                let _ = main.update(cx, |_, window, cx| {
-                    shell.update(cx, |shell, cx| shell.toggle_search(window, cx))
-                });
-            });
-        });
+        on_shell::<ToggleSearch>(shell.clone(), main, Shell::toggle_search, cx);
         // The shell's own keys, app-level too, for when the control that had
         // the keys has left the screen: GPUI then dispatches from the root,
         // above the shell's listeners, and the key would do nothing. While
@@ -622,12 +614,20 @@ impl Shell {
             run: fn(&mut Shell, &mut Window, &mut Context<Shell>),
             cx: &mut App,
         ) {
-            App::on_action(cx, move |_: &A, cx| {
-                let shell = shell.clone();
-                cx.defer(move |cx| {
-                    let _ = main.update(cx, |_, window, cx| {
-                        shell.update(cx, |shell, cx| run(shell, window, cx))
-                    });
+            App::on_action(cx, move |_: &A, cx| run_later(shell.clone(), main, run, cx));
+        }
+        fn run_later(
+            shell: WeakEntity<Shell>,
+            main: gpui::AnyWindowHandle,
+            run: fn(&mut Shell, &mut Window, &mut Context<Shell>),
+            cx: &mut App,
+        ) {
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| {
+                    shell.update(cx, |shell, cx| {
+                        shell.come_into_sight(window, cx);
+                        run(shell, window, cx)
+                    })
                 });
             });
         }
@@ -644,6 +644,17 @@ impl Shell {
             cx,
         );
         on_shell::<NewScratch>(shell.clone(), main, Shell::scratch_from_anywhere, cx);
+        // Heard before `bind_navigation`'s, which goes to the page.
+        let going = shell.clone();
+        App::on_action(cx, move |_: &Navigate, cx| {
+            cx.propagate();
+            run_later(going.clone(), main, |_, _, _| {}, cx);
+        });
+        // A tab opened from the menu bar brings a closed window back.
+        if platform::MENU_BAR {
+            on_shell::<tabs::NewTab>(shell.clone(), main, Shell::new_tab, cx);
+            on_shell::<tabs::ReopenTab>(shell.clone(), main, Shell::reopen_tab, cx);
+        }
         on_shell::<ToggleSettings>(shell.clone(), main, Shell::settings_from_anywhere, cx);
         // `Ctrl+P`, app-level as `Ctrl+K` is, and the actions only the
         // palette offers.
@@ -827,6 +838,14 @@ impl Shell {
             relabeling: std::collections::HashSet::new(),
             page,
             note,
+        }
+    }
+
+    /// Brings the window back for an action from the menu bar, which a Mac
+    /// still has with the window closed or in the Dock.
+    fn come_into_sight(&self, window: &Window, cx: &App) {
+        if platform::out_of_sight(platform::Hwnd::of(window)) {
+            self.float.read(cx).open_main();
         }
     }
 
@@ -1103,6 +1122,18 @@ impl Shell {
         act: impl FnOnce(&mut Workspace, &mut Context<Workspace>),
     ) {
         self.workspace.update(cx, act);
+    }
+
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spaces
+            .update(cx, |page, cx| page.close_multi_review(window, cx));
+        self.with_tabs(cx, |w, cx| w.new_tab(window, cx))
+    }
+
+    fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spaces
+            .update(cx, |page, cx| page.close_multi_review(window, cx));
+        self.with_tabs(cx, |w, cx| w.reopen(window, cx))
     }
 
     /// Hands the notes bar what a replayed `export` step answers, as the
@@ -1682,18 +1713,10 @@ impl Render for Shell {
                     .update(cx, |page, cx| page.close_multi_review(window, cx));
                 shell.with_tabs(cx, |w, cx| w.cycle(true, window, cx))
             }))
-            .on_action(cx.listener(|shell, _: &tabs::ReopenTab, window, cx| {
-                shell
-                    .spaces
-                    .update(cx, |page, cx| page.close_multi_review(window, cx));
-                shell.with_tabs(cx, |w, cx| w.reopen(window, cx))
-            }))
-            .on_action(cx.listener(|shell, _: &tabs::NewTab, window, cx| {
-                shell
-                    .spaces
-                    .update(cx, |page, cx| page.close_multi_review(window, cx));
-                shell.with_tabs(cx, |w, cx| w.new_tab(window, cx))
-            }))
+            .on_action(
+                cx.listener(|shell, _: &tabs::ReopenTab, window, cx| shell.reopen_tab(window, cx)),
+            )
+            .on_action(cx.listener(|shell, _: &tabs::NewTab, window, cx| shell.new_tab(window, cx)))
             .on_action(cx.listener(|shell, _: &tabs::MoveTabLeft, _, cx| {
                 shell.with_tabs(cx, |w, cx| w.move_active(false, cx))
             }))

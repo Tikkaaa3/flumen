@@ -22,7 +22,7 @@ use gpui::{
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, RenderImage, Role, ScrollDelta, ScrollEvent,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions, canvas, div,
-    fill, point, px, rgba, size,
+    fill, point, prelude::FluentBuilder, px, rgba, size,
 };
 
 use super::annots::Foreign;
@@ -33,9 +33,9 @@ use super::marks::Pages;
 use super::{PdfFiles, PdfReport, read_file};
 
 use crate::clock::Clock;
-use crate::editor::DocumentEditor;
+use crate::editor::{self as e, DocumentEditor};
 use crate::keys;
-use crate::platform::{KeyBinding, command_held};
+use crate::platform::{self, KeyBinding, command_held};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Edited, Submitted, TextField, on_left};
@@ -2482,6 +2482,14 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &PdfBottom, _, cx| v.scroll_by(f32::MAX / 4., cx)))
             .on_action(cx.listener(|v, _: &PdfNextMatch, _, cx| v.step_match(true, cx)))
             .on_action(cx.listener(|v, _: &PdfPrevMatch, _, cx| v.step_match(false, cx)))
+            // The menu bar's actions, where the system has one.
+            .when(platform::MENU_BAR, |view| {
+                view.on_action(cx.listener(|v, _: &e::Copy, _, cx| v.copy(cx)))
+                    .on_action(cx.listener(|v, _: &e::SelectAll, _, cx| v.select_all(cx)))
+                    .on_action(cx.listener(|v, _: &e::FindInNote, w, cx| v.open_find(w, cx)))
+                    .on_action(cx.listener(|v, _: &e::FindNext, _, cx| v.step_match(true, cx)))
+                    .on_action(cx.listener(|v, _: &e::FindPrev, _, cx| v.step_match(false, cx)))
+            })
             .on_action(cx.listener(|v, _: &PdfEscape, _, cx| {
                 let took = std::mem::take(&mut v.zoom_menu)
                     || v.auto.take().is_some()

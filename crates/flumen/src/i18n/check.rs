@@ -768,7 +768,7 @@ const NAMES: &str = "Ctrl PDF PDFs JSON Canvas Markdown Flumen Google TSV px MB 
 const SHARED: &[(&str, &str)] = &[
     (
         "de",
-        "A Apps April August Board Box Code Countdown Details Dock Ellipse Filter Fr Hand in Indigo Label Labels Lasso Link Links Mo Name November Orange Pomodoro Sa September System Tab Tabs Tag Tags Text Timer Transparent Zoom",
+        "A Apps April August Board Box Code Countdown Details Dock Ellipse Filter Format Fr Hand in Indigo Label Labels Lasso Link Links Mo Name November Orange Pomodoro Sa September System Tab Tabs Tag Tags Text Timer Transparent Zoom",
     ),
     (
         "es",
@@ -776,23 +776,23 @@ const SHARED: &[(&str, &str)] = &[
     ),
     (
         "fr",
-        "Apps Capture Code copies Danger Description Dock due Ellipse Image image images Images Indigo Lasso note Note Notes notes Orange Page Pages Pause Pomodoro Q Question Rectangle Sessions Style Transparent Versions Zoom",
+        "Apps Capture Code copies Danger Description Dock due Ellipse Format Image image images Images Indigo Lasso note Note Notes notes Orange Page Pages Pause Pomodoro Q Question Rectangle Services Sessions Style Transparent Versions Zoom",
     ),
     (
         "id",
-        "Amber Apr April block detail Dock Edit editor Feb Filter folder Folder interval Jan Jul Jun label Label Mar Nov November Pomodoro Sep September Stopwatch Tab tag Tag timer Timer Tip Violet Visual Zoom",
+        "Amber Apr April block detail Dock Edit editor Feb File Filter folder Folder Format interval Jan Jul Jun label Label Mar Nov November Pomodoro Sep September Stopwatch Tab tag Tag timer Timer Tip Violet Visual Zoom",
     ),
     (
         "it",
-        "Backup Calendar Card Dock editor Flashcard Focus Link note Pomodoro Tab tag Tag timer Timer Zoom",
+        "Backup Calendar Card Dock editor File Flashcard Focus Link note Pomodoro Tab tag Tag timer Timer Zoom",
     ),
     (
         "nl",
-        "A Amber Apps bytes Checklist code Code d detail Details details Dock editor Filter Flashcard Flashcards Focus Hand in Indigo Inline interval item items Label Labels Lasso Link Links Open Pen Pomodoro Recent Stopwatch Tab tag Tag Tags tags timer Timer Tip Violet w Zoom",
+        "A Amber Apps bytes Checklist code Code d detail Details details Dock editor Filter Flashcard Flashcards Focus Hand Help in Indigo Inline interval item items Label Labels Lasso Link Links Open Pen Pomodoro Recent Stopwatch Tab tag Tag Tags tags timer Timer Tip Violet w Zoom",
     ),
     (
         "pl",
-        "Folder folder Gradient Lasso Link Pomodoro Start Tab tag Tag Timer timer",
+        "Folder folder Format Gradient Lasso Link Pomodoro Start Tab tag Tag Timer timer Zoom",
     ),
     (
         "pt-BR",

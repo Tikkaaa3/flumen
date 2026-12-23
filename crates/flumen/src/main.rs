@@ -663,6 +663,7 @@ fn main() {
                     cx.quit();
                     return;
                 }
+                platform::show_menu_bar(cx);
                 return error_window::open(error, &args.data_dir, launch.first, cx);
             }
         };
@@ -778,6 +779,7 @@ fn main() {
 
         cx.set_reduce_motion(platform::reduced_motion());
         keys::bind_all(cx);
+        platform::show_menu_bar(cx);
         let mcp_allowed = launch.system_wide;
         mcp::McpBridge::init(
             library.clone(),

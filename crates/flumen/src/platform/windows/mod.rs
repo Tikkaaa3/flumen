@@ -63,6 +63,18 @@ pub use version::{
     caption_font, draws_top_line, pretend_windows_build, pretends_older_windows, windows_build,
 };
 
+/// Whether the app's menus are in a bar of the system's, which stays with no
+/// window open. On Windows the app has no such bar.
+pub const MENU_BAR: bool = false;
+
+pub fn show_menu_bar(_: &mut gpui::App) {}
+
+/// Whether an action can reach the main window while it is out of sight, as
+/// from a menu bar of the system's. Nothing does here.
+pub fn out_of_sight(_: Hwnd) -> bool {
+    false
+}
+
 /// Opens a link's address in the default browser, or a `mailto:` one in
 /// the mail app, through the shell's open verb. Only a `WebUrl` gets here,
 /// so only `http`, `https`, and `mailto` addresses open, and the address is

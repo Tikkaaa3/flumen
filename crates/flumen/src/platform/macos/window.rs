@@ -164,6 +164,14 @@ pub fn is_hidden(hwnd: Hwnd) -> bool {
         .is_some_and(|window| !window.isVisible() && !window.isMiniaturized())
 }
 
+/// Whether the window is closed or in the Dock. The menu bar still works
+/// then, and what is picked there needs the window.
+pub fn out_of_sight(hwnd: Hwnd) -> bool {
+    MainThreadMarker::new()
+        .and_then(|main| hwnd.window(&NSApplication::sharedApplication(main)))
+        .is_some_and(|window| !window.isVisible())
+}
+
 /// Asks the window to close as its red button does, once this turn of the
 /// main thread is over. False for a window that is gone.
 pub fn request_close(hwnd: Hwnd) -> bool {

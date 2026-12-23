@@ -42,7 +42,7 @@ use crate::keys;
 use crate::loads::{self, LoadQueue};
 use crate::pdf::PdfView;
 
-use crate::platform::KeyBinding;
+use crate::platform::{self, KeyBinding};
 use crate::replay::probe;
 use crate::report::{FocusReport, Report, SessionSnapshot, TabsSnapshot};
 use crate::search::ToggleSearch;
@@ -971,7 +971,8 @@ impl Workspace {
     }
 
     /// `Ctrl+W`: closes the tab you work in, which ends a split, or the
-    /// recent notes while they have the keys. Nothing on Home.
+    /// recent notes while they have the keys. Nothing on Home, but where the
+    /// app stays in the Dock the window closes then, as a Mac's do.
     pub fn close_keyed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.shows(self.tabs.keyed()) == Shows::Recent {
             self.tabs.close_keyed();
@@ -979,6 +980,8 @@ impl Workspace {
             self.focus_keyed_soon(window, cx);
         } else if let Some(ix) = self.tabs.active_index() {
             self.close(ix, window, cx);
+        } else if platform::STAYS_IN_DOCK {
+            platform::request_close(platform::Hwnd::of(window));
         }
     }
 

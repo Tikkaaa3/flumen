@@ -515,7 +515,7 @@ msgstr "コピー済み"
 
 #. Button and menu item: copies the selected text, item or code block to the
 #. clipboard. Imperative; keep it short.
-#: editor/code.rs editor/layer_menu.rs key_sheet.rs pdf/view.rs
+#: editor/code.rs editor/layer_menu.rs key_sheet.rs pdf/view.rs platform/macos/menu.rs
 msgid "Copy"
 msgstr "コピー"
 
@@ -800,19 +800,19 @@ msgstr "ノートカード"
 
 #. Menu item and shortcut name: moves the selected text or items to the
 #. clipboard. Imperative; keep it short.
-#: editor/layer_menu.rs key_sheet.rs
+#: editor/layer_menu.rs key_sheet.rs platform/macos/menu.rs
 msgid "Cut"
 msgstr "切り取り"
 
 #. Menu item and shortcut name: puts the clipboard's content at the caret or on
 #. the note space. Imperative; keep it short.
-#: editor/layer_menu.rs key_sheet.rs
+#: editor/layer_menu.rs key_sheet.rs platform/macos/menu.rs
 msgid "Paste"
 msgstr "貼り付け"
 
 #. Menu item and shortcut name: selects all the text of the note or PDF, or all
 #. items on a note space. Imperative.
-#: editor/layer_menu.rs key_sheet.rs pdf/view.rs
+#: editor/layer_menu.rs key_sheet.rs pdf/view.rs platform/macos/menu.rs
 msgid "Select all"
 msgstr "すべて選択"
 
@@ -2130,23 +2130,23 @@ msgstr "コールアウト：種類を選択"
 
 #. Text style button and shortcut name: makes the selected text bold. A noun or
 #. adjective, as text editors name it.
-#: editor/toolbar.rs key_sheet.rs
+#: editor/toolbar.rs key_sheet.rs platform/macos/menu.rs
 msgid "Bold"
 msgstr "太字"
 
 #. Text style button and shortcut name: makes the selected text italic.
-#: editor/toolbar.rs key_sheet.rs
+#: editor/toolbar.rs key_sheet.rs platform/macos/menu.rs
 msgid "Italic"
 msgstr "斜体"
 
 #. Text style button and shortcut name: marks the selected text with a coloured
 #. background; also the PDF button that highlights text.
-#: editor/toolbar.rs key_sheet.rs pdf/annotate.rs
+#: editor/toolbar.rs key_sheet.rs pdf/annotate.rs platform/macos/menu.rs
 msgid "Highlight"
 msgstr "ハイライト"
 
 #. Text style button and shortcut name: draws a line through the selected text.
-#: editor/toolbar.rs key_sheet.rs
+#: editor/toolbar.rs key_sheet.rs platform/macos/menu.rs
 msgid "Strikethrough"
 msgstr "取り消し線"
 
@@ -2211,13 +2211,13 @@ msgstr "ズーム"
 #. Button and shortcut name: takes back the last change. Also the button in a
 #. message right after an action, such as a deletion. Imperative; keep it
 #. short.
-#: editor/toolbar.rs key_sheet.rs mcp/settings_ui.rs spaces/review.rs spaces.rs tasks.rs
+#: editor/toolbar.rs key_sheet.rs mcp/settings_ui.rs platform/macos/menu.rs spaces/review.rs spaces.rs tasks.rs
 msgid "Undo"
 msgstr "元に戻す"
 
 #. Button and shortcut name: does again the change that Undo took back.
 #. Imperative; keep it short.
-#: editor/toolbar.rs key_sheet.rs
+#: editor/toolbar.rs key_sheet.rs platform/macos/menu.rs
 msgid "Redo"
 msgstr "やり直し"
 
@@ -2319,7 +2319,7 @@ msgstr "新しいフラッシュカードのノート"
 
 #. In the companion and the shortcut list: a new Scratch note (a quick note for
 #. passing thoughts). Where a quick note goes when no note is chosen.
-#: float/bar.rs key_sheet.rs
+#: float/bar.rs key_sheet.rs platform/macos/menu.rs
 msgid "New scratch note"
 msgstr "新しい下書き"
 
@@ -2518,7 +2518,7 @@ msgstr "期限：{date}。変更する"
 #. The Tasks page's name: on the rail, in the command search and shortcut list,
 #. its heading; also a group heading and a place a quick note can go. A plural
 #. noun.
-#: float/bar.rs key_sheet.rs mcp/settings_ui.rs palette.rs shell.rs spaces.rs tasks.rs
+#: float/bar.rs key_sheet.rs mcp/settings_ui.rs palette.rs platform/macos/menu.rs shell.rs spaces.rs tasks.rs
 msgid "Tasks"
 msgstr "タスク"
 
@@ -2620,7 +2620,7 @@ msgstr "休憩"
 #. A noun, the name of the Focus page (the timer): on the rail, in the command
 #. search and shortcut list. Also the timer's word for the working period, as
 #. opposed to a break, and the setting for its length.
-#: float/bar.rs focus_page.rs key_sheet.rs palette.rs shell.rs
+#: float/bar.rs focus_page.rs key_sheet.rs palette.rs platform/macos/menu.rs shell.rs
 msgid "Focus"
 msgstr "フォーカス"
 
@@ -3377,7 +3377,7 @@ msgstr "新しい下書き"
 
 #. Keyboard shortcuts list: the keys that show or hide the notes bar (the panel
 #. listing notes and folders). A noun, the panel's name.
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Notes bar"
 msgstr "ノートバー"
 
@@ -3389,14 +3389,14 @@ msgstr "設定"
 
 #. Keyboard shortcuts list: the keys that open the search over notes and tasks.
 #. Imperative.
-#: key_sheet.rs search.rs
+#: key_sheet.rs platform/macos/menu.rs search.rs
 msgid "Search notes and tasks"
 msgstr "ノートとタスクを検索"
 
 #. Names the list of the app's commands: a section heading in the search
 #. window, the search window's title in its commands mode, and a tab menu item
 #. that opens it. A plural noun.
-#: key_sheet.rs search.rs tabs.rs
+#: key_sheet.rs platform/macos/menu.rs search.rs tabs.rs
 msgid "Commands"
 msgstr "コマンド"
 
@@ -3409,19 +3409,19 @@ msgstr "分割 / 分割解除"
 
 #. Keyboard shortcuts list: moves the keyboard to the other pane when two notes
 #. are shown side by side. A noun phrase standing for "go to the other pane".
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Other pane"
 msgstr "別のペイン"
 
 #. Button and menu item that opens a new empty tab, and the title of that empty
 #. tab. Keep it short.
-#: key_sheet.rs tabs.rs
+#: key_sheet.rs platform/macos/menu.rs tabs.rs
 msgid "New tab"
 msgstr "新しいタブ"
 
 #. Button (the × on a tab), tab menu item and shortcut name: closes the tab.
 #. Imperative.
-#: key_sheet.rs tabs.rs
+#: key_sheet.rs platform/macos/menu.rs tabs.rs
 msgid "Close tab"
 msgstr "タブを閉じる"
 
@@ -3438,7 +3438,7 @@ msgstr "タブを切り替え"
 
 #. Title of the list of every keyboard shortcut, and the menu item, setting row
 #. and command that open it. A plural noun.
-#: key_sheet.rs palette.rs settings.rs spaces/row_menu.rs tabs.rs
+#: key_sheet.rs palette.rs platform/macos/menu.rs settings.rs spaces/row_menu.rs tabs.rs
 msgid "Keyboard shortcuts"
 msgstr "キーボードショートカット"
 
@@ -3512,14 +3512,14 @@ msgstr "検索からファイルを参照"
 
 #. Button, menu item and command: creates a new page (a note written top to
 #. bottom, like a document). Imperative; "note page" is the glossary term.
-#: key_sheet.rs palette.rs spaces/bar_tree.rs spaces.rs tabs.rs
+#: key_sheet.rs palette.rs platform/macos/menu.rs spaces/bar_tree.rs spaces.rs tabs.rs
 msgid "New note page"
 msgstr "新しいページノート"
 
 #. Button, menu item and command: creates a new note space (a note with a free
 #. canvas where boxes, lines and drawings are placed anywhere). Imperative;
 #. "note space" is the glossary term.
-#: key_sheet.rs palette.rs spaces/bar_tree.rs spaces.rs tabs.rs
+#: key_sheet.rs palette.rs platform/macos/menu.rs spaces/bar_tree.rs spaces.rs tabs.rs
 msgid "New note space"
 msgstr "新しいホワイトボード"
 
@@ -3594,17 +3594,17 @@ msgstr "メニュー、ポップアップ、パネルを閉じる"
 
 #. Tab menu item and shortcut name: opens again the tab that was closed last.
 #. Imperative.
-#: key_sheet.rs tabs.rs
+#: key_sheet.rs platform/macos/menu.rs tabs.rs
 msgid "Reopen closed tab"
 msgstr "閉じたタブを開き直す"
 
 #. Keyboard shortcuts list: switches to the tab on the right. Imperative.
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Next tab"
 msgstr "次のタブ"
 
 #. Keyboard shortcuts list: switches to the tab on the left. Imperative.
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Previous tab"
 msgstr "前のタブ"
 
@@ -3622,7 +3622,7 @@ msgstr "タブを右へ移動"
 
 #. Tab menu item, button tooltip and shortcut name: shows a second pane beside
 #. the first, so two notes are side by side. A verb; glossary term.
-#: key_sheet.rs tabs.rs
+#: key_sheet.rs platform/macos/menu.rs tabs.rs
 msgid "Split"
 msgstr "分割"
 
@@ -3666,29 +3666,29 @@ msgstr "タグを削除"
 
 #. Keyboard shortcuts list and command: opens the find bar to search the open
 #. note's text. Imperative.
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Find in note"
 msgstr "ノート内を検索"
 
 #. Keyboard shortcuts list: goes to the next match of the find bar.
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Find next"
 msgstr "次を検索"
 
 #. Keyboard shortcuts list: goes to the previous match of the find bar.
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Find previous"
 msgstr "前を検索"
 
 #. Keyboard shortcuts list: marks the picked words as code (a monospaced font)
 #. inside a line. A noun used as the name of a text style.
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Inline code"
 msgstr "インラインコード"
 
 #. Keyboard shortcuts list and command: adds or edits a web link on the picked
 #. words. The "…" means a small form opens. A noun.
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Link…"
 msgstr "リンク…"
 
@@ -3737,18 +3737,18 @@ msgstr "ノートの末尾"
 
 #. Keyboard shortcuts list and button tooltip: makes the note bigger on screen.
 #. Imperative.
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Zoom in"
 msgstr "拡大"
 
 #. Keyboard shortcuts list and button tooltip: makes the note smaller on
 #. screen. Imperative.
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Zoom out"
 msgstr "縮小"
 
 #. Keyboard shortcuts list: sets the note's zoom back to 100%.
-#: key_sheet.rs
+#: key_sheet.rs platform/macos/menu.rs
 msgid "Actual size"
 msgstr "実際のサイズ"
 
@@ -5970,18 +5970,128 @@ msgstr[0] "ほか {count} 件。入力して検索してください。"
 msgid "Type a name or keys to find one."
 msgstr "名前またはキーを入力して検索できます。"
 
+#. In the app's own menu in a Mac's menu bar: opens the small window with
+#. Flumen's name and version. Keep it short.
+#: platform/macos/menu.rs
+msgid "About Flumen"
+msgstr "Flumen について"
+
+#. In the app's own menu in a Mac's menu bar: opens the Settings page. The same
+#. word as "Settings", with the "…" a Mac's menus have there.
+#: platform/macos/menu.rs
+msgid "Settings…"
+msgstr "設定…"
+
+#. In the app's own menu in a Mac's menu bar: the submenu with what other apps
+#. offer for the selected text. Use the word macOS uses there. A plural noun.
+#: platform/macos/menu.rs
+msgid "Services"
+msgstr "サービス"
+
+#. In the app's own menu in a Mac's menu bar: hides all of Flumen's windows.
+#. Imperative; keep it short.
+#: platform/macos/menu.rs
+msgid "Hide Flumen"
+msgstr "Flumen を非表示"
+
+#. In the app's own menu in a Mac's menu bar: hides the windows of all other
+#. apps. Imperative; keep it short.
+#: platform/macos/menu.rs
+msgid "Hide Others"
+msgstr "ほかを非表示"
+
+#. In the app's own menu in a Mac's menu bar: shows the windows of all apps
+#. again. Imperative; keep it short.
+#: platform/macos/menu.rs
+msgid "Show All"
+msgstr "すべてを表示"
+
+#. An item in the menu of Flumen's icon in the Windows notification area, and in
+#. the app's own menu in a Mac's menu bar: closes Flumen completely. Keep it
+#. short.
+#: platform/macos/menu.rs platform/tray.rs
+msgid "Quit Flumen"
+msgstr "Flumen を終了"
+
+#. A menu's title in a Mac's menu bar, with New tab and Close tab in it. Use
+#. the word macOS uses there.
+#: platform/macos/menu.rs
+msgctxt "menu bar"
+msgid "File"
+msgstr "ファイル"
+
+#. In the File menu of a Mac's menu bar: closes the window, while Flumen stays
+#. open in the Dock. Imperative.
+#: platform/macos/menu.rs
+msgid "Close Window"
+msgstr "ウインドウを閉じる"
+
+#. A menu's title in a Mac's menu bar, with Undo, Copy and Paste in it. Use the
+#. word macOS uses there.
+#: platform/macos/menu.rs
+msgctxt "menu bar"
+msgid "Edit"
+msgstr "編集"
+
+#. A menu's title in a Mac's menu bar, with Bold and Italic in it. Use the word
+#. macOS uses there.
+#: platform/macos/menu.rs
+msgctxt "menu bar"
+msgid "Format"
+msgstr "フォーマット"
+
+#. A menu's title in a Mac's menu bar, with what the window shows and the zoom
+#. in it. Use the word macOS uses there.
+#: platform/macos/menu.rs
+msgctxt "menu bar"
+msgid "View"
+msgstr "表示"
+
+#. In the View menu of a Mac's menu bar: the window takes the whole screen. Use
+#. the words macOS uses there.
+#: platform/macos/menu.rs
+msgid "Enter Full Screen"
+msgstr "フルスクリーンにする"
+
+#. A menu's title in a Mac's menu bar, with Minimize and the open windows in it.
+#. Use the word macOS uses there.
+#: platform/macos/menu.rs
+msgctxt "menu bar"
+msgid "Window"
+msgstr "ウインドウ"
+
+#. In the Window menu of a Mac's menu bar: puts the window in the Dock. Use the
+#. word macOS uses there.
+#: platform/macos/menu.rs
+msgid "Minimize"
+msgstr "しまう"
+
+#. In the Window menu of a Mac's menu bar: makes the window larger, or its old
+#. size again. Not the zoom of a note. Use the word macOS uses there.
+#: platform/macos/menu.rs
+msgctxt "window menu"
+msgid "Zoom"
+msgstr "拡大/縮小"
+
+#. In the Window menu of a Mac's menu bar: puts all of Flumen's windows in front
+#. of other apps' windows. Use the words macOS uses there.
+#: platform/macos/menu.rs
+msgid "Bring All to Front"
+msgstr "すべてを手前に移動"
+
+#. A menu's title in a Mac's menu bar, with Keyboard shortcuts in it. Use the
+#. word macOS uses there.
+#: platform/macos/menu.rs
+msgctxt "menu bar"
+msgid "Help"
+msgstr "ヘルプ"
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
 #: platform/tray.rs
 msgid "Hide companion"
 msgstr "ミニバーを非表示"
-
-#. An item in the menu of Flumen's icon in the Windows notification area:
-#. closes Flumen completely. Keep it short.
-#: platform/tray.rs
-msgid "Quit Flumen"
-msgstr "Flumen を終了"
 
 #. An item in the menu of Flumen's icon in the Windows notification area, while
 #. the companion is hidden: shows the small floating bar again. A verb phrase;

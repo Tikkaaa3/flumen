@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 mod instance;
 mod keys;
+mod menu;
 mod missing;
 mod quit;
 mod system;
@@ -17,11 +18,12 @@ pub use keys::{
     KEY_JOINT, KEYS_HINT, KeyBinding, MODIFIER_KEYS, bind_own_keys, bindings, command_held,
     is_shortcut, key_sign, keys_in, read_keys, repeats, spelled, types_text, windows_keys,
 };
+pub use menu::{MENU_BAR, show_menu_bar};
 pub use missing::*;
 pub use quit::{ask_session_end, guard_session_end, session_end_answered, set_saves_failing};
 pub use system::{file_identity, random_token, remote_drive, short_path, user_path};
 pub use time::{local_day, local_time, local_to_timestamp};
-pub use window::{Hwnd, apply, is_hidden, request_close};
+pub use window::{Hwnd, apply, is_hidden, out_of_sight, request_close};
 
 /// Whether the floating companion, its tray icon and the global hotkey run
 /// here. A launch on a Mac is one with `--no-companion`.

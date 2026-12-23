@@ -15,7 +15,9 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::platform::KeyBinding;
+use crate::editor as e;
+use crate::editor::motion::{word_end_after, word_start_before};
+use crate::platform::{self, KeyBinding};
 use crate::rows::{Affinity, Row, end_affinity, offset_at, row_of, wrapped_rows, x_for};
 use crate::theme::Theme;
 
@@ -610,13 +612,19 @@ impl TextField {
     /// Moves the caret, or the selection's moving end, to an edge of its
     /// row.
     fn move_to_row_edge(&mut self, end: bool, window: &Window, cx: &mut Context<Self>) {
+        let (offset, affinity) = self.row_edge(end, window);
+        self.move_to(offset, window, cx);
+        self.affinity = affinity;
+    }
+
+    /// Where the caret's row starts or ends.
+    fn row_edge(&self, end: bool, window: &Window) -> (usize, Affinity) {
         let (offset, affinity) = match self.rows(window) {
             Some(rows) => row_edge(&rows, self.caret_row(&rows), end),
             None if end => (self.content.len() as u32, Affinity::Downstream),
             None => (0, Affinity::Downstream),
         };
-        self.move_to(offset as usize, window, cx);
-        self.affinity = affinity;
+        (offset as usize, affinity)
     }
 
     fn move_vertically(
@@ -715,6 +723,73 @@ impl TextField {
             self.select_to(self.next_boundary(self.cursor_offset()), window, cx)
         }
         self.replace_text_in_range(None, "", window, cx)
+    }
+
+    /// Where a word before or after the caret starts or ends.
+    fn word_edge(&self, forward: bool) -> usize {
+        let at = self.cursor_offset();
+        match forward {
+            true => word_end_after(&self.content, at),
+            false => word_start_before(&self.content, at),
+        }
+        .unwrap_or(at)
+    }
+
+    /// Removes the selection, or what is between the caret and `to`.
+    fn delete_to(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            self.select_to(to, window, cx);
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    /// Where the system has a menu bar, on a Mac: the actions of its Edit
+    /// menu and of the keys every text field has there. They are the
+    /// editor's, so one menu item works in both.
+    fn answers_menu_bar(
+        field: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        field
+            .on_action(cx.listener(|f, _: &e::Cut, w, cx| f.cut(&Cut, w, cx)))
+            .on_action(cx.listener(|f, _: &e::Copy, w, cx| f.copy(&Copy, w, cx)))
+            .on_action(cx.listener(|f, _: &e::Paste, w, cx| f.paste(&Paste, w, cx)))
+            .on_action(cx.listener(|f, _: &e::SelectAll, w, cx| f.select_all(&SelectAll, w, cx)))
+            .on_action(
+                cx.listener(|f, _: &e::WordLeft, w, cx| f.move_to(f.word_edge(false), w, cx)),
+            )
+            .on_action(
+                cx.listener(|f, _: &e::WordRight, w, cx| f.move_to(f.word_edge(true), w, cx)),
+            )
+            .on_action(
+                cx.listener(|f, _: &e::SelectWordLeft, w, cx| {
+                    f.select_to(f.word_edge(false), w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|f, _: &e::SelectWordRight, w, cx| {
+                    f.select_to(f.word_edge(true), w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|f, _: &e::SelectHome, w, cx| {
+                    f.select_to(f.row_edge(false, w).0, w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|f, _: &e::SelectEnd, w, cx| f.select_to(f.row_edge(true, w).0, w, cx)),
+            )
+            .on_action(
+                cx.listener(|f, _: &e::DeleteWordBack, w, cx| {
+                    f.delete_to(f.word_edge(false), w, cx)
+                }),
+            )
+            .on_action(cx.listener(|f, _: &e::DeleteWordForward, w, cx| {
+                f.delete_to(f.word_edge(true), w, cx)
+            }))
+            .on_action(cx.listener(|f, _: &e::DeleteToLineStart, w, cx| {
+                f.delete_to(f.row_edge(false, w).0, w, cx)
+            }))
     }
 
     /// Every edit is already saved, so Enter and Escape only end editing.
@@ -1346,6 +1421,9 @@ impl Render for TextField {
                     .on_action(cx.listener(Self::new_line))
             })
             .cursor(CursorStyle::IBeam)
+            .when(platform::MENU_BAR, |field| {
+                Self::answers_menu_bar(field, cx)
+            })
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
