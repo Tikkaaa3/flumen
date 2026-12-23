@@ -155,7 +155,8 @@ impl<V: 'static> MenuRow<V> {
         self
     }
 
-    /// A row that can't act now shows muted and takes no click.
+    /// A row that can't act now shows muted, takes no click, and is read as
+    /// one that can't be used.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -571,7 +572,7 @@ fn menu_of<V: 'static>(
                         cx.notify();
                     }))
             } else {
-                line
+                keys::disabled(line, true)
             };
             div()
                 .when(rule && k > 0, |group| group.child(menu_rule(theme)))

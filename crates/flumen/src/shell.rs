@@ -464,7 +464,7 @@ impl Shell {
                 window.focus(&target, cx);
                 return;
             }
-            if shell.workspace.read(cx).view(cx) == View::NewTab {
+            if shell.workspace.read(cx).view(cx) == View::Blank {
                 let keys = shell.workspace.read(cx).blank_keys();
                 window.focus(&keys, cx);
                 return;
@@ -842,7 +842,7 @@ impl Shell {
         match self.workspace.read(cx).view(cx) {
             View::Page(Page::Tasks) => Some(self.tasks.focus_handle(cx)),
             View::Page(Page::Focus) => Some(self.focus.focus_handle(cx)),
-            View::NewTab => Some(self.workspace.read(cx).blank_keys()),
+            View::Blank => Some(self.workspace.read(cx).blank_keys()),
             View::Page(Page::Spaces) | View::Note(_) => None,
         }
     }
@@ -1280,7 +1280,7 @@ impl Shell {
         });
     }
 
-    /// `Ctrl+2` and Notes on the rail. While a note or the new tab page
+    /// `Ctrl+2` and Notes on the rail. While a note, the new tab page or Home
     /// shows, it opens the notes bar, or folds it away while it is open.
     /// From the Focus or Tasks page it shows the active tab again, with the
     /// bar as it was when the notes were left. A bar `Ctrl+2` opens takes
@@ -1305,7 +1305,7 @@ impl Shell {
         // they are never on something that is off the screen.
         if was_open && !on_page && bar_had_keys {
             let keys = match self.workspace.read(cx).view(cx) {
-                View::NewTab => Some(self.workspace.read(cx).blank_keys()),
+                View::Blank => Some(self.workspace.read(cx).blank_keys()),
                 _ => self.spaces.read(cx).keys_home(cx),
             };
             restore_focus(keys, window, cx);
@@ -1427,6 +1427,9 @@ impl Shell {
                         glass = page.bar_glass();
                         element
                     }),
+                    Shows::Home => self
+                        .workspace
+                        .update(cx, |workspace, cx| workspace.home_page(cx)),
                     Shows::Tab(Tab::New) => self
                         .workspace
                         .update(cx, |workspace, cx| workspace.new_tab_page(cx)),
@@ -1550,7 +1553,7 @@ impl Render for Shell {
             (Some(settings), _) => settings.clone().into_any_element(),
             (None, View::Page(Page::Focus)) => self.focus.clone().into_any_element(),
             (None, View::Page(Page::Tasks)) => self.tasks.clone().into_any_element(),
-            (None, View::Note(_) | View::NewTab | View::Page(Page::Spaces)) => {
+            (None, View::Note(_) | View::Blank | View::Page(Page::Spaces)) => {
                 self.panes(window, cx)
             }
         };
@@ -1580,7 +1583,7 @@ impl Render for Shell {
         let current = match view {
             _ if self.settings.is_some() => None,
             View::Page(page) => Some(Some(page)),
-            View::Note(_) | View::NewTab => Some(None),
+            View::Note(_) | View::Blank => Some(None),
         };
         keys::walk(div())
             .on_action(cx.listener(|shell, _: &ToggleSettings, window, cx| {

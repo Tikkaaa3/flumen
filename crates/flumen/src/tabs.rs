@@ -1,5 +1,5 @@
-//! The tabs in the title bar, the one or two panes under them, and the new
-//! tab page.
+//! The tabs in the title bar, the one or two panes under them, the new tab
+//! page, and Home, which shows while no tab is open.
 //!
 //! `Workspace` owns `Tabs`, the editor of every open note, each open note's
 //! zoom, whether the notes bar is open, and the file that brings them back
@@ -155,9 +155,9 @@ pub enum View {
     Page(Page),
     /// The note in the pane that holds the keys.
     Note(SpaceId),
-    /// The new tab page, or the recent notes, in the pane that holds the
-    /// keys.
-    NewTab,
+    /// No note: Home, or the new tab page or the recent notes in the pane
+    /// that holds the keys.
+    Blank,
 }
 
 /// A tab, or a notes-bar row, on its way to another place.
@@ -366,7 +366,6 @@ impl Workspace {
         library.update(cx, |library, _| library.restore_made_new(marks));
         let made_new: HashMap<SpaceId, Option<FolderId>> = library.read(cx).made_new().collect();
         let session_tabs = sync_session_tabs(&mut tabs, library.read(cx));
-        let restricted = tabs.is_hiding();
         let bar_open = saved
             .as_ref()
             .and_then(|value| value.get(NOTES_BAR))
@@ -385,19 +384,6 @@ impl Workspace {
                 |tag| lib.tag(tag).is_some(),
             )
         };
-        // With no tabs to bring back and no note left open, the app opens on
-        // a new scratch note with the caret in it, so typing at once lands
-        // in a note.
-        let had_open = {
-            let lib = library.read(cx);
-            lib.ui()
-                .open_space()
-                .is_some_and(|id| lib.space(id).is_some_and(Space::is_active))
-        };
-        if tabs.notes().next().is_none() && !had_open && !restricted {
-            let now = Clock::now(cx);
-            library.update(cx, |library, _| library.create_scratch(now));
-        }
         let lib = library.read(cx);
         let live = |id: SpaceId| lib.space(id).is_some_and(Space::is_active);
         let ui = *lib.ui();
@@ -411,7 +397,7 @@ impl Workspace {
                     tabs.open(id);
                 }
                 // The keyed pane's note shows, or its new tab page or recent
-                // notes.
+                // notes, or Home with no tabs.
                 None => reopen = tabs.shows(tabs.keyed()).note(),
             }
         }
@@ -466,9 +452,7 @@ impl Workspace {
         // comes into view in the frame after the first.
         cx.on_next_frame(window, |_, window, cx| {
             cx.on_next_frame(window, |workspace, _, cx| {
-                workspace
-                    .strip_scroll
-                    .scroll_to_item(workspace.tabs.active_index());
+                workspace.scroll_to_active();
                 cx.notify();
             });
         });
@@ -479,18 +463,25 @@ impl Workspace {
         workspace
     }
 
+    /// Brings the active tab into view in the strip.
+    fn scroll_to_active(&self) {
+        if let Some(ix) = self.tabs.active_index() {
+            self.strip_scroll.scroll_to_item(ix);
+        }
+    }
+
     /// How many times a tab has been shown, by a click, a key, or a close.
     pub fn switches(&self) -> u64 {
         self.switches
     }
 
     /// What the content area shows. The tabs with no note open are the new
-    /// tab page, or the recent notes.
+    /// tab page or the recent notes, and no tabs at all are Home.
     pub fn view(&self, cx: &App) -> View {
         let ui = self.library.read(cx).ui();
         match (ui.page(), ui.open_space()) {
             (Page::Spaces, Some(id)) => View::Note(id),
-            (Page::Spaces, None) => View::NewTab,
+            (Page::Spaces, None) => View::Blank,
             (page, _) => View::Page(page),
         }
     }
@@ -522,7 +513,7 @@ impl Workspace {
     }
 
     /// Folds the bar away for the Focus or Tasks page, and, when it leaves
-    /// a note or the new tab page, keeps how the bar was for the way back.
+    /// a note, the new tab page or Home, keeps how the bar was for the way back.
     pub fn fold_bar_for_page(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.view(cx), View::Page(_)) {
             self.bar_on_return = Some(self.bar_open);
@@ -603,11 +594,11 @@ impl Workspace {
     }
 
     /// The keys of the pane that holds them while it shows no note: the new
-    /// tab page's, or the recent notes'.
+    /// tab page's, Home's, or the recent notes'.
     pub fn blank_keys(&self) -> FocusHandle {
         match self.tabs.shows(self.tabs.keyed()) {
             Shows::Recent => self.recent_keys.clone(),
-            Shows::Tab(_) => self.new_tab_keys.clone(),
+            Shows::Home | Shows::Tab(_) => self.new_tab_keys.clone(),
         }
     }
 
@@ -761,15 +752,15 @@ impl Workspace {
         match (ui.page(), ui.open_space()) {
             (Page::Spaces, Some(id)) if keyed.note() != Some(id) => {
                 self.tabs.open(id);
-                self.strip_scroll.scroll_to_item(self.tabs.active_index());
+                self.scroll_to_active();
                 self.switched_at = Some(Instant::now());
                 changed = true;
             }
             // The open note left, as one moved to the Trash does: the tab
-            // that took its place shows, or the new tab page.
+            // that took its place shows. With none, Home already does.
             (Page::Spaces, None) if keyed.note().is_some() => {
                 cx.defer_in(window, |workspace, window, cx| {
-                    if workspace.view(cx) == View::NewTab
+                    if workspace.view(cx) == View::Blank
                         && workspace
                             .tabs
                             .shows(workspace.tabs.keyed())
@@ -825,7 +816,7 @@ impl Workspace {
     }
 
     /// Makes the library's open note the keyed pane's: its note, or none
-    /// for the new tab page and the recent notes, which take the keys.
+    /// for the new tab page, Home and the recent notes, which take the keys.
     fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Back from the Focus or Tasks page, the bar is as it was left.
         if matches!(self.view(cx), View::Page(_))
@@ -836,7 +827,7 @@ impl Workspace {
         self.menu = None;
         self.switched_at = Some(Instant::now());
         self.switches += 1;
-        self.strip_scroll.scroll_to_item(self.tabs.active_index());
+        self.scroll_to_active();
         match self.tabs.shows(self.tabs.keyed()) {
             Shows::Tab(Tab::Note(id)) => {
                 let now = Clock::now(cx);
@@ -845,7 +836,7 @@ impl Workspace {
                     cx.notify();
                 });
             }
-            Shows::Tab(Tab::New) | Shows::Recent => {
+            Shows::Home | Shows::Tab(Tab::New) | Shows::Recent => {
                 self.library.update(cx, |library, cx| {
                     library.close_space();
                     cx.notify();
@@ -979,18 +970,21 @@ impl Workspace {
     }
 
     /// `Ctrl+W`: closes the tab you work in, which ends a split, or the
-    /// recent notes while they have the keys.
+    /// recent notes while they have the keys. Nothing on Home.
     pub fn close_keyed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.shows(self.tabs.keyed()) == Shows::Recent {
             self.tabs.close_keyed();
             self.show_active(window, cx);
             self.focus_keyed_soon(window, cx);
-        } else {
-            self.close(self.tabs.active_index(), window, cx);
+        } else if let Some(ix) = self.tabs.active_index() {
+            self.close(ix, window, cx);
         }
     }
 
     pub fn cycle(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.tabs().is_empty() {
+            return;
+        }
         self.tabs.cycle(back);
         self.show_active(window, cx);
         self.focus_keyed_soon(window, cx);
@@ -1000,7 +994,7 @@ impl Workspace {
     pub fn close_others(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let keep = self.tabs.active();
         for ix in (0..self.tabs.tabs().len()).rev() {
-            if self.tabs.tabs().get(ix).is_some_and(|tab| *tab != keep) {
+            if self.tabs.tabs().get(ix).copied() != keep {
                 self.close(ix, window, cx);
             }
         }
@@ -1008,7 +1002,9 @@ impl Workspace {
 
     /// Tab actions' Close tabs to the right of the one you work in.
     pub fn close_to_the_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self.tabs.active_index();
+        let Some(active) = self.tabs.active_index() else {
+            return;
+        };
         for ix in (active + 1..self.tabs.tabs().len()).rev() {
             self.close(ix, window, cx);
         }
@@ -1032,20 +1028,26 @@ impl Workspace {
 
     /// Moves the active tab one place left or right, as a drag would.
     pub fn move_active(&mut self, right: bool, cx: &mut Context<Self>) {
-        let from = self.tabs.active_index();
+        let Some(from) = self.tabs.active_index() else {
+            return;
+        };
         let to = match right {
             true => from + 1,
             false => from.wrapping_sub(1),
         };
         self.tabs.move_tab(from, to);
-        self.strip_scroll.scroll_to_item(self.tabs.active_index());
+        self.scroll_to_active();
         self.changed(cx);
     }
 
     /// The split button and `Ctrl+\`: on, the note you are in stays where
     /// it is with the keys and the right pane opens the last other tab you
-    /// used; off, the other pane closes and you stay in your note.
+    /// used; off, the other pane closes and you stay in your note. Nothing
+    /// on Home, which has no tab to show beside another.
     pub fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.tabs().is_empty() {
+            return;
+        }
         crate::report::SplitReport::pressed(cx);
         self.tabs.toggle_split();
         self.show_active(window, cx);
@@ -1138,7 +1140,7 @@ impl Workspace {
                 (None, Some(editor)) => editor.read(cx).focus_handle(cx),
                 (None, None) => self.pane_keys[pane_ix(pane)].clone(),
             },
-            Shows::Tab(Tab::New) => self.new_tab_keys.clone(),
+            Shows::Home | Shows::Tab(Tab::New) => self.new_tab_keys.clone(),
             Shows::Recent => self.recent_keys.clone(),
         };
         if !target.contains_focused(window, cx) {
@@ -1148,7 +1150,7 @@ impl Workspace {
     }
 
     /// Whether the content area shows the tabs: a note, the new tab page,
-    /// or the recent notes.
+    /// the recent notes, or Home.
     fn tabs_shown(&self, cx: &App) -> bool {
         !matches!(self.view(cx), View::Page(_))
     }
@@ -1414,18 +1416,20 @@ impl Workspace {
 
     fn shows_name(&self, shows: Shows, cx: &App) -> SharedString {
         match shows {
+            Shows::Home => tr("Home").into(),
             Shows::Tab(tab) => self.name(tab, cx),
             Shows::Recent => tr("Recent notes").into(),
         }
     }
 
     /// Tells `--report-focus` what the tabs show: `active` is the tab you
-    /// work in, `side` what the other pane shows while split, and `keys`
-    /// the pane that holds them.
+    /// work in (0 on Home, whose view is `home`), `side` what the other pane
+    /// shows while split, and `keys` the pane that holds them.
     fn observe(&self, cx: &mut App) {
         let view = match self.view(cx) {
             View::Note(_) => "note",
-            View::NewTab => "new",
+            View::Blank if self.tabs.tabs().is_empty() => "home",
+            View::Blank => "new",
             View::Page(page) => page.key(),
         };
         let tabs: Vec<String> = self
@@ -1446,7 +1450,7 @@ impl Workspace {
             .collect();
         FocusReport::observe_tabs(cx, || TabsSnapshot {
             tabs,
-            active: self.tabs.active_index(),
+            active: self.tabs.active_index().unwrap_or_default(),
             side,
             view,
             keys: self.tabs.keyed().key(),
@@ -1649,19 +1653,25 @@ impl Workspace {
             crate::key_sheet::boxed::<SplitPane>,
             crate::key_sheet::ANYWHERE,
         )];
+        // Home has no tab to show beside another.
+        let no_tabs = count == 0;
         let split = icon_frame(
-            div()
-                .id("tab-split")
-                .role(Role::Button)
-                .aria_label(crate::key_sheet::tip(split_name, &split_keys, cx))
-                .aria_toggled(match split_open {
-                    true => gpui::Toggled::True,
-                    false => gpui::Toggled::False,
-                }),
+            keys::disabled(
+                div()
+                    .id("tab-split")
+                    .role(Role::Button)
+                    .aria_label(crate::key_sheet::tip(split_name, &split_keys, cx))
+                    .aria_toggled(match split_open {
+                        true => gpui::Toggled::True,
+                        false => gpui::Toggled::False,
+                    }),
+                no_tabs,
+            ),
             H,
             if split_open { Lit::On } else { Lit::Off },
             &theme,
         )
+        .when(no_tabs, |split| split.opacity(0.45).cursor_default())
         .tooltip(crate::key_sheet::tooltip(split_name, &split_keys))
         .child(crate::ui::glyph(icon::SPLIT, crate::ui::ICON))
         .child(probe("tab-split", 0))
@@ -1810,14 +1820,14 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The design's tab commands, in its order, for the tab at `ix`: New
-    /// tab, Split or Split off, Open beside, Move to the other pane while
+    /// The design's tab commands, in its order, for the tab `on` and its
+    /// place, `None` on Home, where Split and Close tab are muted: New tab, Split or Split off, Open beside, Move to the other pane while
     /// split, Note options, Close tab, Close other tabs, Close tabs to the
     /// right, Reopen closed tab (muted while there is none), Commands, and
     /// Keyboard shortcuts, each with its icon. The Tab actions menu (`strip`)
     /// and a tab's right-click both list them; their probes start
     /// `tab-actions-` and `tab-menu-`.
-    fn tab_commands(&self, ix: usize, tab: Tab, strip: bool) -> Vec<MenuRow<Self>> {
+    fn tab_commands(&self, on: Option<(usize, Tab)>, strip: bool) -> Vec<MenuRow<Self>> {
         use crate::editor::icons::menu as icon;
         use crate::key_sheet::{ANYWHERE, boxed};
         let id = |actions: &'static str, menu: &'static str| if strip { actions } else { menu };
@@ -1837,9 +1847,10 @@ impl Workspace {
                 |workspace: &mut Self, window, cx| workspace.split(window, cx),
             )
             .icon(icon::SPLIT)
-            .bound(boxed::<SplitPane>, ANYWHERE),
+            .bound(boxed::<SplitPane>, ANYWHERE)
+            .enabled(on.is_some()),
         ];
-        if let Some(note) = tab.note() {
+        if let Some((ix, Tab::Note(note))) = on {
             // With one tab and one pane there is nothing to show beside it.
             rows.push(
                 MenuRow::new(
@@ -1887,10 +1898,15 @@ impl Workspace {
             MenuRow::new(
                 id("tab-actions-close", "tab-menu-close"),
                 tr("Close tab"),
-                move |workspace: &mut Self, window, cx| workspace.close(ix, window, cx),
+                move |workspace: &mut Self, window, cx| {
+                    if let Some((ix, _)) = on {
+                        workspace.close(ix, window, cx)
+                    }
+                },
             )
             .icon(icon::CLOSE)
-            .bound(boxed::<CloseTab>, ANYWHERE),
+            .bound(boxed::<CloseTab>, ANYWHERE)
+            .enabled(on.is_some()),
         );
         if strip && count > 1 {
             rows.push(MenuRow::new(
@@ -1899,7 +1915,7 @@ impl Workspace {
                 |workspace: &mut Self, window, cx| workspace.close_others(window, cx),
             ));
         }
-        if strip && self.tabs.active_index() + 1 < count {
+        if strip && self.tabs.active_index().is_some_and(|ix| ix + 1 < count) {
             rows.push(MenuRow::new(
                 "tab-actions-close-right",
                 tr("Close tabs to the right"),
@@ -1937,7 +1953,7 @@ impl Workspace {
 
     /// The strip's Tab actions menu: every open tab, each with its icon and
     /// its `x`, the one you work in tinted, then a rule and the tab
-    /// commands for the tab you work in.
+    /// commands for the tab you work in. On Home the commands alone.
     fn strip_menu_element(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::context_menu::menu_line;
         let at = self.strip_menu?;
@@ -1948,7 +1964,7 @@ impl Workspace {
             .iter()
             .enumerate()
             .map(|(ix, &tab)| {
-                let here = ix == active;
+                let here = active == Some(ix);
                 let close = div()
                     .id(("tab-actions-tab-close", ix))
                     .role(Role::Button)
@@ -1999,8 +2015,8 @@ impl Workspace {
                     .into_any_element()
             })
             .collect();
-        let tab = *tabs.get(active)?;
-        let rows = self.tab_commands(active, tab, true);
+        let on = active.and_then(|ix| Some((ix, *tabs.get(ix)?)));
+        let rows = self.tab_commands(on, true);
         Some(crate::context_menu::menu_with_head(
             "tab-actions-menu",
             tr("Tab actions"),
@@ -2259,7 +2275,7 @@ impl Workspace {
             return None;
         }
         let at = menu.at;
-        let rows = self.tab_commands(ix, tab, false);
+        let rows = self.tab_commands(Some((ix, tab)), false);
         Some(crate::context_menu::menu(
             "tab-menu",
             tr("Tab"),
@@ -2601,11 +2617,14 @@ impl Workspace {
 
     /// Over the panes while a tab or a row is dragged: **Open here** and
     /// **Open beside**, the right 2/5 of the page, or while split **Show
-    /// here** on each pane. The place under the pointer is lit.
+    /// here** on each pane. On Home, with nothing to open beside, **Open
+    /// here** alone. The place under the pointer is lit.
     fn drop_zones(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let split = self.tabs.is_split();
         let share = self.tabs.share();
+        let home = self.tabs.tabs().is_empty();
         let zones: Vec<(Drop, &'static str, &'static str, f32)> = match split {
+            false if home => vec![(Drop::Here, "drop-here", tr("Open here"), 1.)],
             false => vec![
                 (Drop::Here, "drop-here", tr("Open here"), 1. - BESIDE_SHARE),
                 (Drop::Beside, "drop-beside", tr("Open beside"), BESIDE_SHARE),
@@ -2674,7 +2693,7 @@ impl Workspace {
                     let along =
                         f32::from(at.x - bounds.left()) / f32::from(bounds.size.width).max(1.);
                     let drop = match split {
-                        false if along >= 1. - BESIDE_SHARE => Drop::Beside,
+                        false if !home && along >= 1. - BESIDE_SHARE => Drop::Beside,
                         false => Drop::Here,
                         true if along < share => Drop::Pane(Pane::Left),
                         true => Drop::Pane(Pane::Right),
@@ -2829,6 +2848,22 @@ impl Workspace {
     /// new note page, each with its icon and its name. Open shows its keys
     /// as key caps; the two others have no keys of their own.
     pub fn new_tab_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.start_page("new-tab-content", tr("New tab"), cx)
+    }
+
+    /// Home, which shows while no tab is open: the new tab page under its
+    /// own name. It has an id of its own, so a screen reader says the name
+    /// as the last tab closes and Home takes the keys.
+    pub fn home_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.start_page("home-content", tr("Home"), cx)
+    }
+
+    fn start_page(
+        &mut self,
+        id: &'static str,
+        title: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         use crate::editor::icons::menu as icon;
         use crate::key_sheet::{ANYWHERE, boxed, first_keys};
         let theme = *cx.global::<Theme>();
@@ -2895,10 +2930,11 @@ impl Workspace {
                     .on_click(cx.listener(create(Layout::Pages))),
             );
         div()
-            .id("new-tab-content")
+            .id(id)
+            .relative()
             .size_full()
             .role(Role::Group)
-            .aria_label(tr("New tab"))
+            .aria_label(title)
             .track_focus(&self.new_tab_keys)
             .key_context(keys::ITEMS)
             .flex()
@@ -2918,9 +2954,10 @@ impl Workspace {
                     .font_weight(ui::SEMIBOLD)
                     .text_size(px(20.))
                     .text_color(theme.ink)
-                    .child(tr("New tab")),
+                    .child(title),
             )
             .child(actions)
+            .child(probe(id, 0))
             .into_any_element()
     }
 }

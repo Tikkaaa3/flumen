@@ -4,8 +4,9 @@
 //! most. The left pane, or the only one, shows a tab. While the window is
 //! split the right pane shows another tab, or the recent notes to pick
 //! from, so a note is never in both panes. One pane holds the keys, and the
-//! tab in it is the active tab. Every verb keeps that, and `from_json`
-//! repairs a saved state that breaks it.
+//! tab in it is the active tab. With no tabs there is no active tab and no
+//! split, and the one pane shows Home. Every verb keeps that, and
+//! `from_json` repairs a saved state that breaks it.
 
 use std::collections::HashMap;
 
@@ -69,6 +70,8 @@ impl Pane {
 /// What a pane shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shows {
+    /// The Home page: the only pane while no tab is open.
+    Home,
     Tab(Tab),
     /// The recent notes to pick from, with New note page: the right pane
     /// while there is no other tab to show.
@@ -79,7 +82,7 @@ impl Shows {
     pub fn tab(self) -> Option<Tab> {
         match self {
             Shows::Tab(tab) => Some(tab),
-            Shows::Recent => None,
+            Shows::Home | Shows::Recent => None,
         }
     }
 
@@ -99,13 +102,13 @@ struct Hidden {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Tabs {
-    /// Never empty, and each tab once: closing the last tab leaves the new
-    /// tab page.
+    /// Each tab once. Empty while Home shows.
     tabs: Vec<Tab>,
-    /// The left pane's tab, or the only pane's. Always one of `tabs`.
-    left: Tab,
+    /// The left pane's tab, or the only pane's: one of `tabs`, and `None`
+    /// only while there are none.
+    left: Option<Tab>,
     /// While split, what the right pane shows. A tab there is one of
-    /// `tabs` and never `left`.
+    /// `tabs` and never `left`. `None` while there are no tabs.
     right: Option<Shows>,
     /// The pane that holds the keys. `Left` unless split.
     keyed: Pane,
@@ -123,8 +126,8 @@ pub struct Tabs {
 impl Default for Tabs {
     fn default() -> Self {
         Tabs {
-            tabs: vec![Tab::New],
-            left: Tab::New,
+            tabs: Vec::new(),
+            left: None,
             right: None,
             keyed: Pane::Left,
             used: Vec::new(),
@@ -141,13 +144,18 @@ impl Tabs {
     }
 
     /// The tab you work in: the keyed pane's, or the left pane's while the
-    /// right pane lists recent notes and has the keys.
-    pub fn active(&self) -> Tab {
-        self.shows(self.keyed).tab().unwrap_or(self.left)
+    /// right pane lists recent notes and has the keys. `None` on Home.
+    pub fn active(&self) -> Option<Tab> {
+        self.shows(self.keyed).tab().or(self.left)
     }
 
-    pub fn active_index(&self) -> usize {
-        self.index(self.active()).unwrap_or_default()
+    pub fn active_index(&self) -> Option<usize> {
+        self.index(self.active()?)
+    }
+
+    /// Where a new tab goes: after the active one, or first on Home.
+    fn after_active(&self) -> usize {
+        self.active_index().map_or(0, |ix| ix + 1)
     }
 
     pub fn keyed(&self) -> Pane {
@@ -167,14 +175,14 @@ impl Tabs {
     /// isn't open, which nothing draws.
     pub fn shows(&self, pane: Pane) -> Shows {
         match pane {
-            Pane::Left => Shows::Tab(self.left),
+            Pane::Left => self.left.map_or(Shows::Home, Shows::Tab),
             Pane::Right => self.right.unwrap_or(Shows::Recent),
         }
     }
 
     /// The pane `tab` is on screen in.
     pub fn pane_of(&self, tab: Tab) -> Option<Pane> {
-        if self.left == tab {
+        if self.left == Some(tab) {
             Some(Pane::Left)
         } else if self.right == Some(Shows::Tab(tab)) {
             Some(Pane::Right)
@@ -231,7 +239,7 @@ impl Tabs {
     }
 
     /// Puts the tabs away for a focus session and shows only `notes`, the
-    /// first of them in one pane. A session that already hid them changes
+    /// first of them in one pane, or Home when it has none. A session that already hid them changes
     /// nothing, so hiding twice can't lose the earlier tabs.
     pub fn hide_for_session(&mut self, notes: &[SpaceId], since: i64) {
         if self.hidden.is_some() {
@@ -249,8 +257,6 @@ impl Tabs {
                 self.add(at, Tab::Note(*note));
             }
         }
-        self.drop_lone_new();
-        self.left = self.tabs[0];
     }
 
     /// Brings back the tabs a focus session hid, as they were, both panes
@@ -286,19 +292,18 @@ impl Tabs {
     fn drop_lone_new(&mut self) {
         if self.tabs.len() > 1
             && self.tabs[0] == Tab::New
-            && self.left == Tab::New
+            && self.left == Some(Tab::New)
             && self.right.is_none()
         {
-            self.tabs.remove(0);
-            self.used.retain(|t| *t != Tab::New);
-            self.left = self.tabs[0];
+            self.remove(0);
         }
     }
 
     /// Shows `note` where you work: in the pane that has it on screen,
     /// which takes the keys, else in the keyed pane. A note with no tab
     /// gets one after the active tab, or takes the new tab page's place
-    /// when the keyed pane shows it. Returns the pane it shows in.
+    /// when the keyed pane shows it, and is the first tab from Home.
+    /// Returns the pane it shows in.
     pub fn open(&mut self, note: SpaceId) -> Pane {
         let tab = Tab::Note(note);
         if let Some(pane) = self.pane_of(tab) {
@@ -312,21 +317,19 @@ impl Tabs {
                 self.touch(tab);
                 return self.keyed;
             }
-            let at = self.active_index() + 1;
-            self.add(at, tab);
+            self.add(self.after_active(), tab);
         }
         self.put(self.keyed, tab);
         self.keyed
     }
 
     /// Gives the tab a note has, adding one after the active tab when it
-    /// has none, without showing it.
+    /// has none, without showing it, unless it is the only tab.
     pub fn ensure_tab(&mut self, note: SpaceId) -> Tab {
         let tab = Tab::Note(note);
         if self.index(tab).is_none() {
             self.closed.retain(|closed| *closed != note);
-            let at = self.active_index() + 1;
-            self.add(at, tab);
+            self.add(self.after_active(), tab);
         }
         tab
     }
@@ -337,8 +340,7 @@ impl Tabs {
         match self.index(Tab::New) {
             Some(ix) => self.activate(ix),
             None => {
-                let at = self.active_index() + 1;
-                self.add(at, Tab::New);
+                self.add(self.after_active(), Tab::New);
                 self.put(self.keyed, Tab::New);
             }
         }
@@ -369,10 +371,12 @@ impl Tabs {
     }
 
     /// The next tab, or with `back` the one before, round the ends, as a
-    /// click on it.
+    /// click on it. Nothing on Home.
     pub fn cycle(&mut self, back: bool) {
         let len = self.tabs.len();
-        let from = self.active_index();
+        let Some(from) = self.active_index() else {
+            return;
+        };
         let to = match back {
             true => (from + len - 1) % len,
             false => (from + 1) % len,
@@ -382,9 +386,8 @@ impl Tabs {
 
     /// Closes tab `ix`. Closing the tab of the only pane shows the one to
     /// its right, or to its left when it was the last, and closing the last
-    /// tab of all leaves the new tab page. Closing the tab of one of two
-    /// panes ends the split: the other pane fills the window and takes the
-    /// keys.
+    /// tab of all shows Home. Closing the tab of one of two panes ends the
+    /// split: the other pane fills the window and takes the keys.
     pub fn close(&mut self, ix: usize) {
         if ix >= self.tabs.len() {
             return;
@@ -399,12 +402,12 @@ impl Tabs {
     }
 
     /// `Ctrl+W`: closes the tab you work in, or the recent notes when they
-    /// have the keys, which ends the split.
+    /// have the keys, which ends the split. Nothing on Home.
     pub fn close_keyed(&mut self) {
         if self.shows(self.keyed) == Shows::Recent {
             self.unsplit();
-        } else {
-            self.close(self.active_index());
+        } else if let Some(ix) = self.active_index() {
+            self.close(ix);
         }
     }
 
@@ -445,13 +448,16 @@ impl Tabs {
     /// it is with the keys, and the right pane opens the last other tab you
     /// used, or the recent notes when there is no other tab. Off: the
     /// other pane closes and you stay in the note you work in. The tab
-    /// order never changes.
+    /// order never changes. Home has nothing to split.
     pub fn toggle_split(&mut self) {
         if self.right.is_some() {
             self.unsplit();
             return;
         }
-        let right = match self.last_other(&[self.left]) {
+        let Some(left) = self.left else {
+            return;
+        };
+        let right = match self.last_other(left) {
             Some(tab) => Shows::Tab(tab),
             None => Shows::Recent,
         };
@@ -462,7 +468,7 @@ impl Tabs {
     /// Ends the split, keeping the note you work in on screen.
     pub fn unsplit(&mut self) {
         if let (Pane::Right, Some(Shows::Tab(tab))) = (self.keyed, self.right) {
-            self.left = tab;
+            self.left = Some(tab);
         }
         self.right = None;
         self.keyed = Pane::Left;
@@ -474,7 +480,7 @@ impl Tabs {
         if pane == Pane::Left
             && let Some(Shows::Tab(right)) = self.right
         {
-            self.left = right;
+            self.left = Some(right);
         }
         self.right = None;
         self.keyed = Pane::Left;
@@ -482,10 +488,10 @@ impl Tabs {
 
     /// The tab that last held the keys, other than `not`, else the nearest
     /// neighbour of the left pane's tab.
-    fn last_other(&self, not: &[Tab]) -> Option<Tab> {
-        let free = |tab: &Tab| !not.contains(tab) && self.index(*tab).is_some();
+    fn last_other(&self, not: Tab) -> Option<Tab> {
+        let free = |tab: &Tab| *tab != not && self.index(*tab).is_some();
         self.used.iter().rev().copied().find(free).or_else(|| {
-            let ix = self.index(self.left).unwrap_or_default();
+            let ix = self.index(self.left?)?;
             let next = self.tabs.get(ix + 1).copied().filter(free);
             next.or_else(|| self.tabs[..ix].iter().rev().copied().find(|tab| free(tab)))
         })
@@ -533,11 +539,11 @@ impl Tabs {
             self.drop_on(pane, tab);
             return self.pane_of(tab) == Some(pane);
         }
-        if tab == self.left {
-            let Some(other) = self.last_other(&[tab]) else {
+        if self.left == Some(tab) {
+            let Some(other) = self.last_other(tab) else {
                 return false;
             };
-            self.left = other;
+            self.left = Some(other);
         }
         self.right = Some(Shows::Tab(tab));
         self.give_keys(Pane::Right);
@@ -561,24 +567,16 @@ impl Tabs {
     /// left pane's note moves there and the left shows the last other tab.
     /// Returns false when nothing could move.
     pub fn swap(&mut self) -> bool {
-        match self.right {
-            Some(Shows::Tab(right)) => {
-                self.right = Some(Shows::Tab(self.left));
-                self.left = right;
-                self.keyed = self.keyed.other();
-                true
-            }
-            Some(Shows::Recent) => {
-                let Some(other) = self.last_other(&[self.left]) else {
-                    return false;
-                };
-                self.right = Some(Shows::Tab(self.left));
-                self.left = other;
-                self.keyed = self.keyed.other();
-                true
-            }
-            None => false,
-        }
+        let (Some(left), Some(right)) = (self.left, self.right) else {
+            return false;
+        };
+        let Some(other) = right.tab().or_else(|| self.last_other(left)) else {
+            return false;
+        };
+        self.right = Some(Shows::Tab(left));
+        self.left = Some(other);
+        self.keyed = self.keyed.other();
+        true
     }
 
     /// Drops every note `live` refuses, as a note moved to the Trash leaves
@@ -643,9 +641,8 @@ impl Tabs {
             return;
         }
         match pane {
-            Pane::Left => self.left = tab,
             Pane::Right if self.right.is_some() => self.right = Some(Shows::Tab(tab)),
-            Pane::Right => self.left = tab,
+            Pane::Left | Pane::Right => self.left = Some(tab),
         }
     }
 
@@ -664,8 +661,8 @@ impl Tabs {
         if let Some(ix) = self.index(tab) {
             self.tabs[ix] = with;
         }
-        if self.left == tab {
-            self.left = with;
+        if self.left == Some(tab) {
+            self.left = Some(with);
         }
         if self.right == Some(Shows::Tab(tab)) {
             self.right = Some(Shows::Tab(with));
@@ -677,45 +674,36 @@ impl Tabs {
         }
     }
 
+    /// Puts `tab` into the strip. From Home it shows, so there is never a
+    /// strip with tabs and no tab on screen.
     fn add(&mut self, at: usize, tab: Tab) {
         let at = at.min(self.tabs.len());
         self.tabs.insert(at, tab);
+        self.left.get_or_insert(tab);
     }
 
     /// Takes tab `ix` out. A tab on screen in one of two panes ends the
     /// split, and the other pane fills the window with the keys. The only
-    /// pane's tab gives way to its right neighbour, or its left.
+    /// pane's tab gives way to its right neighbour, or its left, or to Home
+    /// when it was the last tab of all.
     fn remove(&mut self, ix: usize) -> Tab {
+        let pane = self.pane_of(self.tabs[ix]);
         let tab = self.tabs.remove(ix);
         self.used.retain(|t| *t != tab);
-        if self.tabs.is_empty() {
-            self.tabs.push(Tab::New);
-        }
-        let neighbour = self.tabs[ix.min(self.tabs.len() - 1)];
-        match (self.pane_of(tab), self.right) {
-            (None, _) => {}
-            (Some(Pane::Left), Some(Shows::Tab(right))) => {
-                self.left = right;
-                self.right = None;
-                self.keyed = Pane::Left;
+        if let Some(pane) = pane {
+            if pane == Pane::Left {
+                let neighbour = self.tabs.get(ix).or(self.tabs.last()).copied();
+                self.left = self.right.and_then(Shows::tab).or(neighbour);
             }
-            (Some(Pane::Right), Some(_)) => {
-                self.right = None;
-                self.keyed = Pane::Left;
-            }
-            (Some(_), _) => {
-                self.left = neighbour;
-                self.right = None;
-                self.keyed = Pane::Left;
-            }
-        }
-        if self.left == tab || self.index(self.left).is_none() {
-            self.left = neighbour;
+            self.right = None;
+            self.keyed = Pane::Left;
         }
         tab
     }
 
-    /// What the tabs file holds. The reopen list stays with the session.
+    /// What the tabs file holds. The reopen list stays with the session. On
+    /// Home the list is empty and the places are 0, which 1.0.5 and before
+    /// read as nothing open.
     pub fn to_json(&self) -> Value {
         let ix = |tab: Tab| self.index(tab).unwrap_or_default();
         let mut value = json!({
@@ -723,12 +711,11 @@ impl Tabs {
                 Tab::Note(id) => hex(*id),
                 Tab::New => "new".to_owned(),
             }).collect::<Vec<_>>(),
-            "active": self.active_index(),
-            "left": ix(self.left),
+            "active": self.active_index().unwrap_or_default(),
+            "left": self.left.map_or(0, ix),
             "right": match self.right {
                 None => Value::Null,
-                Some(Shows::Recent) => RECENT.into(),
-                Some(Shows::Tab(tab)) => ix(tab).into(),
+                Some(shows) => shows.tab().map_or(RECENT.into(), |tab| ix(tab).into()),
             },
             "keyed": self.keyed.key(),
             "used": self.used.iter().filter_map(|tab| self.index(*tab)).collect::<Vec<_>>(),
@@ -742,7 +729,8 @@ impl Tabs {
     }
 
     /// Reads what `to_json` wrote, keeping only the notes `live` allows,
-    /// each once. Anything it can't read gives the default. A file from
+    /// each once. Anything it can't read, and a file with no tab left to
+    /// show, gives Home. A file from
     /// before the split was two panes holds the note to the side out of
     /// the strip, which comes back as the right pane's tab.
     pub fn from_json(value: &Value, live: impl Fn(SpaceId) -> bool + Copy) -> Tabs {
@@ -810,7 +798,7 @@ impl Tabs {
             .unwrap_or(0)
             .min(kept.len() - 1);
         tabs.tabs = kept;
-        tabs.left = tabs.tabs[left_ix];
+        tabs.left = Some(tabs.tabs[left_ix]);
         tabs.right = match value.get("right") {
             Some(Value::String(text)) if text == RECENT => Some(Shows::Recent),
             Some(right) => right
@@ -819,7 +807,7 @@ impl Tabs {
                 .map(|ix| Shows::Tab(tabs.tabs[ix])),
             None => side.map(|note| Shows::Tab(Tab::Note(note))),
         };
-        if tabs.right == Some(Shows::Tab(tabs.left)) {
+        if tabs.right.is_some_and(|right| right.tab() == tabs.left) {
             tabs.right = None;
         }
         if tabs.right.is_some() && value.get("keyed").and_then(Value::as_str) == Some("right") {
@@ -946,29 +934,40 @@ mod tests {
     }
 
     /// Each tab once, the panes on tabs in the strip, never one note in
-    /// both, and the keys on a pane that is open.
+    /// both, and the keys on a pane that is open. With no tabs, Home alone.
     fn assert_sound(tabs: &Tabs) {
         let list = tabs.tabs();
-        assert!(!list.is_empty());
         for (ix, tab) in list.iter().enumerate() {
             assert!(!list[ix + 1..].contains(tab), "a tab once: {list:?}");
         }
-        assert!(
-            list.contains(&tabs.left),
-            "the left pane's tab is in the strip"
-        );
+        assert!(tabs.used.iter().all(|tab| list.contains(tab)));
+        let Some(left) = tabs.left else {
+            assert_home(tabs);
+            return;
+        };
+        assert!(list.contains(&left), "the left pane's tab is in the strip");
         if let Some(Shows::Tab(right)) = tabs.right {
             assert!(
                 list.contains(&right),
                 "the right pane's tab is in the strip"
             );
-            assert_ne!(right, tabs.left, "a note is never in both panes");
+            assert_ne!(right, left, "a note is never in both panes");
         }
         if tabs.right.is_none() {
             assert_eq!(tabs.keyed, Pane::Left);
         }
-        assert!(tabs.active_index() < list.len());
-        assert_eq!(list[tabs.active_index()], tabs.active());
+        let active = tabs.active_index().unwrap();
+        assert_eq!(list.get(active).copied(), tabs.active());
+    }
+
+    /// No tab open: Home fills the one pane.
+    fn assert_home(tabs: &Tabs) {
+        assert_eq!(tabs.tabs(), []);
+        assert_eq!(tabs.shows(Pane::Left), Shows::Home);
+        assert!(!tabs.is_split());
+        assert_eq!(tabs.keyed(), Pane::Left);
+        assert_eq!((tabs.active(), tabs.active_index()), (None, None));
+        assert!(tabs.used.is_empty());
     }
 
     /// Tabs 1 to `n`, opened in order, the last one shown.
@@ -983,6 +982,8 @@ mod tests {
     #[test]
     fn opening_fills_the_new_tab_then_adds_tabs_after_the_active_one() {
         let mut tabs = Tabs::default();
+        tabs.new_tab();
+        assert_eq!(tabs.tabs(), [Tab::New]);
         assert_eq!(tabs.open(id(1)), Pane::Left, "the new tab page gives way");
         tabs.open(id(2));
         tabs.open(id(3));
@@ -990,7 +991,7 @@ mod tests {
         tabs.activate(0);
         tabs.open(id(4));
         assert_eq!(notes(&tabs), [Some(1), Some(4), Some(2), Some(3)]);
-        assert_eq!(tabs.active(), note(4));
+        assert_eq!(tabs.active(), Some(note(4)));
         assert_sound(&tabs);
     }
 
@@ -998,32 +999,107 @@ mod tests {
     fn opening_an_open_note_shows_its_tab_and_adds_none() {
         let mut tabs = open_n(3);
         assert_eq!(tabs.open(id(1)), Pane::Left);
-        assert_eq!(tabs.active_index(), 0);
+        assert_eq!(tabs.active_index(), Some(0));
         assert_eq!(tabs.tabs().len(), 3);
         assert_sound(&tabs);
     }
 
     #[test]
-    fn closing_shows_the_right_neighbour_and_the_last_close_leaves_the_new_tab_page() {
+    fn closing_shows_the_right_neighbour_and_the_last_close_shows_home() {
         let mut tabs = open_n(3);
         tabs.activate(1);
         tabs.close(1);
-        assert_eq!(tabs.active(), note(3), "the one to the right");
+        assert_eq!(tabs.active(), Some(note(3)), "the one to the right");
         tabs.close(1);
-        assert_eq!(tabs.active(), note(1), "the last tab's left neighbour");
+        assert_eq!(
+            tabs.active(),
+            Some(note(1)),
+            "the last tab's left neighbour"
+        );
         tabs.close(0);
+        assert_home(&tabs);
+        tabs.new_tab();
         assert_eq!(tabs.tabs(), [Tab::New]);
-        assert_eq!(tabs.active(), Tab::New);
-        tabs.close(0);
-        assert_eq!(tabs.tabs(), [Tab::New], "the new tab page never goes");
+        assert_eq!(tabs.active(), Some(Tab::New));
         assert_sound(&tabs);
+        tabs.close_keyed();
+        assert_home(&tabs);
+    }
+
+    #[test]
+    fn closing_the_last_tab_beside_the_recent_notes_shows_home() {
+        for pane in [Pane::Left, Pane::Right] {
+            let mut tabs = open_n(1);
+            tabs.toggle_split();
+            tabs.give_keys(pane);
+            tabs.close(0);
+            assert_home(&tabs);
+        }
+    }
+
+    #[test]
+    fn no_verb_but_opening_changes_home() {
+        let verbs: [fn(&mut Tabs); 17] = [
+            |tabs| tabs.close(0),
+            Tabs::close_keyed,
+            |tabs| tabs.cycle(false),
+            |tabs| tabs.cycle(true),
+            |tabs| tabs.activate(0),
+            Tabs::toggle_split,
+            Tabs::unsplit,
+            |tabs| tabs.close_pane(Pane::Left),
+            |tabs| tabs.give_keys(Pane::Right),
+            |tabs| tabs.move_tab(0, 1),
+            |tabs| tabs.move_to_gap(note(1), 0),
+            |tabs| tabs.drop_on(Pane::Right, note(1)),
+            |tabs| assert!(!tabs.open_beside(note(1))),
+            |tabs| assert!(!tabs.move_to_other_pane(note(1))),
+            |tabs| assert!(!tabs.swap()),
+            |tabs| assert_eq!(tabs.reopen(|_| true), None),
+            |tabs| assert!(!tabs.retain(|_| false)),
+        ];
+        for verb in verbs {
+            let mut tabs = Tabs::default();
+            verb(&mut tabs);
+            assert_eq!(tabs, Tabs::default());
+        }
+    }
+
+    #[test]
+    fn a_note_opened_from_home_is_the_only_tab() {
+        let ways: [fn(&mut Tabs); 4] = [
+            |tabs| {
+                tabs.open(id(1));
+            },
+            |tabs| {
+                let tab = tabs.ensure_tab(id(1));
+                assert!(!tabs.open_beside(tab), "nothing to be beside");
+            },
+            |tabs| {
+                let tab = tabs.ensure_tab(id(1));
+                tabs.move_to_gap(tab, 0);
+                tabs.drop_on(Pane::Left, tab);
+            },
+            |tabs| {
+                tabs.closed.push(id(1));
+                assert_eq!(tabs.reopen(|_| true), Some(id(1)));
+            },
+        ];
+        for way in ways {
+            let mut tabs = Tabs::default();
+            way(&mut tabs);
+            assert_eq!(tabs.tabs(), [note(1)]);
+            assert_eq!(tabs.shows(Pane::Left), Shows::Tab(note(1)));
+            assert!(!tabs.is_split());
+            assert_sound(&tabs);
+        }
     }
 
     #[test]
     fn closing_a_tab_before_the_active_one_keeps_the_same_tab_active() {
         let mut tabs = open_n(3);
         tabs.close(0);
-        assert_eq!(tabs.active(), note(3));
+        assert_eq!(tabs.active(), Some(note(3)));
     }
 
     #[test]
@@ -1035,7 +1111,7 @@ mod tests {
         assert_eq!(notes(&tabs), [Some(4)]);
         let live = |note: SpaceId| note != id(3);
         assert_eq!(tabs.reopen(live), Some(id(2)), "3 went to the Trash");
-        assert_eq!(tabs.active(), note(2));
+        assert_eq!(tabs.active(), Some(note(2)));
         assert_eq!(tabs.reopen(live), Some(id(1)));
         assert_eq!(tabs.reopen(live), None);
         assert_sound(&tabs);
@@ -1056,9 +1132,9 @@ mod tests {
     fn cycling_goes_round_the_ends() {
         let mut tabs = open_n(3);
         tabs.cycle(false);
-        assert_eq!(tabs.active_index(), 0);
+        assert_eq!(tabs.active_index(), Some(0));
         tabs.cycle(true);
-        assert_eq!(tabs.active_index(), 2);
+        assert_eq!(tabs.active_index(), Some(2));
     }
 
     #[test]
@@ -1067,10 +1143,10 @@ mod tests {
         tabs.activate(1);
         tabs.move_tab(1, 3);
         assert_eq!(notes(&tabs), [Some(1), Some(3), Some(4), Some(2)]);
-        assert_eq!(tabs.active(), note(2));
+        assert_eq!(tabs.active(), Some(note(2)));
         tabs.move_tab(0, 2);
         assert_eq!(notes(&tabs), [Some(3), Some(4), Some(1), Some(2)]);
-        assert_eq!(tabs.active(), note(2));
+        assert_eq!(tabs.active(), Some(note(2)));
         tabs.move_tab(0, 9);
         assert_eq!(
             notes(&tabs),
@@ -1117,7 +1193,7 @@ mod tests {
         assert_eq!(notes(&tabs), order, "split never changes the tab order");
         assert_eq!(
             tabs.active(),
-            note(2),
+            Some(note(2)),
             "you stay in your note, with the keys"
         );
         assert_eq!(shown(&tabs, Pane::Left), Some(2), "it stays on the left");
@@ -1130,10 +1206,10 @@ mod tests {
         tabs.toggle_split();
         assert!(!tabs.is_split());
         assert_eq!(notes(&tabs), order);
-        assert_eq!(tabs.active(), note(2));
+        assert_eq!(tabs.active(), Some(note(2)));
         tabs.toggle_split();
         assert_eq!(notes(&tabs), order);
-        assert_eq!(tabs.active(), note(2));
+        assert_eq!(tabs.active(), Some(note(2)));
         assert_eq!(tabs.keyed(), Pane::Left);
         assert_eq!(shown(&tabs, Pane::Right), Some(4));
         assert_sound(&tabs);
@@ -1144,13 +1220,13 @@ mod tests {
         let mut tabs = open_n(1);
         tabs.toggle_split();
         assert_eq!(tabs.shows(Pane::Right), Shows::Recent);
-        assert_eq!(tabs.active(), note(1));
+        assert_eq!(tabs.active(), Some(note(1)));
         assert_eq!(notes(&tabs), [Some(1)]);
         assert_sound(&tabs);
         tabs.give_keys(Pane::Right);
         assert_eq!(
             tabs.active(),
-            note(1),
+            Some(note(1)),
             "the recent notes have no tab of their own"
         );
         tabs.open(id(2));
@@ -1169,9 +1245,9 @@ mod tests {
         let mut tabs = open_n(3);
         tabs.toggle_split();
         tabs.give_keys(Pane::Right);
-        let right = tabs.active();
+        let right = tabs.active().unwrap();
         tabs.toggle_split();
-        assert_eq!(tabs.active(), right);
+        assert_eq!(tabs.active(), Some(right));
         assert_eq!(tabs.shows(Pane::Left), Shows::Tab(right));
         assert_sound(&tabs);
     }
@@ -1273,13 +1349,17 @@ mod tests {
             (shown(&tabs, Pane::Left), shown(&tabs, Pane::Right)),
             (Some(3), Some(1))
         );
-        assert_eq!(tabs.active(), note(1), "the dropped note keeps the keys");
+        assert_eq!(
+            tabs.active(),
+            Some(note(1)),
+            "the dropped note keeps the keys"
+        );
         tabs.drop_on(Pane::Right, note(3));
         assert_eq!(
             (shown(&tabs, Pane::Left), shown(&tabs, Pane::Right)),
             (Some(1), Some(3))
         );
-        assert_eq!(tabs.active(), note(3));
+        assert_eq!(tabs.active(), Some(note(3)));
         assert_eq!(notes(&tabs), [Some(1), Some(2), Some(3)]);
         assert_sound(&tabs);
     }
@@ -1291,7 +1371,7 @@ mod tests {
         assert!(!tabs.is_split());
         assert_eq!(
             tabs.active(),
-            note(1),
+            Some(note(1)),
             "dropped on the rest, it opens in place"
         );
         assert!(tabs.open_beside(note(2)));
@@ -1314,7 +1394,7 @@ mod tests {
             (shown(&tabs, Pane::Left), shown(&tabs, Pane::Right)),
             (Some(2), Some(1))
         );
-        assert_eq!(tabs.active(), note(1));
+        assert_eq!(tabs.active(), Some(note(1)));
         assert_sound(&tabs);
         let mut one = open_n(1);
         assert!(
@@ -1363,7 +1443,7 @@ mod tests {
         assert!(tabs.move_to_other_pane(note(1)));
         assert_eq!(shown(&tabs, Pane::Left), Some(1));
         assert_eq!(shown(&tabs, Pane::Right), left);
-        assert_eq!(tabs.active(), note(1));
+        assert_eq!(tabs.active(), Some(note(1)));
         assert_sound(&tabs);
         let mut recent = open_n(2);
         recent.close(0);
@@ -1402,7 +1482,7 @@ mod tests {
         assert!(!tabs.is_split());
         assert_eq!(
             tabs.active(),
-            note(3),
+            Some(note(3)),
             "the right pane's note fills the window"
         );
         assert_eq!(tabs.keyed(), Pane::Left);
@@ -1412,7 +1492,7 @@ mod tests {
         tabs.give_keys(Pane::Left);
         tabs.close(tabs.index(right).unwrap());
         assert!(!tabs.is_split());
-        assert_eq!(tabs.active(), note(3), "the left pane keeps its note");
+        assert_eq!(tabs.active(), Some(note(3)), "the left pane keeps its note");
         assert_sound(&tabs);
     }
 
@@ -1425,7 +1505,7 @@ mod tests {
         tabs.close_keyed();
         assert_eq!(notes(&tabs), [Some(1), Some(2)]);
         assert!(!tabs.is_split());
-        assert_eq!(tabs.active(), note(1));
+        assert_eq!(tabs.active(), Some(note(1)));
         let mut one = open_n(1);
         one.toggle_split();
         one.give_keys(Pane::Right);
@@ -1442,7 +1522,7 @@ mod tests {
         tabs.toggle_split();
         tabs.close_pane(Pane::Left);
         assert!(!tabs.is_split());
-        assert_eq!(tabs.active(), note(3));
+        assert_eq!(tabs.active(), Some(note(3)));
         assert_eq!(
             notes(&tabs),
             [Some(1), Some(2), Some(3)],
@@ -1451,7 +1531,7 @@ mod tests {
         tabs.toggle_split();
         tabs.give_keys(Pane::Right);
         tabs.close_pane(Pane::Right);
-        assert_eq!(tabs.active(), note(3), "the left pane takes the keys");
+        assert_eq!(tabs.active(), Some(note(3)), "the left pane takes the keys");
         assert_sound(&tabs);
     }
 
@@ -1508,7 +1588,7 @@ mod tests {
         tabs.activate(0);
         tabs.new_tab();
         assert_eq!(tabs.tabs(), [note(1), Tab::New]);
-        assert_eq!(tabs.active_index(), 1);
+        assert_eq!(tabs.active_index(), Some(1));
         let mut split = open_n(3);
         split.activate(0);
         split.toggle_split();
@@ -1527,7 +1607,7 @@ mod tests {
     }
 
     #[test]
-    fn retain_drops_trashed_notes_everywhere() {
+    fn retain_drops_trashed_notes_everywhere_and_the_last_one_leaves_home() {
         let mut tabs = open_n(4);
         tabs.close(3);
         tabs.activate(0);
@@ -1543,8 +1623,7 @@ mod tests {
         );
         assert!(!tabs.retain(live), "nothing more to drop");
         assert!(tabs.retain(|_| false));
-        assert_eq!(tabs.tabs(), [Tab::New]);
-        assert_sound(&tabs);
+        assert_home(&tabs);
     }
 
     #[test]
@@ -1564,7 +1643,7 @@ mod tests {
             Pane::Right,
             "the keys in the pane you were in"
         );
-        assert_eq!(read.active(), note(4));
+        assert_eq!(read.active(), Some(note(4)));
         assert_eq!(read.share(), 0.62);
         assert_eq!(read.used, tabs.used, "the order of use survives too");
         assert_sound(&read);
@@ -1622,13 +1701,39 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_of_nothing_readable_gives_the_new_tab_page() {
-        for saved in [json!(null), json!({"tabs": []}), json!({"tabs": "x"})] {
-            let tabs = Tabs::from_json(&saved, |_| true);
+    fn a_restore_of_nothing_to_show_gives_home() {
+        let gone = json!({"tabs": [hex(id(1)), hex(id(2))], "left": 1, "right": 0});
+        for saved in [json!(null), json!({"tabs": []}), json!({"tabs": "x"}), gone] {
+            let tabs = Tabs::from_json(&saved, |_| false);
             assert_eq!(tabs, Tabs::default());
+            assert_home(&tabs);
         }
         let saved = json!({"tabs": [hex(id(1))], "active": 5});
-        assert_eq!(Tabs::from_json(&saved, |_| true).active_index(), 0);
+        assert_eq!(Tabs::from_json(&saved, |_| true).active_index(), Some(0));
+    }
+
+    /// 1.0.5 and before take the list as an array and the places as numbers,
+    /// and show their new tab page for an empty list.
+    #[test]
+    fn home_survives_a_restart_in_a_file_earlier_versions_read() {
+        let mut tabs = open_n(1);
+        tabs.set_share(0.4);
+        tabs.close(0);
+        let saved = tabs.to_json();
+        assert_eq!(
+            saved,
+            json!({"tabs": [], "active": 0, "left": 0, "right": null, "keyed": "left", "used": [], "share": 0.4_f32})
+        );
+        assert_home(&Tabs::from_json(&saved, |_| true));
+    }
+
+    #[test]
+    fn a_saved_new_tab_page_comes_back_as_a_tab() {
+        let saved = json!({"tabs": ["new"], "active": 0, "left": 0, "right": null, "keyed": "left", "used": [0], "share": 0.5});
+        let tabs = Tabs::from_json(&saved, |_| true);
+        assert_eq!(tabs.tabs(), [Tab::New]);
+        assert_eq!(tabs.active(), Some(Tab::New));
+        assert_sound(&tabs);
     }
 
     /// Tabs 1 to 4 split with 2 on the left and 4 on the right, the keys on
@@ -1648,7 +1753,7 @@ mod tests {
         let mut tabs = working_tabs();
         tabs.hide_for_session(&[id(2), id(7)], 1000);
         assert_eq!(notes(&tabs), [Some(2), Some(7)]);
-        assert_eq!(tabs.active(), note(2), "the first one shows");
+        assert_eq!(tabs.active(), Some(note(2)), "the first one shows");
         assert!(!tabs.is_split(), "the split is hidden with the tabs");
         assert_eq!(tabs.share(), 0.4);
         assert_eq!(tabs.reopen(|_| true), None, "the reopen list stays hidden");
@@ -1677,7 +1782,7 @@ mod tests {
         tabs.open(id(9));
         tabs.bring_back(|note, since| since == 1000 && note == id(8));
         assert_eq!(notes(&tabs), [Some(1), Some(2), Some(3), Some(4), Some(8)]);
-        assert_eq!(tabs.active(), note(4), "the earlier keyed pane");
+        assert_eq!(tabs.active(), Some(note(4)), "the earlier keyed pane");
         assert_eq!(shown(&tabs, Pane::Left), Some(2));
         assert_sound(&tabs);
     }
@@ -1685,20 +1790,45 @@ mod tests {
     #[test]
     fn a_written_note_takes_the_place_of_a_lone_new_tab_page() {
         let mut tabs = Tabs::default();
+        tabs.new_tab();
         tabs.hide_for_session(&[id(2)], 1000);
         tabs.open(id(8));
         tabs.bring_back(|note, _| note == id(8));
         assert_eq!(notes(&tabs), [Some(8)]);
-        assert_eq!(tabs.active_index(), 0);
+        assert_eq!(tabs.active_index(), Some(0));
         assert_sound(&tabs);
     }
 
     #[test]
-    fn a_session_with_no_notes_shows_the_new_tab_page() {
-        let mut tabs = working_tabs();
+    fn a_session_with_no_notes_shows_home_and_gives_the_tabs_back() {
+        let before = working_tabs();
+        let mut tabs = before.clone();
         tabs.hide_for_session(&[], 1000);
-        assert_eq!(tabs.tabs(), [Tab::New]);
-        assert_sound(&tabs);
+        assert_home(&tabs);
+        assert!(tabs.is_hiding());
+        let mut read = Tabs::from_json(&tabs.to_json(), |_| true);
+        assert_home(&read);
+        assert!(read.is_hiding(), "Home over the hidden tabs, restarted");
+        read.bring_back(|_, _| false);
+        assert_eq!(notes(&read), notes(&before));
+        tabs.bring_back(|_, _| false);
+        assert_eq!(tabs, before);
+    }
+
+    #[test]
+    fn a_session_started_on_home_ends_on_home_or_on_what_was_written() {
+        let mut tabs = Tabs::default();
+        tabs.hide_for_session(&[id(2)], 1000);
+        assert_eq!(tabs.tabs(), [note(2)]);
+        let mut written = tabs.clone();
+        assert!(tabs.bring_back(|_, _| false));
+        assert_home(&tabs);
+        written.open(id(8));
+        written.open(id(9));
+        written.bring_back(|note, _| note != id(2));
+        assert_eq!(notes(&written), [Some(8), Some(9)]);
+        assert_eq!(written.active(), Some(note(8)));
+        assert_sound(&written);
     }
 
     #[test]
@@ -1757,16 +1887,16 @@ mod tests {
         let tabs = Tabs::from_json(&saved, |_| true);
         assert!(!tabs.is_hiding());
         assert_eq!(notes(&tabs), [Some(1), None]);
-        assert_eq!(tabs.active_index(), 1);
+        assert_eq!(tabs.active_index(), Some(1));
     }
 
     #[test]
-    fn hidden_tabs_nobody_can_read_come_back_as_the_new_tab_page() {
+    fn hidden_tabs_nobody_can_read_come_back_as_home() {
         let saved = json!({"tabs": [hex(id(2))], "active": 0, "hidden": "nonsense"});
         let mut tabs = Tabs::from_json(&saved, |_| true);
         assert!(tabs.is_hiding());
         assert!(tabs.bring_back(|_, _| false));
-        assert_eq!(tabs.tabs(), [Tab::New]);
+        assert_home(&tabs);
     }
 
     /// Every verb, in a long fixed walk, keeps one note out of both panes.
@@ -1778,9 +1908,13 @@ mod tests {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             (seed >> 16) % n.max(1)
         };
+        let mut homes = 0;
         for _ in 0..4000 {
+            homes += usize::from(tabs.tabs().is_empty());
             let len = tabs.tabs().len() as u32;
-            let any = tabs.tabs()[next(len) as usize];
+            // On Home, a tab that isn't there, which every verb must take.
+            let at = next(len) as usize;
+            let any = tabs.tabs().get(at).copied().unwrap_or(note(1));
             let pane = if next(2) == 0 {
                 Pane::Left
             } else {
@@ -1828,6 +1962,7 @@ mod tests {
             assert_eq!(read.right, tabs.right);
             assert_eq!(read.keyed(), tabs.keyed());
         }
+        assert!(homes > 1, "the walk goes through Home ({homes} times)");
     }
 
     #[test]
@@ -1871,6 +2006,8 @@ mod tests {
 
         assert!(tabs.retain_session_tabs(|note| note != id(1)));
         assert_eq!(tabs.tabs(), [Tab::Note(id(3))]);
+        assert!(tabs.retain_session_tabs(|_| false));
+        assert_home(&tabs);
 
         // Pre-session tabs still come back whole when the session ends.
         assert!(tabs.bring_back(|_, _| false));
