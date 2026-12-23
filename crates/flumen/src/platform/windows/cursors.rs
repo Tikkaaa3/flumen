@@ -38,29 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use super::desk::Hwnd;
-
-/// A cursor Flumen shows.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Cursor {
-    Arrow,
-    Text,
-    /// Over a button, a link, or something to pick.
-    Link,
-    /// The hand tool, or `Space` held, before the drag.
-    Open,
-    /// While a drag pans.
-    Grab,
-    Cross,
-    ResizeEw,
-    ResizeNs,
-    ResizeNwse,
-    ResizeNesw,
-    /// While a drag moves what is picked, and over a pick to move.
-    Move,
-    /// A pen ready to draw.
-    Pen,
-    Highlighter,
-}
+use super::shared::Cursor;
 
 /// The Phosphor icons, on their 256-unit grid.
 const ARROW: &str = "M220.49,207.8,207.8,220.49a12,12,0,0,1-17,0l-56.57-56.57L115,214.08l-.13.33A15.84,15.84,0,0,1,100.26,224l-.78,0a15.82,15.82,0,0,1-14.41-11L32.8,52.92A15.95,15.95,0,0,1,52.92,32.8L213,85.07a16,16,0,0,1,1.41,29.8l-.33.13-50.16,19.27,56.57,56.56A12,12,0,0,1,220.49,207.8Z";

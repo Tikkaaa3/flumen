@@ -13,6 +13,7 @@ use windows::UI::Notifications::{
 use windows::core::HSTRING;
 
 use super::art::{self, Badge};
+use super::shared::{self, LocalTime, REMINDER_TOAST_GROUP, ScheduledToast};
 use super::tray;
 
 mod backdrop;
@@ -32,18 +33,17 @@ mod version;
 
 pub use backdrop::acrylic;
 pub use clipboard::{copy_png, holds_box_picture};
-pub use cursors::{Cursor, adopt_cursors, want_cursor};
-pub use pick::{FileKind, pick_files, pick_folder};
+pub use cursors::{adopt_cursors, want_cursor};
+pub use pick::{pick_files, pick_folder};
 pub use pipe::PipeServer;
-pub use save::{SaveAsk, SaveKind, save_file};
+pub use save::save_file;
 
 pub use desk::{
-    Applied, Effect, Effects, FirstInstance, Hwnd, Instance, Monitor, Outline, PhysRect, RoundRect,
-    SeatKind, apply, claim_instance, dpi_of, is_hidden, monitor_of, monitors, request_close,
-    tell_active, watch_drag_end, window_rect,
+    FirstInstance, Hwnd, Instance, apply, claim_instance, dpi_of, is_hidden, monitor_of, monitors,
+    request_close, tell_active, watch_drag_end, window_rect,
 };
 pub use desk::{
-    Foreground, foreground, monitor_holding, pointer_in_client, pointer_monitor, pointer_on_shape,
+    foreground, monitor_holding, pointer_in_client, pointer_monitor, pointer_on_shape,
     pointer_over, primary_button_down,
 };
 pub use desk::{set_window_icon, small_icon_px, start_drag};
@@ -114,21 +114,6 @@ pub fn documents_dir() -> PathBuf {
         || std::env::current_dir().unwrap_or_default(),
         |home| PathBuf::from(home).join("Documents"),
     )
-}
-
-/// What a save or open dialog answered: the picked path, or why the dialog
-/// didn't open. A replay step answers a picker with either.
-pub type PathAnswer = Result<PathBuf, String>;
-
-/// Reads a GPUI path prompt's answer, `None` when the person cancelled.
-pub fn dialog_answer<T, E: std::fmt::Display, C>(
-    answer: Result<Result<Option<T>, E>, C>,
-) -> Option<Result<T, String>> {
-    match answer {
-        Ok(Ok(picked)) => picked.map(Ok),
-        Ok(Err(error)) => Some(Err(error.to_string())),
-        Err(_) => None,
-    }
 }
 
 /// A message box with an error icon that waits for OK, for a launch that
@@ -213,14 +198,6 @@ unsafe extern "system" {
 
 /// Milliseconds from 1601-01-01, where Windows counts from, to 1970-01-01.
 const WINDOWS_EPOCH_MS: i64 = 11_644_473_600_000;
-
-/// A date and a time of day on the wall clock.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct LocalTime {
-    pub day: Day,
-    pub hour: u16,
-    pub minute: u16,
-}
 
 /// The local calendar date at `at`, by the time zone Windows is set to,
 /// with the daylight saving rules of that date. A time Windows can't
@@ -436,21 +413,6 @@ pub fn forget_legacy_app_id() {
     let _ = windows_registry::CURRENT_USER.remove_tree(&key);
 }
 
-/// Notification group used for task reminder toasts so scheduled and
-/// immediate toasts replace cleanly instead of duplicating.
-pub const REMINDER_TOAST_GROUP: &str = "flumen-reminders";
-
-/// A future Windows toast scheduled under `APP_ID` so text reminders still
-/// fire even if Flumen is closed.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ScheduledToast {
-    /// Short identifier (max 16 chars for WinRT toast tags).
-    pub tag: String,
-    pub title: String,
-    pub body: String,
-    pub at: Timestamp,
-}
-
 fn toast_xml(title: &str, body: &str, badge: Badge) -> windows::core::Result<XmlDocument> {
     let xml = XmlDocument::new()?;
     // The app's tile with a badge for what happened, beside the text, in
@@ -651,39 +613,6 @@ fn xml_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Noon UTC is the same date in every zone from UTC-11 to UTC+11, which
-    /// covers the zones this PC is set to.
-    #[test]
-    fn noon_utc_is_that_date_locally() {
-        let noon = |y, m, d| {
-            let day = Day::from_civil(y, m, d).unwrap();
-            Timestamp::from_millis(i64::from(day.days()) * 86_400_000 + 12 * 3_600_000)
-        };
-        let days: Vec<(i32, u32, u32)> = [noon(2026, 11, 9), noon(2026, 6, 15), noon(2024, 2, 29)]
-            .into_iter()
-            .map(|at| local_day(at).civil())
-            .collect();
-        assert_eq!(days, vec![(2026, 11, 9), (2026, 6, 15), (2024, 2, 29)]);
-    }
-
-    #[test]
-    fn local_to_timestamp_round_trips_through_local_time() {
-        for (y, m, d, hour, minute) in [
-            (2026, 1, 15, 9, 30),
-            (2026, 6, 15, 18, 45),
-            (2026, 11, 9, 0, 5),
-            (2026, 12, 31, 23, 59),
-        ] {
-            let day = Day::from_civil(y, m, d).unwrap();
-            let ts = local_to_timestamp(day, hour, minute);
-            assert_eq!(
-                local_time(ts),
-                LocalTime { day, hour, minute },
-                "{y}-{m}-{d} {hour:02}:{minute:02}"
-            );
-        }
-    }
 
     use windows::UI::Notifications::NotificationSetting;
 

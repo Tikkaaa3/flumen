@@ -20,39 +20,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, Ref, implement};
 
 use super::desk::Hwnd;
-
-/// One entry of the "Save as type" list: its name, its pattern, its
-/// extension without the dot, and whether the **Background** dropdown
-/// shows for it.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct SaveKind {
-    pub name: &'static str,
-    pub pattern: &'static str,
-    pub extension: &'static str,
-    pub backdrop: bool,
-}
-
-/// What the save dialog asks for.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct SaveAsk {
-    pub title: &'static str,
-    pub folder: PathBuf,
-    /// The name it starts with, without an extension.
-    pub name: String,
-    pub kinds: Vec<SaveKind>,
-    /// The **Background** dropdown's items, already in the language in
-    /// use, the first picked at the start.
-    pub backdrops: Vec<&'static str>,
-}
-
-/// What the save dialog answered: the path, which kind was picked, and the
-/// **Background** item picked, as indexes from 0.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Saved {
-    pub path: PathBuf,
-    pub kind: usize,
-    pub backdrop: usize,
-}
+use super::shared::{SaveAsk, Saved};
 
 /// The dropdown's group and the dropdown, as the dialog names its controls.
 const GROUP: u32 = 1;
@@ -277,6 +245,7 @@ fn shell_item(folder: &Path) -> Option<IShellItem> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::shared::SaveKind;
     use super::*;
 
     /// Opens the real save dialog with a note space's formats, for a person

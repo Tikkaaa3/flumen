@@ -18,10 +18,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HRESULT, HSTRING};
 
 use super::desk::Hwnd;
-
-/// One entry of the dialog's kinds list: its name and its patterns, such
-/// as `("PDFs", "*.pdf")`.
-pub type FileKind = (&'static str, &'static str);
+use super::shared::FileKind;
 
 /// Shows the open dialog over `owner` with `kinds` in its list, the first
 /// one picked, and many files allowed. It answers on the returned channel:

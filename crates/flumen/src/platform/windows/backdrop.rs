@@ -26,7 +26,8 @@ use windows::Win32::System::WinRT::{
 use windows::core::{BOOL, Interface};
 use windows_numerics::{Vector2, Vector3};
 
-use super::desk::{Hwnd, Outline};
+use super::desk::Hwnd;
+use super::shared::Outline;
 use super::version::{blurs_behind, windows_build};
 
 struct Composition {
