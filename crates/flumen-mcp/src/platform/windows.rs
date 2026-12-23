@@ -561,7 +561,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let args = [
             "--exact",
-            "platform::tests::tray_test_flumen",
+            "platform::windows::tests::tray_test_flumen",
             "--ignored",
             "--test-threads=1",
         ]
@@ -616,7 +616,7 @@ mod tests {
         let mut caller = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "platform::tests::tray_test_caller",
+                "platform::windows::tests::tray_test_caller",
                 "--ignored",
                 "--nocapture",
                 "--test-threads=1",

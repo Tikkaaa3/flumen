@@ -259,7 +259,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         // The file is a second name to run, which no test has.
         let command = format!(
-            "\"{}\" --exact platform::toast_click::tests::click_server --ignored -- \"{}\"",
+            "\"{}\" --exact platform::windows::toast_click::tests::click_server --ignored -- \"{}\"",
             exe.display(),
             file.display()
         );
