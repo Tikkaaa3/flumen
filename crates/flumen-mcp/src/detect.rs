@@ -139,6 +139,10 @@ fn from_process(name: &str) -> Option<&'static str> {
 
 /// Walks up from `pid`, at most 32 steps, stopping at a loop (a parent id
 /// that Windows has since given to another process can make one).
+#[cfg_attr(
+    all(target_os = "macos", not(test)),
+    expect(dead_code, reason = "a Mac doesn't read the running processes yet")
+)]
 pub(crate) fn parent_chain(
     pid: u32,
     table: &std::collections::HashMap<u32, (u32, String)>,

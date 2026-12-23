@@ -149,6 +149,10 @@ pub fn show_fatal_error(title: &str, message: &str) {
 #[cfg(not(windows))]
 pub fn show_fatal_error(_title: &str, _message: &str) {}
 
+/// Whether the floating companion, its tray icon and the global hotkey run
+/// here.
+pub const HAS_COMPANION: bool = true;
+
 pub const UI_FONT: &str = "Segoe UI";
 pub const MONO_FONT: &str = "Consolas";
 

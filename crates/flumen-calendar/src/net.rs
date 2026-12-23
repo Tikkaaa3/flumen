@@ -178,6 +178,10 @@ impl Url {
 }
 
 /// The most a response may hold: a feed or a page of events is far less.
+#[cfg_attr(
+    target_os = "macos",
+    expect(dead_code, reason = "a Mac doesn't read responses yet")
+)]
 pub(crate) const MOST_BYTES: usize = 32 * 1024 * 1024;
 
 #[cfg(test)]

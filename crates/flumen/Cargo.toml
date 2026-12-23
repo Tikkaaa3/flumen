@@ -98,5 +98,12 @@ windows-core = "=0.62.2"
 windows-numerics = { version = "=0.3.1", default-features = false }
 windows-registry = "=0.6.1"
 
+# Only for a Mac build, so nothing here changes what a Windows build has.
+[target.'cfg(target_os = "macos")'.dependencies]
+# Text on a Mac, and shaders compiled at the start instead of by Xcode's
+# Metal compiler, which a build would otherwise need.
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+libc = "0.2"
+
 [lints]
 workspace = true

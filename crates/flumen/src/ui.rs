@@ -87,10 +87,11 @@ pub const BASE: Duration = Duration::from_millis(150);
 pub const SLOW: Duration = Duration::from_millis(240);
 
 /// The interface's face, and the titles'. Windows 11 has Segoe UI
-/// Variable's Text and Display cuts; elsewhere both fall back to Segoe UI.
+/// Variable's Text and Display cuts; elsewhere both fall back to the
+/// system's own face, Segoe UI on Windows.
 const TEXT_FACE: &str = "Segoe UI Variable Text";
 const DISPLAY_FACE: &str = "Segoe UI Variable Display";
-const FALLBACK_FACE: &str = "Segoe UI";
+const FALLBACK_FACE: &str = platform::UI_FONT;
 
 static FACES: OnceLock<(&'static str, &'static str)> = OnceLock::new();
 static CAPTION_FACE: OnceLock<&'static str> = OnceLock::new();

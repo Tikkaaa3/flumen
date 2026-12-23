@@ -1,7 +1,8 @@
-//! Puts the PDFium that `scripts/fetch-pdfium.ps1` fetched next to the
-//! built exe, so `target\release\flumen.exe` and its tests find it the way an
-//! installed Flumen does. Without it the app still builds and runs, and a PDF
-//! shows an error page that names the script.
+//! Puts the PDFium that `scripts/fetch-pdfium.ps1` fetched (on a Mac
+//! `scripts/fetch-pdfium.sh`) next to the built exe, so
+//! `target\release\flumen.exe` and its tests find it the way an installed
+//! Flumen does. Without it the app still builds and runs, and a PDF shows an
+//! error page that names the script.
 //!
 //! On Windows it also compiles the four app icons in `assets` as icon
 //! resources `1` to `4` and links them into the `flumen` binary. Resource
@@ -17,11 +18,16 @@ fn main() {
         .ancestors()
         .nth(2)
         .expect("crates/flumen sits two folders under the workspace");
+    let mac = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
+    let (folder, library, script) = match mac {
+        true => ("lib", "libpdfium.dylib", "fetch-pdfium.sh"),
+        false => ("bin", "pdfium.dll", "fetch-pdfium.ps1"),
+    };
     let dll = workspace
         .join("target")
         .join("pdfium")
-        .join("bin")
-        .join("pdfium.dll");
+        .join(folder)
+        .join(library);
     println!("cargo:rerun-if-changed={}", dll.display());
     println!("cargo:rerun-if-changed=build.rs");
     // OUT_DIR is target\<profile>\build\flumen-<hash>\out.
@@ -31,12 +37,10 @@ fn main() {
         return;
     };
     if !dll.exists() {
-        println!(
-            "cargo:warning=PDFium is missing, so PDFs won't open. Run scripts/fetch-pdfium.ps1."
-        );
+        println!("cargo:warning=PDFium is missing, so PDFs won't open. Run scripts/{script}.");
         return;
     }
-    copy_if_changed(&dll, &profile.join("pdfium.dll"));
+    copy_if_changed(&dll, &profile.join(library));
 }
 
 /// White and midnight tiles for each accent group, in resource ID order.

@@ -17,15 +17,19 @@ fn main() {
         std::process::exit(2);
     };
     let width: i32 = args.next().and_then(|w| w.parse().ok()).unwrap_or(1200);
+    let library = match cfg!(windows) {
+        true => "pdfium.dll",
+        false => "libpdfium.dylib",
+    };
     let exe = std::env::current_exe().expect("the example's path");
     let dll = exe
         .ancestors()
         .skip(1)
         .take(3)
-        .map(|dir| dir.join("pdfium.dll"))
+        .map(|dir| dir.join(library))
         .find(|path| path.exists())
         .unwrap_or_else(|| {
-            eprintln!("render_pdf: no pdfium.dll beside the build");
+            eprintln!("render_pdf: no {library} beside the build");
             std::process::exit(1);
         });
     let pdfium = Pdfium::new(Pdfium::bind_to_library(&dll).unwrap_or_else(|e| {

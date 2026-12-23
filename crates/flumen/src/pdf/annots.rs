@@ -40,7 +40,7 @@ const COLOR_STROKE: u32 = 0;
 const COLOR_INTERIOR: u32 = 1;
 const FLAG_PRINT: c_int = 4;
 const AP_NORMAL: u32 = 0;
-const NO_INCREMENTAL: u32 = 2;
+const NO_INCREMENTAL: std::ffi::c_ulong = 2;
 /// `FPDF_FONT_TRUETYPE`, for a font loaded from a file's bytes.
 const FONT_TRUETYPE: c_int = 2;
 

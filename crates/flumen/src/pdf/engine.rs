@@ -33,7 +33,7 @@ pub enum OpenFailed {
     Password,
     /// PDFium could not read it.
     Broken(String),
-    /// `pdfium.dll` is missing or would not load.
+    /// [`LIBRARY`] is missing or would not load.
     NoPdfium(String),
 }
 
@@ -308,7 +308,14 @@ impl Engine {
     }
 }
 
-/// Where `pdfium.dll` is looked for: `FLUMEN_PDFIUM` when set, and beside
+/// PDFium's file, as the build script puts it beside the exe.
+pub const LIBRARY: &str = if cfg!(windows) {
+    "pdfium.dll"
+} else {
+    "libpdfium.dylib"
+};
+
+/// Where [`LIBRARY`] is looked for: `FLUMEN_PDFIUM` when set, and beside
 /// the exe. A test binary, which lives in `deps`, also looks one folder up,
 /// where the build script put the copy beside the app; the app itself never
 /// loads a DLL from outside its own folder.
@@ -320,12 +327,12 @@ pub fn pdfium_paths() -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        paths.push(dir.join("pdfium.dll"));
+        paths.push(dir.join(LIBRARY));
         #[cfg(test)]
         if dir.file_name().is_some_and(|name| name == "deps")
             && let Some(up) = dir.parent()
         {
-            paths.push(up.join("pdfium.dll"));
+            paths.push(up.join(LIBRARY));
         }
     }
     paths

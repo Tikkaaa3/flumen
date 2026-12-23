@@ -47,7 +47,7 @@ $everyGate = @('scripts/notes-bar.ps1',
     'crates/flumen/src/editor/replay.rs', 'crates/flumen/src/report.rs', 'crates/flumen/src/clock.rs',
     'crates/flumen/src/theme.rs', 'crates/flumen/src/titlebar.rs', 'crates/flumen/src/rows.rs',
     'crates/flumen/src/text_field.rs', 'crates/flumen/src/loads.rs', 'crates/flumen/src/error_window.rs',
-    'crates/flumen/src/platform.rs', 'crates/flumen/src/platform/windows/mod.rs', 'crates/flumen/src/platform/windows/desk.rs',
+    'crates/flumen/src/platform.rs', 'crates/flumen/src/platform/shared.rs', 'crates/flumen/src/platform/windows/mod.rs', 'crates/flumen/src/platform/windows/desk.rs',
     'scripts/win.ps1', 'scripts/gates.ps1'
 )
 
@@ -64,13 +64,14 @@ $pdf = @('crates/flumen/src/pdf/**', 'crates/flumen/build.rs', 'crates/flumen/ex
 #   alone   runs after the others, with nothing beside it
 #   session needs the real mouse and keyboard, so this script never runs it
 # check is selected by any change outside $needNothing. Its paths are code
-# only tests compile, and a file among them selects only the gates that
+# only tests or a Mac compile, and a file among them selects only the gates that
 # list it themselves, never through $everyGate. A Tag is a release the gate
 # compares with, which the clone must have.
 $gates = @(
     @{ Name = 'check'; Run = 'first'; Args = @()
         Paths = @($embedded, 'crates/*/tests/**', '**/*_tests.rs', 'crates/flumen-model/src/timer/tests.rs',
-            'crates/flumen-model/src/library/fixture.rs', 'spikes/**', 'scripts/check.ps1', 'scripts/check-gates.ps1', '.gitignore', '.gitattributes') }
+            'crates/flumen-model/src/library/fixture.rs', 'crates/flumen/src/platform/macos/**', 'crates/*/src/platform/macos.rs',
+            'scripts/fetch-pdfium.sh', 'spikes/**', 'scripts/check.ps1', 'scripts/check-gates.ps1', '.gitignore', '.gitattributes') }
     @{ Name = 'check-gates'; Run = 'beside'; Args = @()
         Paths = @('scripts/check-gates.ps1', 'crates/flumen/src/mcp/skill.rs') }
     @{ Name = 'check-crash'; Run = 'beside'; Args = @()

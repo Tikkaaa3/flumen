@@ -202,7 +202,7 @@ impl Args {
                 }
                 Some("--no-activate") => no_activate = true,
                 Some("--no-companion") => no_companion = true,
-                Some("--tray") => start_in_tray = true,
+                Some("--tray") => start_in_tray = platform::HAS_COMPANION,
                 Some("--hotkey-taken") => {
                     let hotkey = args
                         .next()
@@ -550,7 +550,7 @@ fn main() {
     };
     let launch = float::Launch {
         first,
-        companion: !args.no_companion,
+        companion: platform::HAS_COMPANION && !args.no_companion,
         take_foreground: !args.no_activate,
         system_wide: args.replay.is_none() && !args.exit_after_first_frame,
         start_in_tray: args.start_in_tray,

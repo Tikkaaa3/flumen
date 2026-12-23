@@ -1,13 +1,21 @@
 //! What Flumen asks of the system it runs on. Every call to Windows is in
-//! `windows/`. The plain types, the drawn icons and the tray are written for
-//! any system.
+//! `windows/`, and every call to macOS in `macos/`. The plain types both
+//! use, the drawn icons and the tray are written for any system; a Mac
+//! doesn't use every part of them yet.
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod art;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod shared;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod tray;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "macos")]
+pub use self::macos::*;
 #[cfg(windows)]
 pub use self::windows::*;
 pub use art::Badge;

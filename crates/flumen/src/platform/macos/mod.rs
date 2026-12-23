@@ -1,0 +1,72 @@
+//! Every macOS-only detail of the app lives here. What a Mac can't do yet
+//! is in `missing.rs`, one stand-in each, so the list of what is left is
+//! that file.
+
+use std::path::PathBuf;
+
+mod instance;
+mod missing;
+mod system;
+mod time;
+mod window;
+
+pub use instance::{FirstInstance, Instance, claim_instance};
+pub use missing::*;
+pub use system::{file_identity, random_token, remote_drive, short_path, user_path};
+pub use time::{local_day, local_time, local_to_timestamp};
+pub use window::Hwnd;
+
+/// Whether the floating companion, its tray icon and the global hotkey run
+/// here. A launch on a Mac is one with `--no-companion`.
+pub const HAS_COMPANION: bool = false;
+
+/// The system's own interface font, San Francisco.
+pub const UI_FONT: &str = ".SystemUIFont";
+pub const MONO_FONT: &str = "Menlo";
+
+/// A Mac has no font of window button icons, so these are plain signs of
+/// the interface font.
+pub const FLUENT_ICONS: &str = UI_FONT;
+pub const GLYPH_MINIMIZE: &str = "\u{2212}";
+pub const GLYPH_MAXIMIZE: &str = "\u{25A1}";
+pub const GLYPH_RESTORE: &str = "\u{25A3}";
+pub const GLYPH_CLOSE: &str = "\u{00D7}";
+
+/// Opens a link's address in the default browser, or a `mailto:` one in the
+/// mail app. Only a `WebUrl` gets here, so only `http`, `https`, and
+/// `mailto` addresses open, and none can be read as an option of `open`.
+pub fn open_link(url: &flumen_model::WebUrl) -> Result<(), String> {
+    let done = std::process::Command::new("/usr/bin/open")
+        .arg(url.as_str())
+        .status()
+        .map_err(|error| error.to_string())?;
+    match done.success() {
+        true => Ok(()),
+        false => Err(format!("open ended with {done}")),
+    }
+}
+
+/// `~/Library/Application Support/Flumen` in a release build, and
+/// `Flumen-dev` there in every other, so a build of work in progress never
+/// opens the person's real notes. `None` without a home folder.
+pub fn default_data_dir() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| {
+        home.join("Library/Application Support")
+            .join(flumen_mcp::data_dir::folder_name())
+    })
+}
+
+/// The app's own start without `--data-dir`. There was never an older
+/// folder on a Mac to take over, so it is [`default_data_dir`].
+pub fn take_default_data_dir() -> Option<PathBuf> {
+    default_data_dir()
+}
+
+/// Where a save dialog starts: the person's Documents folder, else the
+/// working folder without a home folder.
+pub fn documents_dir() -> PathBuf {
+    std::env::home_dir().map_or_else(
+        || std::env::current_dir().unwrap_or_default(),
+        |home| home.join("Documents"),
+    )
+}
