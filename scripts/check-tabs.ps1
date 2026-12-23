@@ -28,6 +28,9 @@
 # the pane's new width in the first frame after each press, and each
 # shown tab's name says its pane. Last, the pointer crosses the caption
 # buttons, each of which lights in turn.
+# A run on Home: the last tab closed by its x, Ctrl+W and each menu leaves an
+# empty strip, a note opened from anywhere is then the only tab, and Home is
+# still there after a restart.
 #   pwsh -File scripts/check-tabs.ps1
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion and drives the window with
@@ -526,6 +529,106 @@ foreach ($way in $pdfWays.Keys) {
     $at = Pdf-Across $side
     $probes = Painted-Probes $side
     Check ((Ran $side $sideSteps) -and ($probes -contains 'hscroll-thumb') -and $at -and $at.Most -gt 0 -and $at.X -eq $at.Most) "zoomed past the narrow pane, a PDF shows a scrollbar, and $way reaches the pages' right edge (scroll $(if ($at) { "$($at.X) of $($at.Most)" }))"
+}
+
+# 18. Home. Closing the last tab, by its x, Ctrl+W, the Tab actions menu or
+# the tab's own menu, shows Home over an empty strip. Nothing the tab keys,
+# Split or the menu's muted rows do changes it. A note opened from anywhere
+# is then the only tab, with no New tab beside it, and one moved to the Trash
+# or left untouched leaves Home behind it.
+$homeDir = Join-Path $Data 'home'
+& "$examples\seed.exe" $homeDir 3 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
+$homePdf = Join-Path $Data 'home.pdf'
+& "$examples\make_pdf.exe" $homePdf 1 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'make_pdf failed' }
+$homeFile = Join-Path $Data 'From a file.md'
+[IO.File]::WriteAllText($homeFile, 'A line.', $utf8)
+function Closed([object[]]$by) { $by; Wait 'home-content'; Pause 250 }
+$homeSteps = @(
+    # The last note by Ctrl+W, then every key and button that needs a tab.
+    Wait 'note-name'; Pause 400; Closed (Key 'ctrl-w')
+    foreach ($key in 'ctrl-w', 'ctrl-tab', 'ctrl-shift-tab', 'ctrl-pagedown', 'ctrl-pageup', 'ctrl-shift-pageup', 'ctrl-shift-pagedown', 'ctrl-\', 'f6') { Key $key }
+    Click 'tab-split'; Pause 200
+    Click 'tab-actions'; Wait 'tab-actions-reopen'; Click 'tab-actions-split'; Click 'tab-actions-close'; Wait 'tab-actions-reopen'; Pause 200
+    # The menu's Reopen, then the last note closed by its x.
+    Click 'tab-actions-reopen'; Wait 'note-name'; Pause 250; Closed (Click 'tab-close')
+    # A row of the notes bar, then Close tab in the Tab actions menu.
+    Click 'tree-note' 1; Wait 'note-name'; Pause 250; Click 'tab-actions'; Wait 'tab-actions-close'; Closed (Click 'tab-actions-close')
+    # Ctrl+Shift+T, then the x of the menu's own row for the tab.
+    Key 'ctrl-shift-t'; Wait 'note-name'; Pause 250; Click 'tab-actions'; Wait 'tab-actions-tab-close'; Closed (Click 'tab-actions-tab-close')
+    # A row dropped on the page, then the tab's own menu.
+    Drag 'tree-note' 0 'drop-here'; Wait 'note-name'; Pause 250; RightClick 'tab'; Wait 'tab-menu-close'; Closed (Click 'tab-menu-close')
+    # A row dropped on the strip, and a row's Open beside.
+    Drag 'tree-note' 1 'tab-new'; Wait 'note-name'; Pause 250; Closed (Key 'ctrl-w')
+    RightClick 'tree-note' 2; Wait 'row-menu-beside'; Click 'row-menu-beside'; Wait 'note-name'; Pause 250; Closed (Key 'ctrl-w')
+    # The search, a file dropped on the window, and a PDF.
+    Key 'ctrl-k'; Wait 'search-field'; Text 'Space 2'; Pause 500; Key 'enter'; Wait 'note-name'; Pause 250; Closed (Key 'ctrl-w')
+    @{ dropped = $homeFile }; Wait 'note-name'; Pause 400; Closed (Key 'ctrl-w')
+    @{ pdf = 'open'; path = $homePdf }; Wait 'pdf-ready'; Pause 400; Closed (Key 'ctrl-w')
+    # The + button's New tab closes to Home, and gives way to a note.
+    Click 'tab-new'; Wait 'new-tab-content'; Pause 250; Closed (Key 'ctrl-w')
+    Key 'ctrl-t'; Wait 'new-tab-content'; Pause 250; Click 'tree-note' 1; Wait 'note-name'; Pause 250
+    # With the recent notes on the right, the only tab's close ends the split.
+    Key 'ctrl-\'; Wait 'recent-notes'; Pause 250; Closed (Click 'tab-close')
+    # Home's own New note page by the keys (a button acts as Enter lets go); the note, never touched, goes as
+    # its tab closes.
+    Key 'tab'; Key 'tab'; Key 'tab'; @{ hold = 'enter' }; @{ release = 'enter' }; Wait 'note-name'; Pause 400; Closed (Key 'ctrl-w')
+    # The only note, moved to the Trash.
+    Click 'tree-note' 1; Wait 'note-name'; Pause 250; Click 'note-more'; Wait 'note-menu-trash'; Closed (Click 'note-menu-trash')
+    # The last tab closed from the Tasks page stays there, and Notes goes to
+    # Home.
+    Click 'tree-note' 0; Wait 'note-name'; Pause 250; Key 'ctrl-4'; Wait 'tasks-add'; Pause 200
+    Hover 'tab'; Wait 'tab-close'; Click 'tab-close'; Pause 250; Key 'ctrl-tab'; Pause 250; Closed (Key 'ctrl-2')
+    # A task's link to a note.
+    Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-add'; Text 'Pack'; Key 'enter'; Wait 'task-title'; RightClick 'task-title'; Wait 'task-menu-link'; Click 'task-menu-link'
+    Wait 'picker-field'; Text 'space 1'; Key 'enter'; Key 'escape'; Pause 300; Click 'task-title'; Wait 'inspector-note'; Click 'inspector-note'; Wait 'note-name'; Pause 250; Closed (Key 'ctrl-w')
+)
+$homeRun = Invoke-Flumen $homeDir (Save-Replay 'home' $homeSteps) @('--window-size', '1280x800')
+Check (Ran $homeRun $homeSteps) "the Home replay ran all its steps and quit ($($homeRun.Steps.Count) step lines)"
+# What the window went through, each state once in a row.
+function Trail($run) {
+    $trail = [Collections.Generic.List[string]]::new()
+    foreach ($s in $run.Tabs) { $st = "$($s.View) [$($s.Tabs -join ', ')]$(if ($s.Side) { " beside $($s.Side)" })"; if ($trail.Count -eq 0 -or $trail[-1] -cne $st) { $trail.Add($st) } }
+    $trail.ToArray()
+}
+$want = @(
+    'note [Seeded Space 3]', 'home []'
+    'note [Seeded Space 3]', 'home []', 'note [Seeded Space 2]', 'home []'
+    'note [Seeded Space 2]', 'home []', 'note [Seeded Space 3]', 'home []'
+    'note [Seeded Space 2]', 'home []', 'note [Seeded Space 1]', 'home []'
+    'note [Seeded Space 2]', 'home []', 'note [From a file]', 'home []', 'note [home.pdf]', 'home []'
+    'new [New tab]', 'home []', 'new [New tab]', 'note [From a file]', 'note [From a file] beside Recent notes', 'home []'
+    'note [Untitled]', 'home []', 'note [From a file]', 'home []'
+    'note [home.pdf]', 'tasks [home.pdf]', 'tasks []', 'home []'
+    'tasks []', 'note [Seeded Space 1]', 'home []'
+)
+$trail = @(Trail $homeRun)
+$off = 0; while ($off -lt [math]::Max($trail.Count, $want.Count) -and $trail[$off] -ceq $want[$off]) { $off++ }
+$odd = if ($off -lt [math]::Max($trail.Count, $want.Count)) { ", then '$($trail[$off])' and not '$($want[$off])'" }
+Check ($off -eq $want.Count -and $off -eq $trail.Count) "the last tab closed every way shows Home, a note opened from anywhere is the only tab, and the keys for tabs change nothing there ($off of $($want.Count) states$odd)"
+function Bar-Titles($run) {
+    $from = [array]::FindLastIndex([string[]]$run.Lines, [Predicate[string]] { $args[0] -like 'spaces-list *' })
+    @($run.Lines[($from + 1)..($run.Lines.Count - 1)] | ForEach-Object { if ($_ -match "^spaces-row ix=\d+ title=$q ") { $Matches[1] } })
+}
+Check (((Bar-Titles $homeRun) -join ', ') -ceq 'home.pdf, Seeded Space 3, Seeded Space 2, Seeded Space 1') "the new note left untouched went as its tab closed, and the one in the Trash left the list ($((Bar-Titles $homeRun) -join ', '))"
+$homeTabs = Get-Content -Raw (Join-Path $homeDir 'tabs.json') | ConvertFrom-Json
+Check ($homeTabs.tabs.Count -eq 0 -and $homeTabs.active -eq 0 -and $null -eq $homeTabs.right) "Home is saved as no tabs ($($homeTabs.tabs.Count) tabs, active $($homeTabs.active))"
+
+# Home again after a restart, on the first run, and when no saved note is
+# there any more. None of the three makes a note.
+$homeStarts = [ordered]@{ 'a restart' = $homeDir; 'the first run' = (Join-Path $Data 'home-first'); 'a start whose saved notes are gone' = (Join-Path $Data 'home-gone') }
+Copy-Item -Recurse $homeDir $homeStarts[2]
+[IO.File]::WriteAllText((Join-Path $homeStarts[2] 'tabs.json'), "{`"tabs`":[`"$('f' * 32)`",`"$('e' * 32)`"],`"active`":1,`"left`":1,`"right`":0,`"keyed`":`"right`",`"used`":[1,0],`"share`":0.5,`"notes_bar`":true}", $utf8)
+$homeRows = @(4, 0, 4)
+$n = 0
+foreach ($start in $homeStarts.Keys) {
+    $startSteps = @(Wait 'home-content'; Pause 700)
+    $startRun = Invoke-Flumen $homeStarts[$start] (Save-Replay "home-start-$n" $startSteps) @('--window-size', '1280x800') -Fresh
+    $startTrail = @(Trail $startRun)
+    $rows = @(& "$examples\dump.exe" $homeStarts[$start] 2>$null | Where-Object { $_ -like 'space "*' }).Count
+    Check ((Ran $startRun $startSteps) -and ($startTrail -join ' / ') -ceq 'home []' -and $rows -eq $homeRows[$n]) "$start shows Home and makes no note ($($startTrail -join ' / '); $rows notes)"
+    $n++
 }
 
 $db = & "$examples\check_db.exe" $dir

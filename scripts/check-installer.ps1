@@ -7,8 +7,8 @@
 # Settings > Apps and one shortcut. Then, once that one is uninstalled, a
 # silent per-user install into an empty folder, with pdfium.dll and its notices
 # beside the exe and Flumen in Explorer's Open with list for .pdf (never the
-# default), a launch of the installed exe on empty data that opens on a new
-# scratch note and hides to the tray with its icon off, then the same setup
+# default), a launch of the installed exe on empty data that opens on Home
+# and hides to the tray with its icon off, then the same setup
 # again over that running Flumen, which must quit it and replace the exe
 # without a reboot. Then a silent uninstall while a Flumen runs hidden the same
 # way. The uninstall must quit it, remove the files, the Start menu shortcut,
@@ -137,11 +137,12 @@ $homeDir = Join-Path $Data 'home'
 New-Item -ItemType Directory -Force "$homeDir\Roaming", "$homeDir\Local" | Out-Null
 
 # The icon setting persists in the data folder, so only the first launch toggles it off.
-# Text goes into the note the first launch opens.
+# Text goes into a new scratch note, as an earlier release's own first launch
+# would open too.
 function Start-HiddenFlumen([bool]$turnIconOff, [string]$On = $dataDir, [string]$Text) {
     $steps = @(
-        @{ at = 0; wait = 'note-name' }
-        if ($Text) { @{ at = 50; text = $Text } }
+        @{ at = 0; wait = 'rail' }
+        if ($Text) { @{ at = 20; key = 'ctrl-n' }; @{ at = 30; wait = 'note-name' }; @{ at = 50; text = $Text } }
         if ($turnIconOff) { @{ at = 100; os = 'tray-menu'; item = 'toggle' } }
         @{ at = 110; gone = 'icon' }
         @{ at = 200; close = 'main' }
@@ -269,8 +270,8 @@ try {
     $code = Install-Silently $setup 'upgrade.log' $app
     Check ($code -eq 0) "setup over the running Flumen exits 0 ($code)"
     Assert-Quit $running 'setup'
-    $homeLine = @($running.Lines | Where-Object { $_ -like 'space-tags snapshot=*' })[0]
-    Check ($homeLine -match '^space-tags snapshot=\d+ space="Untitled" .* focus=editor ') "the installed exe opened on a new scratch note with the caret in it ($homeLine)"
+    $homeLine = @($running.Lines | Where-Object { $_ -like 'tabs snapshot=*' })[0]
+    Check ($homeLine -match '^tabs snapshot=\d+ view=home tabs=\[\] ') "the installed exe opened on Home with no tabs ($homeLine)"
     Check-NoReboot 'upgrade.log'
     $written = (Get-Item $exe).LastWriteTime
     Check ($written -ne $stale -and (Get-FileHash $exe).Hash -eq (Get-FileHash 'target\release\flumen.exe').Hash) "setup replaced the installed exe with the built one (written $written)"

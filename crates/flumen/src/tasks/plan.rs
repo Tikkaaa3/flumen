@@ -1377,6 +1377,7 @@ impl TasksPage {
                             .when(trashed, |t| t.line_through())
                             .hover(|s| s.underline())
                             .child(title)
+                            .child(probe("inspector-note", ix))
                             .cursor_pointer()
                             .on_click(cx.listener(
                                 move |page, _, window, cx| {

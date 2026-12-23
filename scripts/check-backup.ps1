@@ -147,21 +147,9 @@ function Expand-Zip([string]$zip, [string]$out) {
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $out)
 }
 
-# A dump's lines without its views, and without the empty scratch note the app
-# opens when there is no tab to come back to. Each launch here makes one and
-# drops it as it quits, so a backup made while the app runs, and a folder the
-# app was stopped on, hold it. Only one may be there, and only with no text: a
-# second one, or one with a line in it, stays in and fails the comparison.
-function Data-Lines($lines) {
-    $lines = @($lines | Where-Object { $_ -notmatch '^view ' })
-    for ($i = 0; $i + 1 -lt $lines.Count; $i++) {
-        $ends = $i + 2 -ge $lines.Count -or $lines[$i + 2] -cmatch '^(space|task|session|card|completion) '
-        if ($lines[$i] -ceq 'space "Untitled"' -and $lines[$i + 1] -ceq 'p [] ""' -and $ends) {
-            return @($lines | Select-Object -SkipIndex $i, ($i + 1))
-        }
-    }
-    $lines
-}
+# A dump's lines without its views. A launch with no tab to come back to opens
+# on Home and makes no note, so nothing else is left out.
+function Data-Lines($lines) { @($lines | Where-Object { $_ -notmatch '^view ' }) }
 function Task-Lines($lines) { @($lines | Where-Object { $_ -cmatch '^task ' }) }
 function Session-Lines($lines) { @($lines | Where-Object { $_ -cmatch '^session ' }) }
 function Space-Heads($lines) { @($lines | Where-Object { $_ -cmatch '^space ' }) }
@@ -170,9 +158,8 @@ function Sorted([object[]]$items) { (@($items | Sort-Object) -join "`n") }
 function Dump-Titles($lines, [string]$head) {
     Sorted @($lines | Where-Object { $_ -cmatch "^$head $quoted" -and $Matches[1] -cne '"Inbox"' } | ForEach-Object { $Matches[1] })
 }
-# The notes the app lists for a dump's folder: its own, and the empty scratch
-# note the launch opens.
-function Listed-Titles($lines) { Sorted @(@((Dump-Titles $lines 'space') -split "`n") + '"Untitled"') }
+# The notes the app lists for a dump's folder: its own and no other.
+function Listed-Titles($lines) { Dump-Titles $lines 'space' }
 # The titles of the rows in the last snapshot of one --report-focus list,
 # if it was drawn at or after $since. $like is what must follow the title.
 function Shown-Titles($lines, [string]$list, [string]$row, [long]$since = 0, [string]$like = '') {

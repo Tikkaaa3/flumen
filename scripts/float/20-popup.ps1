@@ -33,7 +33,7 @@ function Bar-Rect($mon) {
 function Unquote([string]$s) { $s -replace '\\n', "`n" -replace '\\"', '"' -replace '\\\\', '\' }
 # Each note page with text as the dump prints it, oldest first, its lines
 # joined by " / ": what the popup saved, each as a scratch note. A note
-# with no text, as the one a start with no tabs opens, isn't one.
+# with no text isn't one.
 function Read-Notes([string[]]$dump) {
     $q = '"((?:[^"\\]|\\.)*)"'
     $notes = [Collections.Generic.List[object]]::new(); $current = $null

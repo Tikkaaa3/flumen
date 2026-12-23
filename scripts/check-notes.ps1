@@ -1,6 +1,7 @@
 # The smoke check of the notes bar and scratch notes, in the running app,
-# about ten steps on the main path. A start with no tabs opens a new scratch
-# note with the caret in it, and what is typed names it after its first line.
+# about ten steps on the main path. A start with no tabs shows Home and makes
+# no note. Ctrl+N then opens a scratch note with the caret in it, and what is
+# typed names it after its first line.
 # Notes on the rail folds the bar away and opens it again. The bar sorts by
 # name, then filters to scratch notes, then by a tag and a kind together.
 # Ctrl+1 starts another scratch note in a new tab, typing names it, and a
@@ -128,9 +129,11 @@ if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
 # The seed's active notes, and the two that are scratch notes.
 $seeded = @('Lisbon plan', 'Project board', 'Books to read', 'Quarterly report', 'Call the dentist', 'Idea: a shelf for the hall', 'Ideas')
 $steps = @(
-    # 1. No tabs to bring back: a new scratch note with the caret in it, and
-    #    the first thing typed names it.
-    Wait 'note-name'; Pause 300; Text 'Shopping list'; Key 'enter'; Text 'bread'; Pause 400
+    # 1. No tabs to bring back: Home. Ctrl+N opens a scratch note with the
+    #    caret in it, and the first thing typed names it. It folds the bar
+    #    away, and Notes on the rail opens it again.
+    Wait 'home-content'; Pause 300; Key 'ctrl-n'; Wait 'note-name'; Pause 300; Text 'Shopping list'; Key 'enter'; Text 'bread'; Pause 400
+    Click 'rail' 1; Wait 'notes-bar'; Pause 300
     # 2. Notes on the rail folds the bar away and opens it again, and so
     #    does the notes bar's button in the title bar.
     Click 'rail' 1; Pause 300; Click 'rail' 1; Wait 'notes-bar'; Pause 300
@@ -163,18 +166,21 @@ $run = Invoke-Flumen $dir (Save-Replay 'notes' $steps)
 Check (Ran $run $steps) "the replay ran all its steps and quit ($($run.Steps.Count) step lines)"
 
 $first = $run.Tabs | Select-Object -First 1
-Check ($first -and $first.View -eq 'note' -and $first.Tabs.Count -eq 1 -and $first.Tabs[0] -ceq 'Untitled') "a start with no tabs opens one new note ($(if ($first) { "$($first.View) [$($first.Tabs -join ', ')]" }))"
+Check ($first -and $first.View -eq 'home' -and $first.Tabs.Count -eq 0) "a start with no tabs shows Home and an empty strip ($(if ($first) { "$($first.View) [$($first.Tabs -join ', ')]" }))"
+$atHome = $run.Bars | Select-Object -First 1
+Check ($atHome -and (Titles $atHome) -cnotcontains 'Untitled') "it makes no note ($(if ($atHome) { (Titles $atHome) -join ', ' }))"
+Check (Has $run.Tabs { $_.View -eq 'note' -and ($_.Tabs -join '|') -ceq 'Untitled' }) "Ctrl+N from Home opens a scratch note as the only tab"
 Check (Has $run.Notes { $_.Name -ceq 'Untitled' -and $_.Focus -eq 'editor' }) "the new note has the caret in its editor"
 Check (Has $run.Tabs { ($_.Tabs -join '|') -ceq 'Shopping list' }) "typing names it after its first line"
 $named = $run.Bars | Where-Object { Row $_ 'Shopping list' } | Select-Object -First 1
 Check ($named -and (Row $named 'Shopping list').Tags -contains 'scratch') "it is a scratch note in the bar ($(if ($named) { (Row $named 'Shopping list').Tags -join ', ' }))"
 
-$closed = [array]::IndexOf(@($run.Tabs | ForEach-Object Bar), 'closed')
-$reopened = if ($closed -ge 0) { @($run.Tabs[$closed..($run.Tabs.Count - 1)] | Where-Object Bar -eq 'open').Count } else { 0 }
-Check ($run.Tabs[0].Bar -eq 'open' -and $closed -gt 0 -and $reopened -gt 0) "Notes on the rail folds the bar away and opens it again"
+# The bar as each step left it: Ctrl+N folds it and Notes opens it, then
+# Notes and the title bar's button each fold it and open it again.
 $bars = @($run.Tabs | ForEach-Object Bar)
-$folds = @(for ($k = 1; $k -lt $bars.Count; $k++) { if ($bars[$k] -eq 'closed' -and $bars[$k - 1] -eq 'open') { $k } }).Count
-Check ($folds -ge 2) "the title bar's notes bar button folds the bar away and opens it again ($folds folds)"
+$turns = @(for ($k = 0; $k -lt $bars.Count; $k++) { if ($k -eq 0 -or $bars[$k] -ne $bars[$k - 1]) { $bars[$k] } })
+Check (($turns | Select-Object -First 5) -join ' ' -ceq 'open closed open closed open') "Notes on the rail folds the bar away and opens it again ($($turns -join ' '))"
+Check (($turns | Select-Object -Skip 5 -First 2) -join ' ' -ceq 'closed open') "the title bar's notes bar button folds the bar away and opens it again"
 
 $byName = $run.Bars | Where-Object { $_.Sort -eq 'name' -and -not $_.Scratch -and $_.Picked -eq 0 -and $_.Kind -eq '-' } | Select-Object -First 1
 # The seed's two scratch notes keep out of the whole list; the open

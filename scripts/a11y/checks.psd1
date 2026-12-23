@@ -171,6 +171,24 @@
             Focus = 'Group "New tab"' }
         @{ Name = 'A new tab, Ctrl+2 from the notes bar'; Keys = @('ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'ctrl-2', 'pause:300'); Quick = $true
             Focus = 'Group "New tab"' }
+        # The last tab closed: Home has the keys, its options are the next
+        # stops, and what needs a tab says it can't be used.
+        @{ Name = 'Home'; Keys = @('ctrl-w', 'wait:note-name', 'pause:200', 'ctrl-w', 'wait:home-content')
+            Has = 'Tab "Tabs"', 'Button "Open"', 'Button "New note space"', 'Button "New note page"', 'Button "Split*" disabled'
+            HasNot = 'TabItem "New tab"', 'TabItem "Seeded Space 2"', 'Group "New tab"'
+            Focus = 'Group "Home"' }
+        @{ Name = 'Home, Tab to its first option'; Keys = @('tab'); Quick = $true; Focus = 'Button "Open"' }
+        @{ Name = 'Home, its second'; Keys = @('tab'); Quick = $true; Focus = 'Button "New note space"' }
+        @{ Name = 'Home, its third'; Keys = @('tab'); Quick = $true; Focus = 'Button "New note page"' }
+        @{ Name = 'Tab actions on Home'; Keys = @('press:tab-actions', 'wait:tab-actions-new')
+            Has = 'MenuItem "New tab"', 'MenuItem "Split" disabled', 'MenuItem "Close tab" disabled', 'MenuItem "Reopen closed tab"'
+            HasNot = 'MenuItem "Seeded Space 2"', 'MenuItem "New tab" disabled', 'MenuItem "Reopen closed tab" disabled'
+            Focus = 'Menu "Tab actions"' }
+        @{ Name = 'Home''s Open, by Enter'; Keys = @('escape', 'ctrl-t', 'wait:new-tab-content', 'ctrl-w', 'wait:home-content', 'tab', 'enter', 'wait:search-field'); Quick = $true
+            Focus = 'Edit "Type to search"' }
+        @{ Name = 'Home again, Escape'; Keys = @('escape'); Quick = $true; Focus = 'Button "Open"' }
+        @{ Name = 'Home''s New note page, by Enter'; Keys = @('tab', 'tab', 'enter', 'wait:note-name', 'pause:300'); Quick = $true
+            Focus = 'Edit "Page"' }
     ) }
     # Settings, page by page.
     @{ Name = 'settings'; Seed = '2'; Stops = @(

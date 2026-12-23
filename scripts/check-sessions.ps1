@@ -6,7 +6,7 @@
 # comes back to the session, the countdown reaches zero and waits, and ending it
 # brings the earlier tabs back with the scratch note beside them. The session's
 # time is split evenly between its two tasks, and a session with no notes leaves
-# the tabs alone.
+# the tabs alone. A session whose only tab is closed shows Home.
 #   pwsh -File scripts/check-sessions.ps1
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion, drives the window with
@@ -275,6 +275,21 @@ $first = @($picked.Sessions | Where-Object Run -eq 'restricted')[0]
 Check ($first -and $first.Hidden.Count -ge 1) "a session on a picked note hides the other tabs ($($first.Hidden -join ', '))"
 $last = $picked.Tabs[-1]
 Check ($last.View -eq 'note' -and $last.Tabs.Count -eq 1 -and $last.Tabs[0] -eq 'Seeded Space 1') "Start opens the picked note, in its only tab ($($last.View): $($last.Tabs -join ', '))"
+
+# 14. The session's only tab closed leaves Home, where its note opens again and
+# another is still refused, and ending the session brings the earlier tab back.
+$steps = @(
+    Wait 'session-timer'; Pause 300; Key 'ctrl-w'; Wait 'home-content'; Pause 300
+    Note-Row click 'Seeded Space 2' 1; Wait 'session-blocked'; Pause 300; Click 'session-dismiss'; Pause 200
+    Note-Row click 'Seeded Space 1' 2; Wait 'note-name'; Pause 300; Click 'tab-close'; Wait 'home-content'; Pause 300
+    Click 'session-timer'; Wait 'focus-stop'; Click 'focus-stop'; Wait 'focus-start'; Pause 300; Key 'ctrl-2'; Wait 'note-name'; Pause 400
+)
+$homeward = Invoke-Flumen $pickedDir (Save-Replay 'homeward' $steps) -Extra @('--clock-offset', "$($picked.Offset)")
+$trail = [Collections.Generic.List[string]]::new()
+foreach ($s in $homeward.Tabs) { $st = "$($s.View) [$($s.Tabs -join ', ')]"; if ($trail.Count -eq 0 -or $trail[-1] -cne $st) { $trail.Add($st) } }
+$want = 'note [Seeded Space 1]', 'home []', 'note [Seeded Space 1]', 'home []', 'focus []', 'focus [Seeded Space 3]', 'note [Seeded Space 3]'
+Check (($trail -join ' / ') -ceq ($want -join ' / ')) "a session whose tabs are all closed shows Home, and ending it brings the earlier tab back ($($trail -join ' / '))"
+Check (@($homeward.Sessions | Where-Object Blocked).Count -ge 1) 'on Home a session still refuses another note'
 
 if ($script:failures -gt 0) { "check-sessions failed: $script:failures of $($script:passes + $script:failures) checks"; exit 1 }
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue

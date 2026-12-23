@@ -175,7 +175,7 @@ $offset = $first.Offset
 Check ($offset -ge 1500000) "the first launch printed its clock offset ($offset)"
 $steps = @(
     Key 'ctrl-4'; Wait 'tasks-add'; Click 'tasks-view' 2; Wait 'tasks-done'; Wait 'task-row' 1; Pause 200
-    # The empty scratch note went as the first launch quit, so Trip is tab 0.
+    # The first launch started on Home, so Trip is the only tab.
     Click 'tab' 0; Wait 'space-linked'; Click 'space-linked'; Wait 'linked-session' 0; Pause 200
     # The history sits under the card until the History line scrolls to it.
     Key 'ctrl-3'; Wait 'focus-history'; Click 'focus-history'; Wait 'history-row' 0; Pause 300
