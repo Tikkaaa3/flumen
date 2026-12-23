@@ -903,10 +903,9 @@ impl PdfView {
     /// it: away while the pages scroll down, back as they scroll up or
     /// reach the top, and shown while the pointer is in its strip, a key is
     /// on one of its controls, the Zoom dialog or the page number's field is
-    /// open, the scrollbar is dragged, so the page number shows then, or the
-    /// page holds it (`held`: a menu, panel or picker from the bar). With the
-    /// Ribbon,
-    /// and in History, it stays.
+    /// open, the scrollbar is dragged, or the page holds it (`held`: a menu,
+    /// panel or picker from the bar). With the Ribbon, and in History, it
+    /// stays.
     pub fn settle_bar(&mut self, held: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.in_history || crate::theme::ribbon() {
             self.bar_slide.show();
