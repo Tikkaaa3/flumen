@@ -48,7 +48,7 @@ pub use desk::{
 };
 pub use desk::{set_window_icon, small_icon_px, start_drag};
 pub use end_session::{
-    HeldInput, ask_session_end, guard_session_end, session_end_saved, set_saves_failing,
+    ask_session_end, guard_session_end, session_end_answered, set_saves_failing,
 };
 pub use shortcuts::sync_app_icon_shortcuts;
 pub use speech::speak;

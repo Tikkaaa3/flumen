@@ -5,12 +5,12 @@
 //! or doesn't finish in time now, it gives Windows a reason to show and
 //! asks the app for the quit bar. It also refuses while text is typed in a
 //! field that only reaches the note when it closes, such as the companion
-//! bar or a label ([`HeldInput`]), and the app keeps that text then. The
+//! bar or a label (`HeldInput`), and the app keeps that text then. The
 //! query can't wait for the `App`, which may be borrowed, so a count says
 //! whether such text is held. Windows still lets the person end the
 //! session anyway.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
@@ -22,6 +22,9 @@ use windows::core::HSTRING;
 
 use super::desk::Hwnd;
 use super::tray::{OsEvent, OsSender};
+use crate::platform::session_end::{
+    Wait, input_held, note_saves_failing, saves_failing, session_end_waits,
+};
 
 /// What Windows shows beside Flumen on its "apps are preventing shutdown"
 /// screen, in the language in use.
@@ -36,50 +39,24 @@ fn reason(wait: Wait) -> &'static str {
     }
 }
 
-/// Whether saves are failing. Windows asks at any point, even while the
-/// app is busy, so the answer can't wait for the `App`.
-static SAVES_FAILING: AtomicBool = AtomicBool::new(false);
 /// The window holding the reason, or 0.
 static REASON_ON: AtomicIsize = AtomicIsize::new(0);
-/// How many fields hold typed text that reaches its note only when the
-/// field closes.
-static HELD: AtomicUsize = AtomicUsize::new(0);
-
-/// Held while a field holds typed text that reaches its note only when the
-/// field closes or the app quits, such as the companion bar's capture or a
-/// canvas label: a session end waits until the app has kept it.
-#[must_use]
-pub struct HeldInput(());
-
-impl HeldInput {
-    pub fn new() -> Self {
-        HELD.fetch_add(1, Ordering::Relaxed);
-        HeldInput(())
-    }
-}
-
-impl Drop for HeldInput {
-    fn drop(&mut self) {
-        HELD.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-fn input_held() -> bool {
-    HELD.load(Ordering::Relaxed) > 0
-}
 
 /// Called as the save health changes. Saving again takes the reason away.
 pub fn set_saves_failing(failing: bool) {
-    SAVES_FAILING.store(failing, Ordering::Relaxed);
+    note_saves_failing(failing);
     if !failing {
         clear_reason();
     }
 }
 
-/// The app kept what Windows was told to wait for, and saved it: the
-/// reason goes, and the next query may end the session.
-pub fn session_end_saved() {
-    clear_reason();
+/// The app is done with a session end Windows was told to wait for. Once
+/// what it waited for is kept and saved, the reason goes, and the next
+/// query may end the session. While the save fails the reason stays.
+pub fn session_end_answered(saved: bool) {
+    if saved {
+        clear_reason();
+    }
 }
 
 fn clear_reason() {
@@ -87,34 +64,6 @@ fn clear_reason() {
     if hwnd != 0 {
         // SAFETY: a failure only means the window or its reason is gone.
         let _ = unsafe { ShutdownBlockReasonDestroy(HWND(hwnd as *mut _)) };
-    }
-}
-
-/// Why a session end waits.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Wait {
-    /// Changes may not be in the file: saves are failing, or the last save
-    /// failed or didn't finish in time.
-    Unsaved,
-    /// Saves work, but a field holds text not in its note yet.
-    Held,
-}
-
-/// Whether a session end must wait for the person, and why. The last save
-/// runs each time saves seem fine, so a save that was only slow before
-/// lets a later query through. Nothing here marks saves failing: only the
-/// writer's events do.
-fn session_end_waits(
-    failing: bool,
-    held: bool,
-    last_save_fails: impl FnOnce() -> bool,
-) -> Option<Wait> {
-    if failing || last_save_fails() {
-        Some(Wait::Unsaved)
-    } else if held {
-        Some(Wait::Held)
-    } else {
-        None
     }
 }
 
@@ -159,8 +108,8 @@ fn guard_session_end_with(
             match message {
                 WM_QUERYENDSESSION => {
                     let guard = &*(guard as *const Guard);
-                    let failing = SAVES_FAILING.load(Ordering::Relaxed);
-                    match session_end_waits(failing, (guard.held)(), || (guard.last_save)()) {
+                    match session_end_waits(saves_failing(), (guard.held)(), || (guard.last_save)())
+                    {
                         Some(wait) => {
                             if ShutdownBlockReasonCreate(hwnd, &HSTRING::from(reason(wait))).is_ok()
                             {
@@ -233,37 +182,6 @@ mod tests {
     use windows::core::{PWSTR, w};
 
     use super::*;
-
-    #[test]
-    fn a_session_end_waits_while_saves_fail_or_text_is_held() {
-        assert_eq!(session_end_waits(false, false, || false), None);
-        // The last save failed or didn't finish in time.
-        assert_eq!(
-            session_end_waits(false, false, || true),
-            Some(Wait::Unsaved)
-        );
-        // Failing already: no save is tried, the answer is to wait.
-        assert_eq!(
-            session_end_waits(true, false, || unreachable!()),
-            Some(Wait::Unsaved)
-        );
-        // Saves work, and a field holds text not in its note yet.
-        assert_eq!(session_end_waits(false, true, || false), Some(Wait::Held));
-        // Both: the save problem is the reason Windows shows.
-        assert_eq!(session_end_waits(false, true, || true), Some(Wait::Unsaved));
-    }
-
-    #[test]
-    fn held_input_counts_while_it_lives() {
-        // Other tests may hold input at the same time, so this counts from
-        // where it starts.
-        let before = HELD.load(Ordering::Relaxed);
-        let one = HeldInput::new();
-        let two = HeldInput::new();
-        assert!(HELD.load(Ordering::Relaxed) >= before + 2);
-        drop(one);
-        drop(two);
-    }
 
     /// A real hidden window gets the message Windows sends at a session
     /// end, and answers it; nothing ends the session here.
@@ -361,7 +279,7 @@ mod tests {
         assert_eq!(reason().as_deref(), Some(super::reason(Wait::Held)));
         assert_eq!(rx.try_recv().ok(), Some(OsEvent::SessionEndRefused));
         held.set(false);
-        session_end_saved();
+        session_end_answered(true);
         assert_eq!(reason(), None);
         assert_eq!(ask(), 1);
 

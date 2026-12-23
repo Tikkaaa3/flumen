@@ -6,8 +6,8 @@
 //! in time: nobody knows then whether it reached the file. That save is
 //! tried again at the next quit, so a slow save that has since finished
 //! lets it go. Restoring a backup asks the same way,
-//! and a Windows shutdown, restart or sign-out waits for the same answer
-//! (`platform::guard_session_end`).
+//! and a Windows shutdown, restart or sign-out waits for the same answer,
+//! as a Mac's does, and Quit in its Dock (`platform::guard_session_end`).
 
 use std::rc::Rc;
 

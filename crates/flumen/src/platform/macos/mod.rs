@@ -6,12 +6,14 @@ use std::path::PathBuf;
 
 mod instance;
 mod missing;
+mod quit;
 mod system;
 mod time;
 mod window;
 
 pub use instance::{FirstInstance, Instance, claim_instance};
 pub use missing::*;
+pub use quit::{ask_session_end, guard_session_end, session_end_answered, set_saves_failing};
 pub use system::{file_identity, random_token, remote_drive, short_path, user_path};
 pub use time::{local_day, local_time, local_to_timestamp};
 pub use window::{Hwnd, apply, is_hidden, request_close};

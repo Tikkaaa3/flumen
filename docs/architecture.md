@@ -25,7 +25,7 @@ Three framework crates are vendored under `vendor/` with Flumen patches, and the
 
 The `spikes/` crates are six throwaway test apps that measured GPUI before the app was built. Nothing depends on them, and their own dependencies are not all pinned. Two still give baselines: `a-window` is the empty GPUI window that `scripts/measure-startup.ps1` can time, and `f-storage` is the raw SQLite benchmark.
 
-**One platform module.** Every Windows API call is in `crates/flumen/src/platform/windows/`, which only a Windows build compiles and `crates/flumen/src/platform.rs` passes on to the rest of the app. There, `mod.rs` holds the data folder, the fonts and icon glyphs, local time, the chime's playback, and the toast. `desk.rs` holds windows, monitors, the foreground, and the claim of one Flumen per data folder. `version.rs` holds the Windows build number and each choice made by it. Beside that folder, `tray.rs` holds the tray icon, the global hotkey, and the events Windows sends the app, and `art.rs` draws the icons. `shared.rs` holds the plain types both systems use, and `macos/` holds the start of a Mac version: the app builds and opens there, and what a Mac can't do yet, listed in `missing.rs`, answers with a message or does nothing. No `tray-icon`, `global-hotkey`, or `raw-window-handle` type leaves the module. The rest of the code stays portable.
+**One platform module.** Every Windows API call is in `crates/flumen/src/platform/windows/`, which only a Windows build compiles and `crates/flumen/src/platform.rs` passes on to the rest of the app. There, `mod.rs` holds the data folder, the fonts and icon glyphs, local time, the chime's playback, and the toast. `desk.rs` holds windows, monitors, the foreground, and the claim of one Flumen per data folder. `version.rs` holds the Windows build number and each choice made by it. Beside that folder, `tray.rs` holds the tray icon, the global hotkey, and the events Windows sends the app, and `art.rs` draws the icons. `shared.rs` holds the plain types both systems use, `session_end.rs` what a quit from outside the app waits for, and `macos/` holds the start of a Mac version: the app builds and opens there, and what a Mac can't do yet, listed in `missing.rs`, answers with a message or does nothing. No `tray-icon`, `global-hotkey`, or `raw-window-handle` type leaves the module. The rest of the code stays portable.
 
 ## Data model
 
@@ -783,7 +783,7 @@ The companion is an always-on-top icon, a bar for quick capture and the timer, a
 | The icon's view, when what it shows needs another width | `IconWidth(u16)`, in logical pixels |
 | A `WM_CLOSE` to the icon from outside the app | `IconCloseAsked` |
 | The main window's Close, with the companion on | `MainCloseAsked` |
-| A Windows session end the main window refused while saves fail or a field holds text | `SessionEndRefused` |
+| A Windows session end the main window refused, or a Mac's quit from outside the app told to wait, while saves fail or a field holds text | `SessionEndRefused` |
 | The bar's `Escape`, an `Enter` that saved, its loss of the foreground, and the end of its confirmation | `Dismiss(Escape)`, `Dismiss(Saved)`, `Dismiss(Away)`, `Dismiss(Done)` |
 | The bar's "Open Flumen" | `OpenMain` |
 | GPUI's display observer | `DisplaysChanged` |
@@ -855,6 +855,7 @@ With the companion on, closing the main window hides it, and `Shell` with everyt
 
 - Close always hides the main window (`platform::STAYS_IN_DOCK`), since a click on Flumen in the Dock brings it back: GPUI's `on_reopen` calls `shell::reopen`, which sends `OpenMain`. A window in full screen leaves that first and hides then, so no empty screen stays behind (`window.rs`).
 - The first instance holds a lock on `.<folder name>.lock`, beside the data folder. A second launch writes to that file and exits, and the first hears the write through a `kqueue`, from the moment it has the lock (`instance.rs`).
+- Quit in the Dock's menu, a log out, and a shutdown ask the app's delegate. `guard_session_end` gives GPUI's delegate `applicationShouldTerminate:`, which makes the quit wait while saves fail or a field holds text and sends `SessionEndRefused`, as the main window does on Windows. `session_end_answered` then lets the quit go on, or calls it off as the question shows (`quit.rs`).
 
 ### The companion icon
 

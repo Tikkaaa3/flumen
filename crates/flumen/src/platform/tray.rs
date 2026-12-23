@@ -28,8 +28,9 @@ pub enum OsEvent {
     DragEnded(Hwnd),
     /// The work area changed, as when the taskbar moves or hides.
     WorkAreaChanged,
-    /// The main window refused a Windows shutdown, restart or sign-out
-    /// because saves are failing.
+    /// The main window refused a Windows shutdown, restart or sign-out, or
+    /// a Mac's quit from outside the app was told to wait, because saves are
+    /// failing or a field holds text.
     SessionEndRefused,
 }
 

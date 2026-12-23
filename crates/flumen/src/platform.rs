@@ -7,6 +7,7 @@
 mod art;
 #[cfg(target_os = "macos")]
 mod macos;
+mod session_end;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod shared;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -20,6 +21,7 @@ pub use self::macos::*;
 pub use self::windows::*;
 pub use art::Badge;
 pub use art::{Glyph, mix_oklab, spectrum, tile_rgba};
+pub use session_end::HeldInput;
 pub use shared::{
     Applied, Cursor, Effect, Effects, FileKind, Foreground, LocalTime, Monitor, Outline,
     PathAnswer, PhysRect, REMINDER_TOAST_GROUP, RoundRect, SaveAsk, SaveKind, ScheduledToast,

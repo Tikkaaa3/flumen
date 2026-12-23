@@ -71,27 +71,6 @@ pub fn reduced_motion() -> bool {
     false
 }
 
-// Shutting down while a field holds text not in its note yet.
-
-#[must_use]
-pub struct HeldInput(());
-
-impl HeldInput {
-    pub fn new() -> Self {
-        HeldInput(())
-    }
-}
-
-pub fn set_saves_failing(_failing: bool) {}
-
-pub fn session_end_saved() {}
-
-pub fn guard_session_end(_hwnd: Hwnd, _events: OsSender, _last_save: impl Fn() -> bool + 'static) {}
-
-pub fn ask_session_end(_hwnd: Hwnd) -> bool {
-    true
-}
-
 // Notifications and sound.
 
 pub fn register_toasts() {}

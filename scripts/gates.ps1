@@ -127,7 +127,8 @@ $gates = @(
     @{ Name = 'check-backup'; Run = 'beside'; Args = @()
         Paths = @('crates/flumen/src/settings.rs', 'crates/flumen/src/main.rs', 'crates/flumen-store/src/backup.rs', 'scripts/check-backup.ps1') }
     @{ Name = 'check-save-fail'; Run = 'beside'; Args = @()
-        Paths = @('crates/flumen/src/quit_ask.rs', 'crates/flumen/src/platform/windows/end_session.rs', 'crates/flumen/src/settings.rs',
+        Paths = @('crates/flumen/src/quit_ask.rs', 'crates/flumen/src/platform/session_end.rs',
+            'crates/flumen/src/platform/windows/end_session.rs', 'crates/flumen/src/settings.rs',
             'crates/flumen/src/main.rs', 'crates/flumen/src/float/mod.rs', 'crates/flumen-store/src/writer.rs',
             'crates/flumen-store/src/backup.rs', 'scripts/check-save-fail.ps1') }
     # The crash test kills a real app at random points, so a slow neighbour

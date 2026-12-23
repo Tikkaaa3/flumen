@@ -70,7 +70,8 @@ pub enum FloatEvent {
     /// or an installer's Restart Manager sends it to every window: the app
     /// quits, saving as Quit does.
     IconCloseAsked,
-    /// The main window refused a Windows session end while saves fail.
+    /// The system was told to wait with a session end or a Mac's quit from
+    /// outside the app, while saves fail or a field holds text.
     SessionEndRefused,
 }
 
@@ -596,18 +597,19 @@ impl Float {
                     }
                 });
             }
-            // Windows was told to wait and shows why. What the fields hold
-            // is kept and saved; if that save fails or doesn't finish, the
-            // main window comes up with the question, as a Quit while saves
-            // fail does, and otherwise the session may end.
+            // The system was told to wait. What the fields hold is kept and
+            // saved; if that save fails or doesn't finish, the main window
+            // comes up with the question, as a Quit while saves fail does,
+            // and otherwise the session may end.
             FloatEvent::SessionEndRefused => {
                 let events = self.events.clone();
                 cx.defer(move |cx| {
                     if crate::quit_ask::last_save_fails(cx) {
+                        platform::session_end_answered(false);
                         crate::quit_ask::show_ask(crate::quit_ask::QuitWay::Quit, cx);
                         events.send(FloatEvent::OpenMain);
                     } else {
-                        platform::session_end_saved();
+                        platform::session_end_answered(true);
                     }
                 });
             }
