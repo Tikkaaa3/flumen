@@ -1891,16 +1891,9 @@ impl Bar {
                 .child(probe(id, 0))
                 .cursor_pointer()
                 .on_click(cx.listener(move |bar, _, _, cx| verb.run(&bar.library, cx)));
-            let accent = g.accent;
-            let button = button.focus_visible(move |s| {
-                s.shadow(vec![gpui::BoxShadow {
-                    color: accent,
-                    offset: gpui::point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(2.),
-                    inset: true,
-                }])
-            });
+            // The ring every button has, which shows on the accent too.
+            let ring = theme.focus_ring();
+            let button = button.focus_visible(move |s| s.shadow(ring.clone()));
             buttons = buttons.child(if verb == Verb::StartNext {
                 button
                     .h(px(32.))

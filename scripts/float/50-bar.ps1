@@ -103,8 +103,9 @@ $all = @(Get-Bars $report) + @(Get-Bars (Complete-Float (Start-Float (New-Data '
 $odd = @($all | Where-Object { $_.W % 4 -or $_.H % 4 })
 $scale = $primaryMon.Dpi / 96.0
 # The last state of each view and type, once its width has stopped moving.
+# A hint line under the bar may be wider than it, and is centred on it.
 $settled = @($all | Where-Object { $_.View -eq 'capture' -and $_.Menu -eq 'none' } | Group-Object { "$($_.View) $($_.Kind)" } | ForEach-Object { $_.Group[-1] })
-$off = @($settled | Where-Object { [math]::Abs($_.Shape[2] - [math]::Round($_.W * $scale)) -gt 1 })
+$off = @($settled | Where-Object { $wide = $_.Shape[2] - [math]::Round($_.W * $scale); $wide -lt -1 -or ($wide -gt 1 -and -not ($_.Hints -and [math]::Abs(2 * $_.Shape[0] + $_.Shape[2] - 720 * $scale) -le 2)) })
 Check ($all.Count -ge 4 -and $odd.Count -eq 0 -and $off.Count -eq 0 -and ($all | Where-Object Kind -eq 'card' | Select-Object -First 1).W -eq 720) "every bar size is a multiple of 4 (widths $(@($all.W | Select-Object -Unique) -join ','), heights $(@($all.H | Select-Object -Unique) -join ',')), and its shape is that size at $([math]::Round($scale * 100))%"
 
 # Tags on a quick note: a #word typed tags it, the tag chip's list makes a

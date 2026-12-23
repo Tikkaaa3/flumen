@@ -85,7 +85,9 @@ if ($opened -and $icon -and $popup) {
     Check ((Inside $popup.Rect $primaryMon.Work) -and ($popup.Rect -join ',') -eq ($want -join ',')) "the bar's window opens at the top centre of the icon's monitor, $($want -join ',') ($($popup.Rect -join ','))"
     Check (($popup.ExStyle -band $WS_EX_TOPMOST) -and ($popup.ExStyle -band $WS_EX_TOOLWINDOW) -and -not ($popup.ExStyle -band $WS_EX_NOACTIVATE) -and ($popup.Style -band $WS_POPUP)) ('the bar is a topmost popup tool window that can take the keyboard (style 0x{0:x} ex 0x{1:x})' -f $popup.Style, $popup.ExStyle)
     $bw = PopupScale 560 $primaryMon.Dpi; $bh = PopupScale 48 $primaryMon.Dpi
-    Check ($first -and $first.W -eq 560 -and $first.H -eq 48 -and $first.Shape[2] -eq $bw -and $first.Shape[1] -eq (PopupScale 8 $primaryMon.Dpi)) "the bar is 560 by 48 logical, and the window's shape is $bw px wide at its top ($(if ($first) { "$($first.W)x$($first.H), shape $($first.Shape -join ',')" }))"
+    # The first bars have the hint line under them, which is centred on the
+    # bar and may be a little wider. A bar without it is measured below.
+    Check ($first -and $first.W -eq 560 -and $first.H -eq 48 -and $first.Hints -and $first.Shape[2] -ge $bw -and [math]::Abs(2 * $first.Shape[0] + $first.Shape[2] - $want[2]) -le 2 -and $first.Shape[1] -eq (PopupScale 8 $primaryMon.Dpi)) "the bar is 560 by 48 logical, and the window's shape is at least its $bw px wide, centred, at its top ($(if ($first) { "$($first.W)x$($first.H), shape $($first.Shape -join ',')" }))"
 } else {
     Check $false "the bar's window was found beside the icon ($($tools.Count) tool windows)"
 }
@@ -101,6 +103,9 @@ $titles = @($notes | ForEach-Object Title) -join ' | '
 Check ((Ran $report 13) -and ($titles -ceq 'call Ann | book the vet') -and (Get-Kept $report) -join '|' -ceq 'saved call Ann|saved book the vet') "two thoughts with Enter after each are two scratch notes named after them ($titles; $((Get-Kept $report) -join '|'), $(Show-Run $report))"
 $confirms = @(Get-Bars $report | Where-Object View -eq 'confirm')
 Check (@($report.Events | Where-Object { $_ -eq 'dismiss-saved' }).Count -eq 2 -and $confirms.Count -ge 1 -and @($confirms | Where-Object W -ne 400).Count -eq 0 -and (Get-Returns $report) -join '|' -eq 'none ok=-|none ok=-') "each Enter shrank the bar to the 400 px confirmation and gave the foreground back ($($confirms.Count) confirm states; $((Get-Returns $report) -join '|'); $($report.Events -join ' '))"
+$bare = @(Get-Bars $report | Where-Object { $_.View -eq 'capture' -and -not $_.Hints })
+$bw = PopupScale 560 $primaryMon.Dpi; $bh = PopupScale 48 $primaryMon.Dpi
+Check ($bare.Count -ge 1 -and @($bare | Where-Object { $_.Shape[2] -ne $bw -or $_.Shape[3] -ne $bh }).Count -eq 0) "once a save took the hint line away, the window's shape is the bar alone, $bw by $bh px ($(@($bare | ForEach-Object { $_.Shape -join ',' } | Select-Object -Unique) -join '; '))"
 $shown = @($report.States | Where-Object Popup -eq 'confirm')
 $closedAt = @($report.Lines | ForEach-Object { if ($_ -match '^float-event kind=dismiss-done unix-ms=(\d+)$') { [long]$Matches[1] } })
 $savedAt = @($report.Lines | ForEach-Object { if ($_ -match '^float-event kind=dismiss-saved unix-ms=(\d+)$') { [long]$Matches[1] } })
