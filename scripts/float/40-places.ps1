@@ -48,17 +48,18 @@ function Watch-Icon([string]$dir, [string]$name, [object[]]$steps, [int]$at, [st
 }
 # The clock offset a run printed as it quit, for the next run on its data.
 function Offset-Of($report) { [string](@($report.Lines | Where-Object { $_ -like 'clock-offset=*' }) -join '' -replace 'clock-offset=', '') }
-# How red a capture of the icon is on the mark's ring at each turn from the
-# top, clockwise: the most any pixel in the 3 by 3 square there has of red
-# over its green and blue, 0 for a grey. The mark is 20 logical px with its
-# ring 8 from its centre, which is 20 px in from the window's left and top,
-# on the disc and at the pill's end alike. Its arc is the red accent and
-# its track a grey; the glass lets a little of the desktop through, so two
-# captures are not compared pixel for pixel.
-function Ring-Red([string]$path, [double[]]$turns, [int]$dpi) {
+# How coloured a capture of the icon is on the mark's ring at each turn from
+# the top, clockwise: the most any pixel in the 3 by 3 square there has
+# between its strongest and weakest of red, green and blue, 0 for a grey. The
+# pill's mark is 28 logical px with its ring 13 from its centre, which is
+# 20 px in from the window's left and top, on the disc and at the pill's end
+# alike. Its arc runs through the logo's colours and its track is a grey; the
+# glass lets a little of the desktop through, so two captures are not
+# compared pixel for pixel.
+function Ring-Colour([string]$path, [double[]]$turns, [int]$dpi) {
     $a = [Drawing.Bitmap]::new($path)
     try {
-        $r = 8 * $dpi / 96.0
+        $r = 13 * $dpi / 96.0
         $c = 20 * $dpi / 96.0
         foreach ($t in $turns) {
             $x = [int][math]::Floor($c + $r * [math]::Sin(2 * [math]::PI * $t))
@@ -67,7 +68,7 @@ function Ring-Red([string]$path, [double[]]$turns, [int]$dpi) {
             foreach ($dx in -1..1) {
                 foreach ($dy in -1..1) {
                     $p = $a.GetPixel($x + $dx, $y + $dy)
-                    $d = $p.R - ($p.G + $p.B) / 2
+                    $d = [math]::Max($p.R, [math]::Max($p.G, $p.B)) - [math]::Min($p.R, [math]::Min($p.G, $p.B))
                     if ($d -gt $most) { $most = [int]$d }
                 }
             }
@@ -76,19 +77,20 @@ function Ring-Red([string]$path, [double[]]$turns, [int]$dpi) {
     } finally { $a.Dispose() }
 }
 # Whether the ring capture shows an arc from the top to $part of a turn,
-# clockwise: red at three turns inside it, the last just short of its end,
-# and none just past its end, halfway round the rest, or just before the
-# top, while the idle capture is red nowhere on the ring. The mark's ring
-# is 8 px across its radius, so "just" is 0.06 of a turn, 3 px: an arc that
-# long too short or too long fails, and so does one drawn the other way.
+# clockwise: coloured at three turns inside it, the last just short of its
+# end, and grey just past its end, halfway round the rest, and just before
+# the top. The idle capture is grey all round, looked at away from the
+# quarter turns, where its larger logo's wave comes near. The ring's radius
+# is 13 px, so "just", 0.06 of a turn, is 5 px: an arc that much too short
+# or too long fails, and so does one drawn the other way.
 function Test-RingDrawn([string]$idlePath, [string]$ringPath, [double]$part, [int]$dpi) {
     $turns = @(($part * 0.25), ($part * 0.5), ($part - 0.06), ($part + 0.06), ($part + (1 - $part) * 0.5), 0.94)
-    $inside = @(Ring-Red $ringPath $turns[0..2] $dpi)
-    $outside = @(Ring-Red $ringPath $turns[3..5] $dpi)
-    $idle = @(Ring-Red $idlePath $turns $dpi)
+    $inside = @(Ring-Colour $ringPath $turns[0..2] $dpi)
+    $outside = @(Ring-Colour $ringPath $turns[3..5] $dpi)
+    $idle = @(Ring-Colour $idlePath @(0.1, 0.4, 0.5, 0.6, 0.9) $dpi)
     [pscustomobject]@{
-        Ok = @($inside | Where-Object { $_ -lt 80 }).Count -eq 0 -and @($outside + $idle | Where-Object { $_ -gt 40 }).Count -eq 0
-        Text = "red inside the arc $($inside -join ','), outside it $($outside -join ','), idle $($idle -join ',')"
+        Ok = @($inside | Where-Object { $_ -lt 45 }).Count -eq 0 -and @($outside + $idle | Where-Object { $_ -gt 20 }).Count -eq 0
+        Text = "colour inside the arc $($inside -join ','), outside it $($outside -join ','), idle $($idle -join ',')"
     }
 }
 function Ring-Near($report, [double]$want) { $r = Last-Ring $report; $r -match '^\d' -and [double]$r -ge $want -and [double]$r -le $want + 0.004 }

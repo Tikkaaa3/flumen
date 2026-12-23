@@ -379,17 +379,8 @@ function Get-Dump([string]$dir) {
     if ($LASTEXITCODE -ne 0) { throw "dump failed on $dir" }
     @($dump)
 }
-function Unquote([string]$s) { $s -replace '\\n', "`n" -replace '\\"', '"' -replace '\\\\', '\' }
-function Read-Captures([string[]]$dump) {
-    $q = '"((?:[^"\\]|\\.)*)"'
-    $inside = $false
-    @(foreach ($line in $dump) {
-            if ($line -match '^space "Inbox" inbox captures=\d+$') { $inside = $true; continue }
-            if (-not $inside) { continue }
-            if ($line -match "^\w+ \[[^\]]*\] $q captured \d+$") { Unquote $Matches[1] }
-            elseif ($line -notmatch "^\w+ \[[^\]]*\] $q$") { $inside = $false }
-        })
-}
+# The names of the notes a dump lists, in its order.
+function Read-Notes([string[]]$dump) { @($dump | ForEach-Object { if ($_ -match '^space "((?:[^"\\]|\\.)*)"$') { $Matches[1] } }) }
 
 # Starts flumen.exe on a replay, for the steps that only set things up or
 # look, never for a real-input check. It takes no foreground.
@@ -486,14 +477,15 @@ try {
     function Wait-PopupForeground {
         Wait-For { if ((Fg) -eq $icon) { $script:iconHadFg = $true }; $p = Get-Popup; $p -and (Fg) -eq $p } 2500
     }
-    # Esc or Enter saves, gives the foreground back at once, and the bar's
-    # confirmation goes by itself in under two seconds.
+    # Enter saves and Esc lets the thought go. Each gives the foreground back
+    # at once, and the bar closes, after Enter's confirmation, in under two
+    # seconds.
     function Escape-Popup([string]$what, [uint16]$vk = 0x1B, [string]$key = 'Esc') {
         $popup = Get-Popup
         [RealDesk]::Chord($popup, [uint16[]]@(), $vk)
         $fgBack = Wait-For { (Fg) -eq $other } 1000
         $back = Wait-For { -not (Get-Popup) -and (Fg) -eq $other } 2500
-        Check ($fgBack -and $back) "$what`: $key saved, gave the foreground back to the other app at once, and the bar's confirmation closed (popup open: $([bool](Get-Popup)), foreground $(Show-Fg))"
+        Check ($fgBack -and $back) "$what`: $key gave the foreground back to the other app at once, and the bar closed (popup open: $([bool](Get-Popup)), foreground $(Show-Fg))"
     }
     $null = Wait-For { & $iconShown } 3000
     Start-Sleep -Milliseconds 400
@@ -714,8 +706,9 @@ if ($flumen) {
     Check ($events -contains 'drag-ended' -and $events -contains 'close-main' -and $events -contains 'second-launch' -and $events[-1] -eq 'tray-menu-quit') 'the report has the drag, the close, the second launch, and the tray Quit'
 
     $dump = Get-Dump $dir
-    $captures = Read-Captures $dump
-    foreach ($k in $thoughts.Keys) { Check ($captures -ccontains $thoughts[$k]) "the Inbox holds the $k thought `"$($thoughts[$k])`"" }
+    $notes = Read-Notes $dump
+    foreach ($k in 'hotkey', 'away') { Check ($notes -ccontains $thoughts[$k]) "the $k thought is a note of its own, `"$($thoughts[$k])`"" }
+    Check ($notes.Count -eq 2) "Esc kept neither the click nor the drag thought ($($notes -join ' | '))"
     $places = @($dump | Where-Object { $_ -like 'icon-place *' })
     Check ($places.Count -eq 1) "the dump gained an icon-place line ($($places -join ' | '))"
 

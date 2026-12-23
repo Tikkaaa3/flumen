@@ -25,6 +25,25 @@ use block_on::block_on;
 /// enough to go.
 const OPENED: i64 = 1_790_000_200_000;
 
+/// How far to move the kept note versions so that the newest was made now.
+/// Flumen thins the versions older than a day by the PC's own clock, so with
+/// their real times the oldest would go, as they should.
+fn versions_behind(db: &Path) -> i64 {
+    let conn = Connection::open(db).unwrap();
+    let newest: i64 = conn
+        .query_row("SELECT max(at) FROM note_version", [], |row| row.get(0))
+        .unwrap();
+    Timestamp::now().as_millis() - newest
+}
+
+fn move_versions(db: &Path, by: i64) {
+    let conn = Connection::open(db).unwrap();
+    let moved = conn
+        .execute("UPDATE note_version SET at = at + ?1", [by])
+        .unwrap();
+    assert!(moved > 0, "the release kept versions");
+}
+
 /// Every table's rows, written out and in order.
 type Rows = BTreeMap<String, Vec<String>>;
 
@@ -174,6 +193,8 @@ fn a_release_s_data_folder_and_backup_open_with_nothing_changed() {
         let temp = tempfile::tempdir().unwrap();
         let release = temp.path().join("release");
         copy_dir(&folder, &release);
+        let behind = versions_behind(&release.join("flumen.db"));
+        move_versions(&release.join("flumen.db"), behind);
         let kept = rows(&release.join("flumen.db"));
         let kept_files = files(&release);
         // A table that came out empty would compare as well as a full one.
@@ -186,12 +207,14 @@ fn a_release_s_data_folder_and_backup_open_with_nothing_changed() {
 
         let opened = temp.path().join("opened");
         copy_dir(&folder, &opened);
+        move_versions(&opened.join("flumen.db"), behind);
         opens_unchanged(&opened, &kept, &kept_files, &format!("{name}'s folder"));
 
         read_backup_info(&zip).unwrap();
         let restored = temp.path().join("restored");
         prepare_restore(&zip, &restored).unwrap_or_else(|error| panic!("{name}: {error:?}"));
         assert!(finish_pending_restore(&restored).unwrap().is_some());
+        move_versions(&restored.join("flumen.db"), behind);
         opens_unchanged(&restored, &kept, &kept_files, &format!("{name}'s backup"));
 
         let mut left: Vec<_> = std::fs::read_dir(&folder)
