@@ -49,18 +49,19 @@ function Watch-Icon([string]$dir, [string]$name, [object[]]$steps, [int]$at, [st
 # The clock offset a run printed as it quit, for the next run on its data.
 function Offset-Of($report) { [string](@($report.Lines | Where-Object { $_ -like 'clock-offset=*' }) -join '' -replace 'clock-offset=', '') }
 # How coloured a capture of the icon is on the mark's ring at each turn from
-# the top, clockwise: the most any pixel in the 3 by 3 square there has
-# between its strongest and weakest of red, green and blue, 0 for a grey. The
-# pill's mark is 28 logical px with its ring 13 from its centre, which is
-# 20 px in from the window's left and top, on the disc and at the pill's end
-# alike. Its arc runs through the logo's colours and its track is a grey; the
-# glass lets a little of the desktop through, so two captures are not
-# compared pixel for pixel.
+# the top, clockwise: how far apart red, green and blue are in what the ring
+# adds to the glass, the most of any pixel in the 3 by 3 square there, 0 for
+# a grey. The glass takes the colour of what is behind it, so its own is read
+# beside the mark, 16.5 above the centre, and taken off first. The pill's
+# mark is 28 logical px with its ring 13 from its centre, which is 20 px in
+# from the window's left and top, on the disc and at the pill's end alike.
+# Its arc runs through the logo's colours and its track is a grey.
 function Ring-Colour([string]$path, [double[]]$turns, [int]$dpi) {
     $a = [Drawing.Bitmap]::new($path)
     try {
         $r = 13 * $dpi / 96.0
         $c = 20 * $dpi / 96.0
+        $glass = $a.GetPixel([int][math]::Floor($c), [int][math]::Floor($c - 16.5 * $dpi / 96.0))
         foreach ($t in $turns) {
             $x = [int][math]::Floor($c + $r * [math]::Sin(2 * [math]::PI * $t))
             $y = [int][math]::Floor($c - $r * [math]::Cos(2 * [math]::PI * $t))
@@ -68,7 +69,8 @@ function Ring-Colour([string]$path, [double[]]$turns, [int]$dpi) {
             foreach ($dx in -1..1) {
                 foreach ($dy in -1..1) {
                     $p = $a.GetPixel($x + $dx, $y + $dy)
-                    $d = [math]::Max($p.R, [math]::Max($p.G, $p.B)) - [math]::Min($p.R, [math]::Min($p.G, $p.B))
+                    $added = @(($p.R - $glass.R), ($p.G - $glass.G), ($p.B - $glass.B)) | Sort-Object
+                    $d = $added[2] - $added[0]
                     if ($d -gt $most) { $most = [int]$d }
                 }
             }
@@ -79,15 +81,15 @@ function Ring-Colour([string]$path, [double[]]$turns, [int]$dpi) {
 # Whether the ring capture shows an arc from the top to $part of a turn,
 # clockwise: coloured at three turns inside it, the last just short of its
 # end, and grey just past its end, halfway round the rest, and just before
-# the top. The idle capture is grey all round, looked at away from the
-# quarter turns, where its larger logo's wave comes near. The ring's radius
-# is 13 px, so "just", 0.06 of a turn, is 5 px: an arc that much too short
-# or too long fails, and so does one drawn the other way.
+# the top. The idle capture is grey where it is looked at, clear of the wave
+# and the stem of its larger logo. The ring's radius is 13 px, so "just",
+# 0.06 of a turn, is 5 px: an arc that much too short or too long fails, and
+# so does one drawn the other way.
 function Test-RingDrawn([string]$idlePath, [string]$ringPath, [double]$part, [int]$dpi) {
     $turns = @(($part * 0.25), ($part * 0.5), ($part - 0.06), ($part + 0.06), ($part + (1 - $part) * 0.5), 0.94)
     $inside = @(Ring-Colour $ringPath $turns[0..2] $dpi)
     $outside = @(Ring-Colour $ringPath $turns[3..5] $dpi)
-    $idle = @(Ring-Colour $idlePath @(0.1, 0.4, 0.5, 0.6, 0.9) $dpi)
+    $idle = @(Ring-Colour $idlePath @(0, 0.35, 0.45, 0.85, 0.95) $dpi)
     [pscustomobject]@{
         Ok = @($inside | Where-Object { $_ -lt 45 }).Count -eq 0 -and @($outside + $idle | Where-Object { $_ -gt 20 }).Count -eq 0
         Text = "colour inside the arc $($inside -join ','), outside it $($outside -join ','), idle $($idle -join ',')"
