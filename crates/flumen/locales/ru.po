@@ -1422,7 +1422,7 @@ msgstr "Без фона"
 
 #. A noun: the style panel row for a box's background colour, and the name of
 #. the background option in the dialog that saves a note space as an image.
-#: editor/panel.rs platform/save.rs
+#: editor/panel.rs platform/windows/save.rs
 msgid "Background"
 msgstr "Фон"
 
@@ -6050,25 +6050,6 @@ msgstr[0] "Ещё {count}. Введите текст для поиска."
 msgstr[1] "Ещё {count}. Введите текст для поиска."
 msgstr[2] "Ещё {count}. Введите текст для поиска."
 
-#. Shown by Windows beside Flumen on its screen of apps that are holding up a
-#. shutdown, restart or sign-out, while Flumen can't save. Keep it short.
-#: platform/end_session.rs
-msgid "Flumen can’t save your latest changes. Ending the session now loses them."
-msgstr "Flumen не может сохранить последние изменения. Если завершить сеанс сейчас, они будут потеряны."
-
-#. Shown by Windows beside Flumen on its screen of apps that are holding up a
-#. shutdown, restart or sign-out, while Flumen keeps text still in a field,
-#. such as the companion bar. Keep it short.
-#: platform/end_session.rs
-msgid "Flumen is saving text you were typing. Try again in a moment."
-msgstr "Flumen сохраняет набранный текст. Повторите попытку через мгновение."
-
-#. The title of the system window that picks a folder of Markdown files to open
-#. as notes. A short imperative.
-#: platform/pick.rs
-msgid "Open a folder"
-msgstr "Открыть папку"
-
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6094,6 +6075,25 @@ msgstr "Показать мини-панель"
 #: platform/tray.rs
 msgid "Flumen (AI apps)"
 msgstr "Flumen (ИИ-приложения)"
+
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen can't save. Keep it short.
+#: platform/windows/end_session.rs
+msgid "Flumen can’t save your latest changes. Ending the session now loses them."
+msgstr "Flumen не может сохранить последние изменения. Если завершить сеанс сейчас, они будут потеряны."
+
+#. Shown by Windows beside Flumen on its screen of apps that are holding up a
+#. shutdown, restart or sign-out, while Flumen keeps text still in a field,
+#. such as the companion bar. Keep it short.
+#: platform/windows/end_session.rs
+msgid "Flumen is saving text you were typing. Try again in a moment."
+msgstr "Flumen сохраняет набранный текст. Повторите попытку через мгновение."
+
+#. The title of the system window that picks a folder of Markdown files to open
+#. as notes. A short imperative.
+#: platform/windows/pick.rs
+msgid "Open a folder"
+msgstr "Открыть папку"
 
 #. A bar over the page when the person restores a backup while saves are
 #. failing, with Keep trying and Restore and lose changes.
