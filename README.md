@@ -192,7 +192,7 @@ Most gates use `--replay` to send input directly to Flumen. Scripts such as `che
 | `crates/flumen-mcp` | The MCP bridge behind `flumen.exe --mcp`, and the pipe client it shares with the command |
 | `crates/flumen-cli` | The `flumen` command |
 | `crates/flumen-calendar` | `.ics` calendars and Google Calendar |
-| `vendor/` | Two GPUI crates with Flumen's patches for touchpad panning and right-to-left text |
+| `vendor/` | Three GPUI crates with Flumen's patches for touchpad panning and right-to-left text |
 | `installer/` | The Inno Setup script, the third-party notices and the notice generator's settings |
 | `scripts/` | Checks, gates, the setup build and the PDFium fetch |
 | `spikes/` | Small test apps that measured GPUI before the app was built |

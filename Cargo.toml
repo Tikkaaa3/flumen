@@ -34,8 +34,10 @@ debug = "line-tables-only"
 # gpui-pre-windows and gpui-pre 0.3.10 also carry right-to-left text: runs
 # placed right to left (direct_write.rs) and mixed lines wrapped in typing
 # order with the caret where Windows puts it (gpui-pre's
-# text_system/line_layout_bidi.rs). Carry both over on an upgrade; see
-# docs/architecture.md.
+# text_system/line_layout_bidi.rs). gpui-pre-apple 0.3.10 gives a Mac's text
+# the paragraph's direction too (text_system.rs). Carry them over on an
+# upgrade; see docs/architecture.md.
 [patch.crates-io]
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }

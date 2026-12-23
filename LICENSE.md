@@ -4,9 +4,9 @@ The license below covers the project-authored source code and documentation in
 this repository. It does not cover the following material, which remains under
 its own license:
 
-- the vendored GPUI crates in `vendor/gpui-pre/` and `vendor/gpui-pre-windows/`,
-  including the project's changes to them (Apache-2.0, `LICENSE-APACHE` in each
-  directory);
+- the vendored GPUI crates in `vendor/gpui-pre/`, `vendor/gpui-pre-windows/` and
+  `vendor/gpui-pre-apple/`, including the project's changes to them (Apache-2.0,
+  `LICENSE-APACHE` in each directory);
 - `crates/flumen/src/text_field.rs`, adapted from GPUI's `examples/input.rs`,
   including the project's changes to it (Apache-2.0, as in
   `vendor/gpui-pre/LICENSE-APACHE`);

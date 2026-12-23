@@ -273,7 +273,8 @@ pub fn spans(rows: &[Row], row: usize, lo: u32, hi: u32) -> Vec<Range<Pixels>> {
 mod tests {
     //! Right-to-left text. These also test the framework patch the rows
     //! rely on (vendor/gpui-pre `line_layout_bidi`, vendor/gpui-pre-windows
-    //! `place_glyph_run`): if a framework upgrade drops it, they fail.
+    //! `place_glyph_run`, vendor/gpui-pre-apple `layout_line_in`): if a
+    //! framework upgrade drops it, they fail.
     use std::sync::{Arc, OnceLock};
 
     use gpui::{
@@ -462,10 +463,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "right-to-left text isn't placed right on a Mac yet"
-    )]
     fn a_line_that_starts_in_arabic_runs_right_to_left_as_a_whole() {
         // Closing punctuation stands left of the last word, a Latin word
         // left of the Arabic before it, and a count right of what it counts.
@@ -489,10 +486,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "right-to-left text isn't placed right on a Mac yet"
-    )]
     fn every_row_of_a_paragraph_runs_the_way_the_paragraph_does() {
         // The second row starts with a Latin word and still runs right to
         // left, and the space each row breaks at doesn't push it in.
