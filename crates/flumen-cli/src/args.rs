@@ -456,6 +456,29 @@ pub mod tests {
     }
 
     #[test]
+    fn a_tasks_notes_are_a_comma_list_or_json() {
+        let list: Value = serde_json::from_str(include_str!("../tests/tools-full.json")).unwrap();
+        for (name, first, key) in [
+            ("create_task", "title", "notes"),
+            ("update_task", "task", "add_notes"),
+            ("update_task", "task", "remove_notes"),
+        ] {
+            let tools = list["tools"].as_array().unwrap();
+            let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+            let notes = |raw: &str| {
+                let args = build_words(tool, &[&format!("{first}=Kahve"), &format!("{key}={raw}")]);
+                args.unwrap()[key].clone()
+            };
+            assert_eq!(notes("Plans/Video post"), json!(["Plans/Video post"]));
+            assert_eq!(
+                notes("Plans/Video,Roadmap"),
+                json!(["Plans/Video", "Roadmap"])
+            );
+            assert_eq!(notes(r#"["Milk, eggs"]"#), json!(["Milk, eggs"]));
+        }
+    }
+
+    #[test]
     fn the_first_required_argument_needs_no_name() {
         let search = tool("search_ai_notes");
         assert_eq!(

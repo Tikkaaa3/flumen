@@ -45,7 +45,7 @@ Flumen adds the date, app, place, layout, and Log line.
 - Find: `{{call:search query="sync plan"}}`. List a folder: `{{call:browse folder="AI/Projects/Flumen"}}`.
 - Read up to 10 notes: `{{call:read note=["AI/Projects/Flumen/Roadmap", "AI/Projects/Flumen/Log"]}}`
 <!-- only tasks -->
-- A task: `{{call:create_task title="Renew my passport" due="2026-12-01" reminder="09:00"}}`
+- A task (`notes` links notes to it): `{{call:create_task title="Renew my passport" due="2026-12-01" reminder="09:00"}}`
 <!-- end -->
 <!-- only timer -->
 - The timer: `{{call:timer action="start" minutes=25 task="Renew my passport"}}`

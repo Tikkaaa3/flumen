@@ -1,6 +1,6 @@
 //! `tasks`, `create_task`, and `update_task`: the task list and the
 //! board, with a card's column, description, checklist, estimate, repeat,
-//! and labels.
+//! and labels, and the notes linked to either.
 //!
 //! The list and the board never mix: a task made without a card's fields
 //! goes on the list, and one made with them is a card on the board.
@@ -11,9 +11,10 @@ use flumen_model::{
 };
 use serde_json::{Map, Value, json};
 
+use super::organize::{notes_arg, unchanged};
 use super::{
     Call, Host, Reply, bool_arg, call_text, day_text, full, keep_after, keep_before, parse_day,
-    require_tasks, stamp, str_arg, text,
+    require_read, require_tasks, stamp, str_arg, text,
 };
 use crate::shell::AppLibrary;
 
@@ -205,22 +206,40 @@ fn task_entry(lib: &AppLibrary, call: &Call, task: &Task, detail: bool) -> Value
             entry.insert("steps".into(), Value::Array(steps));
         }
         entry.insert("created".into(), json!(stamp(task.created_at())));
-        // Only notes this connection may read are named.
-        if call.settings.notes_access.can_read() {
-            let notes: Vec<String> = lib
-                .task_spaces(task.id())
-                .into_iter()
-                .filter_map(|note| {
-                    lib.ai_note_path(note, &call.scope)
-                        .filter(|_| lib.ai_visible(note, &call.scope))
-                })
-                .collect();
-            if !notes.is_empty() {
-                entry.insert("notes".into(), json!(notes));
-            }
+        let notes = linked_notes(lib, call, task.id());
+        if !notes.is_empty() {
+            entry.insert("notes".into(), json!(notes));
         }
     }
     Value::Object(entry)
+}
+
+/// The paths of the notes linked to a task, oldest link first. Only notes
+/// this connection may read are named.
+fn linked_notes(lib: &AppLibrary, call: &Call, task: TaskId) -> Vec<String> {
+    if !call.settings.notes_access.can_read() {
+        return vec![];
+    }
+    lib.task_spaces(task)
+        .into_iter()
+        .filter(|note| lib.ai_visible(*note, &call.scope))
+        .filter_map(|note| lib.ai_note_path(note, &call.scope))
+        .collect()
+}
+
+/// The notes `key` names to link to a task or unlink from it. Naming one
+/// needs read access; the note itself doesn't change.
+fn link_arg(
+    lib: &AppLibrary,
+    call: &Call,
+    args: &Value,
+    key: &str,
+    now: Timestamp,
+) -> Result<Vec<SpaceId>, String> {
+    if !strings(args, key).is_empty() {
+        require_read(&call.settings).map_err(|why| unchanged(format!("{key}: {why}")))?;
+    }
+    notes_arg(lib, call, args, key, now, false)
 }
 
 pub(super) fn names<'a>(items: impl Iterator<Item = &'a str>) -> String {
@@ -560,6 +579,8 @@ pub(super) fn create_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> R
         || !labels.is_empty()
         || cover.is_some();
     let out = host.lib_mut(|lib| -> Result<Value, String> {
+        // Every note is found before anything is saved.
+        let notes = link_arg(lib, call, args, "notes", now)?;
         let id = match card {
             true => {
                 let column = column_for(lib, column, now)?;
@@ -592,10 +613,17 @@ pub(super) fn create_task<H: Host>(host: &mut H, call: &Call, args: &Value) -> R
         if !labels.is_empty() {
             set_labels(lib, id, &labels, now);
         }
+        for note in &notes {
+            lib.link_task(id, *note);
+        }
         let task = lib
             .task(id)
             .ok_or_else(|| "the task wasn't kept; try again".to_owned())?;
-        Ok(task_entry(lib, call, task, false))
+        let mut entry = task_entry(lib, call, task, false);
+        if !notes.is_empty() {
+            entry["notes"] = json!(linked_notes(lib, call, id));
+        }
+        Ok(entry)
     })?;
     if reminder.is_some() {
         host.reminders_on();
@@ -693,6 +721,9 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
     let untick = str_arg(args, "untick");
     let remove_step = str_arg(args, "remove_step");
     let labels = has("labels").then(|| strings(args, "labels"));
+    let links = ["add_notes", "remove_notes"]
+        .iter()
+        .any(|key| !strings(args, key).is_empty());
     let card_fields: Vec<&str> = [
         ("column", column.is_some()),
         ("description", description.is_some()),
@@ -713,16 +744,18 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
         || estimate.is_some()
         || has("repeat")
         || has("reminder")
+        || links
         || !card_fields.is_empty();
     if !changes {
-        return Err("nothing to change: give title, done, due, reminder, column, description, add_checklist, tick, untick, remove_step, estimate, repeat, labels, cover, or delete".into());
+        return Err("nothing to change: give title, done, due, reminder, column, description, add_checklist, tick, untick, remove_step, estimate, repeat, labels, cover, add_notes, remove_notes, or delete".into());
     }
 
     // A task that is a checklist line of a note takes its title and its
     // done state from that line, so changing either changes the note: that
     // needs edit access and a note this connection sees.
     let edits_line = title.is_some() || done.is_some();
-    let (task, line_note) = host.lib(|lib| -> Result<(TaskId, Option<SpaceId>), String> {
+    let now = host.now();
+    let (task, line_note, link, unlink) = host.lib(|lib| {
         let id = task_named(lib, call, str_arg(args, "task").unwrap_or(""))?;
         let task = lib.task(id).ok_or_else(|| "task: it is gone".to_owned())?;
         if let Some(field) = card_fields.first()
@@ -741,7 +774,16 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
                     .into(),
             );
         }
-        Ok((id, line.map(|line| line.space())))
+        // Every note is found before anything is saved.
+        let link = link_arg(lib, call, args, "add_notes", now)?;
+        let unlink = link_arg(lib, call, args, "remove_notes", now)?;
+        if let Some(both) = link.iter().find(|note| unlink.contains(note)) {
+            return Err(format!(
+                "remove_notes: \"{}\" is in add_notes too; give it in one; nothing was changed",
+                lib.ai_note_path(*both, scope).unwrap_or_default()
+            ));
+        }
+        Ok((id, line.map(|line| line.space()), link, unlink))
     })?;
     if let Some(note) = line_note {
         super::load_visible(host, call, note).await.map_err(|_| {
@@ -750,7 +792,6 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
         keep_before(host, note);
     }
 
-    let now = host.now();
     let today = host.today();
     let out = host.lib_mut(|lib| -> Result<Value, String> {
         let current = lib
@@ -762,6 +803,9 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
             && (!call.settings.notes_access.can_write() || !lib.ai_visible(line.space(), scope))
         {
             return Err("task: its line is in a note this connection can't edit".into());
+        }
+        if !link.iter().chain(&unlink).all(|note| lib.ai_visible(*note, scope)) {
+            return Err(unchanged(super::gone()));
         }
         let repeat = match args.get("repeat") {
             None => None,
@@ -884,8 +928,19 @@ pub(super) async fn update_task<H: Host>(host: &mut H, call: &Call, args: &Value
                     .map_err(|_| "task: its note couldn't be read; try again".to_owned())?,
             }
         }
+        // After every step that can fail.
+        for note in &link {
+            lib.link_task(task, *note);
+        }
+        for note in &unlink {
+            lib.unlink_task(task, *note);
+        }
         let after = lib.task(task).ok_or_else(|| "task: it is gone".to_owned())?;
-        Ok(task_entry(lib, call, after, false))
+        let mut entry = task_entry(lib, call, after, false);
+        if links {
+            entry["notes"] = json!(linked_notes(lib, call, task));
+        }
+        Ok(entry)
     })?;
     if let Some(note) = line_note {
         keep_after(host, call, note);

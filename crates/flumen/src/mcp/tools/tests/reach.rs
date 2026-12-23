@@ -1,5 +1,5 @@
 //! What AI apps reach beside notes: a task's reminder, deleting a task and
-//! bringing it back, a card's colour, the board's columns and labels, a
+//! bringing it back, the notes linked to it, a card's colour, the board's columns and labels, a
 //! note's star and a page's cover picture, and the Focus timer's settings.
 
 use flumen_model::{Reminder, TaskId};
@@ -525,4 +525,278 @@ fn a_timer_call_that_fails_changes_no_setting() {
     );
     assert_eq!(bench.host.library().prefs().focus_min(), 25);
     assert_eq!(bench.ok("timer", json!({}))["settings"]["focus"], 25);
+}
+
+/// How many tasks, open, done, or on the board, the library holds.
+fn task_count(bench: &mut Bench) -> usize {
+    let lib = bench.host.library();
+    let cards: usize = lib
+        .board_columns()
+        .iter()
+        .map(|column| lib.column_cards(column.id()).len())
+        .sum();
+    lib.tasks_open().len() + lib.tasks_done().len() + cards
+}
+
+fn linked(bench: &mut Bench, id: &Value) -> Vec<flumen_model::SpaceId> {
+    let id = TaskId::parse_str(id.as_str().unwrap()).unwrap();
+    bench.host.library().task_spaces(id)
+}
+
+const ROADMAP: &str = "Projects/Flumen/Roadmap";
+const SYNC: &str = "Projects/Flumen/Plans/Sync plan";
+
+#[test]
+fn a_new_task_takes_links_to_notes_and_stays_on_the_list() {
+    let mut bench = Bench::new();
+    let comma = bench.page("Milk, eggs", "Two.", None, true, &[]);
+    let (roadmap, sync_plan, loose) = (
+        bench.world.roadmap,
+        bench.world.sync_plan,
+        bench.world.loose,
+    );
+    let runs = bench.host.observer.runs;
+    // By path, id, and title, one of them twice.
+    let made = bench.ok(
+        "create_task",
+        json!({
+            "title": "Post the video",
+            "due": "2026-11-26",
+            "notes": [ROADMAP, sync_plan.to_string(), "loose note", "Milk, eggs", roadmap.to_string()],
+        }),
+    );
+    assert_eq!(
+        bench.host.observer.runs,
+        runs + 1,
+        "the app's windows hear of the whole call once"
+    );
+    assert_eq!(
+        made["notes"],
+        json!([ROADMAP, SYNC, "Loose note", "Milk, eggs"])
+    );
+    assert_eq!(
+        linked(&mut bench, &made["id"]),
+        [roadmap, sync_plan, loose, comma]
+    );
+    // A list task still, so it is on Today.
+    assert!(made.get("column").is_none(), "{made}");
+    assert!(task(&mut bench, &made["id"]).card().is_none());
+    let today = bench.ok("tasks", json!({ "view": "today", "detail": "full" }));
+    assert_eq!(today["tasks"][0]["id"], made["id"]);
+    assert_eq!(today["tasks"][0]["notes"], made["notes"]);
+    assert!(today.get("board").is_none(), "{today}");
+    bench.host.reopen();
+    assert_eq!(linked(&mut bench, &made["id"]).len(), 4, "saved");
+    // A card takes them too, and a task without any says nothing of them.
+    let card = bench.ok(
+        "create_task",
+        json!({ "title": "Card", "labels": ["work"], "notes": ["Loose note"] }),
+    );
+    assert_eq!(
+        (card["column"].clone(), card["notes"].clone()),
+        (json!("To do"), json!(["Loose note"]))
+    );
+    let plain = bench.ok("create_task", json!({ "title": "Plain", "notes": [] }));
+    assert!(plain.get("notes").is_none(), "{plain}");
+}
+
+#[test]
+fn a_task_gains_and_loses_a_link_and_keeps_its_others() {
+    let mut bench = Bench::new();
+    let (roadmap, sync_plan, loose, hidden) = (
+        bench.world.roadmap,
+        bench.world.sync_plan,
+        bench.world.loose,
+        bench.world.hidden_plan,
+    );
+    let made = bench.ok(
+        "create_task",
+        json!({ "title": "Post the video", "notes": [ROADMAP] }),
+    );
+    let id = made["id"].clone();
+    // A link the user made to a note the app can't see.
+    let task_id = TaskId::parse_str(id.as_str().unwrap()).unwrap();
+    bench.host.library().link_task(task_id, hidden);
+    let runs = bench.host.observer.runs;
+    let changed = bench.ok(
+        "update_task",
+        json!({ "task": "Post the video", "add_notes": [SYNC, "Loose note", ROADMAP] }),
+    );
+    assert_eq!(bench.host.observer.runs, runs + 1);
+    assert_eq!(changed["notes"], json!([ROADMAP, SYNC, "Loose note"]));
+    assert_eq!(
+        linked(&mut bench, &id),
+        [roadmap, hidden, sync_plan, loose],
+        "a link that is there is no error"
+    );
+    assert!(task(&mut bench, &id).card().is_none(), "still on the list");
+    // Both in one call, with another change; one not linked is no error.
+    bench.ok(
+        "update_task",
+        json!({ "task": "Post the video", "remove_notes": ["Loose note"] }),
+    );
+    let changed = bench.ok(
+        "update_task",
+        json!({
+            "task": "Post the video",
+            "due": "2026-12-01",
+            "add_notes": ["Diary/Tagged day"],
+            "remove_notes": [roadmap.to_string(), "Loose note"],
+        }),
+    );
+    assert_eq!(changed["notes"], json!([SYNC, "Diary/Tagged day"]));
+    assert_eq!(changed["due"], "2026-12-01");
+    let day = bench.world.tagged_day;
+    assert_eq!(linked(&mut bench, &id), [hidden, sync_plan, day]);
+    // One note in both, however it is named, changes nothing.
+    let err = bench.err(
+        "update_task",
+        json!({
+            "task": "Post the video",
+            "title": "Renamed",
+            "add_notes": [ROADMAP],
+            "remove_notes": [roadmap.to_string()],
+        }),
+    );
+    assert_eq!(
+        err,
+        format!(
+            "remove_notes: \"{ROADMAP}\" is in add_notes too; give it in one; nothing was changed"
+        )
+    );
+    assert_eq!(task(&mut bench, &id).title(), "Post the video");
+    // The last one the app sees gone, the reply says none is linked.
+    let none = bench.ok(
+        "update_task",
+        json!({ "task": "Post the video", "remove_notes": [SYNC, "Diary/Tagged day"] }),
+    );
+    assert_eq!(none["notes"], json!([]));
+    assert_eq!(linked(&mut bench, &id), [hidden], "the user's own link");
+    let err = bench.err(
+        "update_task",
+        json!({ "task": "Post the video", "add_notes": [] }),
+    );
+    assert!(err.starts_with("nothing to change"), "{err}");
+    bench.assert_nothing_private();
+}
+
+#[test]
+fn a_note_that_isnt_found_or_seen_is_not_linked_and_nothing_is_saved() {
+    let mut bench = Bench::new();
+    let made = bench.ok(
+        "create_task",
+        json!({ "title": "Post the video", "notes": ["Loose note"] }),
+    );
+    let id = made["id"].clone();
+    let before = format!("{:?}", task(&mut bench, &id));
+    let (now, hidden) = (bench.host.now, bench.world.hidden_plan);
+    let count = task_count(&mut bench);
+    let mut calls = vec![];
+    for named in [
+        "Vault/Inner/Hidden plan".to_owned(),
+        "Hidden plan".to_owned(),
+        hidden.to_string(),
+    ] {
+        calls.push((
+            "create_task",
+            json!({ "title": "New", "column": "Doing", "notes": [ROADMAP, named] }),
+        ));
+        for key in ["add_notes", "remove_notes"] {
+            let mut args =
+                json!({ "task": "Post the video", "title": "Renamed", "due": "2026-12-01" });
+            args[key] = json!([ROADMAP, named]);
+            calls.push(("update_task", args));
+        }
+    }
+    let refused = |bench: &mut Bench| -> Vec<String> {
+        calls
+            .iter()
+            .map(|(tool, args)| bench.err(tool, args.clone()))
+            .collect()
+    };
+    let private = refused(&mut bench);
+    assert!(
+        private[0].starts_with("notes[1]: no visible note \"Vault/Inner/Hidden plan\"")
+            && private[0].ends_with("nothing was changed"),
+        "{}",
+        private[0]
+    );
+    assert!(private[1].starts_with("add_notes[1]: "), "{}", private[1]);
+    assert!(
+        private[2].starts_with("remove_notes[1]: "),
+        "{}",
+        private[2]
+    );
+    assert_eq!(task_count(&mut bench), count);
+    assert_eq!(format!("{:?}", task(&mut bench, &id)), before);
+    let loose = bench.world.loose;
+    assert_eq!(linked(&mut bench, &id), [loose]);
+    assert!(
+        bench.host.library().board_columns().is_empty(),
+        "no board was made for the card"
+    );
+    // The same calls when no such note is there are answered the same.
+    bench.host.library().trash_space(hidden, now);
+    assert_eq!(refused(&mut bench), private);
+}
+
+#[test]
+fn linking_a_note_needs_read_access_to_notes() {
+    let mut bench = Bench::new();
+    let fields = |bench: &mut Bench, params: Value| -> Vec<String> {
+        bench.request("tools/list", params)["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|tool| tool["name"] == "create_task" || tool["name"] == "update_task")
+            .flat_map(|tool| {
+                tool["inputSchema"]["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .filter(|key| key.contains("notes"))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let all = ["notes", "add_notes", "remove_notes"];
+    // The note doesn't change, so reading is enough.
+    bench.settings.notes_access = crate::mcp::NotesAccess::ReadOnly;
+    let versions = bench.world.loose;
+    let versions = bench.versions(versions).len();
+    let made = bench.ok(
+        "create_task",
+        json!({ "title": "Post the video", "notes": ["Loose note"] }),
+    );
+    assert_eq!(made["notes"], json!(["Loose note"]));
+    let loose = bench.world.loose;
+    assert_eq!(bench.versions(loose).len(), versions);
+    for params in [json!({}), json!({ "detail": "full" })] {
+        assert_eq!(fields(&mut bench, params), all);
+    }
+    // With notes off none can be named, there or not, and none is offered.
+    bench.settings.notes_access = crate::mcp::NotesAccess::Off;
+    let count = task_count(&mut bench);
+    for named in ["Loose note", "No such note"] {
+        for (tool, args) in [
+            ("create_task", json!({ "title": "New", "notes": [named] })),
+            (
+                "update_task",
+                json!({ "task": "Post the video", "remove_notes": [named] }),
+            ),
+        ] {
+            let err = bench.err(tool, args);
+            assert!(
+                err.contains("notes: notes are off for AI apps")
+                    && err.ends_with("nothing was changed"),
+                "{err}"
+            );
+        }
+    }
+    assert_eq!(task_count(&mut bench), count);
+    assert_eq!(linked(&mut bench, &made["id"]), [loose]);
+    for params in [json!({}), json!({ "detail": "full" })] {
+        assert!(fields(&mut bench, params).is_empty());
+    }
 }

@@ -36,6 +36,11 @@ fn notes_list() -> Value {
     json!({ "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 50, "description": "Paths" })
 }
 
+/// The notes a task is linked to or unlinked from: none is no error.
+fn links() -> Value {
+    json!({ "type": "array", "items": { "type": "string" }, "maxItems": 50 })
+}
+
 fn detail() -> Value {
     json!({ "type": "string", "enum": ["full"] })
 }
@@ -450,15 +455,18 @@ pub fn full_tool_definitions(settings: &McpSettings) -> Vec<Value> {
             );
         }
     }
-    if !settings.can_trash() {
-        for tool in &mut tools {
-            let field = match tool["name"].as_str() {
-                Some("browse") => "trash",
-                Some("search") => "in_trash",
-                _ => continue,
-            };
-            if let Some(props) = tool["inputSchema"]["properties"].as_object_mut() {
-                props.remove(field);
+    let (trash, read) = (settings.can_trash(), settings.notes_access.can_read());
+    for tool in &mut tools {
+        let off: &[&str] = match tool["name"].as_str() {
+            Some("browse") if !trash => &["trash"],
+            Some("search") if !trash => &["in_trash"],
+            Some("create_task") if !read => &["notes"],
+            Some("update_task") if !read => &["add_notes", "remove_notes"],
+            _ => continue,
+        };
+        if let Some(props) = tool["inputSchema"]["properties"].as_object_mut() {
+            for field in off {
+                props.remove(*field);
             }
         }
     }
@@ -536,7 +544,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
 
     if settings.notes_access.can_read() {
         let mut browse = json!({
-            "folder": { "type": "string", "description": "\"\" is the top level" },
+            "folder": { "type": "string", "description": "\"\" is top level" },
             "depth": { "type": "integer", "minimum": 1, "maximum": 4 },
             "filter": { "type": "string", "description": "A saved filter's name" },
             "detail": detail()
@@ -898,8 +906,8 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
     }
 
     if settings.allow_tasks {
-        let estimate = "Like 30m or 1h 15m";
-        let repeat = "daily, weekly, monthly, yearly, or \"every 2 weeks\"";
+        let estimate = "30m or 1h 15m";
+        let repeat = "daily, weekly, monthly, yearly, or every 2 weeks";
         let reminder = r#"09:00, 2026-12-20 09:00 or {offset_days:-1,time:"09:00"}"#;
         let colors = json!([
             "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"
@@ -920,51 +928,60 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                 }
             }
         }));
+        let mut create = json!({
+            "title": { "type": "string" },
+            "due": { "type": "string", "description": "YYYY-MM-DD" },
+            "column": { "type": "string" },
+            "description": { "type": "string" },
+            "checklist": strings(),
+            "estimate": { "type": ["string", "integer"], "description": estimate },
+            "repeat": { "type": "string", "description": repeat },
+            "reminder": { "type": ["string","object"], "description": reminder },
+            "labels": strings(),
+            "cover": { "type": "string", "enum": colors }
+        });
+        let mut update = json!({
+            "task": { "type": "string", "description": "Title or id" },
+            "title": { "type": "string" },
+            "done": { "type": "boolean" },
+            "due": { "type": ["string", "null"] },
+            "column": { "type": "string" },
+            "description": { "type": "string" },
+            "add_checklist": strings(),
+            "tick": { "type": "string", "description": "A checklist step" },
+            "untick": { "type": "string" },
+            "remove_step": { "type": "string" },
+            "estimate": { "type": ["string", "integer", "null"] },
+            "repeat": { "type": ["string", "null"] },
+            "reminder": { "type": ["string","object","null"] },
+            "labels": { "type": "array", "items": { "type": "string" }, "description": "Replaces all" },
+            "cover": { "type": ["string", "null"] },
+            "delete": { "type": "boolean", "description": "false undoes it" }
+        });
+        // Checked always, so a call with notes off is told why.
+        if full || settings.notes_access.can_read() {
+            create["notes"] = links();
+            create["notes"]["description"] = json!("Paths");
+            update["add_notes"] = links();
+            update["remove_notes"] = links();
+        }
         tools.push(json!({
             "name": "create_task",
             "description": "Add a task; with column, description, checklist, or labels, a board card.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "title": { "type": "string" },
-                    "due": { "type": "string", "description": "Like 2026-11-27" },
-                    "column": { "type": "string" },
-                    "description": { "type": "string" },
-                    "checklist": strings(),
-                    "estimate": { "type": ["string", "integer"], "description": estimate },
-                    "repeat": { "type": "string", "description": repeat },
-                    "reminder": { "type": ["string","object"], "description": reminder },
-                    "labels": strings(),
-                    "cover": { "type": "string", "enum": colors }
-                },
+                "properties": create,
                 "required": ["title"]
             }
         }));
         tools.push(json!({
             "name": "update_task",
-            "description": "Change a task or card; null clears due, estimate, repeat, reminder, or cover.",
+            "description": "Change a task or card; null clears a field.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "task": { "type": "string", "description": "Its title or id" },
-                    "title": { "type": "string" },
-                    "done": { "type": "boolean" },
-                    "due": { "type": ["string", "null"] },
-                    "column": { "type": "string" },
-                    "description": { "type": "string" },
-                    "add_checklist": strings(),
-                    "tick": { "type": "string", "description": "A checklist step" },
-                    "untick": { "type": "string" },
-                    "remove_step": { "type": "string" },
-                    "estimate": { "type": ["string", "integer", "null"] },
-                    "repeat": { "type": ["string", "null"] },
-                    "reminder": { "type": ["string","object","null"] },
-                    "labels": { "type": "array", "items": { "type": "string" }, "description": "Replaces its labels" },
-                    "cover": { "type": ["string", "null"] },
-                    "delete": { "type": "boolean", "description": "false undoes it" }
-                },
+                "properties": update,
                 "required": ["task"]
             }
         }));
@@ -977,7 +994,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                 "properties": {
                     "column": names.clone(),
                     "label": names,
-                    "rename": { "type": "string", "description": "The new name of the one named" },
+                    "rename": { "type": "string", "description": "The named one's new name" },
                     "color": { "type": "string", "description": "A label's, as a card's cover" }
                 }
             }
@@ -1000,7 +1017,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
         }
         tools.push(json!({
             "name": "timer",
-            "description": "Read or control the Focus timer, and change its settings.",
+            "description": "Read or control the Focus timer and its settings.",
             "annotations": writes(),
             "inputSchema": {
                 "type": "object",
@@ -1008,7 +1025,7 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
                     "action": { "type": "string", "enum": ["start", "pause", "resume", "stop", "reset", "start_next"] },
                     "mode": { "type": "string", "enum": ["pomodoro", "countdown", "stopwatch"] },
                     "minutes": { "type": "integer", "minimum": 1, "maximum": 600, "description": "A countdown's length" },
-                    "task": { "type": "string", "description": "Its title or id" },
+                    "task": { "type": "string", "description": "Title or id" },
                     "settings": lengths
                 }
             }

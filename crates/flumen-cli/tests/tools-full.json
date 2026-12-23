@@ -33,7 +33,7 @@
         "properties": {
           "folder": {
             "type": "string",
-            "description": "\"\" is the top level"
+            "description": "\"\" is top level"
           },
           "depth": {
             "type": "integer",
@@ -2270,7 +2270,7 @@
           },
           "due": {
             "type": "string",
-            "description": "Like 2026-11-27"
+            "description": "YYYY-MM-DD"
           },
           "column": {
             "type": "string"
@@ -2289,11 +2289,11 @@
               "string",
               "integer"
             ],
-            "description": "Like 30m or 1h 15m"
+            "description": "30m or 1h 15m"
           },
           "repeat": {
             "type": "string",
-            "description": "daily, weekly, monthly, yearly, or \"every 2 weeks\""
+            "description": "daily, weekly, monthly, yearly, or every 2 weeks"
           },
           "reminder": {
             "type": [
@@ -2321,6 +2321,14 @@
               "pink"
             ]
           },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "description": "Paths"
+          },
           "model": {
             "type": "string"
           },
@@ -2340,7 +2348,7 @@
     },
     {
       "name": "update_task",
-      "description": "Change a task or card; null clears due, estimate, repeat, reminder, or cover.",
+      "description": "Change a task or card; null clears a field.",
       "annotations": {
         "destructiveHint": false
       },
@@ -2349,7 +2357,7 @@
         "properties": {
           "task": {
             "type": "string",
-            "description": "Its title or id"
+            "description": "Title or id"
           },
           "title": {
             "type": "string"
@@ -2410,7 +2418,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Replaces its labels"
+            "description": "Replaces all"
           },
           "cover": {
             "type": [
@@ -2421,6 +2429,20 @@
           "delete": {
             "type": "boolean",
             "description": "false undoes it"
+          },
+          "add_notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50
+          },
+          "remove_notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50
           },
           "model": {
             "type": "string"
@@ -2468,7 +2490,7 @@
           },
           "rename": {
             "type": "string",
-            "description": "The new name of the one named"
+            "description": "The named one's new name"
           },
           "color": {
             "type": "string",
@@ -2490,7 +2512,7 @@
     },
     {
       "name": "timer",
-      "description": "Read or control the Focus timer, and change its settings.",
+      "description": "Read or control the Focus timer and its settings.",
       "annotations": {
         "destructiveHint": false
       },
@@ -2524,7 +2546,7 @@
           },
           "task": {
             "type": "string",
-            "description": "Its title or id"
+            "description": "Title or id"
           },
           "settings": {
             "type": "object",

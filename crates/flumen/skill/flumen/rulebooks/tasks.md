@@ -10,7 +10,7 @@ Tasks and board cards have no folder or path.
 - Today's, or coming up: `{{call:tasks view="today"}}`, `{{call:tasks view="upcoming"}}`; board cards due then come under `board`
 - The board, with its columns and labels: `{{call:tasks view="board"}}`; one column or label: `{{call:tasks view="board" column="Doing"}}`, `{{call:tasks label="work"}}`
 - Done tasks only when asked: `{{call:tasks view="all" include_done=true}}`
-- Each task gives its `id`, `title`, `done`, and what it has of `column`, `due`, `reminder`, `estimate`, `repeat`, `labels`, `cover`, and checklist count ("2/5"). `detail="full"` adds the description and the checklist.
+- Each task gives its `id`, `title`, `done`, and what it has of `column`, `due`, `reminder`, `estimate`, `repeat`, `labels`, `cover`, and checklist count ("2/5"). `detail="full"` adds the description, the checklist, and the linked `notes`.
 
 ## Making a task
 
@@ -23,6 +23,7 @@ Make one when the user asks, or says yes to your offer. Don't turn your own work
 - `reminder`: `09:00` on the due day, `{"offset_days":-1,"time":"09:00"}`, or a date and time such as `2026-11-27 18:00`. A time on the due day needs `due`.
 - A task with `column`, `description`, `checklist`, `labels`, or `cover` is a card on the board, in the first column unless `column` names one. Without them it goes on the list.
 - `cover`: the card's colour: red, orange, yellow, green, teal, blue, purple, or pink.
+- `notes`: notes to link, by path or `id`: `{{call:create_task title="Review the roadmap" notes=["AI/Projects/Flumen/Roadmap"]}}`. Link a note this way, not by its path in `description`. A link makes no card.
 
 ## Changing a task
 
@@ -32,6 +33,7 @@ Name it by its title, or by its `id` when two share a title. `null` clears a fie
 - A reminder: `{{call:update_task task="Write the release notes" reminder="2026-11-27 18:00"}}`
 - Tick a checklist item by its text: `{{call:update_task task="Write the release notes" tick="List the changes"}}`; `add_checklist` adds items.
 - Move it on the board, or colour it: `{{call:update_task task="Write the release notes" column="Doing" cover="teal"}}`
+- Link notes, or take links off: `{{call:update_task task="Review the roadmap" add_notes=["AI/Projects/Flumen/Log"] remove_notes=["AI/Projects/Flumen/Roadmap"]}}`. Its other links stay, and the reply's `notes` lists what is linked.
 - Delete one, only when the user asks: `{{call:update_task task="Water the plants" delete=true}}`. Tell the user; the reply's `undo` brings it back.
 
 ## The board

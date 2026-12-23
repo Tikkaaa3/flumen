@@ -269,6 +269,8 @@ fn the_tasks_rulebook_s_calls_work_as_shown() {
     }
     bench.host.library().add_label("work", None, now).unwrap();
     bench.ok("create_task", json!({ "title": "Water the plants" }));
+    // The project's Log, which an example links.
+    bench.ok("log", json!({ "text": "Began the release." }));
     let replies = run(&mut bench, rulebook_calls("rulebooks/tasks.md"));
     let tools: Vec<&str> = replies.iter().map(|(name, _)| name.as_str()).collect();
     assert!(tools.contains(&"board"), "{tools:?}");

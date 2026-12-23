@@ -1569,6 +1569,7 @@ fn made_private_after(via: &str, whole_folder: bool) {
             ),
             ("trash", json!({ "notes": ["Loose note", named] })),
             ("restore", json!({ "notes": [named] })),
+            ("create_task", json!({ "title": "x", "notes": [named] })),
         ]);
     }
     for change in [

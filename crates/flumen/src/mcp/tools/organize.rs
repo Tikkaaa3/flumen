@@ -15,24 +15,26 @@ use super::{
 };
 use crate::shell::AppLibrary;
 
-/// The call's `notes`, each resolved among `active` or trashed notes, with
-/// repeats left out. One that can't be found fails the call.
-fn notes_arg(
+/// The notes the call's `key` names, each resolved among `active` or
+/// trashed notes, with repeats left out. One that can't be found fails the
+/// call.
+pub(super) fn notes_arg(
     lib: &AppLibrary,
     call: &Call,
     args: &Value,
+    key: &str,
     now: Timestamp,
     trashed: bool,
 ) -> Result<Vec<SpaceId>, String> {
     let mut ids: Vec<SpaceId> = vec![];
-    let raws = args.get("notes").and_then(Value::as_array);
+    let raws = args.get(key).and_then(Value::as_array);
     for (ix, raw) in raws
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .enumerate()
     {
-        let field = format!("notes[{ix}]");
+        let field = format!("{key}[{ix}]");
         let id = match trashed {
             false => resolve_note(lib, call, &field, raw, now),
             true => lib.ai_resolve_trashed(raw, &call.scope).map_err(|err| {
@@ -117,7 +119,7 @@ pub(super) async fn organize<H: Host>(host: &mut H, call: &Call, args: &Value) -
 
     // Everything is checked before anything changes.
     let ids = host.lib(|lib| -> Result<Vec<SpaceId>, String> {
-        let ids = notes_arg(lib, call, args, now, false)?;
+        let ids = notes_arg(lib, call, args, "notes", now, false)?;
         if rename.is_some() && ids.len() != 1 {
             return Err(format!(
                 "rename: it names one note, and notes holds {}; rename them one call each",
@@ -291,7 +293,7 @@ fn retag(
 pub(super) fn trash<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_trash(&call.settings)?;
     let now = host.now();
-    let ids = host.lib(|lib| notes_arg(lib, call, args, now, false))?;
+    let ids = host.lib(|lib| notes_arg(lib, call, args, "notes", now, false))?;
     for id in &ids {
         keep_before(host, *id);
     }
@@ -316,7 +318,7 @@ pub(super) fn trash<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
 pub(super) fn restore<H: Host>(host: &mut H, call: &Call, args: &Value) -> Reply {
     require_trash(&call.settings)?;
     let now = host.now();
-    let ids = host.lib(|lib| notes_arg(lib, call, args, now, true))?;
+    let ids = host.lib(|lib| notes_arg(lib, call, args, "notes", now, true))?;
     for id in &ids {
         keep_before(host, *id);
     }
