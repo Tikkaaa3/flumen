@@ -329,6 +329,16 @@ pub fn open_main_window(
     }
 }
 
+/// Brings the main window back, for a click on Flumen in the Dock while no
+/// window of it shows.
+pub fn reopen(cx: &mut App) {
+    for window in cx.windows() {
+        if let Some(shell) = window.downcast::<Shell>() {
+            let _ = shell.update(cx, |shell, _, cx| shell.float.read(cx).open_main());
+        }
+    }
+}
+
 /// Prints the line `scripts/measure-startup.ps1` parses, then quits when
 /// asked to.
 fn report_first_frame(startup: Startup, cx: &mut App) {

@@ -851,6 +851,11 @@ With the companion on, closing the main window hides it, and `Shell` with everyt
 - A second launch with `--replay` or `--exit-after-first-frame` prints why and exits with code 2 instead, so a check never passes by waking another Flumen.
 - Two data folders are two instances. When Windows refuses the event, each launch runs on its own.
 
+**On a Mac** the same rules hold with these differences, all in `platform/macos/`:
+
+- Close always hides the main window (`platform::STAYS_IN_DOCK`), since a click on Flumen in the Dock brings it back: GPUI's `on_reopen` calls `shell::reopen`, which sends `OpenMain`. A window in full screen leaves that first and hides then, so no empty screen stays behind (`window.rs`).
+- The first instance holds a lock on `.<folder name>.lock`, beside the data folder. A second launch writes to that file and exits, and the first hears the write through a `kqueue`, from the moment it has the lock (`instance.rs`).
+
 ### The companion icon
 
 `float/icon.rs` draws a disc 40 logical pixels across (`icon::DISC`, and `place::SIDE` for its place) with the logo's f alone on it. While a session runs it grows into a pill with the time, and a label shows beside it on hover. The window is as wide as what shows: the view sends `IconWidth`, and `icon_rect` widens the window away from the screen edge the disc rests on. Its region is that shape, so the window's corners take no click. Idle and not hovered, the icon sits at reduced opacity.

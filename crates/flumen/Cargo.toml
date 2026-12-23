@@ -103,7 +103,26 @@ windows-registry = "=0.6.1"
 # Text on a Mac, and shaders compiled at the start instead of by Xcode's
 # Metal compiler, which a build would otherwise need.
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
-libc = "0.2"
+libc = "=0.2.191"
+# The versions GPUI's own Mac backend uses.
+block2 = "=0.6.2"
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "NSArray",
+    "NSNotification",
+    "NSObject",
+    "NSOperation",
+    "NSString",
+] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Text for tests, which don't run on the main thread.

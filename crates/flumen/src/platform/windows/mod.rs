@@ -157,6 +157,9 @@ pub const HAS_COMPANION: bool = true;
 /// title row.
 pub const SYSTEM_BUTTONS: bool = false;
 
+/// Closing the main window quits, unless the companion can bring it back.
+pub const STAYS_IN_DOCK: bool = false;
+
 pub const UI_FONT: &str = "Segoe UI";
 pub const MONO_FONT: &str = "Consolas";
 

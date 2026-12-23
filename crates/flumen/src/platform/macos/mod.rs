@@ -14,7 +14,7 @@ pub use instance::{FirstInstance, Instance, claim_instance};
 pub use missing::*;
 pub use system::{file_identity, random_token, remote_drive, short_path, user_path};
 pub use time::{local_day, local_time, local_to_timestamp};
-pub use window::Hwnd;
+pub use window::{Hwnd, apply, is_hidden, request_close};
 
 /// Whether the floating companion, its tray icon and the global hotkey run
 /// here. A launch on a Mac is one with `--no-companion`.
@@ -23,6 +23,10 @@ pub const HAS_COMPANION: bool = false;
 /// The red, yellow and green buttons are the system's own, over the left
 /// end of the title row.
 pub const SYSTEM_BUTTONS: bool = true;
+
+/// Closing the main window leaves Flumen running, and a click on it in the
+/// Dock brings the window back.
+pub const STAYS_IN_DOCK: bool = true;
 
 /// The system's own interface font, San Francisco.
 pub const UI_FONT: &str = ".SystemUIFont";

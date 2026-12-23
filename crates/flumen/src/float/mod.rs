@@ -51,7 +51,8 @@ pub enum FloatEvent {
     /// The user's move loop on this window ended.
     DragEnded(Hwnd),
     IconClicked,
-    /// The main window's close button, with the companion on.
+    /// The main window's close button, when it only hides the window: with
+    /// the companion on, or on a Mac.
     MainCloseAsked,
     Dismiss(Dismiss),
     /// The popup's "Open Flumen".
@@ -470,19 +471,32 @@ impl Float {
     }
 
     /// For the main window's close handler, the one place that decides
-    /// whether Close hides or closes. With the companion on it asks the
-    /// controller to hide the window and returns false. With it off it
-    /// returns true, the window is destroyed, and the app quits.
+    /// whether Close hides or closes. With the companion on, and always on a
+    /// Mac, it asks the controller to hide the window and returns false.
+    /// Otherwise it returns true, the window is destroyed, and the app
+    /// quits.
     ///
     /// It also returns true when nothing on screen could bring the window
     /// back: the tray icon failed to appear and the icon is hidden. Hiding
     /// then would leave Flumen running with no way to reach it.
     pub fn main_may_close(&self, cx: &App) -> bool {
-        let closes = main_closes(self.wanted(cx), self.tray.is_some(), self.icon.is_some());
+        let closes = self.closes(cx);
         if !closes {
             self.events.send(FloatEvent::MainCloseAsked);
         }
         closes
+    }
+
+    /// Whether Close would destroy the main window now. Where the app stays
+    /// in the Dock it never does, since the Dock can always bring it back.
+    fn closes(&self, cx: &App) -> bool {
+        !platform::STAYS_IN_DOCK
+            && main_closes(self.wanted(cx), self.tray.is_some(), self.icon.is_some())
+    }
+
+    /// Brings the main window back, as the tray's **Open Flumen** does.
+    pub fn open_main(&self) {
+        self.events.send(FloatEvent::OpenMain);
     }
 
     /// For the settings popover's status line.
@@ -600,9 +614,7 @@ impl Float {
             // The companion may have turned off, or its tray icon gone,
             // since Close was asked: then the window closes after all, by
             // its own close handler, rather than ignore the click.
-            FloatEvent::MainCloseAsked
-                if main_closes(self.wanted(cx), self.tray.is_some(), self.icon.is_some()) =>
-            {
+            FloatEvent::MainCloseAsked if self.closes(cx) => {
                 let _ = platform::request_close(self.main);
             }
             FloatEvent::MainCloseAsked => out.push(Effect::Hide(self.main)),

@@ -1,10 +1,12 @@
-//! One Flumen per data folder.
+//! One Flumen per data folder. The first one holds the folder's lock file.
+//! A second one writes to that file, which the first hears of, and ends.
 
 use std::fs::{File, TryLockError};
-use std::io;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
-use crate::platform::OsSender;
+use crate::platform::{OsEvent, OsSender};
 
 /// Which Flumen this process is for its data folder.
 #[derive(Debug)]
@@ -20,11 +22,21 @@ pub struct FirstInstance {
     /// `None` when the lock file could not be made or locked. Then each
     /// launch runs on its own, and the database's own lock keeps a second
     /// one out of the notes.
-    lock: Option<File>,
+    lock: Option<Lock>,
 }
 
+/// The locked file, and what hears another process write to it. That
+/// listens from the moment the file is locked, so a second launch while
+/// this one still starts isn't lost.
 #[derive(Debug)]
-pub struct RunningInstance;
+struct Lock {
+    file: File,
+    writes: io::Result<Writes>,
+}
+
+/// The Flumen that has the folder, by its lock file.
+#[derive(Debug)]
+pub struct RunningInstance(File);
 
 /// Call it before GPUI starts. The process that locks the folder's lock
 /// file is first, and one that finds it locked is second. The system lets
@@ -32,8 +44,16 @@ pub struct RunningInstance;
 /// nothing behind that keeps the next launch out.
 pub fn claim_instance(data_dir: &Path) -> Instance {
     match lock(&lock_path(data_dir)) {
-        Ok(Some(file)) => Instance::First(FirstInstance { lock: Some(file) }),
-        Ok(None) => Instance::Second(RunningInstance),
+        Ok(Locked::Now(file)) => {
+            let writes = Writes::to(&file);
+            if let Err(error) = &writes {
+                eprintln!("flumen: a second launch won't bring this one forward: {error}");
+            }
+            Instance::First(FirstInstance {
+                lock: Some(Lock { file, writes }),
+            })
+        }
+        Ok(Locked::Elsewhere(file)) => Instance::Second(RunningInstance(file)),
         Err(error) => {
             eprintln!("flumen: no single-instance lock for this data folder: {error}");
             Instance::First(FirstInstance { lock: None })
@@ -41,8 +61,14 @@ pub fn claim_instance(data_dir: &Path) -> Instance {
     }
 }
 
-/// The locked file, or `None` while another process has it locked.
-fn lock(path: &Path) -> io::Result<Option<File>> {
+enum Locked {
+    /// By this call.
+    Now(File),
+    /// By another process.
+    Elsewhere(File),
+}
+
+fn lock(path: &Path) -> io::Result<Locked> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -52,8 +78,8 @@ fn lock(path: &Path) -> io::Result<Option<File>> {
         .write(true)
         .open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
+        Ok(()) => Ok(Locked::Now(file)),
+        Err(TryLockError::WouldBlock) => Ok(Locked::Elsewhere(file)),
         Err(TryLockError::Error(error)) => Err(error),
     }
 }
@@ -71,30 +97,115 @@ fn lock_path(data_dir: &Path) -> PathBuf {
 }
 
 impl RunningInstance {
-    /// Asks the running Flumen to come to the front. A Mac can't yet, so it
-    /// says false: nothing was woken.
-    pub fn wake(self) -> bool {
-        false
+    /// Asks the running Flumen to come to the front. False when its lock
+    /// file couldn't be written, so it can't have heard.
+    pub fn wake(mut self) -> bool {
+        // What is written says nothing. The file never grows past it.
+        self.0.write_all(b"\n").is_ok()
+    }
+}
+
+/// Hears each write to a file, those since it was made too.
+#[derive(Debug)]
+struct Writes(OwnedFd);
+
+impl Writes {
+    fn to(file: &File) -> io::Result<Writes> {
+        // SAFETY: makes a queue, or gives -1.
+        let queue = unsafe { libc::kqueue() };
+        if queue < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a new descriptor that nothing else owns.
+        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+        let writes = libc::kevent {
+            ident: file.as_raw_fd() as usize,
+            filter: libc::EVFILT_VNODE,
+            flags: libc::EV_ADD | libc::EV_CLEAR,
+            fflags: libc::NOTE_WRITE,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: one change to read, no room for events, so it can't block.
+        let added = unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                &writes,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        match added {
+            0 => Ok(Writes(queue)),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    /// Waits for the next write, however long it takes. Several since the
+    /// last one count as one.
+    fn wait(&self) -> io::Result<()> {
+        loop {
+            // SAFETY: every field may be zero, and the call fills it in.
+            let mut write: libc::kevent = unsafe { std::mem::zeroed() };
+            // SAFETY: no changes, and room for one event.
+            let heard = unsafe {
+                libc::kevent(
+                    self.0.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    &mut write,
+                    1,
+                    std::ptr::null(),
+                )
+            };
+            if heard > 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
     }
 }
 
 impl FirstInstance {
     /// For a window that has no OS events, as the error window: a channel
-    /// that would hear each second launch. Nothing sends on it.
+    /// that hears each second launch.
     pub fn wakes(self) -> async_channel::Receiver<()> {
-        self.hold();
-        async_channel::bounded(1).1
+        let (send, wakes) = async_channel::unbounded();
+        self.on_wake(move || send.try_send(()).is_ok());
+        wakes
     }
 
-    /// Keeps the folder for the life of the process. No second launch wakes
-    /// this one yet, so `_events` hears nothing of it.
-    pub(in crate::platform) fn listen(self, _events: OsSender) {
-        self.hold();
+    /// Keeps the folder for the life of the process, and sends
+    /// `OsEvent::SecondLaunch` each time another launch on it wakes this
+    /// one.
+    pub(in crate::platform) fn listen(self, events: OsSender) {
+        self.on_wake(move || {
+            events.send(OsEvent::SecondLaunch);
+            true
+        });
     }
 
-    /// Leaves the lock file open, and so locked, until the process ends.
-    fn hold(self) {
-        std::mem::forget(self.lock);
+    /// Leaves the lock file open, and so locked, until the process ends,
+    /// and runs `wake` for each second launch until it says to stop.
+    fn on_wake(self, wake: impl Fn() -> bool + Send + 'static) {
+        let Some(Lock { file, writes }) = self.lock else {
+            return;
+        };
+        std::mem::forget(file);
+        let Ok(writes) = writes else {
+            return;
+        };
+        let heard = std::thread::Builder::new()
+            .name("second launches".into())
+            .spawn(move || while writes.wait().is_ok() && wake() {});
+        if let Err(error) = heard {
+            eprintln!("flumen: a second launch won't bring this one forward: {error}");
+        }
     }
 }
 
@@ -150,6 +261,31 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         assert!(matches!(claim_instance(&folder), Instance::Second(_)));
         drop(first);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_second_launch_wakes_the_first() {
+        let root = scratch("wakes");
+        let folder = root.join("notes");
+        std::fs::create_dir(&folder).unwrap();
+        let second = || match claim_instance(&folder) {
+            Instance::Second(running) => running,
+            Instance::First(_) => panic!("the folder was free"),
+        };
+        let Instance::First(first) = claim_instance(&folder) else {
+            panic!("the first claim was not first");
+        };
+        // One that comes before the first is listening is not lost.
+        assert!(second().wake());
+        let wakes = first.wakes();
+        assert_eq!(wakes.recv_blocking(), Ok(()));
+        // A launch that only looks wakes nobody.
+        drop(second());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(wakes.is_empty());
+        assert!(second().wake());
+        assert_eq!(wakes.recv_blocking(), Ok(()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -808,7 +808,10 @@ fn main() {
         pdf::open_on_launch(std::mem::take(&mut args.open), opens, cx);
     };
     let ran = run_app(|begun| {
-        application().run(move |cx| {
+        let app = application();
+        // Only a Mac asks this.
+        app.on_reopen(shell::reopen);
+        app.run(move |cx| {
             begun.set(true);
             on_start(cx);
         });

@@ -44,7 +44,10 @@ pub fn open(error: OpenError, data_dir: &Path, claim: FirstInstance, cx: &mut Ap
     cx.spawn(async move |cx| {
         while wakes.recv().await.is_ok() {
             if handle
-                .update(cx, |_, window, _| window.activate_window())
+                .update(cx, |_, window, cx| {
+                    cx.activate(true);
+                    window.activate_window()
+                })
                 .is_err()
             {
                 break;

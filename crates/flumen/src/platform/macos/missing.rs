@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 use super::Hwnd;
 use crate::platform::shared::Saved;
 use crate::platform::{
-    Applied, Badge, Cursor, Effects, FileKind, Foreground, Monitor, OsSender, PhysRect, SaveAsk,
-    ScheduledToast,
+    Badge, Cursor, FileKind, Foreground, Monitor, OsSender, PhysRect, SaveAsk, ScheduledToast,
 };
 
 /// The reason given where the app shows one.
@@ -51,17 +50,7 @@ pub fn holds_box_picture() -> bool {
 
 // The main window.
 
-/// False, so the caller quits the app instead, which runs the same last
-/// steps.
-pub fn request_close(_hwnd: Hwnd) -> bool {
-    false
-}
-
 pub fn tell_active(_hwnd: Hwnd, _active: bool) -> bool {
-    false
-}
-
-pub fn is_hidden(_hwnd: Hwnd) -> bool {
     false
 }
 
@@ -171,10 +160,6 @@ pub mod path_env {
 
 pub fn acrylic() -> bool {
     false
-}
-
-pub fn apply(_effects: Effects) -> Applied {
-    Applied::default()
 }
 
 pub fn monitors() -> Vec<Monitor> {
