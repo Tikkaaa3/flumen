@@ -479,14 +479,15 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 
 | Page | File | What it shows |
 |---|---|---|
-| Spaces | `tabs.rs`, `spaces.rs`, `spaces/` | The tabs in the title bar, one or two panes of open notes, the new tab page, and the notes bar beside them with its folders, search, sort, filters, and the Trash. A note page heads its first sheet with its name over a row of its tags and details, with Study, Linked, and the `...` menu in the pane's top-right corner |
+| Spaces | `tabs.rs`, `spaces.rs`, `spaces/` | The tabs in the title bar, one or two panes of open notes, the new tab page, Home while no tab is open, and the notes bar beside them with its folders, search, sort, filters, and the Trash. A note page heads its first sheet with its name over a row of its tags and details, with Study, Linked, and the `...` menu in the pane's top-right corner |
 | Focus | `focus_page.rs` | The time, the mode, the buttons, "Working on", the settings menu, and the session history |
 | Tasks | `tasks.rs` | The Today, Upcoming, and All views, the add field, and each task's row |
 
 - `Navigate(Page)`, `ShowTask`, and `OpenLine` are app-level actions, so they work wherever focus is. `Ctrl+1` and `Ctrl+N` start a new scratch note in a new tab, `Ctrl+2` opens the notes bar, `Ctrl+3` and `Ctrl+4` show Focus and Tasks, and `Ctrl+,` opens Settings (`bind_navigation_keys`). The companion's windows stop these keys at their roots, so those keys typed there never change the page of a main window the user cannot see.
 - The main window's title row is drawn by the app, 44 px tall (`titlebar::MAIN_HEIGHT`). It is the tab strip (`tabs.rs`): the notes bar's button, the tabs and `+`, an empty part that drags the window, the split button, Tab actions, and the window's buttons. The app mark sits at the top of the rail, in the same row. `WindowControlArea` cells let Windows hit-test drag, minimize, maximize, and close. Other windows, such as the error window, use `titlebar::title_bar`, 32 px tall (`titlebar::HEIGHT`), which says "Flumen". The window title, which the taskbar shows, carries the timer.
 - `Theme` is a GPUI global with a light and a dark palette. It follows the Windows setting, and `--theme light|dark` replaces that at launch. Every window draws from it, and a change of the Windows setting redraws them all.
-- A start with no tabs to bring back and no note left open makes a new scratch note with the caret in it, so typing at once lands in a note. A file in use opens on its last page, with its tabs.
+- The tab list (`Tabs` in `tabs/state.rs`) can be empty. Then nothing is active or split, `Shows::Home` fills the one pane, and the strip holds only `+`. Home is the new tab page under its own name. Closing the last tab leads there, and so does its note going to the Trash or out of a focus session. Any note that opens becomes the first tab. On Home the tab keys do nothing, and Split and Close tab are greyed out.
+- A start with no tabs to bring back and no note left open shows Home and makes no note. A file in use opens on its last page, with its tabs. The tabs file of Home has an empty list, which 1.0.5 and earlier read as nothing open.
 - `text_field.rs` is the one text field, single-line or multi-line. Both modes lay text out as rows through `rows.rs`, which the editor's blocks also use. The multi-line keys bind in a second key context, `TextArea`.
 - `picker.rs` is the one popup picker. It lists eight rows at a time and typing narrows it.
 - The Linked panel floats over the right side of an open Space, 280 px wide, below the editor's toolbar, so the whole bar stays clickable. It lists the live tasks that link to the Space and its ended sessions.
@@ -552,7 +553,7 @@ Data moves through three places: **Open** brings anything in, each note's **Expo
 
 ### Flumen rules
 
-- A new scratch note, made by Scratch, its keys, or a start with no tabs, opens with the caret in it.
+- A new scratch note, made by Scratch or its keys, opens with the caret in it.
 - The Spaces page focuses the open Space's editor whenever it is shown again after another page, unless the title field has the focus.
 - Every way of closing the capture menu's move picker gives the keys back to the editor. `close_capture_menu` is the one place that does it.
 - A press on a toolbar button, in the Dock or on the Ribbon, keeps the keys where they were (`keys::keep_keys_on_click`) and then focuses the editor it acts on, so the editor has the keys even when nothing had them, and typing goes on in the document.
@@ -1168,8 +1169,8 @@ The examples in `crates/flumen-store/examples/` support the checks. `seed` fills
 | `scripts/check-save-fail.ps1` | Quitting, closing, restoring, and a Windows session end while saves fail ask first, and nothing typed is lost without a yes | Replay |
 | `scripts/check-backup.ps1` | Backup and restore through Settings: the zip's contents, a cancelled restore, a restore and restart, the old data kept aside, and a zip from another app refused | Replay |
 | `scripts/check-slice.ps1` | One path from an empty folder: write, draw, track a line, link a task, run a Pomodoro, restart | Replay |
-| `scripts/check-notes.ps1` | The notes bar and scratch notes on the main path: a start with no tabs, names from the first line, sort and filters, `Ctrl+1`, rename, and an empty scratch note going when its tab closes | Replay |
-| `scripts/check-tabs.ps1` | Tabs and the two panes: opening, moving, closing, and bringing back tabs, the new tab page, Split, moving the keys between panes, tab drags, and a note page's zoom | Replay |
+| `scripts/check-notes.ps1` | The notes bar and scratch notes on the main path: a start on Home, names from the first line, sort and filters, `Ctrl+1`, rename, and an empty scratch note going when its tab closes | Replay |
+| `scripts/check-tabs.ps1` | Tabs and the two panes: opening, moving, closing, and bringing back tabs, the new tab page, Home after the last tab and every way off it, Split, moving the keys between panes, tab drags, and a note page's zoom | Replay |
 | `scripts/check-picks.ps1` | Picking several rows in the notes bar with `Ctrl` and `Shift` as a hand does, Delete and Undo of the picks, a folder deleted after its question, and rename in place. Not a gate | Replay |
 | `scripts/check-tags.ps1` | Tags in the notes bar: the tag picker, the star, chips narrowing with AND, Starred and Clear, rename, merge, colour, delete, the Trash keeping tags, and a restart | Replay |
 | `scripts/check-search.ps1` | The `Ctrl+K` search from a note, Tasks, and the editor, where each kind of hit lands, `#tag` queries, and the latency on 1,000 Spaces | Replay, plus a library `seed --library 1000` generates |
@@ -1324,7 +1325,6 @@ These numbers are a record: they were measured from 11 to 16 November 2026 on th
 - Ink stays pointer-only.
 - The Focus history builds lines only for the range in view, so `Tab` stops at the last session drawn.
 - The companion's bar was not walked by `check-keyboard.ps1`, which runs with `--no-companion`. `check-float.ps1` covers the bar's captures, its timer, and its keys.
-- Typing straight after a normal launch into the new scratch note was not confirmed by hand. The checks prove the note has the caret in a window opened without activation.
 
 **Screen readers**
 

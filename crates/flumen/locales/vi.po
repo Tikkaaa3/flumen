@@ -8708,6 +8708,13 @@ msgstr "{name}, ngăn trái"
 msgid "{name}, right pane"
 msgstr "{name}, ngăn phải"
 
+#. The page the window shows while no tab is open: its title, and what a screen
+#. reader calls it. The start page of an app, not a house and not the Home key.
+#. Keep it short.
+#: tabs.rs
+msgid "Home"
+msgstr "Trang chủ"
+
 #. The name of the view that lists recently opened notes, shown in a tab or
 #. pane that has no note open. A noun phrase.
 #: tabs.rs
