@@ -9,33 +9,6 @@
 # the real one is never touched.
 
 $primaryMon = [FlumenWin]::Monitors() | Where-Object Primary
-function BarWaitIcon { @{ wait = 'float-icon'; window = 'icon' } }
-function BarOpen { @{ click = 'float-icon'; window = 'icon' }; @{ wait = 'float-field'; window = 'popup' } }
-function BarKey([string]$key) { @{ key = $key; window = 'popup' } }
-function BarText([string]$text) { @{ text = $text; window = 'popup' } }
-function BarClick([string]$probe, [int]$nth = 0) { @{ click = $probe; window = 'popup'; nth = $nth } }
-function BarWait([string]$probe) { @{ wait = $probe; window = 'popup' } }
-function BarGone { @{ gone = 'popup' } }
-# A run that ended by itself, cleanly, after every step; pauses are no step.
-function BarRan($report, [object[]]$steps) { $count = @($steps | Where-Object { -not $_.Contains('pause') }).Count; $report.Exited -and $report.ExitCode -eq 0 -and $report.Steps.Count -eq $count -and -not $report.Stderr }
-function BarShow($report) { "exit $($report.ExitCode), $($report.Steps.Count) steps$(if ($report.Stderr) { ': ' + $report.Stderr })" }
-function BarUnquote([string]$s) { $s -replace '\\n', "`n" -replace '\\"', '"' -replace '\\\\', '\' }
-# Each note of the dump by name, with its blocks as "<kind> <text>".
-function Read-Blocks([string[]]$dump) {
-    $q = '"((?:[^"\\]|\\.)*)"'
-    $notes = [ordered]@{}; $current = $null
-    foreach ($line in $dump) {
-        if ($line -match "^space $q") {
-            $current = BarUnquote $Matches[1]
-            $notes[$current] = [Collections.Generic.List[string]]::new()
-        } elseif ($null -ne $current -and $line -match "^(\S+) \[[^\]]*\] $q") {
-            if ($Matches[2]) { $notes[$current].Add("$($Matches[1]) $(BarUnquote $Matches[2])") }
-        } elseif ($line -notmatch '^(box|view) ') {
-            $current = $null
-        }
-    }
-    $notes
-}
 function Review-Lines($report) {
     @($report.Lines | ForEach-Object {
             if ($_ -match '^review snapshot=\d+ space="((?:[^"\\]|\\.)*)" cards=(\d+) state=(\w+) .* total=(\d+) unix-ms=\d+$') {
@@ -140,7 +113,7 @@ Check ($all.Count -ge 4 -and $odd.Count -eq 0 -and $off.Count -eq 0 -and ($all |
 $tagsDir = New-Data 'bar-tags'
 $steps = @((BarWaitIcon)) + (BarOpen) + @(
     (BarText 'Plan trip #travel'), (BarClick 'float-tags'), (BarWait 'float-tag-field'), (BarText 'Work'), (BarWait 'float-tag-new'), (BarKey 'enter'), @{ pause = 200 },
-    (BarKey 'escape'), (BarWait 'float-field'), (BarKey 'enter'), (BarGone)) + (BarOpen) + @(
+    (BarWait 'float-field'), (BarKey 'enter'), (BarGone)) + (BarOpen) + @(
     (BarText 'Second thought'), (BarKey 'ctrl-t'), (BarWait 'float-tag-field'), (BarText 'wor'), @{ pause = 200 }, (BarClick 'float-tag'), @{ pause = 200 },
     (BarKey 'escape'), (BarWait 'float-field'), (BarKey 'enter'), (BarWait 'float-saved'), (BarClick 'float-confirm-open'), (BarGone), @{ pause = 400 }, @{ key = 'ctrl-2' }, @{ wait = 'tree-note' }, @{ pause = 400 }, @{ quit = $true })
 $report = Complete-Float (Start-Float $tagsDir 'tags' $steps) 40000

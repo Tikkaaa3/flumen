@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use flumen_model::{Page, Phase, SpaceId, TagName};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, Role,
-    SharedString, TextRun, Window, div, prelude::*, px,
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    Role, SharedString, TextRun, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 
 use super::glass::{self, Glass, Mark, Tween};
@@ -29,11 +29,13 @@ use crate::capture;
 use crate::clock::Clock;
 use crate::editor::icons;
 use crate::focus_page::{Verb, timer_controls};
+use crate::key_sheet::{Way, tip_keys};
 use crate::keys::{self, FocusNext};
 use crate::platform::{self, Effect, Effects, Hwnd, Outline, PhysRect, RoundRect};
 use crate::replay::{self, probe};
 use crate::report::{BarSnapshot, FloatFace, FloatReport, ReadAt};
 use crate::shell::{AppLibrary, stop_navigation};
+use crate::tabs::{NewTab, NextTab};
 use crate::text_field::{self, Edited, TextField};
 use crate::theme::Theme;
 use crate::ticker::{self, Face, FaceState, Ring, Ticker, state_key};
@@ -63,6 +65,12 @@ const DEST_NOTES: usize = 5;
 /// The most rows the tags list shows.
 const TAG_ROWS: usize = 6;
 const HINT_H: f32 = 24.;
+
+/// The keys the bar's buttons name in their tooltips, which the bar reads
+/// itself or takes from the main window's tabs.
+const DEST_KEYS: &[Way] = &[Way::Keys(&["ctrl-o"])];
+const TAG_KEYS: &[Way] = &[Way::Keys(&["ctrl-t"])];
+const SWAP_KEYS: &[Way] = &[Way::Keys(&["ctrl-tab"])];
 
 fn glyph(kind: Kind) -> icons::Glyph {
     match kind {
@@ -197,6 +205,50 @@ struct Confirm {
     landed: Landed,
 }
 
+/// Where a button's tooltip shows in the window, while one does.
+type TipAt = Rc<Cell<Option<Rect>>>;
+
+/// A button's tooltip. It reaches past the bar's edge, so it tells the bar
+/// where it is, and the bar makes that part of the window's shape.
+struct Tip {
+    name: SharedString,
+    ways: &'static [Way],
+    at: TipAt,
+    bar: WeakEntity<Bar>,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.global::<Theme>();
+        let keys = tip_keys(&cx.key_bindings().borrow(), self.ways);
+        let (at, bar) = (self.at.clone(), self.bar.clone());
+        crate::ui::tip(self.name.clone(), keys, &theme)
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let shown = Some(Rect {
+                            x: bounds.origin.x.into(),
+                            y: bounds.origin.y.into(),
+                            w: bounds.size.width.into(),
+                            h: bounds.size.height.into(),
+                            radius: crate::ui::R2,
+                        });
+                        if at.replace(shown) != shown {
+                            // Not from inside this frame.
+                            cx.defer(move |cx| {
+                                let _ = bar.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+    }
+}
+
 pub struct Bar {
     library: Entity<AppLibrary>,
     events: FloatSender,
@@ -214,6 +266,11 @@ pub struct Bar {
     /// The tags picked in this bar, which the note the capture lands in
     /// gets, with the `#word`s typed in it.
     tags: Vec<TagName>,
+    /// The capture field that had the keys last, which gets them back from
+    /// the timer, a list or a button.
+    typing: Option<Field>,
+    /// Where a button's tooltip shows.
+    tip: TipAt,
     /// The root's keys, in the timer view and the confirmation.
     focus: FocusHandle,
     /// The timer's play or pause, which keeps the keys as its verb changes.
@@ -385,6 +442,8 @@ impl Bar {
             dest_field,
             tag_field,
             tags: vec![],
+            typing: None,
+            tip: Rc::default(),
             focus: cx.focus_handle(),
             primary: cx.focus_handle().tab_stop(true),
             menu: Menu::None,
@@ -414,27 +473,26 @@ impl Bar {
         bar
     }
 
-    /// Switches to `view`. The capture view puts the caret in its field,
-    /// and the timer gives its play or pause button the keys.
+    /// Switches to `view`. The capture view gives the keys back to the field
+    /// that had them, whose caret is where it was, and the timer gives them
+    /// to its play or pause button.
     pub fn show(&mut self, view: PopupView, window: &mut Window, cx: &mut Context<Bar>) {
+        self.note_typing(window, cx);
         self.view.set(view);
+        if view == PopupView::Timer {
+            self.menu = Menu::None;
+        }
         let focus = match view {
             PopupView::Capture => match (self.kind, self.menu) {
                 (_, Menu::Dest) => self.dest_field.focus_handle(cx),
                 (_, Menu::Tags) => self.tag_field.focus_handle(cx),
-                (Kind::Card, _)
-                    if !self.question.read(cx).text().trim().is_empty()
-                        && !self.answer.focus_handle(cx).is_focused(window) =>
-                {
-                    self.answer.focus_handle(cx)
-                }
-                (Kind::Card, _) => {
-                    if self.answer.focus_handle(cx).is_focused(window) {
-                        self.answer.focus_handle(cx)
-                    } else {
+                (Kind::Card, _) => match self.typing {
+                    Some(field) => self.field(field).focus_handle(cx),
+                    None if self.question.read(cx).text().trim().is_empty() => {
                         self.question.focus_handle(cx)
                     }
-                }
+                    None => self.answer.focus_handle(cx),
+                },
                 _ => self.main.focus_handle(cx),
             },
             PopupView::Timer => self.primary.clone(),
@@ -544,6 +602,12 @@ impl Bar {
         }
     }
 
+    fn note_typing(&mut self, window: &Window, cx: &App) {
+        if let Some(field) = self.focused_field(window, cx) {
+            self.typing = Some(field);
+        }
+    }
+
     fn text(&self, field: Field, cx: &App) -> String {
         match field {
             Field::Main => self.main.read(cx).text().to_owned(),
@@ -628,6 +692,7 @@ impl Bar {
 
     fn set_kind_only(&mut self, kind: Kind, cx: &mut Context<Bar>) {
         self.kind = kind;
+        self.typing = None;
         self.menu = Menu::None;
         self.menu_ix = 0;
         self.main.update(cx, |field, cx| {
@@ -848,9 +913,16 @@ impl Bar {
         self.show(PopupView::Capture, window, cx);
     }
 
-    /// Picks the tag, or takes it off when picked. The list stays open for
-    /// the next one, its field emptied.
-    fn toggle_tag(&mut self, name: TagName, window: &mut Window, cx: &mut Context<Bar>) {
+    /// Picks the tag, or takes it off when picked. Picked with the keys, the
+    /// list closes and the caret is back in the text. Picked with the mouse,
+    /// it stays open for the next one, its field emptied.
+    fn toggle_tag(
+        &mut self,
+        name: TagName,
+        by_keys: bool,
+        window: &mut Window,
+        cx: &mut Context<Bar>,
+    ) {
         let key = name.key();
         match self.tags.iter().position(|t| t.key() == key) {
             Some(ix) => {
@@ -860,6 +932,9 @@ impl Bar {
         }
         self.tag_field.update(cx, |f, cx| f.set_text("", cx));
         self.menu_ix = 0;
+        if by_keys {
+            self.menu = Menu::None;
+        }
         self.show(PopupView::Capture, window, cx);
     }
 
@@ -1107,7 +1182,7 @@ impl Bar {
                 return self.close_menu(window, cx);
             }
             if let Some((name, _)) = self.tag_rows(cx).into_iter().nth(self.menu_ix) {
-                self.toggle_tag(name, window, cx);
+                self.toggle_tag(name, true, window, cx);
             }
         } else if self.menu == Menu::Dest {
             let dest = match self.menu_ix {
@@ -1195,33 +1270,57 @@ impl Bar {
         }
     }
 
+    /// `Tab` picks the highlighted type while the types show and indents
+    /// code. Anywhere else it walks on: from the text to the buttons after
+    /// it, and around.
     fn on_tab(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Bar>) {
         if self.view.get() != PopupView::Capture || self.list_open() {
             return;
         }
         if self.types_open(cx) {
             cx.stop_propagation();
-            return self.pick_highlighted(window, cx);
+            self.pick_highlighted(window, cx);
+        } else if self.kind == Kind::Code && self.focused_field(window, cx).is_some() {
+            cx.stop_propagation();
+            self.main.update(cx, |f, cx| f.insert("    ", window, cx));
         }
-        let field = self.focused_field(window, cx);
-        match (self.kind, field) {
-            (Kind::Note, Some(_)) => {
-                cx.stop_propagation();
-                self.show(PopupView::Timer, window, cx);
-            }
-            (Kind::Card, Some(Field::Question)) => {
-                cx.stop_propagation();
-                window.focus(&self.answer.focus_handle(cx), cx);
-            }
-            (Kind::Card, Some(Field::Answer)) => {
-                cx.stop_propagation();
-                window.focus(&self.question.focus_handle(cx), cx);
-            }
-            (Kind::Code, Some(Field::Main)) => {
-                cx.stop_propagation();
-                self.main.update(cx, |f, cx| f.insert("    ", window, cx));
-            }
-            _ => {}
+    }
+
+    /// `Ctrl+Tab`, the main window's next tab, swaps the text and the timer
+    /// here.
+    fn on_swap(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Bar>) {
+        cx.stop_propagation();
+        match self.view.get() {
+            PopupView::Capture => self.show(PopupView::Timer, window, cx),
+            PopupView::Timer => self.show(PopupView::Capture, window, cx),
+            PopupView::Confirm => {}
+        }
+    }
+
+    /// A button's `.tooltip(..)`: its name, then its keys.
+    fn tip(
+        &self,
+        name: &'static str,
+        ways: &'static [Way],
+        cx: &mut Context<Bar>,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
+        let (at, bar) = (self.tip.clone(), cx.weak_entity());
+        move |_, cx| {
+            let (at, bar) = (at.clone(), bar.clone());
+            cx.new(|cx| {
+                cx.on_release(|tip: &mut Tip, cx| {
+                    tip.at.set(None);
+                    let _ = tip.bar.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+                Tip {
+                    name: name.into(),
+                    ways,
+                    at,
+                    bar,
+                }
+            })
+            .into()
         }
     }
 
@@ -1321,7 +1420,7 @@ impl Bar {
                 },
                 tr("Ctrl+O or /to choose the note").into(),
                 tr("Shift+\u{21b5} new line").into(),
-                tr("Tab timer").into(),
+                tr("Ctrl+Tab timer").into(),
                 tr("Esc discard").into(),
             ],
             (Kind::Card, _) => vec![
@@ -1577,8 +1676,14 @@ impl Bar {
                     .child(label),
             );
             if !task {
+                let name = if kind == Kind::Card || pasted.is_some() {
+                    tr("Add cards to")
+                } else {
+                    tr("Save to")
+                };
                 dest = dest
                     .aria_expanded(self.menu == Menu::Dest)
+                    .tooltip(self.tip(name, DEST_KEYS, cx))
                     .cursor_pointer()
                     .on_click(cx.listener(|bar, _, window, cx| bar.open_dest(window, cx)));
             }
@@ -1619,6 +1724,7 @@ impl Bar {
                             .child(label),
                     )
                     .aria_expanded(self.menu == Menu::Tags)
+                    .tooltip(self.tip(tr("Tags"), TAG_KEYS, cx))
                     .cursor_pointer()
                     .on_click(cx.listener(|bar, _, window, cx| bar.open_tags(window, cx))),
             );
@@ -1646,6 +1752,7 @@ impl Bar {
                 } else {
                     face.time()
                 })
+                .tooltip(self.tip(tr("Focus timer"), SWAP_KEYS, cx))
                 .cursor_pointer()
                 .on_click(cx.listener(|bar, _, window, cx| bar.show(PopupView::Timer, window, cx))),
             );
@@ -1653,6 +1760,7 @@ impl Bar {
         right = right.child(self.round_button(
             "float-open",
             tr("Open Flumen"),
+            &[],
             icons::OPEN,
             g,
             theme,
@@ -1676,6 +1784,7 @@ impl Bar {
         &self,
         id: &'static str,
         label: &'static str,
+        ways: &'static [Way],
         glyph: icons::Glyph,
         g: &Glass,
         theme: &Theme,
@@ -1693,7 +1802,7 @@ impl Bar {
             .justify_center()
             .text_color(g.muted)
             .hover(move |s| s.bg(hover).text_color(text))
-            .tooltip(crate::key_sheet::tooltip(label, &[]))
+            .tooltip(self.tip(label, ways, cx))
             .child(probe(id, 0))
             .child(crate::ui::glyph(glyph, crate::ui::ICON))
             .cursor_pointer()
@@ -1825,6 +1934,7 @@ impl Bar {
             buttons = buttons.child(self.round_button(
                 "float-stop",
                 tr("End session"),
+                &[],
                 icons::STOP,
                 g,
                 theme,
@@ -1836,6 +1946,7 @@ impl Bar {
             .child(self.round_button(
                 "float-back",
                 tr("Back to capture"),
+                SWAP_KEYS,
                 icons::menu::PEN,
                 g,
                 theme,
@@ -1845,6 +1956,7 @@ impl Bar {
             .child(self.round_button(
                 "float-open",
                 tr("Open Flumen"),
+                &[],
                 icons::OPEN,
                 g,
                 theme,
@@ -2230,8 +2342,7 @@ impl Bar {
     }
 
     /// The tags list: a field that filters the tags and names a new one,
-    /// and a row for each, ticked while picked. A click picks or unpicks,
-    /// and the list stays open for the next.
+    /// and a row for each, ticked while picked.
     fn render_tags(
         &mut self,
         at: Rect,
@@ -2344,9 +2455,11 @@ impl Bar {
                         )
                     })
                     .cursor_pointer()
-                    .on_click(cx.listener(move |bar, _, window, cx| {
-                        bar.toggle_tag(name.clone(), window, cx)
-                    })),
+                    .on_click(cx.listener(
+                        move |bar, event: &gpui::ClickEvent, window, cx| {
+                            bar.toggle_tag(name.clone(), event.is_keyboard(), window, cx)
+                        },
+                    )),
             );
         }
         menu.into_any_element()
@@ -2493,6 +2606,7 @@ impl Render for Bar {
         let g = Glass::of(&theme);
         let now = Instant::now();
         let view = self.view.get();
+        self.note_typing(window, cx);
         // Every edit of a capture field draws the bar again, so this follows
         // what the fields hold.
         let holds = view != PopupView::Confirm
@@ -2526,6 +2640,9 @@ impl Render for Bar {
         let mut parts = vec![bar.round(scale)];
         if let Some(below) = below {
             parts.push(below.round(scale));
+        }
+        if let Some(tip) = self.tip.get() {
+            parts.push(tip.round(scale));
         }
         let outline = Outline::of(&parts);
         self.send_shape(outline);
@@ -2643,10 +2760,11 @@ impl Render for Bar {
                 cx.listener(|bar: &mut Bar, _: &text_field::Down, _, cx| bar.on_vertical(true, cx)),
             )
             .capture_action(cx.listener(Self::on_tab))
+            .capture_action(cx.listener(Self::on_swap))
             // Ctrl+T, a new tab in the main window, is the capture's tags
             // here.
             .capture_action(
-                cx.listener(|bar: &mut Bar, _: &crate::tabs::NewTab, window, cx| {
+                cx.listener(|bar: &mut Bar, _: &NewTab, window, cx| {
                     if bar.view.get() == PopupView::Capture && bar.taggable(cx) {
                         cx.stop_propagation();
                         bar.open_tags(window, cx);
@@ -2702,6 +2820,22 @@ mod tests {
             assert_eq!(at, want, "dpi {dpi}");
             assert!(work.contains(at), "inside the work area at dpi {dpi}");
         }
+    }
+
+    #[test]
+    fn a_tooltip_names_keys_the_bar_takes() {
+        let mut keymap = gpui::Keymap::default();
+        crate::keys::bind_all(&mut keymap);
+        let named = |ways| tip_keys(&keymap, ways).map(|keys| keys.to_string());
+        assert_eq!(named(DEST_KEYS).as_deref(), Some("Ctrl+O"));
+        // The two the bar takes from the main window's tabs are bound there.
+        let bound = |action| crate::key_sheet::way_text(&keymap, Way::Bound(action, &["Window"]));
+        let tag = named(TAG_KEYS).expect("the tag button names its keys");
+        assert_eq!(tag, "Ctrl+T");
+        assert_eq!(bound(|| Box::new(NewTab)), Some(tag));
+        let swap = named(SWAP_KEYS).expect("the timer button names its keys");
+        assert_eq!(swap, "Ctrl+Tab");
+        assert!(bound(|| Box::new(NextTab)).is_some_and(|keys| keys.contains(&swap)));
     }
 
     #[test]

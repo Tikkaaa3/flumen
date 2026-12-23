@@ -242,7 +242,7 @@ $captures = Read-Captures (Get-Dump $open)
 Check ((Ran $report 10) -and $hidden -and $mainsHidden -eq 0 -and $shown -and $mainsShown -eq 1) "with the main window hidden, Open Flumen closes the bar and shows the main window ($mainsHidden then $mainsShown shown, $(Show-Run $report))"
 Check (($report.Events -join ' ') -like '*open-main*' -and ($captures -join ' | ') -ceq 'from the tray' -and ($report.States | Select-Object -Last 1).Text -like 'main=shown icon=shown popup=closed*') "the bar's text was saved on the way ($($captures -join ' | '); $($report.Events -join ' '))"
 
-# The bar by keys alone: Tab from the field swaps to the timer with the keys
+# The bar by keys alone: Ctrl+Tab from the field swaps to the timer with the keys
 # on its Start, Enter starts it, and Esc still closes once Start gives way
 # to Pause. With the timer running a click on the icon would open the
 # timer, so the hotkey opens the capture again, and Shift+Tab from the
@@ -252,11 +252,11 @@ Check (($report.Events -join ' ') -like '*open-main*' -and ($captures -join ' | 
 function PopupRelease([string]$key) { @{ release = $key; window = 'popup' } }
 $byKeys = New-Data 'popup-keys-only'
 $report = Invoke-Popup $byKeys 'keys-only' (@((WaitIcon)) + (OpenPopup) + @(
-        (PopupText 'by keys'), (PopupKey 'tab'), (PopupWait 'float-start'), (PopupKey 'enter'), (PopupRelease 'enter'),
+        (PopupText 'by keys'), (PopupKey 'ctrl-tab'), (PopupWait 'float-start'), (PopupKey 'enter'), (PopupRelease 'enter'),
         (PopupWait 'float-pause'), @{ pause = 300 }, (PopupKey 'escape'), (GonePopup), @{ pause = 300 }, @{ os = 'hotkey' }, (PopupWait 'float-field'),
         (PopupKey 'shift-tab'), (PopupKey 'enter'), (PopupRelease 'enter'), (GonePopup), @{ pause = 300 }, (QuitStep)))
 $captures = Read-Captures (Get-Dump $byKeys)
-Check ((Ran $report 18) -and (Get-Faces $report).State -contains 'running' -and (Get-Faces $report | Select-Object -Last 1).State -eq 'running') "Tab swaps to the bar's timer and Enter starts it, and Esc closes it after Start gave way to Pause (faces $((Get-Faces $report).State -join ' '), $(Show-Run $report))"
+Check ((Ran $report 18) -and (Get-Faces $report).State -contains 'running' -and (Get-Faces $report | Select-Object -Last 1).State -eq 'running') "Ctrl+Tab swaps to the bar's timer and Enter starts it, and Esc closes it after Start gave way to Pause (faces $((Get-Faces $report).State -join ' '), $(Show-Run $report))"
 Check ($captures.Count -eq 0 -and ($report.Events -join ' ') -like '*dismiss-escape*open-main*') "Esc from the timer threw the text away, and Shift+Tab then Enter pressed Open Flumen ($($captures -join ' | '); $($report.Events -join ' '))"
 
 # On a monitor at another scale the bar opens at the top centre of the

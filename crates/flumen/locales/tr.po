@@ -2443,11 +2443,11 @@ msgstr "Notu seçmek için Ctrl+O veya /to"
 msgid "Shift+↵ new line"
 msgstr "Shift+↵ yeni satır"
 
-#. Key hint in the companion: Tab switches to the timer. Keep "Tab"; "timer" is
-#. a noun.
+#. Key hint in the companion: Ctrl+Tab switches to the timer. Keep "Ctrl+Tab";
+#. "timer" is a noun.
 #: float/bar.rs
-msgid "Tab timer"
-msgstr "Tab zamanlayıcı"
+msgid "Ctrl+Tab timer"
+msgstr "Ctrl+Tab zamanlayıcı"
 
 #. Key hint in the companion while writing a flashcard: Enter moves from the
 #. question to the answer. Keep ↵ and →.
@@ -2524,7 +2524,7 @@ msgstr "Son tarih: {date}. Değiştir"
 #. The Tasks page's name: on the rail, in the command search and shortcut list,
 #. its heading; also a group heading and a place a quick note can go. A plural
 #. noun.
-#: float/bar.rs i18n/model.rs key_sheet.rs mcp/settings_ui.rs palette.rs shell.rs spaces.rs tasks.rs
+#: float/bar.rs key_sheet.rs mcp/settings_ui.rs palette.rs shell.rs spaces.rs tasks.rs
 msgid "Tasks"
 msgstr "Görevler"
 
@@ -2544,6 +2544,18 @@ msgid_plural "{count} in"
 msgstr[0] "{count} kart"
 msgstr[1] "{count} kart"
 
+#. Heading of the companion's list of notes new flashcards can go to, and the
+#. tooltip of the button that opens it, before its keys.
+#: float/bar.rs
+msgid "Add cards to"
+msgstr "Kartların ekleneceği yer"
+
+#. Heading of the companion's list of notes a quick note can go to, and the
+#. tooltip of the button that opens it, before its keys.
+#: float/bar.rs
+msgid "Save to"
+msgstr "Kaydedilecek yer"
+
 #. Button that adds a tag to a note (in a note's header, in the companion and
 #. in the notes bar). A noun; keep it short.
 #: float/bar.rs spaces/tags.rs spaces.rs
@@ -2562,6 +2574,13 @@ msgstr "Etiket ekle (Ctrl+T)"
 msgid "Tags: {named}. Change them (Ctrl+T)"
 msgstr "Etiketler: {named}. Değiştir (Ctrl+T)"
 
+#. A plural noun: a heading or screen-reader name for a note's tags (in its
+#. details, the search, the companion and the notes bar), and a menu item that
+#. opens them.
+#: float/bar.rs palette.rs search.rs spaces/details.rs spaces/tags.rs
+msgid "Tags"
+msgstr "Etiketler"
+
 #. Read by screen readers for the companion's timer button. {time} is the time
 #. left or passed, such as 24:13.
 #: float/bar.rs
@@ -2573,6 +2592,13 @@ msgstr "Zamanlayıcı {time}"
 #: float/bar.rs float/icon.rs focus_page.rs
 msgid "Time’s up"
 msgstr "Süre doldu"
+
+#. The name of the Focus timer, a noun: a section in Settings, and the switch
+#. in Settings, AI apps, that lets AI apps run it. Also the tooltip of the
+#. companion's timer button, before its keys. Keep it short.
+#: float/bar.rs mcp/settings_ui.rs settings.rs
+msgid "Focus timer"
+msgstr "Odak zamanlayıcısı"
 
 #. Button in the companion and tray menu item: brings up Flumen's main window.
 #: float/bar.rs platform/tray.rs
@@ -2601,7 +2627,7 @@ msgstr "Mola"
 #. A noun, the name of the Focus page (the timer): on the rail, in the command
 #. search and shortcut list. Also the timer's word for the working period, as
 #. opposed to a break, and the setting for its length.
-#: float/bar.rs focus_page.rs i18n/model.rs key_sheet.rs palette.rs shell.rs
+#: float/bar.rs focus_page.rs key_sheet.rs palette.rs shell.rs
 msgid "Focus"
 msgstr "Odak"
 
@@ -2627,23 +2653,6 @@ msgstr "Hızlı not türleri"
 #: float/bar.rs
 msgid "No type matches."
 msgstr "Eşleşen tür yok."
-
-#. Heading of the companion's list of notes new flashcards can go to.
-#: float/bar.rs
-msgid "Add cards to"
-msgstr "Kartların ekleneceği yer"
-
-#. Heading of the companion's list of notes a quick note can go to.
-#: float/bar.rs
-msgid "Save to"
-msgstr "Kaydedilecek yer"
-
-#. A plural noun: a heading or screen-reader name for a note's tags (in its
-#. details, the search, the companion and the notes bar), and a menu item that
-#. opens them.
-#: float/bar.rs palette.rs search.rs spaces/details.rs spaces/tags.rs
-msgid "Tags"
-msgstr "Etiketler"
 
 #. Shown in the companion's tag menu when there are no tags yet.
 #: float/bar.rs
@@ -3337,13 +3346,6 @@ msgstr "İyi"
 #: i18n/model.rs key_sheet.rs
 msgid "Easy"
 msgstr "Kolay"
-
-#. The name of the Notes page, a noun: on its button in the rail at the left of
-#. the window, in the command palette, as the screen-reader name of the notes
-#. bar, and as a group heading in Settings, AI apps. Keep it short.
-#: i18n/model.rs mcp/settings_ui.rs shell.rs spaces.rs
-msgid "Notes"
-msgstr "Notlar"
 
 #. An order for the notes bar, in its order menu and on the button that shows
 #. the order in use: newest opened note first. Keep it short.
@@ -5066,6 +5068,13 @@ msgstr "Bağlanamıyor"
 msgid "Connected"
 msgstr "Bağlı"
 
+#. The name of the Notes page, a noun: on its button in the rail at the left of
+#. the window, in the command palette, as the screen-reader name of the notes
+#. bar, and as a group heading in Settings, AI apps. Keep it short.
+#: mcp/settings_ui.rs shell.rs spaces.rs
+msgid "Notes"
+msgstr "Notlar"
+
 #. The line under Shared notes in Settings, AI apps: what AI apps can see. "The
 #. AI folder" is the folder named AI. {tag} is the sharing tag's name, such as
 #. "ai"; keep the # before it.
@@ -5123,12 +5132,6 @@ msgstr "Diğer araçlar"
 #: mcp/settings_ui.rs
 msgid "List, create and update tasks."
 msgstr "Görevleri listeleme, oluşturma ve güncelleme."
-
-#. The name of the Focus timer, a noun: a section in Settings, and the switch
-#. in Settings, AI apps, that lets AI apps run it. Keep it short.
-#: mcp/settings_ui.rs settings.rs
-msgid "Focus timer"
-msgstr "Odak zamanlayıcısı"
 
 #. A hint beside the Focus timer switch in Settings, AI apps: what AI apps can
 #. do with it on. A "session" is one run of the Focus timer.

@@ -227,6 +227,35 @@ function Test-OwnsForeground($run) {
     @([FlumenWin]::WindowsOf($run.Id)) + @([FlumenWin]::ToolWindowsOf($run.Id)) -contains $fg
 }
 
+# The steps of a replay in the bar, for the sections that type in it.
+function BarWaitIcon { @{ wait = 'float-icon'; window = 'icon' } }
+function BarOpen { @{ click = 'float-icon'; window = 'icon' }; @{ wait = 'float-field'; window = 'popup' } }
+function BarKey([string]$key) { @{ key = $key; window = 'popup' } }
+function BarText([string]$text) { @{ text = $text; window = 'popup' } }
+function BarClick([string]$probe, [int]$nth = 0) { @{ click = $probe; window = 'popup'; nth = $nth } }
+function BarWait([string]$probe) { @{ wait = $probe; window = 'popup' } }
+function BarGone { @{ gone = 'popup' } }
+# A run that ended by itself, cleanly, after every step; pauses are no step.
+function BarRan($report, [object[]]$steps) { $count = @($steps | Where-Object { -not $_.Contains('pause') }).Count; $report.Exited -and $report.ExitCode -eq 0 -and $report.Steps.Count -eq $count -and -not $report.Stderr }
+function BarShow($report) { "exit $($report.ExitCode), $($report.Steps.Count) steps$(if ($report.Stderr) { ': ' + $report.Stderr })" }
+function BarUnquote([string]$s) { $s -replace '\\n', "`n" -replace '\\"', '"' -replace '\\\\', '\' }
+# Each note of the dump by name, with its blocks as "<kind> <text>".
+function Read-Blocks([string[]]$dump) {
+    $q = '"((?:[^"\\]|\\.)*)"'
+    $notes = [ordered]@{}; $current = $null
+    foreach ($line in $dump) {
+        if ($line -match "^space $q") {
+            $current = BarUnquote $Matches[1]
+            $notes[$current] = [Collections.Generic.List[string]]::new()
+        } elseif ($null -ne $current -and $line -match "^(\S+) \[[^\]]*\] $q") {
+            if ($Matches[2]) { $notes[$current].Add("$($Matches[1]) $(BarUnquote $Matches[2])") }
+        } elseif ($line -notmatch '^(box|view) ') {
+            $current = $null
+        }
+    }
+    $notes
+}
+
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Data | Out-Null
 $sections = @(Get-ChildItem (Join-Path $PSScriptRoot 'float') -Filter '*.ps1' | Sort-Object Name | Where-Object { -not $Only -or $_.BaseName -like "*$Only*" })

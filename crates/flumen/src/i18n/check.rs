@@ -761,8 +761,8 @@ fn a_translation_keeps_the_ellipsis_and_the_outer_spaces_of_its_english() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// Names and units, the same in every language.
-const NAMES: &str = "PDF PDFs JSON Canvas Markdown Flumen Google TSV px MB KB min h m byte";
+/// Names, units and the key names catalogs keep, the same in every language.
+const NAMES: &str = "Ctrl PDF PDFs JSON Canvas Markdown Flumen Google TSV px MB KB min h m byte";
 /// The words each language shares with English. A text that is the same as
 /// its English must be made of these alone.
 const SHARED: &[(&str, &str)] = &[
