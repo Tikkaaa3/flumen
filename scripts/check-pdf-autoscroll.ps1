@@ -37,7 +37,7 @@ function Invoke-Run([string]$name, [object[]]$steps) {
     $userDir = Join-Path $dir 'profile'
     New-Item -ItemType Directory -Force (Join-Path $userDir 'AppData\Roaming'), (Join-Path $userDir 'AppData\Local') | Out-Null
     $open = @(
-        @{ at = 0; wait = 'note-name' },
+        @{ at = 0; wait = 'home-content' },
         @{ at = 50; pdf = 'open'; path = $paper },
         @{ at = 100; wait = 'pdf-ready' }
     )
