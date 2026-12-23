@@ -855,6 +855,13 @@ pub fn painted_line(cx: &App) -> Option<String> {
     Some(format!("probes-painted names={}", names.join(",")))
 }
 
+/// Whether probe `name` has painted in view so far in the frame `window` is
+/// painting, for a report of what shows at the same time.
+pub fn painted_now(name: &str, window: &Window, cx: &App) -> bool {
+    cx.try_global::<Probes>()
+        .is_some_and(|probes| probes.count(window.window_handle().window_id(), name) > 0)
+}
+
 /// While a replay runs, whether its pointer is over `window`: the last
 /// pointer step went to that window. `None` when no replay runs, and the
 /// real pointer says.

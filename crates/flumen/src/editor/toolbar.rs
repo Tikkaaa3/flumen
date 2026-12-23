@@ -2167,13 +2167,7 @@ fn page_button(
     cx: &App,
 ) -> AnyElement {
     let (side, radius, _, text) = size.sizes();
-    // The number stands at the right of the room the longest one takes,
-    // which the digits of the toolbar's face, all one width, fill.
-    let slot = div()
-        .relative()
-        .flex_none()
-        .px(px(PAGE_SLOT_PAD))
-        .child(div().invisible().child(at.widest()));
+    let slot = page_slot(at);
     let row = |id: &'static str| {
         div()
             .id(id)
@@ -2248,24 +2242,62 @@ fn page_button(
         })
         .into()
     })
-    .child(
-        slot.child(
-            div()
-                .absolute()
-                .top_0()
-                .right(px(PAGE_SLOT_PAD))
-                .child(at.page.to_string()),
-        ),
-    )
+    .child(slot.child(page_digits(at)))
     .child(at.total())
     .child(probe("page-number", 0))
     .into_any_element()
+}
+
+/// The room the longest page number takes, which the digits of the
+/// toolbar's face, all one width, fill.
+fn page_slot(at: &PageAt) -> gpui::Div {
+    div()
+        .relative()
+        .flex_none()
+        .px(px(PAGE_SLOT_PAD))
+        .child(div().invisible().child(at.widest()))
+}
+
+/// The page number itself, at the right of its room.
+fn page_digits(at: &PageAt) -> gpui::Div {
+    div()
+        .absolute()
+        .top_0()
+        .right(px(PAGE_SLOT_PAD))
+        .child(at.page.to_string())
+}
+
+/// A PDF's page number as a small label at its pane's top right, on the
+/// floating corner's surface, for while the page bar with the button is
+/// away. It only says where the pages are: it takes no press, no key and
+/// no wheel turn, and has no spoken name, as the button's says the same.
+pub fn page_label(at: &PageAt, theme: &Theme) -> gpui::Div {
+    div()
+        .absolute()
+        .top(px(CLUSTER_TOP))
+        .right(CLUSTER_RIGHT)
+        .h(px(CLUSTER_ROW))
+        .flex()
+        .items_center()
+        .pl(px(PAGE_LABEL_PAD - PAGE_SLOT_PAD))
+        .pr(px(PAGE_LABEL_PAD))
+        .rounded(px(crate::ui::R_POP))
+        .bg(theme.raised)
+        .shadow(theme.shadow(2))
+        .font_family(UI_FONT)
+        .text_size(px(crate::ui::TEXT_SM))
+        .text_color(theme.ink_2)
+        .child(page_slot(at).child(page_digits(at)))
+        .child(at.total())
+        .child(probe("page-label", 0))
 }
 
 /// The page number's padding at each end, and around the number itself,
 /// where its field draws its edge.
 const PAGE_PAD: f32 = 2.;
 const PAGE_SLOT_PAD: f32 = 4.;
+/// The padding at each end of the label that stands in for the button.
+const PAGE_LABEL_PAD: f32 = 10.;
 
 /// How wide a PDF's page number is when its texts are `number` and `total`
 /// wide.

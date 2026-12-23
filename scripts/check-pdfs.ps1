@@ -8,7 +8,8 @@
 # for good, which removes its copy; and a restart finds the same notes.
 # Then a 300-page PDF: its page number as it scrolls, zooms and finds, going
 # to a page by its number, and its scrollbar dragged from end to end, with
-# the pages drawn and held on the way counted.
+# the pages drawn and held on the way counted; and the page number's label
+# while the page bar is away.
 #   pwsh -File scripts/check-pdfs.ps1
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion, drives the window with
@@ -233,8 +234,9 @@ Check ($went -like $wanted) "a typed page shows from its top, one outside the PD
 $pages = @(Lines $run 'pdf-page *' | ForEach-Object { if ($_ -match '^pdf-page page=(\d+) of=300 ') { $Matches[1] } })
 Check (($pages -join ',') -match '^1,300,1,150,300,1,60,(59,)?42,43,250$') "the page number follows End, Home, the pages gone to, a scroll, a zoom, and Find ($($pages -join ','))"
 
-# 13. A search hit in the closed PDF opens it on the hit's page. Then its scrollbar, dragged to the end, back to the start, and slowly down
-# through the pages.
+# 13. A search hit in the closed PDF opens it on the hit's page. Then its
+# scrollbar, dragged to the end, back to the start, and slowly down through
+# the pages.
 $drag = { param([int]$by, [int]$after = 400) @{ press = 'vscroll-thumb'; by = @(0, $by); after = $after } }
 $steps = @(
     Wait 'home-content'; Key 'ctrl-k'; Text 'needle'; Pause 900; Key 'enter'; Wait 'pdf-ready'; Pause 500
@@ -275,6 +277,48 @@ $steps = @(Wait 'pdf-ready'; Pause 500)
 $run = Invoke-Flumen $dir (Save-Replay 'short-again' $steps)
 $painted = @(Lines $run 'probes-painted names=*,page-number,*')
 Check ($painted.Count -eq 1 -and $painted[0] -notlike '*,vscroll,*') "a page that fits has no scrollbar ($painted)"
+
+# 15. While the page bar is away the page number shows as a label: as the
+# pages move by the wheel, a key, autoscroll, a page typed, Find and End, and
+# not once they rest. It goes as the bar comes back, and never paints in a
+# frame with the bar's own number. The Ribbon keeps its number, so it has none.
+$dir = Join-Path $Data 'label'
+$down = @{ scroll = 'pdf-view'; notches = 3 }
+$steps = @(
+    Wait 'home-content'; @{ pdf = 'open'; path = $long }; Wait 'pdf-ready'; Pause 300
+    foreach ($k in 1..6) { $down.Clone() }; Pause 2200
+    Key 'pagedown'; Pause 300; @{ scroll = 'pdf-view'; notches = -1 }; Pause 2200
+    GoTo '150'; Pause 2200
+    @{ click = 'pdf-view'; button = 'middle' }; @{ hover = 'pdf-view'; by = @(0, 120) }; Pause 2400; Key 'escape'; Pause 2200
+    Key 'ctrl-f'; Text 'needle'; Pause 2700; Key 'escape'
+    Key 'end'; Pause 3500
+)
+$run = Invoke-Flumen $dir (Save-Replay 'label' $steps)
+Check (Ran $run $steps) 'the label''s replay ran'
+$label = @(Lines $run 'pdf-label shown=*')
+$twice = @(Lines $run 'pdf-label twice').Count
+if ($ribbon) {
+    Check ($label.Count -eq 0) "the Ribbon's page number has no second one over the pages ($($label -join '; '))"
+} else {
+    $on = @($label | ForEach-Object { if ($_ -match 'shown=true page=(\d+)') { [int]$Matches[1] } })
+    Check ($on.Count -eq 6 -and $on[2] -eq 150 -and $on[3] -in 150, 151 -and $on[4] -eq 250 -and $on[5] -eq 300) "with the bar away the page number shows as the pages scroll down and jump (on $($on -join ','))"
+    $off = @($label | ForEach-Object { if ($_ -match 'moved-ms-ago=(\d+)') { [int]$Matches[1] } })
+    $rested = @($off | Select-Object -Index 0, 2, 3, 4, 5)
+    Check ($off.Count -eq 6 -and -not ($rested | Where-Object { $_ -lt 1500 -or $_ -gt 2100 })) "and goes about 1.5 seconds after they rest ($($off -join ', ') ms)"
+    Check ($off.Count -eq 6 -and $off[1] -lt 300) "a little scrolling up brings the bar back and the label goes at once ($($off[1]) ms)"
+    Check ($on.Count -gt 0 -and $twice -eq 0) "the label never shows together with the bar's own number ($twice frames)"
+    $idle = @(Lines $run 'pdf-label-idle *')
+    Check ($idle.Count -eq 1 -and $idle[0] -match 'paints=(\d+)$' -and [int]$Matches[1] -le 2) "nothing draws again once it has gone ($idle)"
+}
+
+# 16. A PDF with one page needs no label.
+$steps = @(
+    Wait 'pdf-ready'; foreach ($k in 1..10) { Key 'ctrl-=' }
+    foreach ($k in 1..6) { $down.Clone() }; Pause 600
+)
+$run = Invoke-Flumen (Join-Path $Data 'short') (Save-Replay 'one-page' $steps)
+$view = @(Lines $run 'pdf-view space="short" *')
+Check ((Ran $run $steps) -and $view.Count -eq 1 -and $view[0] -notlike '* scroll=0 *' -and @(Lines $run 'pdf-label *').Count -eq 0) "a PDF with one page scrolls down without a label ($($view -join '; '))"
 
 if ($script:failures -gt 0) { "check-pdfs failed: $script:failures of $($script:passes + $script:failures) checks. Data in $Data"; exit 1 }
 "check-pdfs passed: $script:passes checks"

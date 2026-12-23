@@ -287,6 +287,64 @@ impl BarSlide {
     }
 }
 
+/// How long a pane's moving label stays after the last movement, then how
+/// long it takes to fade.
+pub const LABEL_STAYS: Duration = Duration::from_millis(1500);
+pub const LABEL_FADES: Duration = Duration::from_millis(300);
+
+/// When a label that says where a pane is shows: while the pane moves, and
+/// a moment after.
+#[derive(Default)]
+pub struct MovingLabel {
+    /// The scroll top, the zoom and the page last seen.
+    last: Option<(f32, f32, usize)>,
+    moved_at: Option<Instant>,
+}
+
+/// How a moving label shows in one frame.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LabelShows {
+    No,
+    /// In full, for this long yet: no frame is due before then.
+    Full(Duration),
+    /// Fading, at this opacity, so the next frame draws it again.
+    Fading(f32),
+}
+
+impl MovingLabel {
+    /// Where the pane is this frame. A zoom change moves the top without a
+    /// scroll, so it is no movement.
+    pub fn seen(&mut self, top: f32, zoom: f32, page: usize, now: Instant) {
+        if let Some((last, was, on)) = self.last.replace((top, zoom, page))
+            && (was - zoom).abs() <= 1e-4
+            && ((last - top).abs() > 0.01 || on != page)
+        {
+            self.moved_at = Some(now);
+        }
+    }
+
+    /// How the label shows at `now`. Without `fades`, as under reduced
+    /// motion, it goes at once when its time is over.
+    pub fn shows(&self, now: Instant, fades: bool) -> LabelShows {
+        let Some(since) = self.since_moved(now) else {
+            return LabelShows::No;
+        };
+        if since < LABEL_STAYS {
+            return LabelShows::Full(LABEL_STAYS - since);
+        }
+        let gone = (since - LABEL_STAYS).as_secs_f32() / LABEL_FADES.as_secs_f32();
+        match fades && gone < 1. {
+            true => LabelShows::Fading(1. - gone),
+            false => LabelShows::No,
+        }
+    }
+
+    /// How long ago the pane last moved.
+    pub fn since_moved(&self, now: Instant) -> Option<Duration> {
+        Some(now.saturating_duration_since(self.moved_at?))
+    }
+}
+
 /// Wraps a popover or menu container in a subtle 120 ms GPU-only entrance
 /// (opacity `0 -> 1` plus a small relative vertical settle from `from_y` px to
 /// `0`). Under reduced motion returns the element untouched with zero frames.
@@ -309,6 +367,33 @@ pub fn popover_enter<E: Styled + IntoElement + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moving_label_shows_for_a_moment_after_the_last_movement() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let mut label = MovingLabel::default();
+        label.seen(500., 1., 3, start);
+        assert_eq!(label.shows(start, true), LabelShows::No, "just opened");
+        label.seen(700., 1.25, 3, after(10));
+        assert_eq!(label.shows(after(10), true), LabelShows::No, "a zoom");
+        label.seen(720., 1.25, 3, after(20));
+        assert_eq!(label.shows(after(20), true), LabelShows::Full(LABEL_STAYS));
+        // Moving on, by the scroll or to a match on another page in view,
+        // starts the time again.
+        label.seen(720., 1.25, 4, after(1020));
+        label.seen(720., 1.25, 4, after(2000));
+        let left = Duration::from_millis(520);
+        assert_eq!(label.shows(after(2000), true), LabelShows::Full(left));
+        assert_eq!(label.shows(after(2520), true), LabelShows::Fading(1.));
+        let LabelShows::Fading(half) = label.shows(after(2670), true) else {
+            panic!("it fades");
+        };
+        assert!((half - 0.5).abs() < 0.01);
+        assert_eq!(label.shows(after(2820), true), LabelShows::No);
+        // With reduced motion it goes without a fade.
+        assert_eq!(label.shows(after(2520), false), LabelShows::No);
+    }
 
     #[test]
     fn bar_slides_away_past_the_threshold_and_back_on_a_short_scroll_up() {

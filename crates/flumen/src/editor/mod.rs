@@ -130,7 +130,7 @@ pub use toolbar::{
     CLUSTER_RIGHT, CLUSTER_ROW, CLUSTER_TOP, Corner, PageAt, PaneDoes, PanePress, RIBBON_BUTTON,
     RIBBON_CORNER, RIBBON_COUNT_GAP, RIBBON_COUNT_PAD, RIBBON_DRAW_PAIRED, RIBBON_ICON,
     RIBBON_TEXT_SIZE, RIBBON_TIMER, RibbonCount, RibbonEnd, RibbonTarget, cluster, cluster_at,
-    cluster_lifts, cluster_width, dock_width, history_at, history_width, ribbon_modes,
+    cluster_lifts, cluster_width, dock_width, history_at, history_width, page_label, ribbon_modes,
     ribbon_tools, zoom_dialog, zoom_width,
 };
 

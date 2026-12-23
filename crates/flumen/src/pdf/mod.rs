@@ -668,6 +668,11 @@ pub struct PdfReport {
     renders: Vec<u64>,
     /// The most bytes of drawn pages one pane held at a time.
     most_held: usize,
+    /// Whether the page label shows, how often a pane painted, and how
+    /// often it had when the label last went.
+    label: bool,
+    paints: usize,
+    paints_at_label: Option<usize>,
     /// The pane's state when the app quit, set by the shell.
     pub views: Vec<String>,
 }
@@ -731,6 +736,27 @@ impl PdfReport {
         });
     }
 
+    /// One frame of a pane's page bar: the page its label shows, if it
+    /// does, whether the bar's own number painted in view with it, and how
+    /// long ago the pages moved.
+    pub(crate) fn label(cx: &mut App, page: Option<usize>, twice: bool, since: Option<Duration>) {
+        Self::with(cx, |r| {
+            if twice {
+                r.lines.push("pdf-label twice".into());
+            }
+            if r.label == page.is_some() {
+                return;
+            }
+            r.label = page.is_some();
+            r.paints_at_label = page.is_none().then_some(r.paints);
+            let since = since.unwrap_or_default().as_millis();
+            r.lines.push(match page {
+                Some(page) => format!("pdf-label shown=true page={page}"),
+                None => format!("pdf-label shown=false moved-ms-ago={since}"),
+            });
+        });
+    }
+
     /// `Enter` in the page field: what was typed, the page it went to, and
     /// how far down the pane that page's top is.
     pub(crate) fn went(cx: &mut App, typed: &str, to: Option<(usize, f32)>) {
@@ -761,6 +787,7 @@ impl PdfReport {
     /// A PDF pane's paint: with its render, one frame's own work.
     pub(crate) fn painted(cx: &mut App, took: Duration) {
         Self::with(cx, |r| {
+            r.paints += 1;
             if r.scrolling {
                 r.frames.push(r.render_us + took.as_micros() as u64);
             }
@@ -837,6 +864,9 @@ impl PdfReport {
             renders.last().map_or(0., |us| *us as f64 / 1000.),
             self.most_held as f64 / 1_048_576.
         ));
+        if let Some(at) = self.paints_at_label {
+            lines.push(format!("pdf-label-idle paints={}", self.paints - at));
+        }
         lines.extend(self.views.iter().cloned());
         lines
     }

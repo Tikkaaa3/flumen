@@ -1042,7 +1042,7 @@
         'calendar-link', 'calendar-add', 'calendar-refused', 'google-sign-in', 'google-cancel', 'google-sync',
         'google-sign-out', 'google-privacy', 'google-calendar', 'google-problem',
         'storage-summary', 'storage-copy', 'pdf-view', 'pdf-ready', 'pdf-missing', 'pdf-message', 'pdf-confirm', 'pdf-notice',
-        'pdf-find-count', 'pdf-app-notice', 'pdf-app-notice-details',
+        'pdf-find-count', 'page-label', 'pdf-app-notice', 'pdf-app-notice-details',
         # The details panel and the Zoom dialog, which the walks open.
         'note-details-panel', 'zoom-dialog',
         # A table's outline, which a replay hovers to show its handles.

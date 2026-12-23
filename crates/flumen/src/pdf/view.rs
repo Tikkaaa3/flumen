@@ -305,6 +305,12 @@ pub struct PdfView {
     /// The page number the last frame showed, for the report.
     page_said: Option<usize>,
     page_field: Option<PageField>,
+    /// When the page number shows as a label, while the page bar is away.
+    label: crate::motion::MovingLabel,
+    /// How much of the label shows this frame, from 0 to 1.
+    label_shows: f32,
+    /// Draws again when the label's time is over.
+    label_wakes: Option<gpui::Task<()>>,
     /// The scrollbar down the pages.
     page_scrollbar: std::rc::Rc<crate::scrollbar::State>,
     /// The editor of what is drawn on the pages, once the note's document
@@ -400,6 +406,9 @@ impl PdfView {
             went: None,
             page_said: None,
             page_field: None,
+            label: Default::default(),
+            label_shows: 0.,
+            label_wakes: None,
             page_scrollbar: Default::default(),
             editor: None,
             pushed: None,
@@ -926,6 +935,39 @@ impl PdfView {
         crate::motion::redraw_bar(moving || self.bar_slide.away() != was, window);
     }
 
+    /// Settles how much of the page's label shows this frame: while the
+    /// pages move with the bar all the way out of view, and a moment after.
+    /// One timer waits that moment out, so only the fade asks for frames.
+    fn settle_label(&mut self, page: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::motion::LabelShows;
+        self.label_shows = 0.;
+        let Some(page) = page else { return };
+        let now = Instant::now();
+        self.label.seen(self.scroll.y, self.zoom, page, now);
+        if self.bar_slide.away() < 1. {
+            return;
+        }
+        match self.label.shows(now, crate::motion::enabled()) {
+            LabelShows::No => {}
+            LabelShows::Full(left) => {
+                self.label_shows = 1.;
+                if self.label_wakes.is_none() {
+                    self.label_wakes = Some(cx.spawn(async move |view, cx| {
+                        cx.background_executor().timer(left).await;
+                        let _ = view.update(cx, |view, cx| {
+                            view.label_wakes = None;
+                            cx.notify();
+                        });
+                    }));
+                }
+            }
+            LabelShows::Fading(shows) => {
+                self.label_shows = shows;
+                window.request_animation_frame();
+            }
+        }
+    }
+
     /// Tells the bar whether the pointer at `y` in the window is in its
     /// strip at the pane's top.
     fn point_bar(&mut self, y: Pixels, cx: &mut Context<Self>) {
@@ -1071,6 +1113,14 @@ impl PdfView {
                 theme,
                 cx,
             );
+            // While the bar is away its number shows as a label. A pane
+            // whose controls float keeps them, number and all.
+            let label = corner
+                .pages
+                .clone()
+                .filter(|at| at.count > 1 && self.label_shows > 0.);
+            let said = label.as_ref().map(|at| at.page);
+            let since = self.label.since_moved(Instant::now());
             let zoom = crate::editor::cluster_at(
                 corner,
                 self.pane_mark,
@@ -1089,6 +1139,17 @@ impl PdfView {
                 .right_0()
                 .children(history)
                 .child(zoom)
+                .children(
+                    label.map(|at| crate::editor::page_label(&at, theme).opacity(self.label_shows)),
+                )
+                .child(canvas(
+                    |_, _, _| {},
+                    move |_, _, window, cx| {
+                        let twice =
+                            said.is_some() && crate::replay::painted_now("page-number", window, cx);
+                        PdfReport::label(cx, said, twice, since);
+                    },
+                ))
                 .into_any_element();
         }
         let lift = lift.then_some(dock_two);
@@ -2339,6 +2400,7 @@ impl Render for PdfView {
             PdfReport::page_shown(cx, ix + 1, doc.pages.len(), shown);
         }
         self.page_said = page;
+        self.settle_label(page, window, cx);
         let theme = *cx.global::<Theme>();
         let body = match &self.state {
             State::Ready(_) => self.pages(window, cx),
