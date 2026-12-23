@@ -223,8 +223,7 @@ $missing = @($images | Where-Object { $entries -notcontains "images/$_" })
 $zipImages = @($entries | Where-Object { $_ -like 'images/*' })
 Check (($entries -contains 'manifest.json') -and ($entries -contains 'flumen.db') -and $missing.Count -eq 0 -and $zipImages.Count -eq $images.Count) "the zip holds manifest.json, flumen.db, and every image ($($entries.Count) entries, $($zipImages.Count) images)"
 $manifest = Get-ZipText $zip 'manifest.json' | ConvertFrom-Json
-# The scratch note the app opened for the launch is in the count.
-$active = @(Space-Heads $beforeDump | Where-Object { $_ -notmatch '^space "Inbox"' }).Count + 1
+$active = @(Space-Heads $beforeDump | Where-Object { $_ -notmatch '^space "Inbox"' }).Count
 Check ($manifest.app -eq 'flumen' -and [int]$manifest.format -eq 1 -and [int]$manifest.spaces -eq $active -and [int]$manifest.images -eq $images.Count) "the manifest names Flumen and the backup's counts ($($manifest.spaces) Spaces, $($manifest.images) images)"
 
 $zipDir = Join-Path $Data 'zip-check'

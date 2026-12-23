@@ -31,7 +31,7 @@ $swapSteps += (BarOpen) + @((BarText 'qstion ?? '), (BarWait 'float-answer'), (B
     (BarText 'ue'), (BarKey 'enter'), (BarKey 'enter'), (BarKey 'escape'), (BarGone), @{ pause = 300 }, @{ quit = $true })
 $swapRun = Start-Float $swap 'swap' $swapSteps
 $hold = New-Data 'keys-hold'
-$holdSteps = @((BarWaitIcon)) + (BarOpen) + @((BarText 'Groceries'), (BarKey 'enter'), (BarGone), @{ key = 'ctrl-t' }, @{ pause = 500 }) + (BarOpen) + @(
+$holdSteps = @((BarWaitIcon)) + (BarOpen) + @((BarText 'Groceries'), (BarKey 'enter'), (BarGone), @{ key = 'ctrl-n' }, @{ pause = 300 }, @{ key = 'ctrl-t' }, @{ pause = 500 }) + (BarOpen) + @(
     (BarText 'milk'), (BarKey 'ctrl-o'), (BarWait 'float-dest-field'), (BarText 'groc'), @{ pause = 200 }, (BarKey 'down'), (BarKey 'enter'), @{ pause = 200 }, (BarText ' and'),
     (BarKey 'ctrl-t'), (BarWait 'float-tag-field'), (BarText 'Shop'), (BarWait 'float-tag-new'), (BarKey 'enter'), @{ pause = 200 }, (BarText ' eg'), @{ pause = 200 }) + (KeysSwap) + @(
     (BarText 'g'), (BarKey 'ctrl-t'), (BarWait 'float-tag-field'), (BarKey 'ctrl-tab'), (BarWait 'float-start'), (BarKey 'ctrl-shift-tab'), @{ pause = 200 }, (BarKey 'ctrl-tab'), (BarWait 'float-field'), (BarKey 'ctrl-shift-tab'), (BarText 's'), @{ pause = 300 },

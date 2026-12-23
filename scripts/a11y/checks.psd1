@@ -209,7 +209,7 @@
     ) }
     # Tasks: the finder, a task's sheet and what its fields refuse, and a
     # column's menu.
-    @{ Name = 'tasks'; Seed = '--tasks 10'; Stops = @(
+    @{ Name = 'tasks'; Seed = '--tasks 10'; Start = 'home-content'; Stops = @(
         @{ Name = 'Find tasks'; Keys = @('ctrl-4', 'wait:tasks-add', 'press:tasks-search', 'pause:200')
             Focus = 'Edit "Filter tasks"'; Last = 'Button "Close"'; First = 'Edit "Filter tasks"'; Back = 'Group "Tasks"' }
         @{ Name = 'A reminder refused'; Keys = @('press:task-more#0', 'wait:inspector-prop-reminder', 'press:inspector-prop-reminder', 'wait:reminder-time', 'tab*6', 'ctrl-a', 'type:25:99', 'enter')
@@ -235,11 +235,11 @@
     ) }
     # PDF notes: Tab goes from the page to its marks and on, and what is
     # wrong is said.
-    @{ Name = 'pdfs'; Seed = '--pdfs'; Stops = @(
-        @{ Name = 'A PDF that moved'; Keys = @('ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*10', 'enter', 'wait:pdf-missing')
+    @{ Name = 'pdfs'; Seed = '--pdfs'; Start = 'home-content'; Stops = @(
+        @{ Name = 'A PDF that moved'; Keys = @('ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*7', 'enter', 'wait:pdf-missing')
             Has = 'StatusBar "File not found*"', 'Button "Locate…"', 'Button "Remove"'
             Focus = 'Document "PDF"' }
-        @{ Name = 'A PDF'; Keys = @('ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*10', 'enter', 'wait:pdf-ready')
+        @{ Name = 'A PDF'; Keys = @('ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*9', 'enter', 'wait:pdf-ready')
             Has = 'Edit "Marks on the PDF"', 'Button "Draw · Ctrl+D"'
             Focus = 'Document "PDF"' }
         @{ Name = 'A PDF, Tab to its marks'; Keys = @('tab'); Quick = $true; Focus = 'Edit "Marks on the PDF"' }

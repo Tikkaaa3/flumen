@@ -115,7 +115,7 @@ $keptHash = (Get-FileHash -Algorithm SHA256 $kept).Hash.ToLowerInvariant()
 $dir = Join-Path $Data 'data'
 
 $steps = @(
-    Wait 'note-name'
+    Wait 'home-content'
     # 1. The 12-page PDF, linked, as a drop from Explorer opens it.
     @{ pdf = 'open'; path = $paper }; Wait 'pdf-ready'; Pause 300
     # 2. Scroll, zoom in twice, and Fit width in the Zoom dialog.

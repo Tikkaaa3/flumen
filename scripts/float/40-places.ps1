@@ -182,7 +182,7 @@ function Get-Widths($report) { @($report.Lines | ForEach-Object { if ($_ -match 
 function Step-At($report, [int]$n) { @($report.Lines | ForEach-Object { if ($_ -match "^replay step=$n \S+ unix-ms=(\d+)$") { [long]$Matches[1] } })[0] }
 $leave = New-Data 'label-leave'
 $steps = @((WaitIcon), @{ os = 'drag-icon'; by = @(-400, -150) }, @{ pause = 600 }, @{ hover = 'float-icon'; window = 'icon' }, @{ pause = 700 },
-    @{ hover = 'note-name' }, @{ pause = 700 }, @{ quit = $true })
+    @{ hover = 'home-content' }, @{ pause = 700 }, @{ quit = $true })
 $report = Complete-Float (Start-Float $leave 'label-leave' $steps)
 $widths = Get-Widths $report
 $lit = Get-Lit $report
@@ -216,7 +216,7 @@ Check ((Clean $report) -and $report.Steps.Count -eq 8 -and ($kept -join '|') -ce
 # gone from the disc to another window after it opened the bar.
 $quiet = New-Data 'quiet-close'
 $steps = @((WaitIcon), @{ os = 'drag-icon'; by = @(-400, -150) }, @{ pause = 600 }, @{ click = 'float-icon'; window = 'icon' }, @{ wait = 'float-field'; window = 'popup' },
-    @{ text = 'away'; window = 'popup' }, @{ hover = 'note-name' }, @{ os = 'click-away' }, @{ gone = 'popup' }, @{ pause = 800 }, @{ quit = $true })
+    @{ text = 'away'; window = 'popup' }, @{ hover = 'home-content' }, @{ os = 'click-away' }, @{ gone = 'popup' }, @{ pause = 800 }, @{ quit = $true })
 $report = Complete-Float (Start-Float $quiet 'quiet-close' $steps)
 $away = Step-At $report 6
 $flashed = @(Get-Widths $report | Where-Object { $_.W -gt 40 -and $_.At -ge $away })

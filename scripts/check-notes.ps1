@@ -148,14 +148,14 @@ $steps = @(
     Click 'rail' 0; Wait 'note-name'; Pause 300; Text 'Buy milk'; Pause 400
     # 5. A rename fixes the name, and more typing leaves it alone.
     Key 'f2'; Key 'ctrl-a'; Text 'Errands'; Key 'enter'; Pause 300; Text ' and eggs'; Pause 400
-    # 6. A scratch note left empty goes when its tab closes.
-    Key 'ctrl-1'; Wait 'note-name'; Pause 300; Key 'ctrl-w'; Pause 400
-    # 7. Another tag takes the scratch tag off a scratch note. Scratch on
-    # the rail folded the bar away, so Notes on the rail opens it again.
+    # 6. A scratch note left empty goes when its tab closes. Scratch folded
+    # the bar away, so Notes on the rail opens it again and it lists the note.
+    Key 'ctrl-1'; Wait 'note-name'; Pause 300; Click 'rail' 1; Wait 'notes-bar'; Pause 300; Key 'ctrl-w'; Pause 400
+    # 7. Another tag takes the scratch tag off a scratch note.
     # Under Scratch, sorted by name, row 0 is the scratch note "Call the
     # dentist". Then a drag of "Idea: a shelf for the hall" out to the top
     # level takes it out of Scratch, and Scratch again shows every note.
-    Click 'rail' 1; Wait 'notes-scratch'; Click 'notes-scratch'; Wait 'tree-note' 0; RightClick 'tree-note' 0; Wait 'row-menu-tags'; Click 'row-menu-tags'
+    Wait 'notes-scratch'; Click 'notes-scratch'; Wait 'tree-note' 0; RightClick 'tree-note' 0; Wait 'row-menu-tags'; Click 'row-menu-tags'
     Wait 'tag-picker-field'; Text 'work'; Key 'enter'; Key 'escape'; Pause 300
     @{ drag = 'tree-note'; nth = 0; to = 'tree-head'; to_nth = 0 }; Pause 300
     Click 'notes-scratch'; Pause 300

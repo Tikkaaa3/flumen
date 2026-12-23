@@ -13,7 +13,7 @@
             Args = '--report-float'
             Actions = @(
                 @{ Page = 'Settings'; Action = 'Open the settings'; Pointer = 'rail-gear'
-                    Keys = 'wait:note-name', 'ctrl-,', 'wait:settings-keys' }
+                    Keys = 'wait:home-content', 'tab*3', 'enter', 'wait:note-name', 'ctrl-,', 'wait:settings-keys' }
                 # Settings opens on General with the keys on its page: past the
                 # Appearance, Accent and Toolbar choices, ten, and Language are
                 # the companion's switch, Show floating icon, and the shortcut,
@@ -170,7 +170,7 @@
                 # then the picked tasks' x, Choose task, the picked notes and
                 # their x, and Add note.
                 @{ Page = 'Focus'; Action = 'Start the timer'; Pointer = 'focus-start'
-                    Keys = 'wait:note-name', 'ctrl-2', 'ctrl-3', 'wait:focus-start', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
+                    Keys = 'wait:home-content', 'tab*3', 'enter', 'wait:note-name', 'ctrl-2', 'ctrl-3', 'wait:focus-start', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
                     Expect = '^timer snapshot=\d+ state=running ' }
                 @{ Page = 'Focus'; Action = 'Pause the timer'; Pointer = 'focus-pause'
                     Keys = 'wait:focus-pause', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'
@@ -215,7 +215,7 @@
             Args = '--report-toolbar'
             Actions = @(
                 @{ Page = 'Space'; Action = 'Name the new note by its first line'; Pointer = @()
-                    Keys = 'wait:note-name', 'type:Notes', 'enter'
+                    Keys = 'wait:home-content', 'tab*3', 'enter', 'wait:note-name', 'type:Notes', 'enter'
                     Expect = '^space-tags snapshot=\d+ space="Notes" .* focus=editor ' }
                 # The text row's buttons paint only once its Text tool is
                 # picked, which is pointer-only, so each names no pointer.
@@ -474,7 +474,7 @@
             Seed = '--tasks', '10'
             Actions = @(
                 @{ Page = 'Space'; Action = 'Open the Linked panel'; Pointer = 'space-linked'
-                    Keys = 'wait:note-name', 'ctrl-2', 'ctrl-k', 'wait:search-field', 'type:Linked Space 3', 'wait:search-answer#14', 'enter', 'wait:space-linked', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
+                    Keys = 'wait:home-content', 'tab*3', 'enter', 'wait:note-name', 'ctrl-2', 'ctrl-k', 'wait:search-field', 'type:Linked Space 3', 'wait:search-answer#14', 'enter', 'wait:space-linked', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter'
                     Expect = '^linked snapshot=\d+ space="Linked Space 3" count=\d+ open=true ' }
                 # Opened by the keys, the panel has them: its close, then
                 # each task's box and name.
@@ -568,7 +568,7 @@
             Name = 'note-menu'
             Actions = @(
                 @{ Page = 'Space'; Action = 'Add a cover from the note''s menu'; Pointer = 'note-menu-cover-add'
-                    Keys = 'wait:note-name', 'answer:images\photo.jpg', 'shift-tab*6', 'enter', 'wait:note-menu-cover-add', 'tab*8', 'enter', 'wait:note-cover' }
+                    Keys = 'wait:home-content', 'tab*3', 'enter', 'wait:note-name', 'answer:images\photo.jpg', 'shift-tab*6', 'enter', 'wait:note-menu-cover-add', 'tab*8', 'enter', 'wait:note-cover' }
                 # Up shows more of the picture's top, a twentieth a press.
                 @{ Page = 'Space'; Action = 'Move the picture in its cover'; Pointer = 'note-menu-cover-reposition', 'cover-reposition', 'cover-save'
                     Keys = 'enter', 'wait:note-menu-cover-reposition', 'tab*9', 'enter', 'wait:cover-save', 'up', 'up', 'down', 'up', 'enter', 'wait:cover-reposition'
@@ -595,7 +595,7 @@
                 # Opening History keeps the note as it stands, so the second
                 # time its list has the note as it was the first.
                 @{ Page = 'Space'; Action = 'Open a note''s History from its menu'; Pointer = 'note-menu-history'
-                    Keys = 'wait:note-name', 'type:Early', 'shift-tab*6', 'enter', 'wait:note-menu-history', 'tab*6', 'enter', 'wait:history-row#1', 'escape', 'type:Late',
+                    Keys = 'wait:home-content', 'tab*3', 'enter', 'wait:note-name', 'type:Early', 'shift-tab*6', 'enter', 'wait:note-menu-history', 'tab*6', 'enter', 'wait:history-row#1', 'escape', 'type:Late',
                     'shift-tab*6', 'enter', 'wait:note-menu-history', 'tab*6', 'enter', 'wait:history-row#2' }
                 # Its list opens on Now; the version picked shows in the note's
                 # place, with Restore and Back above it.
@@ -696,7 +696,7 @@
             Seed = '--pdfs'
             Actions = @(
                 @{ Page = 'PDF'; Action = 'Open a PDF note from the bar'; Pointer = @()
-                    Keys = 'wait:note-name', 'ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*10', 'enter', 'pause:300', 'ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*10', 'enter', 'wait:pdf-ready' }
+                    Keys = 'wait:home-content', 'ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*7', 'enter', 'pause:300', 'ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*9', 'enter', 'wait:pdf-ready' }
                 @{ Page = 'PDF'; Action = 'Zoom from the PDF''s bar'; Pointer = 'zoom-percent'
                     Keys = 'tab*4', 'enter', 'wait:zoom-step', 'escape' , 'wait:pdf-ready' }
                 # Past the dialog's Close is 50%.
@@ -823,7 +823,7 @@
                 # page's group first; the note's `...` menu, Settings' Keys row,
                 # and the palette's Keyboard shortcuts open it too.
                 @{ Page = 'Keys sheet'; Action = 'Open the keyboard shortcuts'; Pointer = 'note-menu-keys'
-                    Keys = 'wait:note-name', 'ctrl-/', 'wait:keys-sheet-field'
+                    Keys = 'wait:home-content', 'tab*3', 'enter', 'wait:note-name', 'ctrl-/', 'wait:keys-sheet-field'
                     Expect = '^keys-sheet open=true first="Page" rows=\d+ query="" ' }
                 # Bold, and Vim mode's A screen up.
                 @{ Page = 'Keys sheet'; Action = 'Find a shortcut by its keys'; Pointer = 'keys-sheet-field'
@@ -862,7 +862,7 @@
                 # 13 units, 196 wide. Esc after typing leaves the box picked,
                 # and a second Esc lets it go.
                 @{ Page = 'Canvas'; Action = 'Make a text box at the view''s centre'; Pointer = @()
-                    Keys = 'wait:note-name', 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'tab', 'enter', 'wait:new-canvas', 'enter', 'wait:note-name', 'enter', 'type:One', 'escape'
+                    Keys = 'wait:home-content', 'tab*3', 'enter', 'wait:note-name', 'ctrl-2', 'ctrl-2', 'wait:spaces-list-keys', 'tab', 'tab', 'enter', 'wait:new-canvas', 'enter', 'wait:note-name', 'enter', 'type:One', 'escape'
                     Expect = '^canvas-box seq=0 .* origin={cx+0},{cy-13} width=196\.00 '; After = '^canvas snapshot=\d+ .* boxes=0 '; Dump = '^p \[\] "One(More)?"$' }
                 @{ Page = 'Canvas'; Action = 'Pan the view'; Pointer = @()
                     Keys = 'escape', 'shift-right', 'down'
@@ -945,8 +945,8 @@
             Reason = 'The walks run with --no-companion; check-float.ps1 walks the bar by Tab, Shift+Tab, Enter, and Esc.' }
         @{ Page = 'Settings'; Action = 'Show the keyboard shortcuts from Settings'; Pointer = 'settings-keys-sheet'
             Reason = 'A tab stop at the foot of General, below the rows the home walk reaches; Ctrl+/ and F1 are its keys, which the keys-sheet walk drives.' }
-        @{ Page = 'Tasks'; Action = 'The task sheet''s x, Save, and its due, reminder, repeat, and estimate rows'; Pointer = 'inspector-close', 'inspector-prop-due', 'inspector-prop-reminder', 'inspector-prop-repeat', 'inspector-prop-estimate'
-            Reason = 'Tab stops of the task''s sheet the tasks walk passes on its way to Link, Delete, and Start Focus; Esc closes the sheet as its x does, and check-tasks.ps1 presses the x.' }
+        @{ Page = 'Tasks'; Action = 'The task sheet''s x, Save, its linked note, and its due, reminder, repeat, and estimate rows'; Pointer = 'inspector-close', 'inspector-note', 'inspector-prop-due', 'inspector-prop-reminder', 'inspector-prop-repeat', 'inspector-prop-estimate'
+            Reason = 'Tab stops of the task''s sheet the tasks walk passes on its way to Link, Delete, and Start Focus; Esc closes the sheet as its x does, check-tasks.ps1 presses the x, and check-tabs.ps1 the linked note.' }
         @{ Page = 'Focus'; Action = 'The Focus page''s study links, a picked note''s x, and the history''s filters and Back'; Pointer = 'focus-study-due', 'focus-study-cards', 'focus-space-clear', 'history-filter'
             Reason = 'Tab stops the timer walks pass; the history walk waits on Back. No walk presses them yet.' }
         @{ Page = 'Notes bar'; Action = 'The bar''s foot, its Scratch place, its new-folder button, the new menu''s items, saved filters, tag colours, and the note menu''s History, Outline, and Link'
@@ -1027,7 +1027,7 @@
     Shown = @(
         # The dot on Focus in the rail while a session runs.
         'rail-running',
-        'settings-closed', 'settings-busy', 'history-row', 'focus-card', 'row-more-keys', 'spaces-list-keys', 'notes-bar', 'note-name', 'row-linked', 'tab-name',
+        'settings-closed', 'settings-busy', 'history-row', 'focus-card', 'row-more-keys', 'spaces-list-keys', 'notes-bar', 'note-name', 'home-content', 'new-tab-content', 'row-linked', 'tab-name',
         'spaces-tab-selected', 'row-title', 'spaces-empty', 'filter-notice', 'filter-chips', 'tag-picker-typed', 'filter-hint', 'manage-tags',
         'row-menu-count', 'note-menu-count', 'note-menu-count-selected',
         # The page's scrollbar, which the page's own keys scroll.

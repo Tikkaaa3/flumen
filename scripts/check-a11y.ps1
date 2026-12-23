@@ -221,7 +221,8 @@ if ($checks.Walk.Images) { & "$examples\seed.exe" $Data --image-files (Join-Path
 # Every stop's keys, then a hold the check reads the tree in. A stop's last
 # step is the release of its last key, or its last wait.
 $steps = [Collections.Generic.List[object]]::new()
-foreach ($s in @(Get-Steps 'wait:note-name')) { $steps.Add($s) }
+# A seed that leaves no note open starts on Home, as its walk says.
+foreach ($s in @(Get-Steps "wait:$(if ($checks.Walk.Start) { $checks.Walk.Start } else { 'note-name' })")) { $steps.Add($s) }
 $steps.Add(@{ pause = $checks.Settle })
 $lastStep = @{}
 foreach ($stop in $stops) {

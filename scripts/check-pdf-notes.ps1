@@ -133,7 +133,7 @@ $dir = Join-Path $Data 'data'
 
 # 1. Draw with each tool, mark the text, and type a note; quit without saving.
 $steps = @(
-    Wait 'note-name'
+    Wait 'home-content'
     @{ pdf = 'open'; path = $paper }; Wait 'pdf-ready'; Pause 400
     # The draw row, then each tool on the right of the first page.
     Click 'bar-draw'; Pause 200
@@ -157,7 +157,7 @@ $steps = @(
     # Escape leaves the note, and again closes the text row.
     Key 'escape'; Key 'escape'; Pause 300
     # 4. The dot on the tab and the bar, and Save to file in the row's menu.
-    Wait 'tab-behind' 1; Wait 'pdf-behind'
+    Wait 'tab-behind' 0; Wait 'pdf-behind'
     Wait 'tree-note' 0; @{ click = 'tree-note'; nth = 0; button = 'right' }; Wait 'row-menu-save'; Key 'escape'; Pause 200
 )
 $run = Invoke-Flumen $dir (Save-Replay 'draw' $steps)
@@ -266,7 +266,7 @@ Check ((Test-Path (Join-Path $store $keptHash)) -and @(Get-ChildItem $store -Fil
 $long = Join-Path $files 'long.pdf'
 & "$examples\make_pdf.exe" $long 20 foreign | Out-Null
 $steps = @(
-    Wait 'note-name'
+    Wait 'home-content'
     @{ pdf = 'open'; path = $long }; Wait 'pdf-ready'; Pause 500
     Click 'bar-draw'; Pause 200; Key 'p'; Drag @(330, 240) @(420, 262); Pause 150; Click 'bar-done'; Pause 300
     # A highlight, undone at once: the drawing before it stays.

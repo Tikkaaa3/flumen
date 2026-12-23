@@ -65,7 +65,7 @@ function Show-Run($report) { "exit $($report.ExitCode), $($report.Steps.Count) s
 
 # A click on the icon, typing, and Esc: the text is thrown away.
 $capture = New-Data 'popup-capture'
-$steps = @(@{ wait = 'note-name' }, @{ pause = 300 }) + (OpenPopup) + @(@{ pause = 300 }, (PopupText 'buy milk'), (PopupKey 'escape'), (GonePopup), @{ pause = 400 }, (QuitStep))
+$steps = @(@{ wait = 'home-content' }, @{ pause = 300 }) + (OpenPopup) + @(@{ pause = 300 }, (PopupText 'buy milk'), (PopupKey 'escape'), (GonePopup), @{ pause = 400 }, (QuitStep))
 $run = Start-Float $capture 'escape' $steps
 $opened = Wait-Step $run 3
 $tools = Get-ToolWindows $run
