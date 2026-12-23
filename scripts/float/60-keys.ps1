@@ -96,13 +96,16 @@ $tipsSteps = @((BarWaitIcon)) + (BarOpen) + @((BarText 'x'), (BarKey 'enter'), (
 # On the lower part of each button, where the tooltip hangs past the bar.
 # The first save took the hint away, so nothing else shows under it.
 foreach ($probe in 'float-dest', 'float-tags', 'float-time') { $tipsSteps += @(@{ hover = $probe; window = 'popup'; by = @(0, 10) }, @{ pause = 900 }, @{ hover = 'float-field'; window = 'popup' }, @{ pause = 400 }) }
-$tipsSteps += @((BarKey 'ctrl-tab'), (BarWait 'float-back'))
-$onStart = @($tipsSteps | Where-Object { -not $_.Contains('pause') }).Count
-$tipsSteps += @(@{ pause = 1200 }, @{ hover = 'float-back'; window = 'popup'; by = @(0, 10) }, @{ pause = 900 }, (BarKey 'escape'), (BarGone), @{ quit = $true })
+$tipsSteps += @((BarKey 'ctrl-tab'), (BarWait 'float-back'), @{ hover = 'float-back'; window = 'popup'; by = @(0, 10) }, @{ pause = 900 })
+# Then the timer as the keys reach it. Nothing moves the pointer after, and
+# the bar stays for the picture, on a busy PC too.
+$tipsSteps += @((BarKey 'ctrl-tab'), (BarWait 'float-field'), (BarKey 'ctrl-tab'), (BarWait 'float-back'))
+# The number the replay prints for that step, which counts from 0.
+$onStart = @($tipsSteps | Where-Object { -not $_.Contains('pause') }).Count - 1
+$tipsSteps += @(@{ pause = 3000 }, (BarKey 'escape'), (BarGone), @{ quit = $true })
 $tipsRun = Start-Float $tips 'tips' $tipsSteps
-# The timer as the keys reach it, before the pointer moves.
 $ringShot = Join-Path $tips 'start.png'
-if (Wait-Step $tipsRun $onStart) {
+if (Read-Until $tipsRun "^replay step=$onStart " 40000) {
     Start-Sleep -Milliseconds 400
     $bar = Get-ToolWindows $tipsRun | Where-Object { $_.Rect[2] -ne $_.Rect[3] } | Select-Object -First 1
     if ($bar) { Save-WindowShot $bar.Handle $ringShot }
