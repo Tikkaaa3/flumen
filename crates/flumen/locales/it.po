@@ -8849,7 +8849,7 @@ msgstr "{name}, pannello destro"
 #. Keep it short.
 #: tabs.rs
 msgid "Home"
-msgstr "Home"
+msgstr "Pagina iniziale"
 
 #. The name of the view that lists recently opened notes, shown in a tab or
 #. pane that has no note open. A noun phrase.
