@@ -859,6 +859,7 @@ With the companion on, closing the main window hides it, and `Shell` with everyt
 - Quit in the Dock's menu, a log out, and a shutdown ask the app's delegate. `guard_session_end` gives GPUI's delegate `applicationShouldTerminate:`, which makes the quit wait while saves fail or a field holds text and sends `SessionEndRefused`, as the main window does on Windows. `session_end_answered` then lets the quit go on, or calls it off as the question shows (`quit.rs`).
 - The menu bar (`menu.rs`) is GPUI's own menus, made from the app's actions and named with the app's words, so an item dims when nothing takes its action. The system's items, such as Hide or Minimize, take the place of a line in them afterwards. The bar is made again when the language changes. It stays while the window is closed or in the Dock, and an action of the whole app brings the window back first (`Shell::come_into_sight`). Quit asks first while saves fail, as `quit_ask` does. The editor's Cut, Copy, Paste, and Select All reach a text field too (`TextField::answers_menu_bar`), so one item serves both.
 - Command+W with no tab left closes the window.
+- From macOS 15 on, Control+Return is the system's own key for a menu of what has the keys, and a view hears of it apart from other keys. `hear_context_menu_key` hands it to GPUI's view as a plain key, so it does what `Shift+F10` does on Windows.
 
 ### The companion icon
 

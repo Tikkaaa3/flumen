@@ -4,6 +4,10 @@
 //! others where a Mac keeps the plain change for something else.
 
 use gpui::{Action, Keystroke, Modifiers};
+use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+use objc2::{ffi, msg_send, sel};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+use objc2_foundation::{NSPoint, ns_string};
 
 use crate::i18n::tx;
 use crate::keys::Bind;
@@ -125,6 +129,50 @@ fn own_keys(action: &str, keys: &'static str) -> Vec<&'static str> {
             true => vec![keys.replace("ctrl-", "cmd-").leak()],
             false => vec![keys],
         },
+    }
+}
+
+/// Has the windows hear the key for a menu of what has the keys. From macOS
+/// 15 on the system tells a view about that one apart from other keys, and
+/// GPUI's view doesn't listen for it. Once, before the first window.
+pub fn hear_context_menu_key() {
+    let Some(view) = AnyClass::get(c"GPUIView") else {
+        return;
+    };
+    // SAFETY: the function has the signature the types say, that of
+    // `contextMenuKeyDown:`, which takes the event and gives nothing back.
+    unsafe {
+        let hear = std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel, &NSEvent), Imp>(
+            context_menu_key_down,
+        );
+        ffi::class_addMethod(
+            std::ptr::from_ref(view).cast_mut(),
+            sel!(contextMenuKeyDown:),
+            hear,
+            c"v@:@".as_ptr(),
+        );
+    }
+}
+
+/// Hands the key on as the one the app has for such a menu, Control+Return,
+/// also when the person picked another in System Settings.
+extern "C-unwind" fn context_menu_key_down(view: &AnyObject, _: Sel, event: &NSEvent) {
+    const RETURN: u16 = 36;
+    let key = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        NSPoint::ZERO,
+        NSEventModifierFlags::Control,
+        event.timestamp(),
+        event.windowNumber(),
+        None,
+        ns_string!("\r"),
+        ns_string!("\r"),
+        false,
+        RETURN,
+    );
+    if let Some(key) = key {
+        // SAFETY: every view takes a key event with this.
+        let _: () = unsafe { msg_send![view, keyDown: &*key] };
     }
 }
 

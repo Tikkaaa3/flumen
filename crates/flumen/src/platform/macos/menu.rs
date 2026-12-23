@@ -60,6 +60,7 @@ struct Bar {
 pub fn show_menu_bar(cx: &mut App) {
     if !cx.has_global::<Shown>() {
         cx.set_global(Shown);
+        super::keys::hear_context_menu_key();
         cx.on_action(|_: &Quit, cx| cx.defer(quit));
         cx.observe_global::<LanguageChanged>(build).detach();
     }
