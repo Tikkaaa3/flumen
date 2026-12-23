@@ -20,6 +20,10 @@ pub use window::Hwnd;
 /// here. A launch on a Mac is one with `--no-companion`.
 pub const HAS_COMPANION: bool = false;
 
+/// The red, yellow and green buttons are the system's own, over the left
+/// end of the title row.
+pub const SYSTEM_BUTTONS: bool = true;
+
 /// The system's own interface font, San Francisco.
 pub const UI_FONT: &str = ".SystemUIFont";
 pub const MONO_FONT: &str = "Menlo";

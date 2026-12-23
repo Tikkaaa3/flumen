@@ -995,13 +995,24 @@ impl SettingsPage {
     /// The list of sections, `width` wide, which the shell draws beside
     /// the rail for the whole window's height, its heading in the title
     /// row.
-    pub fn nav_column(&mut self, width: f32, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn nav_column(
+        &mut self,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = *cx.global::<Theme>();
-        self.nav(width, &theme, cx)
+        self.nav(width, &theme, window, cx)
     }
 
     /// The entries down the window's left side, under the heading.
-    fn nav(&self, width: f32, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn nav(
+        &self,
+        width: f32,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let entries = Section::ALL.into_iter().enumerate().map(|(k, each)| {
             let on = each == self.section;
             let hover = theme.hover;
@@ -1045,17 +1056,16 @@ impl SettingsPage {
             .h_full()
             .bg(theme.chrome)
             .child(
-                div()
+                crate::titlebar::drags(div())
                     .flex()
                     .flex_none()
                     .items_center()
                     .h(px(crate::titlebar::MAIN_HEIGHT))
-                    .pl(px(10.))
+                    .pl(px(10. + crate::titlebar::past_buttons(window)))
                     .pr(px(8.))
                     .font_family(crate::ui::display_face())
                     .text_size(px(crate::ui::TEXT_MD))
                     .font_weight(crate::ui::SEMIBOLD)
-                    .window_control_area(gpui::WindowControlArea::Drag)
                     .child(tr("Settings")),
             )
             .child(

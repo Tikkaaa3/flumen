@@ -153,6 +153,10 @@ pub fn show_fatal_error(_title: &str, _message: &str) {}
 /// here.
 pub const HAS_COMPANION: bool = true;
 
+/// Flumen draws the main window's own buttons, at the right end of the
+/// title row.
+pub const SYSTEM_BUTTONS: bool = false;
+
 pub const UI_FONT: &str = "Segoe UI";
 pub const MONO_FONT: &str = "Consolas";
 

@@ -30,7 +30,7 @@ use flumen_store::Writer;
 use gpui::{
     Action, AnyElement, App, Bounds, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
     KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollHandle, SharedString, Task,
-    WeakEntity, Window, WindowControlArea, actions, canvas, div, point, prelude::*, px, relative,
+    WeakEntity, Window, actions, canvas, div, point, prelude::*, px, relative,
 };
 
 pub use state::{Pane, Shows, Tab, Tabs};
@@ -1728,12 +1728,26 @@ impl Workspace {
         }));
         let menu = self.menu_element(&theme, cx);
         let strip_menu = self.strip_menu_element(&theme, cx);
+        // The strip starts beside the rail only while no column stands
+        // between them.
+        let past_buttons = match quiet || bar_open || covered {
+            true => 0.,
+            false => titlebar::past_buttons(window),
+        };
         let row = div()
             .flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .items_center()
+            .when(past_buttons > 0., |bar| {
+                bar.child(
+                    titlebar::drags(div())
+                        .flex_none()
+                        .w(px(past_buttons))
+                        .h_full(),
+                )
+            })
             .when(!quiet, |bar| {
                 bar.child(div().flex_none().pl(px(6.)).pr(px(6.)).child(bar_toggle))
             })
@@ -1776,13 +1790,7 @@ impl Workspace {
                         })),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(48.))
-                    .h_full()
-                    .window_control_area(WindowControlArea::Drag),
-            )
+            .child(titlebar::drags(div()).flex_1().min_w(px(48.)).h_full())
             .when(!quiet, |bar| {
                 bar.child(
                     div()
@@ -1806,7 +1814,7 @@ impl Workspace {
                 div()
                     .flex_none()
                     .h_full()
-                    .child(titlebar::caption_buttons(true, window, cx, &theme)),
+                    .children(titlebar::caption_buttons(true, window, cx, &theme)),
             );
         div()
             .flex()

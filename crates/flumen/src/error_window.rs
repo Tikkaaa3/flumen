@@ -3,13 +3,13 @@ use std::path::Path;
 
 use flumen_store::OpenError;
 use gpui::{
-    App, Bounds, Context, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, size,
+    App, Bounds, Context, SharedString, Window, WindowBounds, WindowOptions, div, prelude::*, px,
+    size,
 };
 
 use crate::platform::FirstInstance;
 use crate::theme::Theme;
-use crate::titlebar::title_bar;
+use crate::titlebar::{self, title_bar};
 
 /// A small window that says why the data couldn't be opened and where it
 /// lives. It writes nothing.
@@ -30,11 +30,8 @@ pub fn open(error: OpenError, data_dir: &Path, claim: FirstInstance, cx: &mut Ap
         .open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Flumen".into()),
-                    appears_transparent: true,
-                    traffic_light_position: None,
-                }),
+                titlebar: Some(titlebar::options(titlebar::HEIGHT)),
+                app_owns_titlebar_drag: true,
                 is_resizable: false,
                 is_minimizable: false,
                 ..Default::default()

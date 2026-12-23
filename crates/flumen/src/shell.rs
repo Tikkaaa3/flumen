@@ -6,8 +6,7 @@ use flumen_model::{BlockId, Library, Page, SpaceId, State, TaskId};
 use flumen_store::{HitAt, StoreEvent, Writer};
 use gpui::{
     Action, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, Role, SharedString,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px,
-    size,
+    WeakEntity, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, size,
 };
 
 use crate::clock::Clock;
@@ -313,11 +312,8 @@ pub fn open_main_window(
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Flumen".into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
+            titlebar: Some(crate::titlebar::options(crate::titlebar::MAIN_HEIGHT)),
+            app_owns_titlebar_drag: true,
             window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
             focus: startup.activate && !startup.start_in_tray,
             show: !startup.start_in_tray,
@@ -1326,6 +1322,7 @@ impl Shell {
         &self,
         current: Option<Option<Page>>,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let bar_open = self.workspace.read(cx).bar_open();
@@ -1343,9 +1340,10 @@ impl Shell {
             .gap(px(2.))
             .pb(px(8.))
             .bg(theme.chrome)
-            // The app mark, in the title row: the window drags by it.
+            // The app mark, in the title row: the window drags by it. Where
+            // the system's buttons stand there, it leaves them the place.
             .child(
-                div()
+                crate::titlebar::drags(div())
                     .flex()
                     .flex_none()
                     .w_full()
@@ -1353,8 +1351,9 @@ impl Shell {
                     .mb(px(2.))
                     .items_center()
                     .justify_center()
-                    .window_control_area(gpui::WindowControlArea::Drag)
-                    .child(crate::tabs::orbit_mark(RAIL_MARK)),
+                    .when(!crate::titlebar::buttons_at_start(window), |cell| {
+                        cell.child(crate::tabs::orbit_mark(RAIL_MARK))
+                    }),
             )
             .children(RAIL.into_iter().enumerate().map(
                 |(ix, (entry, id, label, action, glyph))| {
@@ -1718,7 +1717,9 @@ impl Render for Shell {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(!quiet, |el| el.child(self.rail(current, &theme, cx)))
+                    .when(!quiet, |el| {
+                        el.child(self.rail(current, &theme, window, cx))
+                    })
                     .when(!quiet, |el| el.children(side))
                     .child(
                         div()

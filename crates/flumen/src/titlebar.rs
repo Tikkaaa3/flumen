@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, DispatchPhase, Entity, IntoElement, MouseMoveEvent, ParentElement,
-    Pixels, Styled, Task, Window, WindowControlArea, canvas, div, point, prelude::*, px, white,
+    App, Bounds, Context, DispatchPhase, Entity, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Styled, Task, TitlebarOptions, Window,
+    WindowControlArea, canvas, div, point, prelude::*, px, white,
 };
 
 use crate::platform::{self, GLYPH_CLOSE, GLYPH_MAXIMIZE, GLYPH_MINIMIZE, GLYPH_RESTORE};
@@ -18,9 +19,60 @@ const BUTTON_WIDTH: f32 = 44.;
 /// How often a lit caption button checks the real pointer is still on it.
 const WATCH: Duration = Duration::from_millis(50);
 
+/// Where a Mac's window buttons start, and how far past the rail they
+/// reach, with the room they need before what comes next.
+const MAC_BUTTONS_LEFT: f32 = 13.;
+const MAC_BUTTONS_PAST_RAIL: f32 = 30.;
+/// The height of one of them.
+const MAC_BUTTON: f32 = 14.;
+
+/// The title bar options of a window that draws its own title row, `height`
+/// tall. The buttons of a Mac are centred in it; Windows has none to place.
+pub fn options(height: f32) -> TitlebarOptions {
+    TitlebarOptions {
+        title: Some("Flumen".into()),
+        appears_transparent: true,
+        traffic_light_position: Some(point(px(MAC_BUTTONS_LEFT), px((height - MAC_BUTTON) / 2.))),
+    }
+}
+
+/// Whether the system's own buttons lie over the start of the title row, as
+/// on a Mac. In full screen it keeps them out of sight, above the screen's
+/// edge.
+pub fn buttons_at_start(window: &Window) -> bool {
+    platform::SYSTEM_BUTTONS && !window.is_fullscreen()
+}
+
+/// How far the title row of the column beside the rail starts further in,
+/// so nothing lies under the system's buttons.
+pub fn past_buttons(window: &Window) -> f32 {
+    match buttons_at_start(window) {
+        true => MAC_BUTTONS_PAST_RAIL,
+        false => 0.,
+    }
+}
+
+/// Makes an empty part of a title row move the window. Windows asks which
+/// parts those are and does the rest, the double-click too. A Mac's window
+/// hears the press like any other, and starts the move from it.
+pub fn drags<E: InteractiveElement>(part: E) -> E {
+    let part = part.window_control_area(WindowControlArea::Drag);
+    if !platform::SYSTEM_BUTTONS {
+        return part;
+    }
+    part.on_mouse_down(
+        MouseButton::Left,
+        |press: &MouseDownEvent, window, _| match press.click_count {
+            2 => window.titlebar_double_click(),
+            _ => window.start_window_move(),
+        },
+    )
+}
+
 /// The drawn title bar. Each area is tagged with a `WindowControlArea`, and
 /// Windows handles the clicks, double-click to maximize, and Snap Layouts
-/// through `WM_NCHITTEST`, so there are no click handlers here.
+/// through `WM_NCHITTEST`, so there are no click handlers here. On a Mac the
+/// title stands in the middle, clear of the system's buttons.
 pub fn title_bar(
     title: &'static str,
     resizable: bool,
@@ -37,17 +89,19 @@ pub fn title_bar(
         .bg(theme.chrome)
         .text_color(theme.text)
         .child(
-            div()
+            drags(div())
                 .flex()
                 .flex_1()
                 .h_full()
                 .items_center()
-                .pl(px(14.))
+                .map(|bar| match platform::SYSTEM_BUTTONS {
+                    true => bar.justify_center(),
+                    false => bar.pl(px(14.)),
+                })
                 .text_size(px(12.))
-                .window_control_area(WindowControlArea::Drag)
                 .child(title),
         )
-        .child(caption_buttons(resizable, window, cx, theme))
+        .children(caption_buttons(resizable, window, cx, theme))
         .children(top_line(window, theme))
 }
 
@@ -154,13 +208,17 @@ impl CaptionHover {
 
 /// Minimize and maximize when `resizable`, then close, at a title bar's
 /// right end. Only the button under the pointer is lit, from the frame
-/// after the pointer reaches it until it leaves.
+/// after the pointer reaches it until it leaves. None where the system has
+/// its own.
 pub fn caption_buttons(
     resizable: bool,
     window: &mut Window,
     cx: &mut App,
     theme: &Theme,
-) -> impl IntoElement {
+) -> Option<impl IntoElement + use<>> {
+    if platform::SYSTEM_BUTTONS {
+        return None;
+    }
     let max_glyph = if window.is_maximized() {
         GLYPH_RESTORE
     } else {
@@ -175,7 +233,7 @@ pub fn caption_buttons(
             .lit
             .filter(|_| replay::probing(cx) || state.pointer_on_lit(window))
     };
-    div()
+    let buttons = div()
         .flex()
         .flex_none()
         .h_full()
@@ -217,7 +275,8 @@ pub fn caption_buttons(
                 },
             )
             .size_0(),
-        )
+        );
+    Some(buttons)
 }
 
 fn caption_button(
