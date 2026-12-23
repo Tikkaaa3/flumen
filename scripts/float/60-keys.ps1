@@ -72,10 +72,10 @@ Check (($groceries -join '|') -ceq 'p Groceries|p milk and eggs') "after a note,
 Check ($last.Count -eq 1 -and $last[0].Chip -ceq '#Shop' -and $last[0].Menu -eq 'none') "the note and the tag stayed picked through Ctrl+Tab, which closed the open list ($(if ($last) { "$($last[0].Dest) $($last[0].Chip) $($last[0].Menu)" }))"
 $views = KeysViews $report
 Check ($views -like '*capture timer capture timer capture confirm*') "Ctrl+Shift+Tab in the bar does nothing, in the text or in the timer ($views)"
-$swapped = @(Get-Bars $report | Where-Object View -eq 'timer' | Select-Object -First 1).At
+$swapped = @(Get-Bars $report | Where-Object View -eq 'timer' | Select-Object -First 1 | ForEach-Object At)
 $tabs = @($report.Lines | ForEach-Object { if ($_ -match '^tabs snapshot=\d+ .*tabs=\[(.*?)\] active=(\S+) .* unix-ms=(\d+)$') { [pscustomobject]@{ Text = "[$($Matches[1])] active $($Matches[2])"; At = [long]$Matches[3] } } })
-$after = @($tabs | Where-Object { $_.At -ge $swapped[0] })
-Check ($swapped.Count -eq 1 -and $tabs.Count -ge 2 -and $tabs[-1].Text -match ',' -and $after.Count -eq 0) "and the main window's two tabs never changed with the keys pressed in the bar ($($tabs[-1].Text), $($after.Count) changes)"
+$after = @($tabs | Where-Object { $swapped.Count -eq 1 -and $_.At -ge $swapped[0] })
+Check ($swapped.Count -eq 1 -and $tabs.Count -ge 2 -and $tabs[-1].Text -match ',' -and $after.Count -eq 0) "and the main window's two tabs never changed with the keys pressed in the bar ($($tabs | Select-Object -Last 1 -ExpandProperty Text), $($after.Count) changes)"
 
 # The walk of a note, one press at a time: each button by its place.
 $steps = $walkSteps; $report = Complete-Float $walkRun 60000
@@ -96,8 +96,17 @@ $tipsSteps = @((BarWaitIcon)) + (BarOpen) + @((BarText 'x'), (BarKey 'enter'), (
 # On the lower part of each button, where the tooltip hangs past the bar.
 # The first save took the hint away, so nothing else shows under it.
 foreach ($probe in 'float-dest', 'float-tags', 'float-time') { $tipsSteps += @(@{ hover = $probe; window = 'popup'; by = @(0, 10) }, @{ pause = 900 }, @{ hover = 'float-field'; window = 'popup' }, @{ pause = 400 }) }
-$tipsSteps += @((BarKey 'ctrl-tab'), (BarWait 'float-back'), @{ hover = 'float-back'; window = 'popup'; by = @(0, 10) }, @{ pause = 900 }, (BarKey 'escape'), (BarGone), @{ quit = $true })
+$tipsSteps += @((BarKey 'ctrl-tab'), (BarWait 'float-back'))
+$onStart = @($tipsSteps | Where-Object { -not $_.Contains('pause') }).Count
+$tipsSteps += @(@{ pause = 1200 }, @{ hover = 'float-back'; window = 'popup'; by = @(0, 10) }, @{ pause = 900 }, (BarKey 'escape'), (BarGone), @{ quit = $true })
 $tipsRun = Start-Float $tips 'tips' $tipsSteps
+# The timer as the keys reach it, before the pointer moves.
+$ringShot = Join-Path $tips 'start.png'
+if (Wait-Step $tipsRun $onStart) {
+    Start-Sleep -Milliseconds 400
+    $bar = Get-ToolWindows $tipsRun | Where-Object { $_.Rect[2] -ne $_.Rect[3] } | Select-Object -First 1
+    if ($bar) { Save-WindowShot $bar.Handle $ringShot }
+}
 
 # Tab in the list of types picks, in code it indents and Shift+Tab leaves,
 # and from a card's question it goes to the answer, then where it goes.
@@ -105,6 +114,22 @@ $steps = $typesSteps; $report = Complete-Float $typesRun 60000
 $kept = KeysNotes $types
 Check ((BarRan $report $steps) -and $kept -ccontains 'code:plain     xy') "Tab picked Code from the open list and then indented, and Shift+Tab reached the type's chip ($($kept -join ' | ' -replace "`n", ' / '); $(BarShow $report))"
 Check ($kept -ccontains "card front`nback side") "a card's Tab went from the question to the answer to where it goes, and the pick gave the answer the caret back ($($kept -join ' | ' -replace "`n", ' / '))"
+
+# Start is filled with the accent, so its focus ring needs a line of another
+# colour inside the fill's edge. Across the button's left edge, 527 logical
+# pixels in, the row through its middle meets that line before the fill.
+$line = 0
+if (Test-Path $ringShot) {
+    $k = $primaryMon.Dpi / 96.0
+    $picture = [Drawing.Bitmap]::new($ringShot)
+    $fill = $picture.GetPixel([int](527 * $k + 6 * $k), [int](32 * $k))
+    foreach ($x in [int][math]::Ceiling(528 * $k)..[int](532 * $k)) {
+        $at = $picture.GetPixel($x, [int](32 * $k))
+        $line = [math]::Max($line, [math]::Max([math]::Abs($at.R - $fill.R), [math]::Max([math]::Abs($at.G - $fill.G), [math]::Abs($at.B - $fill.B))))
+    }
+    $picture.Dispose()
+}
+Check ($line -ge 60) "after Ctrl+Tab the timer's Start shows its focus ring on its own fill (a line $line of 255 from the fill)"
 
 # A tooltip names its button's keys under the pointer, past the bar's edge,
 # and the window's shape grows by it while it shows.
