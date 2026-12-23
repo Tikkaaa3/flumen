@@ -2448,11 +2448,11 @@ impl Bar {
                         )
                     })
                     .cursor_pointer()
-                    .on_click(cx.listener(
-                        move |bar, event: &gpui::ClickEvent, window, cx| {
+                    .on_click(
+                        cx.listener(move |bar, event: &gpui::ClickEvent, window, cx| {
                             bar.toggle_tag(name.clone(), event.is_keyboard(), window, cx)
-                        },
-                    )),
+                        }),
+                    ),
             );
         }
         menu.into_any_element()
@@ -2756,14 +2756,12 @@ impl Render for Bar {
             .capture_action(cx.listener(Self::on_swap))
             // Ctrl+T, a new tab in the main window, is the capture's tags
             // here.
-            .capture_action(
-                cx.listener(|bar: &mut Bar, _: &NewTab, window, cx| {
-                    if bar.view.get() == PopupView::Capture && bar.taggable(cx) {
-                        cx.stop_propagation();
-                        bar.open_tags(window, cx);
-                    }
-                }),
-            )
+            .capture_action(cx.listener(|bar: &mut Bar, _: &NewTab, window, cx| {
+                if bar.view.get() == PopupView::Capture && bar.taggable(cx) {
+                    cx.stop_propagation();
+                    bar.open_tags(window, cx);
+                }
+            }))
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
             .relative()
