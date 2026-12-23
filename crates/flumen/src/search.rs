@@ -23,8 +23,8 @@ use flumen_model::{Layout, SpaceId, TagName, TaskId};
 use flumen_store::{Hit, HitAt, SearchError, Snippet, Writer, query_words, tag_term, typing_tag};
 use gpui::{
     Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    KeyBinding, Pixels, Point, Role, ScrollHandle, SharedString, StyledText, Window, actions,
-    anchored, div, prelude::*, px,
+    Pixels, Point, Role, ScrollHandle, SharedString, StyledText, Window, actions, anchored, div,
+    prelude::*, px,
 };
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -32,6 +32,7 @@ use unicode_normalization::char::is_combining_mark;
 use crate::context_menu;
 use crate::editor::icons::{self, Glyph, menu as glyphs};
 use crate::palette::{self, Entry};
+use crate::platform::KeyBinding;
 use crate::replay::probe;
 use crate::report::{FocusReport, SearchRowLine, SearchSnapshot};
 use crate::shell::AppLibrary;

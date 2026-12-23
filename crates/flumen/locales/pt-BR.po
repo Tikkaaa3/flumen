@@ -4344,12 +4344,6 @@ msgstr "Nenhum atalho tem esse nome ou essas teclas"
 msgid "Shortcuts"
 msgstr "Atalhos"
 
-#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
-#. Windows; typing an action's name or its keys filters the list.
-#: key_sheet.rs
-msgid "Windows bindings. Type a name or keys to find one."
-msgstr "Atalhos do Windows. Digite um nome ou teclas para encontrar um."
-
 #. A reason a note couldn't be opened, lower case, put into a longer message
 #. after a colon, such as "The note can’t be opened: {reason}".
 #: loads.rs
@@ -6050,6 +6044,12 @@ msgstr[0] "Mais {count}. Digite para encontrar um."
 msgstr[1] "Mais {count}. Digite para encontrar um."
 msgstr[2] "Mais {count}. Digite para encontrar um."
 
+#. Subtitle of the keyboard shortcuts window on a Mac: typing an action's name or
+#. its keys filters the list. "One" is a shortcut.
+#: platform/macos/keys.rs
+msgid "Type a name or keys to find one."
+msgstr "Digite um nome ou teclas para encontrar um."
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6088,6 +6088,12 @@ msgstr "O Flumen não consegue salvar suas últimas alterações. Encerrar a ses
 #: platform/windows/end_session.rs
 msgid "Flumen is saving text you were typing. Try again in a moment."
 msgstr "O Flumen está salvando o texto que você digitava. Tente de novo em instantes."
+
+#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
+#. Windows; typing an action's name or its keys filters the list.
+#: platform/windows/keys.rs
+msgid "Windows bindings. Type a name or keys to find one."
+msgstr "Atalhos do Windows. Digite um nome ou teclas para encontrar um."
 
 #. The title of the system window that picks a folder of Markdown files to open
 #. as notes. A short imperative.

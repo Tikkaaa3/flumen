@@ -1133,10 +1133,10 @@ impl DocumentEditor {
                 rows = trn!("{count} row", "{count} rows", shape.rows)
             ),
         };
-        Some(trf!(
+        Some(crate::platform::keys_in(&trf!(
             "{what}. Delete removes it; Shift+F10 opens its menu.",
             what = what
-        ))
+        )))
     }
 
     /// The handles shown, as buttons a screen reader finds where they

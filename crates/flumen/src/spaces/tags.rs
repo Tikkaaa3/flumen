@@ -13,9 +13,8 @@ use flumen_model::{
     TagName, TagNameError,
 };
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
-    MouseButton, Role, SharedString, Stateful, Subscription, Toggled, Window, actions, div,
-    prelude::*, px,
+    Anchor, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, MouseButton,
+    Role, SharedString, Stateful, Subscription, Toggled, Window, actions, div, prelude::*, px,
 };
 
 use super::bar_pick::{PICK_KEYS, Pick};
@@ -23,6 +22,7 @@ use super::row_menu::NoteItem;
 use super::{Notice, SpacesPage, TOGGLES, display_title};
 use crate::keys;
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
+use crate::platform::KeyBinding;
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Submitted, TextField, on_left};

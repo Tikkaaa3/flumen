@@ -13,9 +13,8 @@ use flumen_model::{
     Day, Ending, FocusSession, Mode, Page, Phase, Prefs, SessionId, SpaceId, TaskId, Timestamp,
 };
 use gpui::{
-    Action, Anchor, AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding,
-    Pixels, Role, ScrollHandle, SharedString, Stateful, Toggled, Window, canvas, div, prelude::*,
-    px,
+    Action, Anchor, AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, Pixels, Role,
+    ScrollHandle, SharedString, Stateful, Toggled, Window, canvas, div, prelude::*, px,
 };
 
 use crate::clock::Clock;
@@ -23,7 +22,7 @@ use crate::editor::icons;
 use crate::keys;
 use crate::motion::{self, Tween};
 use crate::picker::{self, Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::{self, LocalTime};
+use crate::platform::{self, KeyBinding, LocalTime};
 use crate::replay::{self, probe};
 use crate::report::{
     FaceSnapshot, FocusLayout, FocusReport, HistoryDayLine, HistoryRowLine, HistorySnapshot,

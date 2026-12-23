@@ -4410,12 +4410,6 @@ msgstr "لا يوجد اختصار بهذا الاسم أو بهذه المفا�
 msgid "Shortcuts"
 msgstr "الاختصارات"
 
-#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
-#. Windows; typing an action's name or its keys filters the list.
-#: key_sheet.rs
-msgid "Windows bindings. Type a name or keys to find one."
-msgstr "اختصارات Windows. اكتب اسمًا أو مفاتيح للعثور على اختصار."
-
 #. A reason a note couldn't be opened, lower case, put into a longer message
 #. after a colon, such as "The note can’t be opened: {reason}".
 #: loads.rs
@@ -6170,6 +6164,12 @@ msgstr[3] "{count} عناصر أخرى. اكتب للعثور على واحد."
 msgstr[4] "{count} عنصرًا آخر. اكتب للعثور على واحد."
 msgstr[5] "{count} عنصر آخر. اكتب للعثور على واحد."
 
+#. Subtitle of the keyboard shortcuts window on a Mac: typing an action's name or
+#. its keys filters the list. "One" is a shortcut.
+#: platform/macos/keys.rs
+msgid "Type a name or keys to find one."
+msgstr "اكتب اسمًا أو مفاتيح للعثور على اختصار."
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6208,6 +6208,12 @@ msgstr "يتعذر على Flumen حفظ آخر تغييراتك. إنهاء ال
 #: platform/windows/end_session.rs
 msgid "Flumen is saving text you were typing. Try again in a moment."
 msgstr "يحفظ Flumen النص الذي كنت تكتبه. حاول مرة أخرى بعد لحظة."
+
+#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
+#. Windows; typing an action's name or its keys filters the list.
+#: platform/windows/keys.rs
+msgid "Windows bindings. Type a name or keys to find one."
+msgstr "اختصارات Windows. اكتب اسمًا أو مفاتيح للعثور على اختصار."
 
 #. The title of the system window that picks a folder of Markdown files to open
 #. as notes. A short imperative.

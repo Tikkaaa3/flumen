@@ -21,6 +21,7 @@ mod clipboard;
 mod cursors;
 mod desk;
 mod end_session;
+mod keys;
 pub mod path_env;
 mod pick;
 mod pipe;
@@ -34,6 +35,10 @@ mod version;
 pub use backdrop::acrylic;
 pub use clipboard::{copy_png, holds_box_picture};
 pub use cursors::{adopt_cursors, want_cursor};
+pub use keys::{
+    KEY_JOINT, KEYS_HINT, KeyBinding, MODIFIER_KEYS, bind_own_keys, bindings, command_held,
+    is_shortcut, key_sign, keys_in, read_keys, repeats, spelled, types_text, windows_keys,
+};
 pub use pick::{pick_files, pick_folder};
 pub use pipe::PipeServer;
 pub use save::save_file;

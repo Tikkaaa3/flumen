@@ -35,7 +35,7 @@ mod layer_menu;
 mod layout;
 mod line_control;
 mod link;
-mod motion;
+pub(crate) mod motion;
 mod note_pick;
 mod outline;
 mod painter;
@@ -68,13 +68,14 @@ use flumen_model::{
 };
 use gpui::{
     AnyWindowHandle, App, Bounds, ClipboardItem, Context, CursorStyle, Entity, ExternalPaths,
-    FocusHandle, Focusable, KeyBinding, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollEvent, SharedString,
-    Subscription, Window, actions, div, point, prelude::*, px,
+    FocusHandle, Focusable, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollEvent, SharedString, Subscription,
+    Window, actions, div, point, prelude::*, px,
 };
 
 use crate::clock::Clock;
 use crate::loads::LoadQueue;
+use crate::platform::{KeyBinding, command_held, windows_keys};
 use crate::report::{CanvasPaint, InkLine, InkReport, Measured, PageReport, PageSnapshot, Report};
 use crate::shell::AppLibrary;
 use crate::theme::Theme;
@@ -152,7 +153,7 @@ const NO_CARET: &str = "Editor NoCaret";
 /// the control's, and the note's shortcuts still work.
 const ON_CONTROL: &str = "Editor OnControl";
 /// Where the keys write and move the caret.
-const TYPING: &str = "Editor && !OnControl";
+pub(crate) const TYPING: &str = "Editor && !OnControl";
 /// The same with a connection picked, whose keys are plain letters that
 /// typing never needs while a connection is picked.
 const LINE_PICKED: &str = "Editor NoCaret LinePicked";
@@ -281,6 +282,7 @@ actions!(
         Delete,
         DeleteWordBack,
         DeleteWordForward,
+        DeleteToLineStart,
         Newline,
         ToggleDone,
         Indent,
@@ -1597,7 +1599,8 @@ impl DocumentEditor {
                     cx.stop_propagation();
                     return;
                 }
-                editor.update(cx, |editor, cx| editor.key_down(&event.keystroke, cx));
+                let keystroke = windows_keys(&event.keystroke);
+                editor.update(cx, |editor, cx| editor.key_down(&keystroke, cx));
             }
         })
     }
@@ -4194,7 +4197,7 @@ impl DocumentEditor {
             return;
         }
         // A plain click only places the caret; `Ctrl` opens the link.
-        if self.press_link(event.position, event.modifiers.control, window, cx) {
+        if self.press_link(event.position, command_held(&event.modifiers), window, cx) {
             return;
         }
         if let Some(canvas) = &self.canvas {
@@ -5084,7 +5087,7 @@ impl DocumentEditor {
         }
         if self.canvas.is_some() {
             self.canvas_wheel(event, cx);
-            self.wheeled = Some(match event.modifiers.control {
+            self.wheeled = Some(match command_held(&event.modifiers) {
                 true => Wheeled::Zoom,
                 false => Wheeled::Scroll,
             });
@@ -5092,7 +5095,7 @@ impl DocumentEditor {
         }
         // `Ctrl` with the wheel, or a touchpad's pinch as Windows sends it,
         // zooms the page a level a notch.
-        if event.modifiers.control {
+        if command_held(&event.modifiers) {
             let notches = match event.delta {
                 gpui::ScrollDelta::Lines(lines) => lines.y / LINES_PER_NOTCH,
                 gpui::ScrollDelta::Pixels(pixels) => {
@@ -5381,6 +5384,12 @@ impl Render for DocumentEditor {
             .on_action(cx.listener(|e, _: &DeleteWordForward, w, cx| {
                 e.delete(Dir::Forward, Unit::Word, w, cx)
             }))
+            .on_action(cx.listener(|e, _: &DeleteToLineStart, w, cx| {
+                if e.selection.is_some_and(|at| at.is_caret()) {
+                    e.row_edge(Dir::Back, true, w, cx);
+                }
+                e.delete(Dir::Back, Unit::Grapheme, w, cx)
+            }))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(|e, _: &ToggleDone, w, cx| {
                 if let Some(selection) = e.selection {
@@ -5522,7 +5531,12 @@ impl Render for DocumentEditor {
                     cx.listener(|e, _: &MoveRowDown, w, cx| e.move_table_part(1, false, w, cx)),
                 )
             })
-            .on_action(cx.listener(|e, Resize(by): &Resize, w, cx| e.resize_by(*by, w, cx)))
+            .on_action(cx.listener(|e, Resize(by): &Resize, w, cx| {
+                // With nothing picked a Mac's same keys step by a word.
+                if !e.resize_by(*by, w, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|e, MoveImage(down): &MoveImage, w, cx| {
                 // On a note space the same keys make a picked box taller or
                 // shorter, as a drag of its bottom corner does.

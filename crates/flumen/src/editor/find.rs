@@ -18,14 +18,15 @@ use std::ops::Range;
 
 use flumen_model::{BlockId, BoxId, ConnectionId, Document, Point as Caret, Rev, ShapeId};
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, Focusable, KeyBinding, MouseButton, Pixels, Role,
-    Subscription, Window, actions, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, Entity, Focusable, MouseButton, Pixels, Role, Subscription,
+    Window, actions, div, prelude::*, px,
 };
 
 use super::DocumentEditor;
 use super::layout::Affinity;
 use super::surface::{Frame, Spot};
 use crate::keys;
+use crate::platform::KeyBinding;
 use crate::replay::probe;
 use crate::text_field::{Cancelled, Edited, Submitted, TextField};
 use crate::theme::Theme;

@@ -4315,12 +4315,6 @@ msgstr ""
 msgid "Shortcuts"
 msgstr ""
 
-#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
-#. Windows; typing an action's name or its keys filters the list.
-#: key_sheet.rs
-msgid "Windows bindings. Type a name or keys to find one."
-msgstr ""
-
 #. A reason a note couldn't be opened, lower case, put into a longer message
 #. after a colon, such as "The note can’t be opened: {reason}".
 #: loads.rs
@@ -5993,6 +5987,12 @@ msgid_plural "{count} more. Type to find one."
 msgstr[0] ""
 msgstr[1] ""
 
+#. Subtitle of the keyboard shortcuts window on a Mac: typing an action's name or
+#. its keys filters the list. "One" is a shortcut.
+#: platform/macos/keys.rs
+msgid "Type a name or keys to find one."
+msgstr ""
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6030,6 +6030,12 @@ msgstr ""
 #. such as the companion bar. Keep it short.
 #: platform/windows/end_session.rs
 msgid "Flumen is saving text you were typing. Try again in a moment."
+msgstr ""
+
+#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
+#. Windows; typing an action's name or its keys filters the list.
+#: platform/windows/keys.rs
+msgid "Windows bindings. Type a name or keys to find one."
 msgstr ""
 
 #. The title of the system window that picks a folder of Markdown files to open

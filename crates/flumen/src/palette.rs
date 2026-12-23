@@ -11,10 +11,11 @@
 
 use crate::i18n::{tr, tx};
 use flumen_model::{Layout, Page, Review, SpaceId};
-use gpui::{Action, App, FocusHandle, Global, KeyBinding, SharedString, Window, actions};
+use gpui::{Action, App, FocusHandle, Global, SharedString, Window, actions};
 
 use crate::editor::{ToggleGrid, ToggleSnap};
 use crate::key_sheet::{self, Offer, Way, boxed};
+use crate::platform::KeyBinding;
 use crate::shell::AppLibrary;
 use crate::spaces::{NoteItem, NoteMenu};
 

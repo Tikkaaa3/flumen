@@ -9,13 +9,13 @@ use std::rc::Rc;
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
-    GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, Role, SharedString, Style, Subscription, TextRun,
-    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
-    relative, size,
+    GlobalElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PaintQuad, Pixels, Point, Role, SharedString, Style, Subscription, TextRun, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::platform::KeyBinding;
 use crate::rows::{Affinity, Row, end_affinity, offset_at, row_of, wrapped_rows, x_for};
 use crate::theme::Theme;
 
@@ -44,7 +44,7 @@ actions!(
     ]
 );
 
-const CONTEXT: &str = "TextField";
+pub(crate) const CONTEXT: &str = "TextField";
 /// A multi-line field's second context, so its keys bind nowhere else and
 /// a single-line field leaves Up and Down to whatever holds it.
 const AREA: &str = "TextArea";

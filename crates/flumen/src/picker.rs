@@ -5,14 +5,14 @@
 
 use flumen_model::{CodeLang, Day, Space, SpaceId, TagId, TaskId};
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, KeyBinding, Role,
-    SharedString, Toggled, Window, actions, anchored, deferred, div, prelude::*, px,
+    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable, Role, SharedString, Toggled,
+    Window, actions, anchored, deferred, div, prelude::*, px,
 };
 
 use crate::clock::Clock;
 use crate::keys;
 use crate::motion;
-use crate::platform;
+use crate::platform::{self, KeyBinding};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::spaces::{display_title, layout_label};

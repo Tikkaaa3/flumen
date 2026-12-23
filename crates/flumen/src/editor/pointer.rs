@@ -2498,20 +2498,26 @@ impl DocumentEditor {
     }
 
     /// Resizes a lone picked box by `by`, committed as a drag of its handle
-    /// that far is, within the widths the handle keeps.
-    pub(super) fn resize_pick(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) {
+    /// that far is, within the widths the handle keeps. False when no such
+    /// box is picked.
+    pub(super) fn resize_pick(
+        &mut self,
+        by: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.resize_drawn(by, window, cx) {
-            return;
+            return true;
         }
         let Some(Pointer::Selected { picked }) = self.pointer().cloned() else {
-            return;
+            return false;
         };
         let [id] = picked.boxes.iter().copied().collect::<Vec<_>>()[..] else {
-            return;
+            return false;
         };
         let frame = self.fresh_frame(window, cx);
         let Some(column) = frame.boxes().iter().find(|column| column.id == id) else {
-            return;
+            return false;
         };
         let handle = if column.image {
             Handle::Corner {
@@ -2522,7 +2528,7 @@ impl DocumentEditor {
             Handle::Edge { left: false }
         };
         let Some(start) = self.document(cx).textbox(id).map(TextBox::width) else {
-            return;
+            return false;
         };
         let widths = handle.widths();
         let widths = widths.start().min(start)..=*widths.end();
@@ -2537,6 +2543,7 @@ impl DocumentEditor {
             then: Rest::Selected(picked),
         });
         self.canvas_release(window, cx);
+        true
     }
 
     /// `Alt+Down` and `Alt+Up` with a lone text box picked on a note space:

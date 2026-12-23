@@ -433,7 +433,7 @@ fn menu_of<V: 'static>(
     let hints: Vec<Option<SharedString>> = rows
         .iter()
         .map(|row| match row.keys? {
-            Keys::Written(keys) => Some(keys.into()),
+            Keys::Written(keys) => Some(crate::platform::keys_in(keys).into()),
             Keys::Bound(action, place) => crate::key_sheet::first_keys(action, place, cx),
         })
         .collect();
@@ -904,7 +904,8 @@ pub const FINDER_INPUT: f32 = 48.;
 pub const FINDER_ROW: f32 = DIALOG_ROW;
 
 /// One hint in the finder's foot: `keys` in a key cap and what they do.
-pub fn finder_hint(keys: impl Into<SharedString>, does: &'static str, theme: &Theme) -> gpui::Div {
+pub fn finder_hint(keys: &str, does: &'static str, theme: &Theme) -> gpui::Div {
+    let keys = crate::platform::keys_in(keys);
     div()
         .flex()
         .flex_none()

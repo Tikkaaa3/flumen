@@ -2688,10 +2688,11 @@ mod tests {
                 .find(|item| item.id == id)
                 .unwrap_or_else(|| panic!("a button {id}"))
         };
-        assert_eq!(tip(find("bar-bold")), "Bold \u{b7} Ctrl+B");
+        let own = |tip| crate::platform::keys_in(tip);
+        assert_eq!(tip(find("bar-bold")), own("Bold \u{b7} Ctrl+B"));
         assert_eq!(tip(find("bar-pen")), "Pen \u{b7} P");
         assert_eq!(tip(find("bar-done")), "Done \u{b7} Esc");
-        assert_eq!(tip(find("bar-draw")), "Draw \u{b7} Ctrl+D");
+        assert_eq!(tip(find("bar-draw")), own("Draw \u{b7} Ctrl+D"));
         assert_eq!(
             tip(find("bar-note-card")),
             "Note card: show another note here \u{b7} N"

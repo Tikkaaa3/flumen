@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 mod instance;
+mod keys;
 mod missing;
 mod quit;
 mod system;
@@ -12,6 +13,10 @@ mod time;
 mod window;
 
 pub use instance::{FirstInstance, Instance, claim_instance};
+pub use keys::{
+    KEY_JOINT, KEYS_HINT, KeyBinding, MODIFIER_KEYS, bind_own_keys, bindings, command_held,
+    is_shortcut, key_sign, keys_in, read_keys, repeats, spelled, types_text, windows_keys,
+};
 pub use missing::*;
 pub use quit::{ask_session_end, guard_session_end, session_end_answered, set_saves_failing};
 pub use system::{file_identity, random_token, remote_drive, short_path, user_path};

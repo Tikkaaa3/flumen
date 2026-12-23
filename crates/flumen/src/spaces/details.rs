@@ -14,14 +14,14 @@
 use crate::i18n::{tr, trc, tx};
 use flumen_model::{Day, Space, SpaceId};
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, Context, Entity, Focusable, KeyBinding, Role,
-    SharedString, Stateful, Window, actions, div, point, prelude::*, px,
+    AnyElement, App, BoxShadow, ClickEvent, Context, Entity, Focusable, Role, SharedString,
+    Stateful, Window, actions, div, point, prelude::*, px,
 };
 
 use super::SpacesPage;
 use super::tags::{Control, Dismiss};
 
-use crate::platform;
+use crate::platform::{self, KeyBinding};
 use crate::replay::probe;
 use crate::text_field::{Cancelled, Submitted, TextField};
 use crate::theme::Theme;

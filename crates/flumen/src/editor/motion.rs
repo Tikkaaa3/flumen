@@ -115,7 +115,7 @@ pub fn shown_len(block: &flumen_model::Block) -> u32 {
 
 /// The start of the word before `offset`, skipping spaces, or `None` at
 /// the block start.
-fn word_start_before(text: &str, offset: usize) -> Option<usize> {
+pub(crate) fn word_start_before(text: &str, offset: usize) -> Option<usize> {
     if offset == 0 {
         return None;
     }
@@ -129,7 +129,7 @@ fn word_start_before(text: &str, offset: usize) -> Option<usize> {
 
 /// The end of the word after `offset`, skipping spaces, or `None` at the
 /// block end.
-fn word_end_after(text: &str, offset: usize) -> Option<usize> {
+pub(crate) fn word_end_after(text: &str, offset: usize) -> Option<usize> {
     if offset == text.len() {
         return None;
     }

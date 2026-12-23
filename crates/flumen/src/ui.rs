@@ -545,9 +545,9 @@ pub fn tip_wrapped(text: impl Into<SharedString>, width: f32, theme: &Theme) -> 
 pub fn split_tip(text: &str) -> (SharedString, Option<SharedString>) {
     match text.split_once(" \u{b7} ") {
         Some((name, keys))
-            if keys
-                .split(crate::i18n::tr(", or "))
-                .all(|way| !way.is_empty() && !way.contains(' ') || way.contains('+')) =>
+            if keys.split(crate::i18n::tr(", or ")).all(|way| {
+                !way.is_empty() && !way.contains(' ') || crate::platform::is_shortcut(way)
+            }) =>
         {
             (name.to_owned().into(), Some(keys.to_owned().into()))
         }

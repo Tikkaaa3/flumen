@@ -4300,12 +4300,6 @@ msgstr "이름이나 키가 일치하는 바로 가기 키가 없습니다"
 msgid "Shortcuts"
 msgstr "바로 가기 키"
 
-#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
-#. Windows; typing an action's name or its keys filters the list.
-#: key_sheet.rs
-msgid "Windows bindings. Type a name or keys to find one."
-msgstr "Windows 바로 가기 키입니다. 이름이나 키를 입력해 찾으세요."
-
 #. A reason a note couldn't be opened, lower case, put into a longer message
 #. after a colon, such as "The note can’t be opened: {reason}".
 #: loads.rs
@@ -5970,6 +5964,12 @@ msgid "{count} more. Type to find one."
 msgid_plural "{count} more. Type to find one."
 msgstr[0] "{count}개 더 있습니다. 입력해 찾으세요."
 
+#. Subtitle of the keyboard shortcuts window on a Mac: typing an action's name or
+#. its keys filters the list. "One" is a shortcut.
+#: platform/macos/keys.rs
+msgid "Type a name or keys to find one."
+msgstr "이름이나 키를 입력해 찾으세요."
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6008,6 +6008,12 @@ msgstr "Flumen이 최근 변경 내용을 저장할 수 없습니다. 지금 세
 #: platform/windows/end_session.rs
 msgid "Flumen is saving text you were typing. Try again in a moment."
 msgstr "Flumen이 입력하던 텍스트를 저장하고 있습니다. 잠시 후 다시 시도하세요."
+
+#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
+#. Windows; typing an action's name or its keys filters the list.
+#: platform/windows/keys.rs
+msgid "Windows bindings. Type a name or keys to find one."
+msgstr "Windows 바로 가기 키입니다. 이름이나 키를 입력해 찾으세요."
 
 #. The title of the system window that picks a folder of Markdown files to open
 #. as notes. A short imperative.

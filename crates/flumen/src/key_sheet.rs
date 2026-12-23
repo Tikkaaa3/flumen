@@ -11,11 +11,12 @@
 
 use crate::i18n::{tr, trc, tx};
 use gpui::{
-    Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyContext,
-    Keymap, Keystroke, Role, ScrollHandle, SharedString, Subscription, Window, actions, div,
-    prelude::*, px,
+    Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyContext, Keymap,
+    Keystroke, Role, ScrollHandle, SharedString, Subscription, Window, actions, div, prelude::*,
+    px,
 };
 
+use crate::platform::{self, KeyBinding};
 use crate::replay::{probe, probing};
 use crate::text_field::{Cancelled, TextField};
 use crate::theme::Theme;
@@ -954,6 +955,9 @@ pub const ROWS: &[Row] = &[
 
 /// One key as the menus and the caps write it.
 fn key_name(key: &str) -> String {
+    if let Some(sign) = platform::key_sign(key) {
+        return sign.to_owned();
+    }
     match key {
         "pageup" => "PgUp".to_owned(),
         "pagedown" => "PgDn".to_owned(),
@@ -971,22 +975,27 @@ fn key_name(key: &str) -> String {
 /// A keystroke's caps: its modifiers, then its key.
 fn caps_of(keystroke: &Keystroke) -> Vec<String> {
     let Keystroke { modifiers, key, .. } = keystroke;
-    let mut caps: Vec<String> = [
-        (modifiers.control, "Ctrl"),
-        (modifiers.alt, "Alt"),
-        (modifiers.shift, "Shift"),
-        (modifiers.platform, "Win"),
-    ]
-    .into_iter()
-    .filter(|(on, _)| *on)
-    .map(|(_, name)| name.to_owned())
-    .collect();
+    let held = [
+        modifiers.control,
+        modifiers.alt,
+        modifiers.shift,
+        modifiers.platform,
+    ];
+    let mut caps: Vec<String> = (held.into_iter().zip(platform::MODIFIER_KEYS))
+        .filter(|(on, _)| *on)
+        .map(|(_, name)| name.to_owned())
+        .collect();
     caps.push(key_name(key));
     caps
 }
 
+/// Caps as one shortcut, as `Ctrl+Shift+H`.
+fn joined(caps: &[String]) -> String {
+    caps.join(platform::KEY_JOINT)
+}
+
 /// A binding's caps, its keystrokes one after another.
-fn binding_caps(binding: &KeyBinding) -> Vec<String> {
+fn binding_caps(binding: &gpui::KeyBinding) -> Vec<String> {
     binding
         .keystrokes()
         .iter()
@@ -995,32 +1004,26 @@ fn binding_caps(binding: &KeyBinding) -> Vec<String> {
 }
 
 /// A key binding as the menus write one, as `Ctrl+Shift+H`.
-pub fn keys_text(binding: &KeyBinding) -> String {
+pub fn keys_text(binding: &gpui::KeyBinding) -> String {
     binding
         .keystrokes()
         .iter()
-        .map(|keystroke| caps_of(keystroke.inner()).join("+"))
+        .map(|keystroke| joined(&caps_of(keystroke.inner())))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
 /// Keys as GPUI names them, `shift-f10`, as the menus write them.
 fn named_keys(keys: &'static str) -> Option<Vec<String>> {
-    Keystroke::parse(keys)
+    Keystroke::parse(platform::read_keys(keys))
         .ok()
         .map(|keystroke| caps_of(&keystroke))
 }
 
-/// A second form Windows may report the same keys as, which is bound beside
-/// the plain one and would only repeat it: `!` for `Shift+1`, `Ctrl+}` for
-/// `Ctrl+Shift+]`, the Menu key for `Shift+F10`, `Ctrl++` for `Ctrl+=`.
-fn typed_form(binding: &KeyBinding) -> bool {
-    binding.keystrokes().iter().any(|keystroke| {
-        matches!(
-            keystroke.inner().key.as_str(),
-            "!" | "@" | "{" | "}" | "+" | "menu"
-        )
-    })
+/// Keys bound beside an action's own that would only repeat them.
+fn repeats(binding: &gpui::KeyBinding) -> bool {
+    let mut keystrokes = binding.keystrokes().iter();
+    keystrokes.any(|keystroke| platform::repeats(keystroke.inner()))
 }
 
 fn stack(place: Place) -> Vec<KeyContext> {
@@ -1033,9 +1036,9 @@ fn stack(place: Place) -> Vec<KeyContext> {
 /// The bindings that run `action` in `place`, the one that wins first. One
 /// that another binding of the same keys takes over there is left out, and
 /// so is a second form of the same keys.
-pub fn bindings_in(keymap: &Keymap, action: &dyn Action, place: Place) -> Vec<KeyBinding> {
+pub fn bindings_in(keymap: &Keymap, action: &dyn Action, place: Place) -> Vec<gpui::KeyBinding> {
     let stack = stack(place);
-    let mut out: Vec<KeyBinding> = vec![];
+    let mut out: Vec<gpui::KeyBinding> = vec![];
     for binding in keymap.bindings_for_action(action).rev() {
         let here = binding
             .predicate()
@@ -1045,7 +1048,7 @@ pub fn bindings_in(keymap: &Keymap, action: &dyn Action, place: Place) -> Vec<Ke
             .first()
             .is_some_and(|winner| winner.action().partial_eq(binding.action()));
         let again = out.iter().any(|kept| keys_text(kept) == keys_text(binding));
-        if here && wins && !again && !typed_form(binding) {
+        if here && wins && !again && !repeats(binding) {
             out.push(binding.clone());
         }
     }
@@ -1079,11 +1082,11 @@ pub fn way_text(keymap: &Keymap, way: Way) -> Option<String> {
         Way::Keys(keys) => {
             let keys: Vec<String> = keys
                 .iter()
-                .filter_map(|keys| named_keys(keys).map(|caps| caps.join("+")))
+                .filter_map(|keys| named_keys(keys).map(|caps| joined(&caps)))
                 .collect();
             (!keys.is_empty()).then(|| or_list(&keys))
         }
-        Way::Hold(key) => named_keys(key).map(|caps| trf!("hold {keys}", keys = caps.join("+"))),
+        Way::Hold(key) => named_keys(key).map(|caps| trf!("hold {keys}", keys = joined(&caps))),
         Way::Typed(marks, then) => {
             let marks: Vec<String> = marks.iter().map(|mark| (*mark).to_owned()).collect();
             let marks = or_list(&marks);
@@ -1192,8 +1195,8 @@ impl Shown {
     /// Each set of keys the row shows, as the menus write it.
     pub fn key_texts(&self) -> Vec<String> {
         match &self.look {
-            Look::Keys(keys) => keys.iter().map(|caps| caps.join("+")).collect(),
-            Look::Hold(caps) => vec![caps.join("+")],
+            Look::Keys(keys) => keys.iter().map(|caps| joined(caps)).collect(),
+            Look::Hold(caps) => vec![joined(caps)],
             Look::Typed(..) => vec![],
         }
     }
@@ -1201,12 +1204,13 @@ impl Shown {
     /// Whether it holds every word of `query`, by name, group, or keys,
     /// ignoring case.
     fn matches(&self, query: &str) -> bool {
+        let keys = self.key_texts().join(" ");
         let text = format!(
-            "{} {} {} {}",
+            "{} {} {} {keys} {}",
             tr(self.name),
             self.name,
             self.group.title(),
-            self.key_texts().join(" ")
+            platform::spelled(&keys)
         )
         .to_lowercase();
         query
@@ -1244,7 +1248,7 @@ pub fn shown(keymap: &Keymap, first: Group) -> Vec<Shown> {
             };
             let spoken = match &look {
                 Look::Keys(keys) => {
-                    or_list(&keys.iter().map(|caps| caps.join("+")).collect::<Vec<_>>())
+                    or_list(&keys.iter().map(|caps| joined(caps)).collect::<Vec<_>>())
                 }
                 _ => way_text(keymap, row.way).unwrap_or_default(),
             };
@@ -1268,7 +1272,7 @@ fn app_wide(keymap: &Keymap, capture: Option<String>) -> Vec<Shown> {
                 .iter()
                 .map(binding_caps)
                 .collect();
-            let first = keys.first()?.join("+");
+            let first = joined(keys.first()?);
             Some(Shown {
                 group: Group::General,
                 name,
@@ -1445,13 +1449,13 @@ fn look_caps(look: &Look, theme: &Theme) -> gpui::Div {
                 if k > 0 {
                     out = out.child(faint(trc("key sheet", "or")));
                 }
-                out = out.child(kbd(caps.join("+")));
+                out = out.child(kbd(joined(caps)));
             }
         }
         Look::Hold(caps) => {
             out = out
                 .child(faint(trc("key sheet", "hold")))
-                .child(kbd(caps.join("+")));
+                .child(kbd(joined(caps)));
         }
         Look::Typed(marks, then) => {
             for (k, mark) in marks.iter().enumerate() {
@@ -1461,14 +1465,12 @@ fn look_caps(look: &Look, theme: &Theme) -> gpui::Div {
                 out = out.child(kbd((*mark).to_owned()));
             }
             let then = match then {
-                Then::Space => Some("Space"),
-                Then::Enter => Some("Enter"),
+                Then::Space => Some(key_name("space")),
+                Then::Enter => Some(key_name("enter")),
                 Then::Nothing => None,
             };
             if let Some(then) = then {
-                out = out
-                    .child(faint(trc("key sheet", "then")))
-                    .child(kbd(then.to_owned()));
+                out = out.child(faint(trc("key sheet", "then"))).child(kbd(then));
             }
         }
     }
@@ -1582,12 +1584,9 @@ impl Render for KeySheet {
                     .truncate()
                     // Longer in other languages: cut, it is whole in a tooltip.
                     .when(crate::i18n::current() != crate::i18n::Lang::En, |hint| {
-                        hint.tooltip(tooltip(
-                            tr("Windows bindings. Type a name or keys to find one."),
-                            &[],
-                        ))
+                        hint.tooltip(tooltip(tr(platform::KEYS_HINT), &[]))
                     })
-                    .child(tr("Windows bindings. Type a name or keys to find one.")),
+                    .child(tr(platform::KEYS_HINT)),
             );
         crate::context_menu::finder(
             "key-sheet",
@@ -1662,7 +1661,19 @@ mod tests {
         keys
     }
 
+    /// What a test expects on Windows, or on a Mac.
+    fn own(windows: &'static [&'static str], mac: &'static [&'static str]) -> Vec<&'static str> {
+        match cfg!(target_os = "macos") {
+            true => mac.to_vec(),
+            false => windows.to_vec(),
+        }
+    }
+
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "the inventory presses the keys Windows has"
+    )]
     fn every_key_the_inventory_presses_has_a_row_or_a_reason() {
         let keymap = keymap();
         let rows = shown(&keymap, Group::General);
@@ -1698,29 +1709,42 @@ mod tests {
             "the group the keys were in comes first"
         );
         let keys = |group, name| row_named(&rows, group, name).key_texts();
-        assert_eq!(keys(Group::Page, "Bold"), ["Ctrl+B"]);
-        assert_eq!(keys(Group::General, "Keyboard shortcuts"), ["Ctrl+/", "F1"]);
-        assert_eq!(keys(Group::Page, "Redo"), ["Ctrl+Y", "Ctrl+Shift+Z"]);
+        assert_eq!(keys(Group::Page, "Bold"), own(&["Ctrl+B"], &["\u{2318}B"]));
+        assert_eq!(
+            keys(Group::General, "Keyboard shortcuts"),
+            own(&["Ctrl+/", "F1"], &["\u{2318}/"])
+        );
+        assert_eq!(
+            keys(Group::Page, "Redo"),
+            own(&["Ctrl+Y", "Ctrl+Shift+Z"], &["\u{21e7}\u{2318}Z"])
+        );
         // The rail's Ctrl+1 to Ctrl+4 first.
         assert_eq!(
             keys(Group::General, "New scratch note"),
-            ["Ctrl+1", "Ctrl+N"]
+            own(&["Ctrl+1", "Ctrl+N"], &["\u{2318}1", "\u{2318}N"])
         );
         // Its second form, `!`, would only repeat it.
-        assert_eq!(keys(Group::Space, "Fit"), ["Shift+1"]);
-        assert_eq!(keys(Group::Space, "Bring to front"), ["Ctrl+Shift+]"]);
-        assert_eq!(keys(Group::Space, "Next box"), ["Tab"]);
-        assert_eq!(keys(Group::Table, "Next cell"), ["Tab"]);
+        assert_eq!(keys(Group::Space, "Fit"), own(&["Shift+1"], &["\u{21e7}1"]));
+        assert_eq!(
+            keys(Group::Space, "Bring to front"),
+            own(&["Ctrl+Shift+]"], &["\u{21e7}\u{2318}]"])
+        );
+        let tab = own(&["Tab"], &["\u{21e5}"]);
+        assert_eq!(keys(Group::Space, "Next box"), tab);
+        assert_eq!(keys(Group::Table, "Next cell"), tab);
         assert_eq!(keys(Group::Space, "Note card\u{2026}"), ["N"]);
         assert_eq!(keys(Group::Space, "New box joined to it"), ["N"]);
         assert_eq!(keys(Group::Page, "Pen"), ["P"]);
-        assert_eq!(keys(Group::Page, "Go to page"), ["Alt+G"]);
+        assert_eq!(
+            keys(Group::Page, "Go to page"),
+            own(&["Alt+G"], &["\u{2325}G"])
+        );
         assert_eq!(
             keys(Group::Table, "Insert table row below"),
-            ["Ctrl+Alt+Down"]
+            own(&["Ctrl+Alt+Down"], &["\u{2325}\u{2318}\u{2193}"])
         );
         assert_eq!(keys(Group::Notes, "Rename note"), ["F2"]);
-        assert_eq!(keys(Group::Space, "Write"), ["Enter"]);
+        assert_eq!(keys(Group::Space, "Write"), own(&["Enter"], &["\u{21a9}"]));
         // A row whose action has no binding is left out.
         assert!(rows.iter().all(|row| row.name != "Delete table"));
         assert!(rows.iter().all(|row| row.name != "New note page"));
@@ -1750,7 +1774,7 @@ mod tests {
                 .map(|row| row.name)
                 .collect()
         };
-        assert!(names("ctrl+b").contains(&"Bold"));
+        assert!(names(own(&["ctrl+b"], &["cmd+b"])[0]).contains(&"Bold"));
         assert!(names("zoom").contains(&"Zoom to it"));
         assert!(names("TABLE").contains(&"Next cell"), "by the group's name");
         assert!(names("nothing like this").is_empty());
@@ -1760,11 +1784,14 @@ mod tests {
     fn a_tooltip_is_its_name_then_its_keys() {
         let keymap = keymap();
         let bold = [Way::Bound(boxed::<e::Bold>, PAGE)];
-        assert_eq!(tip_text(&keymap, "Bold", &bold), "Bold \u{b7} Ctrl+B");
+        assert_eq!(
+            tip_text(&keymap, "Bold", &bold),
+            platform::keys_in("Bold \u{b7} Ctrl+B")
+        );
         let highlight = [Way::Bound(boxed::<e::HighlightText>, PAGE), TYPE_HIGHLIGHT];
         assert_eq!(
             tip_text(&keymap, "Highlight", &highlight),
-            "Highlight \u{b7} Ctrl+Shift+H, or type ==text=="
+            platform::keys_in("Highlight \u{b7} Ctrl+Shift+H, or type ==text==")
         );
         assert_eq!(
             tip_text(&keymap, "Hand", &[HOLD_SPACE]),

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use flumen_model::{BlockId, Library, Page, SpaceId, State, TaskId};
 use flumen_store::{HitAt, StoreEvent, Writer};
 use gpui::{
-    Action, App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, Role, SharedString,
-    WeakEntity, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, size,
+    Action, App, Bounds, Context, Entity, FocusHandle, Focusable, Role, SharedString, WeakEntity,
+    Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, size,
 };
 
 use crate::clock::Clock;
@@ -17,7 +17,7 @@ use crate::focus_page::FocusPage;
 use crate::keys;
 use crate::movement::MoveReminder;
 use crate::picker::Dismissed;
-use crate::platform::PathAnswer;
+use crate::platform::{KeyBinding, PathAnswer};
 use crate::reminders::ReminderScheduler;
 use crate::replay;
 use crate::report::{FocusReport, SearchSnapshot};

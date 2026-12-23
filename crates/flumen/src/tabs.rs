@@ -29,8 +29,8 @@ use flumen_model::{FolderId, Layout, NoteFilter, NoteSort, Page, Space, SpaceId}
 use flumen_store::Writer;
 use gpui::{
     Action, AnyElement, App, Bounds, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
-    KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollHandle, SharedString, Task,
-    WeakEntity, Window, actions, canvas, div, point, prelude::*, px, relative,
+    KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollHandle, SharedString, Task, WeakEntity,
+    Window, actions, canvas, div, point, prelude::*, px, relative,
 };
 
 pub use state::{Pane, Shows, Tab, Tabs};
@@ -42,6 +42,7 @@ use crate::keys;
 use crate::loads::{self, LoadQueue};
 use crate::pdf::PdfView;
 
+use crate::platform::KeyBinding;
 use crate::replay::probe;
 use crate::report::{FocusReport, Report, SessionSnapshot, TabsSnapshot};
 use crate::search::ToggleSearch;

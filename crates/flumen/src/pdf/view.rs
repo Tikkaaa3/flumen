@@ -19,10 +19,10 @@ use std::time::{Duration, Instant};
 use flumen_model::{Located, PdfFile, PdfSeen, SpaceId};
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, Corners, Entity, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, Role, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions,
-    canvas, div, fill, point, px, rgba, size,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, RenderImage, Role, ScrollDelta, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions, canvas, div,
+    fill, point, px, rgba, size,
 };
 
 use super::annots::Foreign;
@@ -35,6 +35,7 @@ use super::{PdfFiles, PdfReport, read_file};
 use crate::clock::Clock;
 use crate::editor::DocumentEditor;
 use crate::keys;
+use crate::platform::{KeyBinding, command_held};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Edited, Submitted, TextField, on_left};
@@ -2623,7 +2624,7 @@ impl PdfView {
                     return;
                 }
                 let delta = event.delta.pixel_delta(px(WHEEL_LINE));
-                if event.modifiers.control {
+                if command_held(&event.modifiers) {
                     let notches = match event.delta {
                         ScrollDelta::Lines(lines) => lines.y,
                         ScrollDelta::Pixels(p) => f32::from(p.y) / WHEEL_LINE,

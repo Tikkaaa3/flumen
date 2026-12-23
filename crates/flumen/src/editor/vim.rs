@@ -28,8 +28,8 @@ use super::motion::Dir;
 
 /// The key Vim reads from a keystroke, or `None` for one that stays the
 /// app's: anything with `Ctrl`, `Alt`, or the Windows key but `Ctrl` and
-/// one of `R D U F B V W` (`AltGr` letters are typed text), and keys that
-/// type nothing.
+/// one of `R D U F B V W` (`AltGr` letters, and a Mac's Option ones, are
+/// typed text), and keys that type nothing.
 pub fn key_of(keystroke: &Keystroke) -> Option<Key> {
     let m = keystroke.modifiers;
     if m.platform || m.function {
@@ -64,7 +64,7 @@ pub fn key_of(keystroke: &Keystroke) -> Option<Key> {
             return ctrl;
         }
     }
-    if m.control != m.alt {
+    if !crate::platform::types_text(&m) {
         return None;
     }
     let typed = keystroke.key_char.as_deref()?;

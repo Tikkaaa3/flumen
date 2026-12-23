@@ -22,7 +22,7 @@ use super::connect::text_button;
 use super::surface::{Frame, PagePoint, Spot};
 use super::{Caret, DocumentEditor};
 use crate::clock::Clock;
-use crate::platform::UI_FONT;
+use crate::platform::{self, UI_FONT};
 use crate::shell::{AppLibrary, OpenNote};
 use crate::text_field::{Cancelled, Submitted, TextField, on_left};
 use crate::theme::Theme;
@@ -563,16 +563,24 @@ impl DocumentEditor {
             .as_ref()
             .filter(|_| self.link_edit.is_none() && self.restore_offer.is_none())?;
         let (named, how) = match &hover.target {
-            LinkTarget::Web(url) => (url.as_str().to_owned(), tr("Ctrl+click to open")),
+            LinkTarget::Web(url) => (
+                url.as_str().to_owned(),
+                platform::keys_in(tr("Ctrl+click to open")),
+            ),
             LinkTarget::Note(note) => {
                 let library = self.library.read(cx);
                 let title = library.space(*note).map(link_title).unwrap_or_default();
                 match library.note_link_state(*note) {
-                    NoteLinkState::Live => (title, tr("Ctrl+click to open the note")),
-                    NoteLinkState::Trashed => (title, tr("In the Trash. Ctrl+click to restore it")),
+                    NoteLinkState::Live => {
+                        (title, platform::keys_in(tr("Ctrl+click to open the note")))
+                    }
+                    NoteLinkState::Trashed => (
+                        title,
+                        platform::keys_in(tr("In the Trash. Ctrl+click to restore it")),
+                    ),
                     NoteLinkState::Gone => (
                         tr("A note deleted for good").to_owned(),
-                        tr("It can’t be opened"),
+                        tr("It can’t be opened").to_owned(),
                     ),
                 }
             }
@@ -611,10 +619,13 @@ impl DocumentEditor {
         )
     }
 
-    /// Whether the pointer shows a hand: `Ctrl` held over a link.
+    /// Whether the pointer shows a hand: `Ctrl`, a Mac's Command, held over a
+    /// link.
     pub(super) fn link_cursor(&self, window: &Window) -> Option<gpui::CursorStyle> {
-        (self.hover_link.is_some() && window.modifiers().control && self.draw.is_none())
-            .then_some(gpui::CursorStyle::PointingHand)
+        (self.hover_link.is_some()
+            && platform::command_held(&window.modifiers())
+            && self.draw.is_none())
+        .then_some(gpui::CursorStyle::PointingHand)
     }
 }
 

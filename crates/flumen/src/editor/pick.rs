@@ -251,20 +251,25 @@ impl DocumentEditor {
 
     /// `Alt+Left` and `Alt+Right`: resizes a canvas's lone picked box, or a
     /// picked Pages image, by `by`, committed as a drag of its handle is.
-    pub(super) fn resize_by(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) {
+    /// False when neither is picked, so the key goes on.
+    pub(super) fn resize_by(
+        &mut self,
+        by: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.draw.is_some() && self.resize_drawn(by, window, cx) {
-            return;
+            return true;
         }
         if self.canvas.is_some() {
-            self.resize_pick(by, window, cx);
-            return;
+            return self.resize_pick(by, window, cx);
         }
         let frame = self.fresh_frame(window, cx);
         let Some(shown) = self
             .picked_spot(&frame)
             .and_then(|at| Some((frame.id(at.block), frame.picked_image(at)?.width())))
         else {
-            return;
+            return false;
         };
         let (block, start) = shown;
         self.resizing = Some(ImageResize {
@@ -273,7 +278,7 @@ impl DocumentEditor {
             start,
             width: self.image_width(block, start + px(by), cx),
         });
-        self.release_image_handle(window, cx);
+        self.release_image_handle(window, cx)
     }
 
     /// `width` in whole units, kept within the column and, by the aspect,

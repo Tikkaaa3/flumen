@@ -2814,6 +2814,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "the companion, whose keys these are, runs only on Windows"
+    )]
     fn a_tooltip_names_keys_the_bar_takes() {
         let mut keymap = gpui::Keymap::default();
         crate::keys::bind_all(&mut keymap);

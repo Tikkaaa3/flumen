@@ -26,6 +26,7 @@ use super::{
     Wheeled, ink,
 };
 use crate::motion;
+use crate::platform::command_held;
 use crate::report::{
     BoxLine, CanvasReport, CanvasSnapshot, ConnectionLine, ConnectorsLine, Report, StrokeLine,
 };
@@ -1029,7 +1030,7 @@ impl DocumentEditor {
 
     pub(super) fn canvas_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         self.on_canvas(cx, |canvas, viewport| {
-            if event.modifiers.control {
+            if command_held(&event.modifiers) {
                 canvas.notches += match event.delta {
                     ScrollDelta::Lines(lines) => lines.y / LINES_PER_NOTCH,
                     ScrollDelta::Pixels(pixels) => pixels.y / (WHEEL_LINE * LINES_PER_NOTCH),
@@ -1045,7 +1046,7 @@ impl DocumentEditor {
             }
             canvas.view.pan(by, viewport);
         });
-        if event.modifiers.control
+        if command_held(&event.modifiers)
             && let Some(canvas) = &self.canvas
         {
             let zoom = canvas.view.zoom();

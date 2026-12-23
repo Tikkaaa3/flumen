@@ -20,8 +20,7 @@ use flumen_model::{
     FolderId, Library, Persist, Space, SpaceId, TagId, TagName, Timestamp, TrashedFolder,
 };
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, KeyBinding, Role, Window, actions, div,
-    prelude::*, px,
+    Anchor, AnyElement, App, ClickEvent, Context, Role, Window, actions, div, prelude::*, px,
 };
 
 use super::ai_share::{self, ShareMove, Shared};
@@ -30,6 +29,7 @@ use super::tags::{Control, Popover};
 use super::tree::Row;
 use super::{Notice, SpacesPage};
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
+use crate::platform::{KeyBinding, command_held};
 use crate::replay::probe;
 use crate::theme::Theme;
 
@@ -674,10 +674,11 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) -> bool {
         let keys = event.modifiers;
+        // One of these or both, with no other.
+        let picking = u8::from(command_held(&keys)) + u8::from(keys.shift);
         if event.button != gpui::MouseButton::Left
-            || !(keys.control || keys.shift)
-            || keys.alt
-            || keys.platform
+            || picking == 0
+            || keys.number_of_modifiers() != picking
         {
             return false;
         }

@@ -7,11 +7,12 @@
 use std::collections::HashMap;
 
 use gpui::{
-    App, ElementId, FocusHandle, Global, InteractiveElement, KeyBinding, KeyDownEvent, MouseButton,
+    App, ElementId, FocusHandle, Global, InteractiveElement, KeyDownEvent, MouseButton,
     ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     actions, canvas,
 };
 
+use crate::platform::KeyBinding;
 use crate::theme::Theme;
 
 actions!(keys, [FocusNext, FocusPrev]);
@@ -32,13 +33,16 @@ pub trait Bind {
 
 impl Bind for App {
     fn bind_keys(&mut self, bindings: impl IntoIterator<Item = KeyBinding>) {
-        App::bind_keys(self, bindings)
+        App::bind_keys(
+            self,
+            bindings.into_iter().flat_map(crate::platform::bindings),
+        )
     }
 }
 
 impl Bind for gpui::Keymap {
     fn bind_keys(&mut self, bindings: impl IntoIterator<Item = KeyBinding>) {
-        self.add_bindings(bindings)
+        self.add_bindings(bindings.into_iter().flat_map(crate::platform::bindings))
     }
 }
 
@@ -58,6 +62,7 @@ pub fn bind_all(cx: &mut impl Bind) {
     crate::tabs::bind_keys(cx);
     crate::pdf::bind_keys(cx);
     crate::shell::bind_navigation_keys(cx);
+    crate::platform::bind_own_keys(cx);
 }
 
 pub fn bind_keys(cx: &mut impl crate::keys::Bind) {

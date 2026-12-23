@@ -17,8 +17,8 @@ use flumen_model::{
     Layout, Outcome, Page, Review, Side, Sight, SpaceId, StudyItems,
 };
 use gpui::{
-    AnyElement, App, Context, FocusHandle, Hsla, KeyBinding, KeyDownEvent, RenderImage, Role,
-    SharedString, Window, actions, div, prelude::*, px, relative,
+    AnyElement, App, Context, FocusHandle, Hsla, KeyDownEvent, RenderImage, Role, SharedString,
+    Window, actions, div, prelude::*, px, relative,
 };
 use image::Frame as ImageFrame;
 
@@ -31,6 +31,7 @@ use crate::images::Images;
 use crate::keys;
 use crate::loads;
 use crate::motion;
+use crate::platform::KeyBinding;
 use crate::replay::probe;
 use crate::report::{FocusReport, ReviewProgress, ReviewShows, ReviewSnapshot};
 use crate::shell::AppLibrary;

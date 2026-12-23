@@ -97,16 +97,16 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
     // Not on the Tasks page or a tag chip, whose F2 renames what they hold,
     // nor in a text field, such as the search, a PDF's find, or a row's
     // rename, where F2 does nothing.
-    cx.bind_keys([gpui::KeyBinding::new(
+    cx.bind_keys([crate::platform::KeyBinding::new(
         "f2",
         RenameNote,
         Some("!Tasks && !FilterChip && !TextField && !PdfFind && !Review"),
     )]);
     cx.bind_keys([
-        gpui::KeyBinding::new("down", SearchNext, Some(NOTES_SEARCH)),
-        gpui::KeyBinding::new("up", SearchPrev, Some(NOTES_SEARCH)),
-        gpui::KeyBinding::new("pagedown", SearchPageNext, Some(NOTES_SEARCH)),
-        gpui::KeyBinding::new("pageup", SearchPagePrev, Some(NOTES_SEARCH)),
+        crate::platform::KeyBinding::new("down", SearchNext, Some(NOTES_SEARCH)),
+        crate::platform::KeyBinding::new("up", SearchPrev, Some(NOTES_SEARCH)),
+        crate::platform::KeyBinding::new("pagedown", SearchPageNext, Some(NOTES_SEARCH)),
+        crate::platform::KeyBinding::new("pageup", SearchPagePrev, Some(NOTES_SEARCH)),
     ]);
 }
 

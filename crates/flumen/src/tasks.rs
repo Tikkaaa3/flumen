@@ -24,7 +24,7 @@ use flumen_model::{
 use flumen_store::Writer;
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    HoverListenerMode, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollHandle,
+    HoverListenerMode, MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollHandle,
     SharedString, Stateful, Subscription, Toggled, Window, actions, div, prelude::*, px,
 };
 
@@ -35,6 +35,7 @@ use crate::keys;
 use crate::loads::{Applied, LoadQueue, Queued, Settled};
 use crate::motion;
 use crate::picker::{self, Dismissed, PickKey, Picked, Picker};
+use crate::platform::KeyBinding;
 use crate::replay::probe;
 use crate::report::{CompletionLine, FadedLine, FocusReport, TaskLine, TasksSnapshot};
 use crate::shell::{AppLibrary, OpenLine};

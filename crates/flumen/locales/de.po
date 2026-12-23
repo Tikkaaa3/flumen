@@ -4322,12 +4322,6 @@ msgstr "Keine Tastenkombination mit diesem Namen oder diesen Tasten"
 msgid "Shortcuts"
 msgstr "Tastenkombinationen"
 
-#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
-#. Windows; typing an action's name or its keys filters the list.
-#: key_sheet.rs
-msgid "Windows bindings. Type a name or keys to find one."
-msgstr "Windows-Belegung. Name oder Tasten eintippen."
-
 #. A reason a note couldn't be opened, lower case, put into a longer message
 #. after a colon, such as "The note can’t be opened: {reason}".
 #: loads.rs
@@ -6010,6 +6004,12 @@ msgid_plural "{count} more. Type to find one."
 msgstr[0] "{count} weitere. Tippe, um eine zu finden."
 msgstr[1] "{count} weitere. Tippe, um eine zu finden."
 
+#. Subtitle of the keyboard shortcuts window on a Mac: typing an action's name or
+#. its keys filters the list. "One" is a shortcut.
+#: platform/macos/keys.rs
+msgid "Type a name or keys to find one."
+msgstr "Name oder Tasten eintippen."
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6048,6 +6048,12 @@ msgstr "Flumen kann deine letzten Änderungen nicht speichern. Wenn die Sitzung 
 #: platform/windows/end_session.rs
 msgid "Flumen is saving text you were typing. Try again in a moment."
 msgstr "Flumen speichert gerade Text, den du getippt hast. Versuche es gleich noch einmal."
+
+#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
+#. Windows; typing an action's name or its keys filters the list.
+#: platform/windows/keys.rs
+msgid "Windows bindings. Type a name or keys to find one."
+msgstr "Windows-Belegung. Name oder Tasten eintippen."
 
 #. The title of the system window that picks a folder of Markdown files to open
 #. as notes. A short imperative.

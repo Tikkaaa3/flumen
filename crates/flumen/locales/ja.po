@@ -4300,12 +4300,6 @@ msgstr "その名前またはキーのショートカットはありません"
 msgid "Shortcuts"
 msgstr "ショートカット"
 
-#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
-#. Windows; typing an action's name or its keys filters the list.
-#: key_sheet.rs
-msgid "Windows bindings. Type a name or keys to find one."
-msgstr "Windows のキー割り当てです。名前またはキーを入力して検索できます。"
-
 #. A reason a note couldn't be opened, lower case, put into a longer message
 #. after a colon, such as "The note can’t be opened: {reason}".
 #: loads.rs
@@ -5970,6 +5964,12 @@ msgid "{count} more. Type to find one."
 msgid_plural "{count} more. Type to find one."
 msgstr[0] "ほか {count} 件。入力して検索してください。"
 
+#. Subtitle of the keyboard shortcuts window on a Mac: typing an action's name or
+#. its keys filters the list. "One" is a shortcut.
+#: platform/macos/keys.rs
+msgid "Type a name or keys to find one."
+msgstr "名前またはキーを入力して検索できます。"
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6008,6 +6008,12 @@ msgstr "Flumen は最新の変更を保存できません。今セッション�
 #: platform/windows/end_session.rs
 msgid "Flumen is saving text you were typing. Try again in a moment."
 msgstr "Flumen は入力中のテキストを保存しています。少ししてからもう一度お試しください。"
+
+#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
+#. Windows; typing an action's name or its keys filters the list.
+#: platform/windows/keys.rs
+msgid "Windows bindings. Type a name or keys to find one."
+msgstr "Windows のキー割り当てです。名前またはキーを入力して検索できます。"
 
 #. The title of the system window that picks a folder of Markdown files to open
 #. as notes. A short imperative.

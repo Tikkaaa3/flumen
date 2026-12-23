@@ -4300,12 +4300,6 @@ msgstr "沒有名稱或按鍵相符的快速鍵"
 msgid "Shortcuts"
 msgstr "快速鍵"
 
-#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
-#. Windows; typing an action's name or its keys filters the list.
-#: key_sheet.rs
-msgid "Windows bindings. Type a name or keys to find one."
-msgstr "Windows 快速鍵。輸入名稱或按鍵即可尋找。"
-
 #. A reason a note couldn't be opened, lower case, put into a longer message
 #. after a colon, such as "The note can’t be opened: {reason}".
 #: loads.rs
@@ -5970,6 +5964,12 @@ msgid "{count} more. Type to find one."
 msgid_plural "{count} more. Type to find one."
 msgstr[0] "還有 {count} 項。輸入以尋找。"
 
+#. Subtitle of the keyboard shortcuts window on a Mac: typing an action's name or
+#. its keys filters the list. "One" is a shortcut.
+#: platform/macos/keys.rs
+msgid "Type a name or keys to find one."
+msgstr "輸入名稱或按鍵即可尋找。"
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6008,6 +6008,12 @@ msgstr "Flumen 無法儲存你最近的變更。現在結束工作階段會遺�
 #: platform/windows/end_session.rs
 msgid "Flumen is saving text you were typing. Try again in a moment."
 msgstr "Flumen 正在儲存你輸入的文字。請稍後再試。"
+
+#. Subtitle of the keyboard shortcuts window: these are the shortcuts on
+#. Windows; typing an action's name or its keys filters the list.
+#: platform/windows/keys.rs
+msgid "Windows bindings. Type a name or keys to find one."
+msgstr "Windows 快速鍵。輸入名稱或按鍵即可尋找。"
 
 #. The title of the system window that picks a folder of Markdown files to open
 #. as notes. A short imperative.
