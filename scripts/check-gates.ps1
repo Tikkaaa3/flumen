@@ -33,7 +33,8 @@ $embedded = @(git grep -hoE 'include_(str|bytes)!\("[^"]+\.md"\)' -- 'crates/*.r
 Check ($embedded.Count -ge 2 -and -not @($embedded | Where-Object { -not (Test-Path $_) })) "the embedded Markdown files are found ($($embedded.Count))"
 
 # `only` names the whole selection. `all` means every gate this script can
-# run. `with` names gates that must be among the selection.
+# run. `with` names gates that must be among the selection. `session` names
+# every gate it says to run by hand.
 $cases = @(
     @{ what = 'ordinary documentation'; files = 'README.md,CONTRIBUTING.md,docs/architecture.md,crates/flumen/locales/README.md'; only = @() }
     @{ what = 'the embedded skill'; files = 'crates/flumen/skill/flumen/SKILL.md'; only = @('check') }
@@ -46,12 +47,17 @@ $cases = @(
     @{ what = 'a migration'; files = 'crates/flumen-store/migrations/0044_cover.sql'; all = $true }
     @{ what = 'backup code'; files = 'crates/flumen-store/src/backup.rs'; with = @('check', 'check-backup', 'check-kills', 'check-save-fail') }
     @{ what = 'the quit question'; files = 'crates/flumen/src/quit_ask.rs'; with = @('check', 'check-save-fail') }
+    @{ what = 'a Mac file'; files = 'crates/flumen/src/platform/macos/window.rs'; only = @('check'); session = @() }
+    @{ what = 'a file of the UI framework''s Mac crate'; files = 'vendor/gpui-pre-apple/src/text_system.rs'; only = @('check'); session = @() }
+    @{ what = 'Mac files beside a shared one'; files = 'crates/flumen/src/platform/macos/window.rs,crates/flumen/src/platform/session_end.rs,vendor/gpui-pre-apple/src/text_system.rs'
+        only = @('check', 'check-save-fail', 'check-keyboard', 'check-a11y'); session = @('check-float-real') }
     @{ what = 'this check'; files = 'scripts/check-gates.ps1'; only = @('check', 'check-gates') }
 ) + @($embedded | ForEach-Object { @{ what = "embedded $(Split-Path $_ -Leaf)"; files = $_; only = @('check') } })
 $listed = $cases | ForEach-Object -ThrottleLimit 8 -Parallel {
     $out = & $using:pwsh -NoProfile -File $using:runner -List -Changed $_.files 2>&1 | ForEach-Object { "$_" }
     [pscustomobject]@{ What = $_.what; Exit = $LASTEXITCODE; Out = @($out)
-        Names = @($out | ForEach-Object { if ($_ -cmatch '^(\S+)\s+(first|beside|alone)\s') { $Matches[1] } }) }
+        Names = @($out | ForEach-Object { if ($_ -cmatch '^(\S+)\s+(first|beside|alone)\s') { $Matches[1] } })
+        Session = @($out | ForEach-Object { if ($_ -cmatch '^(\S+)\s+needs a session') { $Matches[1] } }) }
 }
 $every = @(& $pwsh -NoProfile -File $runner -List -All | ForEach-Object { ($_ -split '\s+')[0] })
 Check ($every.Count -ge 30 -and $every -contains 'check' -and $every -contains 'check-kills') "-All lists every gate ($($every.Count))"
@@ -61,6 +67,10 @@ foreach ($case in $cases) {
     $missing = @($want | Where-Object { $got.Names -notcontains $_ })
     $extra = if ($case.with) { @() } else { @($got.Names | Where-Object { $want -notcontains $_ }) }
     Check ($got.Exit -eq 0 -and -not $missing -and -not $extra) "$($case.what) selects $(if ($case.all) { 'every gate' } elseif ($want) { $want -join ', ' } else { 'no gate' })$(if ($missing) { ", missing $($missing -join ', ')" })$(if ($extra) { ", extra $($extra -join ', ')" })$(if ($got.Exit) { ": $($got.Out -join ' ')" })"
+    if ($case.Contains('session')) {
+        $byHand = $got.Session -join ', '
+        Check ($got.Exit -eq 0 -and $byHand -eq ($case.session -join ', ')) "$($case.what) lists $(if ($byHand) { $byHand } else { 'nothing' }) to run by hand"
+    }
 }
 
 # --- Runs ---

@@ -34,6 +34,9 @@ $needNothing = @('docs/**', '**/*.md')
 # Markdown the app embeds with include_str! (mcp/skill.rs), which the build
 # and the skill's tests in check.ps1 read. $needNothing never skips it.
 $embedded = @('crates/flumen/skill/**')
+# Code only a Mac compiles. A change there can't reach a Windows build, so it
+# selects check alone, whatever the gates list.
+$macOnly = @('crates/flumen/src/platform/macos/**', 'vendor/gpui-pre-apple/**')
 
 # Paths that every gate depends on: the model, the store and its examples
 # the checks seed and dump with, the replay runner and the reports every
@@ -70,7 +73,7 @@ $pdf = @('crates/flumen/src/pdf/**', 'crates/flumen/build.rs', 'crates/flumen/ex
 $gates = @(
     @{ Name = 'check'; Run = 'first'; Args = @()
         Paths = @($embedded, 'crates/*/tests/**', '**/*_tests.rs', 'crates/flumen-model/src/timer/tests.rs',
-            'crates/flumen-model/src/library/fixture.rs', 'crates/flumen/src/platform/macos/**', 'crates/*/src/platform/macos.rs',
+            'crates/flumen-model/src/library/fixture.rs', 'crates/*/src/platform/macos.rs',
             'scripts/fetch-pdfium.sh', 'spikes/**', 'scripts/check.ps1', 'scripts/check-gates.ps1', '.gitignore', '.gitattributes') }
     @{ Name = 'check-gates'; Run = 'beside'; Args = @()
         Paths = @('scripts/check-gates.ps1', 'crates/flumen/src/mcp/skill.rs') }
@@ -224,6 +227,7 @@ if ($All) {
     foreach ($file in $changed) {
         if ((Find-Glob $file $needNothing) -and -not (Find-Glob $file $embedded)) { continue }
         if (-not $why.Contains('check')) { $why['check'] = $file }
+        if (Find-Glob $file $macOnly) { continue }
         $hit = $false
         $testOnly = [bool](Find-Glob $file $checkOnly)
         foreach ($g in $runnable) {
