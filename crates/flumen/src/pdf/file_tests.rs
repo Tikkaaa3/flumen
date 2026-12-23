@@ -75,7 +75,7 @@ fn foreign(pdf: &[u8], dropped: &BTreeSet<String>) -> Vec<Foreign> {
     let (key, opened) = engine.open(pdf.to_vec());
     opened.recv_blocking().unwrap().unwrap();
     let (_, found) = engine
-        .foreign(key, 0, dropped.clone())
+        .foreign(key, 0, dropped.clone(), None)
         .recv_blocking()
         .unwrap()
         .unwrap();

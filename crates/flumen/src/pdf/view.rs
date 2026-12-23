@@ -21,12 +21,14 @@ use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, Corners, Entity, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, Role, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, actions, canvas, div,
-    fill, point, px, rgba, size,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions,
+    canvas, div, fill, point, px, rgba, size,
 };
 
 use super::annots::Foreign;
-use super::engine::{DocKey, Engine, OpenFailed, PageSize, Rendered, TextChar, Want, Wanted};
+use super::engine::{
+    DocKey, Engine, InView, OpenFailed, PageSize, Rendered, SKIPPED, TextChar, Want, Wanted,
+};
 use super::marks::Pages;
 use super::{PdfFiles, PdfReport, read_file};
 
@@ -35,7 +37,7 @@ use crate::editor::DocumentEditor;
 use crate::keys;
 use crate::replay::probe;
 use crate::shell::AppLibrary;
-use crate::text_field::{Cancelled, Edited, Submitted, TextField};
+use crate::text_field::{Cancelled, Edited, Submitted, TextField, on_left};
 use crate::theme::Theme;
 
 actions!(
@@ -62,6 +64,7 @@ actions!(
         PdfSaveCopy,
         PdfDeletePicked,
         PdfDraw,
+        PdfGoToPage,
     ]
 );
 
@@ -79,6 +82,8 @@ pub fn bind_keys(cx: &mut impl crate::keys::Bind) {
         KeyBinding::new("ctrl--", PdfZoomOut, context),
         KeyBinding::new("ctrl-0", PdfFitWidth, context),
         KeyBinding::new("ctrl-f", PdfFind, context),
+        // `Ctrl+G` groups the marks picked on a page.
+        KeyBinding::new("alt-g", PdfGoToPage, context),
         KeyBinding::new("ctrl-c", PdfCopy, pane),
         KeyBinding::new("ctrl-a", PdfSelectAll, pane),
         KeyBinding::new("ctrl-z", crate::editor::Undo, pane),
@@ -125,8 +130,14 @@ const ZOOM_MIN: f32 = 0.25;
 const ZOOM_MAX: f32 = 5.;
 const ZOOM_STEP: f32 = 1.25;
 const WHEEL_LINE: f32 = 26.;
+/// How tall the page number field's line is.
+const PAGE_LINE: f32 = 18.;
 /// About how wide Save to file is beside undo and redo, with its gap.
 const SAVE_WIDTH: f32 = 118.;
+/// Where Save to file sits from the pane's top under the floating corner.
+const SAVE_UNDER: f32 = 92.;
+/// The room over a page gone to by its number, under the page bar.
+const UNDER_BAR: f32 = 8.;
 /// What rendered pages may hold in memory. Past it the pages used longest
 /// ago go, never one in view.
 pub(super) const CACHE_BYTES: usize = 192 * 1024 * 1024;
@@ -225,6 +236,13 @@ struct Find {
     current: Option<usize>,
 }
 
+/// The page number's field, while a page to go to is typed.
+struct PageField {
+    field: Entity<TextField>,
+    /// Closes it once the keys go elsewhere.
+    _left: Subscription,
+}
+
 struct Rendering {
     image: Arc<RenderImage>,
     bytes: usize,
@@ -266,6 +284,8 @@ pub struct PdfView {
     held: usize,
     requested: HashSet<Want>,
     wanted: Wanted,
+    /// The pages in view, whose texts and annotations are worth reading.
+    in_view: InView,
     /// Drawn on the GPU and no longer cached, which only a window frees.
     drops: Vec<Arc<RenderImage>>,
     texts: HashMap<u32, Arc<Vec<TextChar>>>,
@@ -279,6 +299,14 @@ pub struct PdfView {
     first_page: Option<Duration>,
     /// A page to show once the PDF has opened, as a search hit asks.
     pending_page: Option<u32>,
+    /// The page last gone to, and the scroll that showed it: it is the
+    /// page the pane is at until the pages move.
+    went: Option<(usize, f32)>,
+    /// The page number the last frame showed, for the report.
+    page_said: Option<usize>,
+    page_field: Option<PageField>,
+    /// The scrollbar down the pages.
+    page_scrollbar: std::rc::Rc<crate::scrollbar::State>,
     /// The editor of what is drawn on the pages, once the note's document
     /// is in memory.
     editor: Option<Entity<DocumentEditor>>,
@@ -358,6 +386,7 @@ impl PdfView {
             held: 0,
             requested: HashSet::new(),
             wanted: Arc::new(Mutex::new(HashSet::new())),
+            in_view: Arc::new(Mutex::new(0..0)),
             drops: vec![],
             texts: HashMap::new(),
             texts_asked: HashSet::new(),
@@ -368,6 +397,10 @@ impl PdfView {
             opened: Instant::now(),
             first_page: None,
             pending_page: None,
+            went: None,
+            page_said: None,
+            page_field: None,
+            page_scrollbar: Default::default(),
             editor: None,
             pushed: None,
             editor_pressed: false,
@@ -623,6 +656,9 @@ impl PdfView {
         if let Ok(mut wanted) = self.wanted.lock() {
             wanted.clear();
         }
+        if let Ok(mut in_view) = self.in_view.lock() {
+            *in_view = 0..0;
+        }
     }
 
     /// Lets the GPU copies go, as a closed tab does.
@@ -759,6 +795,28 @@ impl PdfView {
         Some((ix, ((y - tops[ix]) / height).clamp(0., 1.)))
     }
 
+    /// The page the pane is at, from 0: the one last gone to while the
+    /// pages stay where that put them, else the one that fills most of the
+    /// view.
+    fn page_at(&self) -> Option<usize> {
+        let doc = self.doc()?;
+        if let Some((ix, y)) = self.went
+            && y == self.scroll.y
+            && ix < doc.pages.len()
+        {
+            return Some(ix);
+        }
+        let (tops, whole) = self.tops();
+        let (_, view_h) = self.view_size();
+        let scale = self.scale();
+        let spans: Vec<(f32, f32)> = tops
+            .into_iter()
+            .zip(&doc.pages)
+            .map(|(top, page)| (top, page.height * scale))
+            .collect();
+        page_in_view(&spans, self.scroll.y, view_h, whole)
+    }
+
     /// The zoom the pane shows: the note's own, or fit width when `fit` is
     /// on and the widest page at the note's zoom is wider than the pane.
     /// Fitting scales the pages, so every mark keeps its place on its page.
@@ -817,13 +875,21 @@ impl PdfView {
         cx.notify();
     }
 
-    /// What the pane's undo and zoom show: the zoom, and undo and redo
-    /// once the marks can be drawn.
+    /// What the pane's undo and zoom show: the page and the zoom, and undo
+    /// and redo once the marks can be drawn.
     pub fn corner(&self) -> crate::editor::Corner {
         crate::editor::Corner {
             page: None,
             zoom: self.zoom_label().into(),
             undo: self.editor.is_some(),
+            pages: self
+                .page_at()
+                .zip(self.doc())
+                .map(|(ix, doc)| crate::editor::PageAt {
+                    page: ix + 1,
+                    count: doc.pages.len(),
+                    field: self.page_field.as_ref().map(|open| open.field.clone()),
+                }),
         }
     }
 
@@ -836,8 +902,10 @@ impl PdfView {
     /// Settles where the page bar is this frame, before the pane draws
     /// it: away while the pages scroll down, back as they scroll up or
     /// reach the top, and shown while the pointer is in its strip, a key is
-    /// on one of its controls, the Zoom dialog is open, or the page holds
-    /// it (`held`: a menu, panel or picker from the bar). With the Ribbon,
+    /// on one of its controls, the Zoom dialog or the page number's field is
+    /// open, the scrollbar is dragged, so the page number shows then, or the
+    /// page holds it (`held`: a menu, panel or picker from the bar). With the
+    /// Ribbon,
     /// and in History, it stays.
     pub fn settle_bar(&mut self, held: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.in_history || crate::theme::ribbon() {
@@ -849,6 +917,8 @@ impl PdfView {
         self.bar_slide.scrolled(self.scroll.y, self.zoom);
         let held = held
             || self.zoom_menu
+            || self.page_field.is_some()
+            || self.page_scrollbar.held()
             || self
                 .bar_keys
                 .iter()
@@ -906,6 +976,10 @@ impl PdfView {
                 self.zoom_menu = true;
                 cx.notify();
             }
+            PaneDoes::GoToPage => {
+                self.open_page_field(window, cx);
+                return;
+            }
             PaneDoes::Undo | PaneDoes::Redo => {
                 if let Some(editor) = self.editor.clone() {
                     editor.update(cx, |editor, cx| editor.press_pane(does, window, cx));
@@ -939,7 +1013,8 @@ impl PdfView {
             return div()
                 .absolute()
                 .bottom(px(8.))
-                .right(px(10.))
+                // Clear of the scrollbar.
+                .right(crate::editor::CLUSTER_RIGHT)
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -1018,7 +1093,36 @@ impl PdfView {
                 .into_any_element();
         }
         let lift = lift.then_some(dock_two);
-        crate::editor::cluster(corner, self.pane_mark, save, lift, press, theme, cx)
+        // In a pane too narrow for Save to file beside the corner, it sits
+        // under it.
+        let beside = crate::editor::cluster_width(&corner, self.pane_mark.is_some())
+            + SAVE_WIDTH
+            + 2. * f32::from(crate::editor::CLUSTER_RIGHT);
+        if save.is_none() || width <= 0. || beside <= width {
+            return crate::editor::cluster(corner, self.pane_mark, save, lift, press, theme, cx);
+        }
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .child(crate::editor::cluster(
+                corner,
+                self.pane_mark,
+                None,
+                lift,
+                press,
+                theme,
+                cx,
+            ))
+            .children(save.map(|save| {
+                div()
+                    .absolute()
+                    .top(px(SAVE_UNDER))
+                    .right(crate::editor::CLUSTER_RIGHT)
+                    .child(save)
+            }))
+            .into_any_element()
     }
 
     fn zoom_by(&mut self, step: f32, cx: &mut Context<Self>) {
@@ -1069,6 +1173,53 @@ impl PdfView {
         )
     }
 
+    /// The scrollbar down the pages' right edge while they are taller than
+    /// the pane, as a note page has. It starts under the page bar even while
+    /// that is away, so the bar coming back never moves a thumb being
+    /// dragged.
+    fn page_bar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let top = match self.under_page_bar() {
+            true => px(crate::editor::PAGE_BAR),
+            false => px(0.),
+        };
+        let (read, write) = (cx.entity().downgrade(), cx.entity().downgrade());
+        crate::scrollbar::bar(
+            top,
+            move |cx| read.upgrade()?.read(cx).along(),
+            move |top, cx| {
+                if let Some(view) = write.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.went = None;
+                        view.scroll.y = top;
+                        view.clamp_scroll();
+                        PdfReport::scrolled(cx);
+                        cx.notify();
+                    });
+                }
+            },
+            self.page_scrollbar.clone(),
+        )
+    }
+
+    /// Whether the page bar lies over the pane's top, as in the Dock style.
+    fn under_page_bar(&self) -> bool {
+        !self.in_history && !crate::theme::ribbon()
+    }
+
+    /// What the pane shows down its length, in logical pixels: all the
+    /// pages, and the part in view.
+    fn along(&self) -> Option<crate::scrollbar::Along> {
+        self.doc()?;
+        self.bounds?;
+        let (_, view_h) = self.view_size();
+        Some(crate::scrollbar::Along {
+            from: 0.,
+            to: self.tops().1,
+            top: self.scroll.y,
+            span: view_h,
+        })
+    }
+
     /// Scrolls sideways by `dx`, within pages wider than the pane.
     fn scroll_across(&mut self, dx: f32, cx: &mut Context<Self>) {
         self.scroll.x += dx;
@@ -1091,6 +1242,7 @@ impl PdfView {
     }
 
     fn scroll_by(&mut self, dy: f32, cx: &mut Context<Self>) {
+        self.went = None;
         self.scroll.y += dy;
         self.clamp_scroll();
         PdfReport::scrolled(cx);
@@ -1111,8 +1263,77 @@ impl PdfView {
         if let Some(top) = tops.get(ix) {
             self.scroll.y = top + y * self.scale() - MARGIN;
             self.clamp_scroll();
+            self.went = Some((ix, self.scroll.y));
             cx.notify();
         }
+    }
+
+    /// `Alt+G` or a press on the page number: a field in the number's place,
+    /// with the number selected so typing replaces it. `Enter` goes to the
+    /// page typed; `Escape`, or the keys going elsewhere, closes the field
+    /// and moves nothing. An earlier version in History shows no number.
+    fn open_page_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.page_at().filter(|_| !self.in_history) else {
+            return cx.propagate();
+        };
+        if self.page_field.is_none() {
+            let size = match crate::theme::ribbon() {
+                true => crate::editor::RIBBON_TEXT_SIZE,
+                false => crate::ui::TEXT_SM,
+            };
+            let field = cx.new(|cx| {
+                TextField::new(" ", cx)
+                    .named(tx("Go to page"))
+                    .in_bar(size, PAGE_LINE)
+            });
+            cx.subscribe_in(&field, window, |view, field, _: &Submitted, window, cx| {
+                view.page_field = None;
+                let typed = field.read(cx).text().to_owned();
+                view.go_to_typed(&typed, cx);
+                window.focus(&view.focus, cx);
+                cx.notify();
+            })
+            .detach();
+            cx.subscribe_in(&field, window, |view, _, _: &Cancelled, window, cx| {
+                view.page_field = None;
+                window.focus(&view.focus, cx);
+                cx.notify();
+            })
+            .detach();
+            let left = on_left(&field, window, cx, |view: &mut Self, _, cx| {
+                if view.page_field.take().is_some() {
+                    cx.notify();
+                }
+            });
+            self.page_field = Some(PageField { field, _left: left });
+        }
+        if let Some(open) = &self.page_field {
+            open.field.update(cx, |field, cx| {
+                field.set_text(&(page + 1).to_string(), cx);
+                field.select_whole(cx);
+            });
+            window.focus(&open.field.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows the page `typed` names from its top, clear of the page bar, or
+    /// the nearest one when the PDF has no such page. What is no number
+    /// moves nothing.
+    fn go_to_typed(&mut self, typed: &str, cx: &mut Context<Self>) {
+        let count = self.doc().map_or(0, |doc| doc.pages.len());
+        let Some(ix) = typed_page(typed, count) else {
+            PdfReport::went(cx, typed, None);
+            return;
+        };
+        let room = match self.under_page_bar() {
+            true => crate::editor::PAGE_BAR + UNDER_BAR,
+            false => MARGIN,
+        };
+        self.show_page(ix, (MARGIN - room) / self.scale(), cx);
+        let top = self.tops().0.get(ix).map_or(0., |top| top - self.scroll.y);
+        PdfReport::went(cx, typed, Some((ix + 1, top)));
+        PdfReport::scrolled(cx);
     }
 
     fn set_bounds(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
@@ -1140,6 +1361,11 @@ impl PdfView {
             self.own = self.own.or(Some(self.fit_zoom()));
             self.zoom = self.shown_zoom();
             self.scroll = point(0., 0.);
+            // A page asked for before the pages had a pane, as a search hit
+            // in a closed PDF does.
+            if let Some((ix, _)) = self.went {
+                self.show_page(ix, 0., cx);
+            }
         } else if self.doc().is_some() {
             self.refit();
         }
@@ -1163,6 +1389,9 @@ impl PdfView {
         if let Ok(mut wanted) = self.wanted.lock() {
             *wanted = wants.iter().copied().collect();
         }
+        if let Ok(mut pages) = self.in_view.lock() {
+            *pages = in_view.start as u32..in_view.end as u32;
+        }
         let engine = cx.global::<Engine>().clone();
         for want in wants {
             if self.cache.contains_key(&want) {
@@ -1179,11 +1408,23 @@ impl PdfView {
                 crate::report::PDF_RENDERS_ASKED.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                 let _ = view.update(cx, |view, cx| {
                     view.requested.remove(&want);
-                    if let Ok(Ok(rendered)) = rendered
-                        && view.doc().is_some_and(|doc| doc.key == key)
-                    {
-                        view.keep(want, rendered, cx);
-                        cx.notify();
+                    if view.doc().is_none_or(|doc| doc.key != key) {
+                        return;
+                    }
+                    match rendered {
+                        Ok(Ok(rendered)) => {
+                            view.keep(want, rendered, cx);
+                            cx.notify();
+                        }
+                        // Skipped while it was out of view, and back since:
+                        // the next frame asks again.
+                        Ok(Err(why))
+                            if why == SKIPPED
+                                && view.wanted.lock().is_ok_and(|w| w.contains(&want)) =>
+                        {
+                            cx.notify()
+                        }
+                        _ => {}
                     }
                 });
             })
@@ -1194,19 +1435,35 @@ impl PdfView {
             if !self.texts_asked.insert(page) {
                 continue;
             }
-            let answer = engine.text(key, page);
+            let answer = engine.text(key, page, Some(self.in_view.clone()));
             cx.spawn(async move |view, cx| {
                 let chars = answer.recv().await;
                 let _ = view.update(cx, |view, cx| {
-                    if let Ok(Ok(chars)) = chars
-                        && view.doc().is_some_and(|doc| doc.key == key)
-                    {
-                        view.texts.insert(page, Arc::new(chars));
-                        cx.notify();
+                    if view.doc().is_none_or(|doc| doc.key != key) {
+                        return;
+                    }
+                    match chars {
+                        Ok(Ok(chars)) => {
+                            view.texts.insert(page, Arc::new(chars));
+                            cx.notify();
+                        }
+                        Ok(Err(why)) if why == SKIPPED => {
+                            view.texts_asked.remove(&page);
+                            view.ask_again(page, cx);
+                        }
+                        _ => {}
                     }
                 });
             })
             .detach();
+        }
+    }
+
+    /// Draws again when `page`, whose read was skipped while it was out of
+    /// view, is back, so the next frame asks for it again.
+    fn ask_again(&self, page: u32, cx: &mut Context<Self>) {
+        if self.in_view.lock().is_ok_and(|pages| pages.contains(&page)) {
+            cx.notify();
         }
     }
 
@@ -1246,6 +1503,7 @@ impl PdfView {
             };
             self.evict(oldest);
         }
+        PdfReport::holds(cx, self.held);
         if self.first_page.is_none() {
             self.first_page = Some(self.opened.elapsed());
             PdfReport::first_page(cx, self.opened.elapsed());
@@ -1365,7 +1623,7 @@ impl PdfView {
             for page in pages {
                 runs.push(match here.get(&page) {
                     Some(chars) => Run::new(page, chars, range),
-                    None => match engine.text(key, page).recv().await {
+                    None => match engine.text(key, page, None).recv().await {
                         Ok(Ok(chars)) => Run::new(page, &chars, range),
                         _ => Run::new(page, &[], range),
                     },
@@ -1680,6 +1938,8 @@ impl PdfView {
             }
             None => {}
         }
+        // The match's page is the one gone to, however little of it shows.
+        self.went = Some((page as usize, self.scroll.y));
         cx.notify();
     }
 
@@ -1924,7 +2184,7 @@ impl PdfView {
             .and_then(|s| s.title().map(|t| t.as_str().to_owned()))
             .unwrap_or_default();
         format!(
-            "pdf-view space={:?} state={} pages={} zoom={:.3} fit={} own={:.3} fitted={} scroll={:.0} scroll-x={:.0} most-x={:.0} shown={}..{} rendered={} held-mb={:.1} autoscroll={} selection={:?} notice={:?}{find}{}",
+            "pdf-view space={:?} state={} pages={} zoom={:.3} fit={} own={:.3} fitted={} scroll={:.0} scroll-x={:.0} most-x={:.0} shown={}..{} rendered={} held-mb={:.1} autoscroll={} selection={:?} notice={:?}{find}{} page={}",
             name,
             self.state.name(),
             self.doc().map_or(0, |d| d.pages.len()),
@@ -1943,6 +2203,7 @@ impl PdfView {
             self.selected_text(),
             self.notice.as_deref().unwrap_or(""),
             self.marks_snapshot(cx),
+            self.page_at().map_or("-".into(), |ix| (ix + 1).to_string()),
         )
     }
 }
@@ -1987,6 +2248,51 @@ pub(super) fn plan_wants(
     wants
 }
 
+/// The page a view is at, from 0, of pages that each start and are as tall
+/// as `spans` says: the one that fills most of the `view` from `top` down,
+/// the first of equals. At the very top it is the first page, and at the
+/// end of the `whole` the last.
+pub(super) fn page_in_view(spans: &[(f32, f32)], top: f32, view: f32, whole: f32) -> Option<usize> {
+    let last = spans.len().checked_sub(1)?;
+    if top <= 0.5 {
+        return Some(0);
+    }
+    if top >= whole - view - 0.5 {
+        return Some(last);
+    }
+    let first = spans
+        .partition_point(|&(at, _)| at <= top)
+        .saturating_sub(1);
+    let mut best = (first, 0.);
+    for (ix, &(at, tall)) in spans.iter().enumerate().skip(first) {
+        if at >= top + view {
+            break;
+        }
+        let shown = (at + tall).min(top + view) - at.max(top);
+        if shown > best.1 + 0.5 {
+            best = (ix, shown);
+        }
+    }
+    Some(best.0)
+}
+
+/// The page, from 0, that `typed` names in a PDF of `count` pages: a whole
+/// number outside it is the nearest page, and anything else names none.
+pub(super) fn typed_page(typed: &str, count: usize) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    let typed = typed.trim();
+    let digits = typed.strip_prefix(['+', '-']).unwrap_or(typed);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if typed.starts_with('-') {
+        return Some(0);
+    }
+    // Too many digits for a number is past the last page too.
+    let page = digits.parse::<usize>().unwrap_or(usize::MAX);
+    Some(page.saturating_sub(1).min(last))
+}
+
 fn distance(c: &TextChar, x: f32, y: f32) -> f32 {
     let dx = if x < c.rect[0] {
         c.rect[0] - x
@@ -2028,6 +2334,12 @@ impl Render for PdfView {
         // Scrolling redraws only the pages, so the bar settles here too.
         self.settle_bar(self.bar_held, window, cx);
         self.follow_marks(cx);
+        let page = self.page_at();
+        if let (true, Some(ix), Some(doc)) = (page != self.page_said, page, self.doc()) {
+            let shown = self.bar_slide.away() == 0.;
+            PdfReport::page_shown(cx, ix + 1, doc.pages.len(), shown);
+        }
+        self.page_said = page;
         let theme = *cx.global::<Theme>();
         let body = match &self.state {
             State::Ready(_) => self.pages(window, cx),
@@ -2079,6 +2391,7 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &PdfZoomOut, _, cx| v.zoom_by(1. / ZOOM_STEP, cx)))
             .on_action(cx.listener(|v, _: &PdfFitWidth, _, cx| v.fit_width(cx)))
             .on_action(cx.listener(|v, _: &PdfFind, w, cx| v.open_find(w, cx)))
+            .on_action(cx.listener(|v, _: &PdfGoToPage, w, cx| v.open_page_field(w, cx)))
             .on_action(cx.listener(|v, _: &PdfCopy, _, cx| v.copy(cx)))
             .on_action(cx.listener(|v, _: &PdfSelectAll, _, cx| v.select_all(cx)))
             .on_action(cx.listener(|v, _: &crate::editor::Undo, w, cx| {
@@ -2285,6 +2598,7 @@ impl PdfView {
             .child(surface)
             .child(self.follow_pointer(cx))
             .children(self.marks_layer())
+            .child(self.page_bar(cx))
             .child(self.sideways_bar(cx))
             .child(probe("pdf-view", 0))
             .children(self.context_menu(&theme, cx))

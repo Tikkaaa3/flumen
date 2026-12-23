@@ -22,7 +22,7 @@ use super::{PdfView, Run, State};
 use crate::editor::DocumentEditor;
 use crate::keys;
 use crate::pdf::annots::Annot;
-use crate::pdf::engine::Engine;
+use crate::pdf::engine::{Engine, SKIPPED};
 use crate::pdf::{PdfAnswer, PdfFiles, PdfReport, read_file};
 use crate::replay::{probe, probing};
 use crate::theme::Theme;
@@ -219,15 +219,23 @@ impl PdfView {
             if !self.foreign_asked.insert(page) {
                 continue;
             }
-            let answer = engine.foreign(key, page, dropped.clone());
+            let answer = engine.foreign(key, page, dropped.clone(), Some(self.in_view.clone()));
             cx.spawn(async move |view, cx| {
                 let found = answer.recv().await;
                 let _ = view.update(cx, |view, cx| {
-                    if let Ok(Ok((_, found))) = found
-                        && view.doc().is_some_and(|doc| doc.key == key)
-                    {
-                        view.foreign.insert(page, found);
-                        cx.notify();
+                    if view.doc().is_none_or(|doc| doc.key != key) {
+                        return;
+                    }
+                    match found {
+                        Ok(Ok((_, found))) => {
+                            view.foreign.insert(page, found);
+                            cx.notify();
+                        }
+                        Ok(Err(why)) if why == SKIPPED => {
+                            view.foreign_asked.remove(&page);
+                            view.ask_again(page, cx);
+                        }
+                        _ => {}
                     }
                 });
             })

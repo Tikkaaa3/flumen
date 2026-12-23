@@ -6,6 +6,9 @@
 # listing the kept copy. Then the linked file moves, and Locate finds it
 # again with its tag and star; the kept PDF goes to the Trash and is deleted
 # for good, which removes its copy; and a restart finds the same notes.
+# Then a 300-page PDF: its page number as it scrolls, zooms and finds, going
+# to a page by its number, and its scrollbar dragged from end to end, with
+# the pages drawn and held on the way counted.
 #   pwsh -File scripts/check-pdfs.ps1
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion, drives the window with
@@ -193,6 +196,72 @@ $row = Rows $run 'paper.pdf' | Select-Object -Last 1
 Check ($row -like '* kind=pdf star=true tags=`["papers"`] *') "the restart keeps its star and tag ($row)"
 $db = & "$examples\check_db.exe" $dir
 Check ($db -eq 'integrity=ok foreign-key-problems=0 task-problems=0') "the database is clean ($db)"
+
+# 12. A long PDF's page number, and going to a page by its number. The
+# report's lines come in the order things happened.
+$long = Join-Path $files 'long.pdf'
+& "$examples\make_pdf.exe" $long 300 'needle=250' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'make_pdf failed' }
+$dir = Join-Path $Data 'long'
+$ribbon = $Toolbar -eq 'ribbon'
+function GoTo([string]$typed, [string]$then = 'enter') { Key 'alt-g'; Wait 'page-field'; Text $typed; Key $then; Pause 250 }
+$steps = @(
+    Wait 'home-content'
+    @{ pdf = 'open'; path = $long }; Wait 'pdf-ready'; Pause 300
+    Key 'end'; Pause 250; Key 'home'; Pause 250
+    GoTo '150'
+    # Escape, and what is no number, move nothing.
+    GoTo '20' 'escape'
+    GoTo 'abc'
+    GoTo '999'; GoTo '0'
+    # The number itself, once a little scrolling up brings the bar back.
+    GoTo '60'
+    @{ scroll = 'pdf-view'; notches = -1 }; Wait 'page-number'; Pause 250; Click 'page-number'; Wait 'page-field'; Text '42'; Key 'enter'; Pause 250
+    # Zooming keeps the page, and a page of wheel turns goes on to the next.
+    Key 'ctrl-='; Pause 250; Key 'ctrl--'; Pause 250
+    foreach ($k in 1..6) { @{ scroll = 'pdf-view'; notches = 2 } }; Pause 250
+    Key 'ctrl-f'; Text 'needle'; Pause 900; Key 'escape'; Pause 250
+    Key 'ctrl-w'; Pause 300
+)
+$run = Invoke-Flumen $dir (Save-Replay 'pages' $steps)
+Check (Ran $run $steps) 'the replay of the long PDF ran'
+$top = if ($ribbon) { 24 } else { 50 }
+$went = (Lines $run 'pdf-went *') -join '; '
+$wanted = @("typed=`"150`" page=150 top=$top", 'typed="abc" page=-', 'typed="999" page=300 top=*', 'typed="0" page=1 top=*',
+    "typed=`"60`" page=60 top=$top", "typed=`"42`" page=42 top=$top" | ForEach-Object { "pdf-went $_" }) -join '; '
+Check ($went -like $wanted) "a typed page shows from its top, one outside the PDF is the nearest, no number goes nowhere, and Escape sends none ($went)"
+$pages = @(Lines $run 'pdf-page *' | ForEach-Object { if ($_ -match '^pdf-page page=(\d+) of=300 ') { $Matches[1] } })
+Check (($pages -join ',') -match '^1,300,1,150,300,1,60,(59,)?42,43,250$') "the page number follows End, Home, the pages gone to, a scroll, a zoom, and Find ($($pages -join ','))"
+
+# 13. A search hit in the closed PDF opens it on the hit's page. Then its scrollbar, dragged to the end, back to the start, and slowly down
+# through the pages.
+$drag = { param([int]$by, [int]$after = 400) @{ press = 'vscroll-thumb'; by = @(0, $by); after = $after } }
+$steps = @(
+    Wait 'home-content'; Key 'ctrl-k'; Text 'needle'; Pause 900; Key 'enter'; Wait 'pdf-ready'; Pause 500
+    & $drag 3000; Pause 400
+    & $drag -3000; Pause 400
+    foreach ($k in 1..12) { & $drag 30 0 }
+    Pause 600
+    GoTo '7'
+)
+$run = Invoke-Flumen $dir (Save-Replay 'drag' $steps 60)
+Check (Ran $run $steps) 'the scrollbar''s replay ran'
+$lines = Lines $run 'pdf-page *'
+$pages = @($lines | ForEach-Object { if ($_ -match '^pdf-page page=(\d+) of=300 ') { [int]$Matches[1] } })
+Check (($pages -join ',') -match '^250,(2\d\d|300),') "a search hit opens the closed PDF on its page ($(($pages | Select-Object -First 3) -join ','))"
+$end = [Array]::IndexOf($pages, 300)
+$start = if ($end -ge 0) { [Array]::IndexOf($pages, 1, $end) } else { -1 }
+Check ($end -gt 0 -and $start -gt $end) "dragging the scrollbar reaches the last page and then the first ($($pages -join ','))"
+# Scrolling down sends the page bar away, so only the drag can hold it.
+$shown = @($lines | Select-Object -Skip ($start + 1) | Where-Object { $_ -like '* shown=true' }).Count
+Check ($start -gt 0 -and $shown -ge 10) "the page number shows while the scrollbar is dragged down (on $shown pages)"
+$passed = $pages[-2]
+Check ($pages.Count -gt 40 -and $passed -gt 100 -and $pages[-1] -eq 7) "a slow drag counts its way down the pages, to $passed"
+$drawn = @(Lines $run 'pdf-renders *')
+$ok = $drawn.Count -eq 1 -and $drawn[0] -match 'count=(\d+) .* most-held-mb=([\d.]+)$'
+Check ($ok -and [int]$Matches[1] -lt 300 -and [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture) -le 192) "the drags draw only pages still in view, within the 192 MB for drawn pages ($drawn)"
+$view = @(Lines $run 'pdf-view space="long" *')
+Check ($view.Count -eq 1 -and $view[0] -like '* page=7' -and $view[0] -notlike '* rendered=0 *') "after the drags the page gone to is drawn ($($view -join '; '))"
 
 if ($script:failures -gt 0) { "check-pdfs failed: $script:failures of $($script:passes + $script:failures) checks. Data in $Data"; exit 1 }
 "check-pdfs passed: $script:passes checks"

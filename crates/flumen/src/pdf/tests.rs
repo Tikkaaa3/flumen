@@ -8,10 +8,10 @@ use flumen_store::{PdfStore, hash_bytes};
 
 use super::PdfFiles;
 use super::engine::{
-    Engine, MAX_PAGE_PIXELS, MAX_SIDE, OpenFailed, PageSize, page_side, render_size,
+    Engine, MAX_PAGE_PIXELS, MAX_SIDE, OpenFailed, PageSize, SKIPPED, page_side, render_size,
 };
 use super::make;
-use super::view::{CACHE_BYTES, PX_PER_PT, plan_wants};
+use super::view::{CACHE_BYTES, PX_PER_PT, page_in_view, plan_wants, typed_page};
 
 /// One PDFium thread for every test: PDFium binds once per process, so a
 /// second thread's bind fails while tests run side by side.
@@ -63,7 +63,7 @@ fn a_generated_pdf_opens_renders_and_gives_its_text() {
         "a render nobody wants any more is skipped"
     );
 
-    let chars = engine.text(key, 1).recv_blocking().unwrap().unwrap();
+    let chars = engine.text(key, 1, None).recv_blocking().unwrap().unwrap();
     let text: String = chars.iter().map(|c| c.c).collect();
     assert!(text.contains("zebra"), "{text}");
     let z = chars.iter().find(|c| c.c == 'z').unwrap();
@@ -72,6 +72,17 @@ fn a_generated_pdf_opens_renders_and_gives_its_text() {
         "near the top: {:?}",
         z.rect
     );
+
+    // A page scrolled past before its turn is not read, and one in view is.
+    let in_view = Arc::new(Mutex::new(2..3));
+    let gone = engine.text(key, 1, Some(in_view.clone()));
+    assert_eq!(gone.recv_blocking().unwrap(), Err(SKIPPED.to_owned()));
+    let gone = engine.foreign(key, 1, BTreeSet::new(), Some(in_view.clone()));
+    assert_eq!(gone.recv_blocking().unwrap().err(), Some(SKIPPED.into()));
+    let here = engine.text(key, 2, Some(in_view.clone()));
+    assert!(here.recv_blocking().unwrap().is_ok());
+    let here = engine.foreign(key, 2, BTreeSet::new(), Some(in_view));
+    assert!(here.recv_blocking().unwrap().is_ok());
 
     let all = engine.all_text(key).recv_blocking().unwrap().unwrap();
     assert_eq!(all.len(), 3);
@@ -229,6 +240,51 @@ fn the_pages_in_view_are_wanted_first_and_then_the_nearest() {
     let one = planned_bytes(&letter, &[(0, (612. * PX_PER_PT).round() as u32)]) as usize;
     assert_eq!(order(3 * one), vec![4, 5, 3], "as many as the budget holds");
     assert_eq!(order(1), vec![4], "the first always comes");
+}
+
+#[test]
+fn the_page_shown_is_the_one_that_fills_most_of_the_view_and_the_ends_are_the_ends() {
+    // Five pages of 100 with 10 between them, from 50 down, and 20 under
+    // the last.
+    let spans: Vec<(f32, f32)> = (0..5).map(|n| (50. + 110. * n as f32, 100.)).collect();
+    let whole = 50. + 110. * 5. + 10.;
+    let at = |top: f32, view: f32| page_in_view(&spans, top, view, whole);
+    assert_eq!(at(0., 120.), Some(0), "the very top is the first page");
+    assert_eq!(at(whole - 120., 120.), Some(4), "the very end is the last");
+    assert_eq!(at(100., 120.), Some(1), "50 of page 1, then 60 of page 2");
+    assert_eq!(at(80., 120.), Some(0), "70 of page 1, then 40 of page 2");
+    // Many pages in view at once: the first whole one, but the ends still
+    // reach the first and the last.
+    assert_eq!(at(0., 400.), Some(0));
+    assert_eq!(at(60., 400.), Some(1), "page 1 is cut, page 2 is whole");
+    assert_eq!(at(whole - 400., 400.), Some(4));
+    assert_eq!(at(0., 2_000.), Some(0), "a PDF that fits shows its first");
+    // A view that lies in the room between two pages.
+    assert_eq!(at(151., 5.), Some(0));
+    assert_eq!(page_in_view(&[], 0., 100., 50.), None);
+}
+
+#[test]
+fn a_typed_page_outside_the_pdf_is_the_nearest_and_no_number_is_no_page() {
+    for (typed, page) in [
+        ("27", Some(26)),
+        (" 27 ", Some(26)),
+        ("1", Some(0)),
+        ("300", Some(299)),
+        ("301", Some(299)),
+        ("99999999999999999999999999", Some(299)),
+        ("0", Some(0)),
+        ("-5", Some(0)),
+        ("+5", Some(4)),
+        ("", None),
+        ("-", None),
+        ("abc", None),
+        ("12a", None),
+        ("1 2", None),
+    ] {
+        assert_eq!(typed_page(typed, 300), page, "{typed:?}");
+    }
+    assert_eq!(typed_page("1", 0), None, "no pages to go to");
 }
 
 #[test]

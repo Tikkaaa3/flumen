@@ -127,11 +127,11 @@ pub const PAGE_BAR: f32 = 42.;
 /// Where the bar's row of controls sits from its top, centred in it.
 pub const PAGE_BAR_ROW_TOP: f32 = (PAGE_BAR - toolbar::CLUSTER_ROW) / 2.;
 pub use toolbar::{
-    CLUSTER_ROW, CLUSTER_TOP, Corner, PaneDoes, PanePress, RIBBON_BUTTON, RIBBON_CORNER,
-    RIBBON_COUNT_GAP, RIBBON_COUNT_PAD, RIBBON_DRAW_PAIRED, RIBBON_ICON, RIBBON_TEXT_SIZE,
-    RIBBON_TIMER, RibbonCount, RibbonEnd, RibbonTarget, cluster, cluster_at, cluster_lifts,
-    cluster_width, dock_width, history_at, history_width, ribbon_modes, ribbon_tools, zoom_dialog,
-    zoom_width,
+    CLUSTER_RIGHT, CLUSTER_ROW, CLUSTER_TOP, Corner, PageAt, PaneDoes, PanePress, RIBBON_BUTTON,
+    RIBBON_CORNER, RIBBON_COUNT_GAP, RIBBON_COUNT_PAD, RIBBON_DRAW_PAIRED, RIBBON_ICON,
+    RIBBON_TEXT_SIZE, RIBBON_TIMER, RibbonCount, RibbonEnd, RibbonTarget, cluster, cluster_at,
+    cluster_lifts, cluster_width, dock_width, history_at, history_width, ribbon_modes,
+    ribbon_tools, zoom_dialog, zoom_width,
 };
 
 const CONTEXT: &str = "Editor";
@@ -3117,6 +3117,8 @@ impl DocumentEditor {
                 self.zoom_menu = true;
                 cx.notify();
             }
+            // Only a PDF's pane shows a page number.
+            toolbar::PaneDoes::GoToPage => {}
         }
     }
 
@@ -3221,6 +3223,7 @@ impl DocumentEditor {
             page: None,
             zoom: zoom.into(),
             undo: true,
+            pages: None,
         }
     }
 

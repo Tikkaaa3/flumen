@@ -666,6 +666,8 @@ pub struct PdfReport {
     render_us: u64,
     asked_at: Option<std::time::Instant>,
     renders: Vec<u64>,
+    /// The most bytes of drawn pages one pane held at a time.
+    most_held: usize,
     /// The pane's state when the app quit, set by the shell.
     pub views: Vec<String>,
 }
@@ -713,6 +715,32 @@ impl PdfReport {
 
     pub(crate) fn rendered(cx: &mut App, took: Duration) {
         Self::with(cx, |r| r.renders.push(took.as_micros() as u64));
+    }
+
+    /// A pane holds this many bytes of drawn pages.
+    pub(crate) fn holds(cx: &mut App, bytes: usize) {
+        Self::with(cx, |r| r.most_held = r.most_held.max(bytes));
+    }
+
+    /// The page a pane is at changed, both from 1, and whether the bar with
+    /// its number is in full view.
+    pub(crate) fn page_shown(cx: &mut App, page: usize, count: usize, shown: bool) {
+        Self::with(cx, |r| {
+            r.lines
+                .push(format!("pdf-page page={page} of={count} shown={shown}"))
+        });
+    }
+
+    /// `Enter` in the page field: what was typed, the page it went to, and
+    /// how far down the pane that page's top is.
+    pub(crate) fn went(cx: &mut App, typed: &str, to: Option<(usize, f32)>) {
+        Self::with(cx, |r| {
+            let to = match to {
+                Some((page, top)) => format!("page={page} top={top:.0}"),
+                None => "page=-".into(),
+            };
+            r.lines.push(format!("pdf-went typed={typed:?} {to}"))
+        });
     }
 
     pub(crate) fn zoomed(cx: &mut App, zoom: f32, fit: bool) {
@@ -804,9 +832,10 @@ impl PdfReport {
         let mut renders = self.renders.clone();
         renders.sort_unstable();
         lines.push(format!(
-            "pdf-renders count={} worst-ms={:.1}",
+            "pdf-renders count={} worst-ms={:.1} most-held-mb={:.1}",
             renders.len(),
-            renders.last().map_or(0., |us| *us as f64 / 1000.)
+            renders.last().map_or(0., |us| *us as f64 / 1000.),
+            self.most_held as f64 / 1_048_576.
         ));
         lines.extend(self.views.iter().cloned());
         lines

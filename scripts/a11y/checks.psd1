@@ -240,10 +240,13 @@
             Has = 'StatusBar "File not found*"', 'Button "Locate…"', 'Button "Remove"'
             Focus = 'Document "PDF"' }
         @{ Name = 'A PDF'; Keys = @('ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*9', 'enter', 'wait:pdf-ready')
-            Has = 'Edit "Marks on the PDF"', 'Button "Draw · Ctrl+D"'
+            Has = 'Edit "Marks on the PDF"', 'Button "Draw · Ctrl+D"', 'Button "Page 1 of *"'
             Focus = 'Document "PDF"' }
         @{ Name = 'A PDF, Tab to its marks'; Keys = @('tab'); Quick = $true; Focus = 'Edit "Marks on the PDF"' }
         @{ Name = 'A PDF, Tab past its marks'; Keys = @('tab'); Quick = $true; Focus = 'Button "Undo · Ctrl+Z"' }
+        @{ Name = 'A PDF, Tab to its page number'; Keys = @('tab*2'); Quick = $true; Focus = 'Button "Page 1 of *"' }
+        @{ Name = 'A PDF, the page to go to'; Keys = @('enter', 'wait:page-field'); Quick = $true; Focus = 'Edit "Go to page"' }
+        @{ Name = 'A PDF, back from the page to go to'; Keys = @('escape'); Quick = $true; Focus = 'Document "PDF"' }
     ) }
     # AI apps: the page off and on, a tag it refuses, and a folder's menu
     # with its Share with AI.

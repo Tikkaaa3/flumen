@@ -593,6 +593,12 @@ pub const ROWS: &[Row] = &[
     bound(Page, tx("Find in note"), boxed::<e::FindInNote>, PAGE).offered(Here),
     bound(Page, tx("Find next"), boxed::<e::FindNext>, PAGE),
     bound(Page, tx("Find previous"), boxed::<e::FindPrev>, PAGE),
+    bound(
+        Page,
+        tx("Go to page"),
+        boxed::<crate::pdf::view::PdfGoToPage>,
+        PDF,
+    ),
     bound(Page, tx("Bold"), boxed::<e::Bold>, PAGE).offered(Here),
     bound(Page, tx("Italic"), boxed::<e::Italic>, PAGE).offered(Here),
     bound(Page, tx("Highlight"), boxed::<e::HighlightText>, PAGE).offered(Here),
@@ -1708,6 +1714,7 @@ mod tests {
         assert_eq!(keys(Group::Space, "Note card\u{2026}"), ["N"]);
         assert_eq!(keys(Group::Space, "New box joined to it"), ["N"]);
         assert_eq!(keys(Group::Page, "Pen"), ["P"]);
+        assert_eq!(keys(Group::Page, "Go to page"), ["Alt+G"]);
         assert_eq!(
             keys(Group::Table, "Insert table row below"),
             ["Ctrl+Alt+Down"]

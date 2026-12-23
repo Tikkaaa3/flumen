@@ -126,7 +126,7 @@ fn foreign_of(bytes: Vec<u8>) -> Vec<super::annots::Foreign> {
     let (key, answer) = engine.open(bytes);
     answer.recv_blocking().unwrap().expect("the file opens");
     let (_, foreign) = engine
-        .foreign(key, 0, BTreeSet::new())
+        .foreign(key, 0, BTreeSet::new(), None)
         .recv_blocking()
         .unwrap()
         .unwrap();

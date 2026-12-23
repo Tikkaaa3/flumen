@@ -697,11 +697,14 @@
             Actions = @(
                 @{ Page = 'PDF'; Action = 'Open a PDF note from the bar'; Pointer = @()
                     Keys = 'wait:home-content', 'ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*7', 'enter', 'pause:300', 'ctrl-2', 'pause:200', 'ctrl-2', 'wait:spaces-list-keys', 'tab*9', 'enter', 'wait:pdf-ready' }
+                # Past the marks, undo and redo.
+                @{ Page = 'PDF'; Action = 'Go to a page from the PDF''s bar'; Pointer = 'page-number', 'page-field'
+                    Keys = 'tab*4', 'enter', 'wait:page-field', 'escape', 'alt-g', 'wait:page-field', 'type:1', 'enter', 'wait:pdf-ready' }
                 @{ Page = 'PDF'; Action = 'Zoom from the PDF''s bar'; Pointer = 'zoom-percent'
-                    Keys = 'tab*4', 'enter', 'wait:zoom-step', 'escape' , 'wait:pdf-ready' }
+                    Keys = 'tab*5', 'enter', 'wait:zoom-step', 'escape' , 'wait:pdf-ready' }
                 # Past the dialog's Close is 50%.
                 @{ Page = 'PDF'; Action = 'Pick a step of the zoom'; Pointer = 'zoom-step', 'zoom-fit'
-                    Keys = 'tab*4', 'enter', 'wait:zoom-step', 'tab*2', 'enter', 'pause:300'
+                    Keys = 'tab*5', 'enter', 'wait:zoom-step', 'tab*2', 'enter', 'pause:300'
                     Dump = '^tabs.json .*"zooms": ?\{[^}]*: ?0\.5' }
                 @{ Page = 'PDF'; Action = 'Find in a PDF and close it'; Pointer = 'pdf-find-button', 'pdf-find-close'
                     Keys = 'ctrl-f', 'type:the', 'enter', 'wait:pdf-find-count', 'wait:pdf-find-close', 'escape', 'wait:pdf-ready' }

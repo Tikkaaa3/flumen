@@ -84,6 +84,25 @@ pub type Want = (u32, u32);
 /// thread reaches it is skipped, so scrolling past pages costs nothing.
 pub type Wanted = Arc<Mutex<HashSet<Want>>>;
 
+/// The pages a view shows now. A read of a page's text or annotations that
+/// is asked for with it is skipped once the page has gone by, as a render
+/// nobody wants is.
+pub type InView = Arc<Mutex<std::ops::Range<u32>>>;
+
+/// What a job answers when its page went out of view before its turn. The
+/// view asks again if the page is back by then.
+pub const SKIPPED: &str = "skipped";
+
+/// Whether `page` is still in the view that asked, if a view did.
+fn still_in_view(in_view: &Option<InView>, page: u32) -> bool {
+    in_view.as_ref().is_none_or(|pages| {
+        pages
+            .lock()
+            .map(|pages| pages.contains(&page))
+            .unwrap_or(false)
+    })
+}
+
 enum Job {
     Open {
         key: DocKey,
@@ -99,6 +118,7 @@ enum Job {
     Text {
         key: DocKey,
         page: u32,
+        in_view: Option<InView>,
         reply: async_channel::Sender<Result<Vec<TextChar>, String>>,
     },
     /// Every page's text as a string, for search and Find. Runs only when no
@@ -135,6 +155,7 @@ enum Job {
         page: u32,
         /// The deleted ones the document was opened without.
         dropped: BTreeSet<String>,
+        in_view: Option<InView>,
         reply: async_channel::Sender<Result<(PageFrame, Vec<Foreign>), String>>,
     },
 }
@@ -206,13 +227,21 @@ impl Engine {
         answer
     }
 
+    /// A page's text, whenever its turn comes, or only while the page is in
+    /// `in_view`.
     pub fn text(
         &self,
         key: DocKey,
         page: u32,
+        in_view: Option<InView>,
     ) -> async_channel::Receiver<Result<Vec<TextChar>, String>> {
         let (reply, answer) = async_channel::bounded(1);
-        let _ = self.jobs.send(Job::Text { key, page, reply });
+        let _ = self.jobs.send(Job::Text {
+            key,
+            page,
+            in_view,
+            reply,
+        });
         answer
     }
 
@@ -265,12 +294,14 @@ impl Engine {
         key: DocKey,
         page: u32,
         dropped: BTreeSet<String>,
+        in_view: Option<InView>,
     ) -> async_channel::Receiver<Result<(PageFrame, Vec<Foreign>), String>> {
         let (reply, answer) = async_channel::bounded(1);
         let _ = self.jobs.send(Job::Foreign {
             key,
             page,
             dropped,
+            in_view,
             reply,
         });
         answer
@@ -405,7 +436,7 @@ impl Thread {
                     .map(|wanted| wanted.contains(&want))
                     .unwrap_or(false);
                 if !still || reply.is_closed() {
-                    let _ = reply.try_send(Err("skipped".into()));
+                    let _ = reply.try_send(Err(SKIPPED.into()));
                     return;
                 }
                 let answer = match self.docs.get(&key) {
@@ -415,7 +446,16 @@ impl Thread {
                 };
                 let _ = reply.try_send(answer);
             }
-            Job::Text { key, page, reply } => {
+            Job::Text {
+                key,
+                page,
+                in_view,
+                reply,
+            } => {
+                if !still_in_view(&in_view, page) {
+                    let _ = reply.try_send(Err(SKIPPED.into()));
+                    return;
+                }
                 let answer = match self.docs.get(&key) {
                     Some(doc) => catch_unwind(AssertUnwindSafe(|| page_chars(doc, page)))
                         .unwrap_or_else(|_| Err("PDFium stopped on this page.".into())),
@@ -469,8 +509,13 @@ impl Thread {
                 key,
                 page,
                 dropped,
+                in_view,
                 reply,
             } => {
+                if !still_in_view(&in_view, page) {
+                    let _ = reply.try_send(Err(SKIPPED.into()));
+                    return;
+                }
                 let answer = match self.docs.get(&key) {
                     Some(doc) => catch_unwind(AssertUnwindSafe(|| {
                         let p = doc.pages().get(page as i32).map_err(|e| format!("{e:?}"))?;

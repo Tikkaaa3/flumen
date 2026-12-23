@@ -93,6 +93,11 @@ pub struct State {
 }
 
 impl State {
+    /// Whether a drag holds the thumb.
+    pub fn held(&self) -> bool {
+        self.grab.get().is_some()
+    }
+
     /// How much the thumb shows now, from 0 to 1, and whether it is still
     /// fading, so the next frame should draw it again.
     fn shown(&self, top: f32, lit: bool) -> (f32, bool) {

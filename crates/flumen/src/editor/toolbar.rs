@@ -29,6 +29,7 @@ use crate::keys;
 use crate::platform::UI_FONT;
 use crate::replay::probe;
 use crate::report::{ToolbarItemLine, ToolbarReport, ToolbarSnapshot};
+use crate::text_field::TextField;
 use crate::theme::Theme;
 
 const NO_CARET: &str = tx("Click in a text box first");
@@ -1099,6 +1100,8 @@ pub struct RibbonFit {
     pub undo: bool,
     /// The zoom percent, when the line has one.
     pub zoom: Option<f32>,
+    /// A PDF's page number, which the line keeps at every step.
+    pub page: Option<f32>,
     /// Each count's word and number.
     pub counts: Vec<(f32, f32)>,
     /// What follows the counts and never changes with the step: the
@@ -1132,14 +1135,11 @@ impl RibbonFit {
         // divider and undo, redo and the zoom, then a divider and the end.
         let mut parts = vec![modes];
         let zoom = self.zoom.filter(|_| step < RibbonStep::NoZoom);
-        if self.undo || zoom.is_some() {
-            let undo = match self.undo {
-                true => 2. * RIBBON_BUTTON + RIBBON_GAP,
-                false => 0.,
-            };
-            let both = self.undo && zoom.is_some();
+        let undo = self.undo.then_some(2. * RIBBON_BUTTON + RIBBON_GAP);
+        let pane: Vec<f32> = [undo, self.page, zoom].into_iter().flatten().collect();
+        if !pane.is_empty() {
             parts.push(RIBBON_DIVIDER);
-            parts.push(undo + zoom.unwrap_or(0.) + if both { RIBBON_GAP } else { 0. });
+            parts.push(pane.iter().sum::<f32>() + gaps(pane.len()));
         }
         let counts: Vec<f32> = self
             .counts
@@ -1334,6 +1334,11 @@ pub fn ribbon_modes(
             .corner
             .as_ref()
             .map(|(corner, _)| ribbon_zoom_width(&corner.zoom, window)),
+        page: target
+            .corner
+            .as_ref()
+            .and_then(|(corner, _)| corner.pages.as_ref())
+            .map(|at| ribbon_page_width(at, window)),
         counts: trailing.as_ref().map_or(vec![], |end| {
             end.counts
                 .iter()
@@ -1494,6 +1499,12 @@ pub fn ribbon_modes(
         })
         .children(trailing)
         .into_any_element()
+}
+
+/// How wide the Ribbon's page number is on a PDF, on whichever page.
+fn ribbon_page_width(at: &PageAt, window: &Window) -> f32 {
+    let wide = |text: &str| ribbon_text_width(text, RIBBON_TEXT_SIZE, crate::ui::REGULAR, window);
+    page_width(wide(&at.widest()), wide(&at.total()))
 }
 
 /// How wide the Ribbon's zoom percent is for `zoom`.
@@ -1861,6 +1872,8 @@ pub enum PaneDoes {
     Redo,
     /// The zoom's percent: the Zoom dialog, with its steps and Fit.
     ZoomMenu,
+    /// A PDF's page number: the field that takes a page to go to.
+    GoToPage,
 }
 
 /// The Zoom dialog's steps, as the design lists them.
@@ -1945,6 +1958,30 @@ pub struct Corner {
     pub page: Option<SharedString>,
     pub zoom: SharedString,
     pub undo: bool,
+    /// Where a PDF is in its pages, just before the zoom.
+    pub pages: Option<PageAt>,
+}
+
+/// The page a PDF's pane shows and how many the PDF has, both from 1, and
+/// while it is open the field that takes a page to go to.
+#[derive(Clone)]
+pub struct PageAt {
+    pub page: usize,
+    pub count: usize,
+    pub field: Option<Entity<TextField>>,
+}
+
+impl PageAt {
+    /// As many digits as the longest page number has, and room for two at
+    /// least, so the number and its field keep one width on every page.
+    fn widest(&self) -> String {
+        "0".repeat(self.count.to_string().len().max(2))
+    }
+
+    /// How many pages there are, as it stands after the number.
+    fn total(&self) -> String {
+        format!("/ {}", self.count)
+    }
 }
 
 /// What a press on a pane's undo and zoom does, for the pane it shows.
@@ -2119,9 +2156,127 @@ fn zoom_button(
 const ZOOM_WIDTH: f32 = 44.;
 const ZOOM_PAD: f32 = 2.;
 
+/// A PDF's page number, as "27 / 300": it opens a field in the number's
+/// place that takes a page to go to. With `inert` it takes no press.
+fn page_button(
+    at: &PageAt,
+    press: PanePress,
+    inert: Option<&'static str>,
+    size: PaneSize,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let (side, radius, _, text) = size.sizes();
+    // The number stands at the right of the room the longest one takes,
+    // which the digits of the toolbar's face, all one width, fill.
+    let slot = div()
+        .relative()
+        .flex_none()
+        .px(px(PAGE_SLOT_PAD))
+        .child(div().invisible().child(at.widest()));
+    let row = |id: &'static str| {
+        div()
+            .id(id)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(side))
+            .pl(px(PAGE_PAD))
+            .pr(px(PAGE_PAD + PAGE_SLOT_PAD))
+            .rounded(px(radius))
+            .text_size(px(text))
+            .text_color(theme.ink_2)
+    };
+    if let Some(field) = at.field.clone().filter(|_| inert.is_none()) {
+        return row("page-entry")
+            .child(
+                slot.child(
+                    div()
+                        .absolute()
+                        .top(px(-1.))
+                        .bottom(px(-1.))
+                        .left_0()
+                        .right(px(2.))
+                        .flex()
+                        .items_center()
+                        .px(px(PAGE_SLOT_PAD - 1.))
+                        .rounded(px(crate::ui::R1))
+                        .border_1()
+                        .border_color(theme.accent)
+                        .bg(theme.surface)
+                        .child(field)
+                        .child(probe("page-field", 0)),
+                ),
+            )
+            .child(at.total())
+            .into_any_element();
+    }
+    let (hover, ink) = (theme.hover, theme.ink);
+    let tip = key_sheet::tip(
+        tr("Go to page"),
+        &[Way::Bound(
+            boxed::<crate::pdf::view::PdfGoToPage>,
+            key_sheet::PDF,
+        )],
+        cx,
+    );
+    keys::tab_stop(
+        keys::keep_keys_on_click(row("page-number")),
+        Role::Button,
+        trf!(
+            "Page {page} of {count}",
+            page = at.page.to_string(),
+            count = at.count.to_string()
+        ),
+        theme,
+    )
+    .aria_description(inert.map_or(tip.clone(), SharedString::from))
+    .when(inert.is_none(), |label| {
+        label
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover).text_color(ink))
+            .on_click(move |_, window, cx| press(PaneDoes::GoToPage, window, cx))
+    })
+    .when(inert.is_some(), |label| {
+        keys::disabled(label.opacity(0.4), true)
+    })
+    .tooltip(move |_, cx| {
+        cx.new(|_| Tip {
+            text: tip.clone(),
+            note: inert,
+        })
+        .into()
+    })
+    .child(
+        slot.child(
+            div()
+                .absolute()
+                .top_0()
+                .right(px(PAGE_SLOT_PAD))
+                .child(at.page.to_string()),
+        ),
+    )
+    .child(at.total())
+    .child(probe("page-number", 0))
+    .into_any_element()
+}
+
+/// The page number's padding at each end, and around the number itself,
+/// where its field draws its edge.
+const PAGE_PAD: f32 = 2.;
+const PAGE_SLOT_PAD: f32 = 4.;
+
+/// How wide a PDF's page number is when its texts are `number` and `total`
+/// wide.
+fn page_width(number: f32, total: f32) -> f32 {
+    2. * PAGE_PAD + 3. * PAGE_SLOT_PAD + number + total
+}
+
 /// The Ribbon's undo, redo, and zoom, as the design's first line has them:
 /// two small icons and the zoom as a word, which opens the Zoom dialog.
 /// `zoom` is false in a tight pane, which drops the zoom as the design does.
+/// A PDF's page number stands before the zoom, and stays in a tight pane.
 fn ribbon_pane_buttons(
     corner: &Corner,
     press: PanePress,
@@ -2131,6 +2286,10 @@ fn ribbon_pane_buttons(
     cx: &App,
 ) -> Vec<AnyElement> {
     let mut row = history_buttons(corner, press.clone(), inert, PaneSize::Ribbon, theme, cx);
+    if let Some(at) = &corner.pages {
+        let press = press.clone();
+        row.push(page_button(at, press, inert, PaneSize::Ribbon, theme, cx));
+    }
     if zoom {
         row.push(zoom_button(corner, press, inert, PaneSize::Ribbon, theme));
     }
@@ -2169,7 +2328,7 @@ pub fn cluster(
 
 /// `cluster`, `at` a top and a right edge in the pane. `flat` puts it in a
 /// page bar, flat on the bar's own surface: there it holds only the page,
-/// the pane's icon and the zoom, as undo and redo sit at the bar's left
+/// the pane's icon, a PDF's page number and the zoom, as undo and redo sit at the bar's left
 /// end (`history_at`), and `before` is not drawn. `keys`, when given,
 /// tells when a key is on its zoom, as a bar that slides away needs.
 #[allow(clippy::too_many_arguments)]
@@ -2249,6 +2408,12 @@ pub fn cluster_at(
         .children(page)
         .children(icon)
         .children(history)
+        .children(
+            corner
+                .pages
+                .as_ref()
+                .map(|at| page_button(at, press.clone(), None, PaneSize::Bar, theme, cx)),
+        )
         .child(zoom_button(&corner, press, None, PaneSize::Bar, theme));
     div()
         .absolute()
@@ -2326,6 +2491,11 @@ pub fn zoom_width(corner: &Corner, mark: bool) -> f32 {
     let mut width = (text(&corner.zoom) + 4.).max(ZOOM_WIDTH);
     if let Some(page) = &corner.page {
         width += text(page) + 21.;
+    }
+    if let Some(at) = &corner.pages {
+        // Its digits run 6.5 points each, with 2 before the zoom.
+        let digits = |text: String| 6.5 * text.chars().count() as f32;
+        width += page_width(digits(at.widest()), digits(at.total())) + 2.;
     }
     if mark {
         width += 30.;
@@ -2549,6 +2719,7 @@ mod tests {
             lit,
             undo: true,
             zoom: Some(44.),
+            page: None,
             counts: [(35., 7.), (33., 7.), (42., 7.)][..counts].to_vec(),
             fixed: RIBBON_BUTTON,
         }
@@ -2557,6 +2728,40 @@ mod tests {
     fn at(mut fit: RibbonFit, width: f32) -> RibbonStep {
         fit.width = width;
         fit.step()
+    }
+
+    #[test]
+    fn a_pdfs_page_number_keeps_its_room_at_every_step_and_on_every_page() {
+        let (without, mut with) = (fit(false, 1, Some(0)), fit(false, 1, Some(0)));
+        with.page = Some(70.);
+        for step in STEPS {
+            assert_eq!(
+                with.need(step),
+                without.need(step) + 70. + RIBBON_GAP,
+                "{step:?}"
+            );
+        }
+        let corner = |page| Corner {
+            page: None,
+            zoom: "110%".into(),
+            undo: true,
+            pages: Some(PageAt {
+                page,
+                count: 300,
+                field: None,
+            }),
+        };
+        let wide = zoom_width(&corner(1), false);
+        assert_eq!(wide, zoom_width(&corner(300), false));
+        assert!(
+            wide > zoom_width(
+                &Corner {
+                    pages: None,
+                    ..corner(1)
+                },
+                false
+            )
+        );
     }
 
     const STEPS: [RibbonStep; 5] = [

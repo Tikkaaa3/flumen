@@ -1847,7 +1847,7 @@ msgstr "Введите ответ"
 
 #. Where the reader is in a PDF or a paged note: "Page 3 of 12". {page} is the
 #. page number; {count} the number of pages. Shown at the bottom of the view.
-#: editor/surface.rs
+#: editor/surface.rs editor/toolbar.rs
 msgid "Page {page} of {count}"
 msgstr "Страница {page} из {count}"
 
@@ -2234,6 +2234,13 @@ msgstr "Отменить"
 #: editor/toolbar.rs key_sheet.rs
 msgid "Redo"
 msgstr "Повторить"
+
+#. Tooltip and spoken name of the page number in a PDF's bar, and of the field
+#. it opens, where the person types the number of the page to show. Also the
+#. name of its shortcut in the Keyboard shortcuts list. Keep it short.
+#: editor/toolbar.rs key_sheet.rs pdf/view.rs
+msgid "Go to page"
+msgstr "Перейти к странице"
 
 #. In the window shown when Flumen cannot open its data at start: {folder} is
 #. the full path of the data folder, such as
