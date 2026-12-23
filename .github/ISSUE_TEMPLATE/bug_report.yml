@@ -12,7 +12,7 @@ body:
     attributes:
       label: Flumen version
       description: Windows lists it under Settings → Apps → Installed apps.
-      placeholder: "1.0.5"
+      placeholder: "1.0.6"
     validations:
       required: true
   - type: input
