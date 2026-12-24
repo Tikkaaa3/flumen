@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+mod clipboard;
 mod dialogs;
 mod instance;
 mod keys;
@@ -14,6 +15,7 @@ mod system;
 mod time;
 mod window;
 
+pub use clipboard::{FILES_COME_WITH_NAMES, copy_png, holds_box_picture, png_from_tiff};
 pub use dialogs::{
     pick_files, pick_folder, prompt_for_new_path, prompt_for_paths, save_file, show_fatal_error,
 };

@@ -13,6 +13,10 @@ const GMEM_MOVEABLE: u32 = 0x0002;
 /// Tries to open the clipboard while another app holds it.
 const OPEN_TRIES: u32 = 10;
 
+/// Whether the names of copied files are on the clipboard as text beside the
+/// files.
+pub const FILES_COME_WITH_NAMES: bool = false;
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn OpenClipboard(owner: *mut c_void) -> i32;
@@ -74,6 +78,12 @@ pub fn copy_png(png: &[u8], boxed: bool) -> bool {
     // SAFETY: opened above.
     unsafe { CloseClipboard() };
     done
+}
+
+/// Nothing: a picture comes as PNG or as a bitmap here, which the store
+/// reads itself.
+pub fn png_from_tiff(_tiff: &[u8]) -> Option<Vec<u8>> {
+    None
 }
 
 fn open() -> bool {

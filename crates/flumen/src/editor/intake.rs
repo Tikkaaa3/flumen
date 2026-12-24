@@ -11,6 +11,7 @@ use super::DocumentEditor;
 use super::capture::Did;
 use crate::images::Images;
 use crate::open_file::IMAGES;
+use crate::platform::{FILES_COME_WITH_NAMES, png_from_tiff};
 use crate::replay::probing;
 
 /// A new canvas image is its natural width in units, up to this.
@@ -39,6 +40,9 @@ pub(super) enum Offered {
     /// A clipboard bitmap, which GPUI hands over as a BMP and the store
     /// keeps as PNG.
     Bitmap(Vec<u8>),
+    /// A clipboard picture in the form a Mac's apps copy, which the system
+    /// makes PNG.
+    Tiff(Vec<u8>),
     File(PathBuf),
 }
 
@@ -49,19 +53,21 @@ impl Offered {
                 || path.display().to_string(),
                 |name| name.to_string_lossy().into_owned(),
             ),
-            Offered::Encoded(_) | Offered::Bitmap(_) => tr(PASTED).to_owned(),
+            Offered::Encoded(_) | Offered::Bitmap(_) | Offered::Tiff(_) => tr(PASTED).to_owned(),
         }
     }
 }
 
 /// What a paste offers: nothing when the clipboard holds text, which wins,
-/// so cells copied from Excel still paste as text.
+/// so cells copied from Excel still paste as text. The names of copied files
+/// are no such text.
 pub(super) fn offered_by(item: &ClipboardItem) -> Vec<Offered> {
-    let text = item
-        .entries()
-        .iter()
+    let entries = item.entries().iter();
+    let names = FILES_COME_WITH_NAMES
+        && (entries.clone()).any(|entry| matches!(entry, ClipboardEntry::ExternalPaths(_)));
+    let text = (entries.clone())
         .any(|entry| matches!(entry, ClipboardEntry::String(string) if !string.text().is_empty()));
-    if text {
+    if text && !names {
         return vec![];
     }
     item.entries()
@@ -69,6 +75,9 @@ pub(super) fn offered_by(item: &ClipboardItem) -> Vec<Offered> {
         .flat_map(|entry| match entry {
             ClipboardEntry::Image(image) if image.format == ImageFormat::Bmp => {
                 vec![Offered::Bitmap(image.bytes.clone())]
+            }
+            ClipboardEntry::Image(image) if image.format == ImageFormat::Tiff => {
+                vec![Offered::Tiff(image.bytes.clone())]
             }
             ClipboardEntry::Image(image) => vec![Offered::Encoded(image.bytes.clone())],
             ClipboardEntry::ExternalPaths(paths) => {
@@ -152,6 +161,7 @@ fn store_all(store: &ImageStore, offered: Vec<Offered>) -> Stored {
             let bytes = match offered {
                 Offered::Encoded(bytes) => Ok(bytes),
                 Offered::Bitmap(bmp) => png_from_bmp(&bmp),
+                Offered::Tiff(tiff) => Ok(png_from_tiff(&tiff).unwrap_or(tiff)),
                 Offered::File(path) => read_image_file(&path),
             };
             let skip = |error, io| match error {
@@ -515,6 +525,24 @@ mod tests {
         assert_eq!(offered_by(&text), vec![]);
         let image = ClipboardItem { entries: vec![png] };
         assert_eq!(offered_by(&image), vec![Offered::Encoded(vec![1])]);
+    }
+
+    /// Finder puts the names of copied files beside them as text.
+    #[test]
+    fn a_copied_file_wins_over_its_name_where_the_system_adds_it() {
+        let item = ClipboardItem {
+            entries: vec![
+                ClipboardEntry::ExternalPaths(ExternalPaths(
+                    [PathBuf::from("a.png")].into_iter().collect(),
+                )),
+                ClipboardItem::new_string("a.png".into()).entries[0].clone(),
+            ],
+        };
+        let file = match FILES_COME_WITH_NAMES {
+            true => vec![Offered::File("a.png".into())],
+            false => vec![],
+        };
+        assert_eq!(offered_by(&item), file);
     }
 
     #[test]

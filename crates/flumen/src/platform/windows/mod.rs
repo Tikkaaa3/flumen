@@ -33,7 +33,7 @@ mod toast_click;
 mod version;
 
 pub use backdrop::acrylic;
-pub use clipboard::{copy_png, holds_box_picture};
+pub use clipboard::{FILES_COME_WITH_NAMES, copy_png, holds_box_picture, png_from_tiff};
 pub use cursors::{adopt_cursors, want_cursor};
 pub use keys::{
     KEY_JOINT, KEYS_HINT, KeyBinding, MODIFIER_KEYS, bind_own_keys, bindings, command_held,

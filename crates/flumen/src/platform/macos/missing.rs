@@ -11,16 +11,6 @@ use crate::platform::{Badge, Cursor, Foreground, Monitor, OsSender, PhysRect, Sc
 /// The reason given where the app shows one.
 const NOT_YET: &str = "Flumen can’t do this on a Mac yet.";
 
-// The clipboard.
-
-pub fn copy_png(_png: &[u8], _boxed: bool) -> bool {
-    false
-}
-
-pub fn holds_box_picture() -> bool {
-    false
-}
-
 // The main window.
 
 pub fn tell_active(_hwnd: Hwnd, _active: bool) -> bool {
