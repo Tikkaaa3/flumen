@@ -21,8 +21,16 @@ Only do this for a copy that came straight from the person who makes Flumen.
 
 Good to know
 
-- This is an early version. Reminders, sounds, calendars, the floating
-  companion and connections to AI apps don't work on a Mac yet.
+- This is an early version. Calendars, the floating companion and connections
+  to AI apps don't work on a Mac yet.
+- When you set your first reminder, macOS asks whether Flumen may show
+  notifications. Click Allow. If you don't, Flumen says so where you set
+  reminders, and you can allow them later in System Settings, Notifications.
+- Task reminders arrive while Flumen's window is closed, and also after you quit
+  Flumen, then without a sound. The end of a timer and the movement reminder
+  only come while Flumen is running.
+- After you replace Flumen with a new test version, open it once. Until then the
+  reminders you set before don't arrive.
 - Your notes stay on your Mac, in the folder Library/Application Support/Flumen
   in your home folder. Save a backup now and then: Settings, Back up now.
 - macOS may ask whether Flumen may open files in your Documents, Desktop or
