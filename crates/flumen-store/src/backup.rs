@@ -676,7 +676,7 @@ pub(crate) fn write_backup_zip(
         }
 
         let file = zip.finish().map_err(io_backup_error)?;
-        file.sync_all().map_err(io_backup_error)?;
+        crate::export::sync_file(&file).map_err(io_backup_error)?;
         let len = file.metadata().map_err(io_backup_error)?.len();
         drop(file);
         #[cfg(test)]
@@ -706,6 +706,7 @@ pub(crate) fn write_backup_zip(
             // Nothing removes it first.
             rename_with_retry(&part, zip_path).map_err(io_backup_error)?;
         }
+        crate::export::sync_parent(zip_path);
         Ok(len)
     })();
     if result.is_err() {
@@ -871,8 +872,46 @@ fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// As above. macOS has a rename for it, which most USB sticks can't do:
+/// exFAT and FAT only say so. There [`rename_to_claimed`] does it.
+#[cfg(target_os = "macos")]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::{CString, c_char, c_int, c_uint};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
+    }
+    const RENAME_EXCL: c_uint = 0x4;
+    // ENOTSUP and EOPNOTSUPP. Rust has a name only for the second.
+    const NOT_SUPPORTED: [i32; 2] = [45, 102];
+    let old = CString::new(from.as_os_str().as_bytes())?;
+    let new = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both are NUL-terminated and outlive the call.
+    if unsafe { renamex_np(old.as_ptr(), new.as_ptr(), RENAME_EXCL) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(code) if NOT_SUPPORTED.contains(&code) => rename_to_claimed(from, to),
+        _ => Err(error),
+    }
+}
+
+/// Takes the name `to` with an empty file, which fails if anything has it,
+/// and then has `from` replace that file.
+#[cfg(target_os = "macos")]
+fn rename_to_claimed(from: &Path, to: &Path) -> io::Result<()> {
+    File::create_new(to)?;
+    let renamed = fs::rename(from, to);
+    // Only the empty file made here goes, not one that came in its place.
+    if renamed.is_err() && fs::symlink_metadata(to).is_ok_and(|meta| meta.len() == 0) {
+        let _ = fs::remove_file(to);
+    }
+    renamed
+}
+
 /// As above, by a hard link that fails if `to` exists, then dropping `from`.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)?;
     fs::remove_file(from)

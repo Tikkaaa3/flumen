@@ -199,6 +199,13 @@ pub(crate) fn open(path: &Path) -> Result<Connection, OpenError> {
     }
     conn.pragma_update(None, "synchronous", "NORMAL")
         .map_err(sql_error)?;
+    // On a Mac a plain sync can leave the bytes in the drive's own cache,
+    // where a power cut loses them out of order and can damage the file.
+    // These have every sync empty that cache, as each does on Windows.
+    #[cfg(target_os = "macos")]
+    for pragma in ["fullfsync", "checkpoint_fullfsync"] {
+        conn.pragma_update(None, pragma, "ON").map_err(sql_error)?;
+    }
     conn.pragma_update(None, "wal_autocheckpoint", WAL_AUTOCHECKPOINT_PAGES)
         .map_err(sql_error)?;
     conn.pragma_update(None, "foreign_keys", "ON")
@@ -229,5 +236,22 @@ pub(crate) fn sql_error(error: rusqlite::Error) -> OpenError {
         _ => OpenError::Io {
             reason: error.to_string(),
         },
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_sync_empties_the_drives_cache_on_a_mac() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("flumen.db")).unwrap();
+        for pragma in ["fullfsync", "checkpoint_fullfsync"] {
+            let on: bool = conn
+                .pragma_query_value(None, pragma, |row| row.get(0))
+                .unwrap();
+            assert!(on, "{pragma}");
+        }
     }
 }

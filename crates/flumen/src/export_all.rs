@@ -248,7 +248,7 @@ fn write_new(path: &Path, bytes: &mut dyn std::io::Read) -> std::io::Result<()> 
         .create_new(true)
         .open(path)?;
     std::io::copy(bytes, &mut file)?;
-    file.sync_all()?;
+    flumen_store::export::sync_file(&file)?;
     drop(file);
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Ok(()),

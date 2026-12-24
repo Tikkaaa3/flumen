@@ -357,12 +357,34 @@ fn unique_staged(path: &Path) -> PathBuf {
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = fs::File::create(path)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    sync_file(&file)
+}
+
+/// Waits until what was written to `file` is on the disk, for a file in a
+/// folder the person picked, which can be on any drive.
+pub fn sync_file(file: &fs::File) -> io::Result<()> {
+    let synced = file.sync_all();
+    // On a Mac that asks the drive to empty its own cache too, which a
+    // shared folder on another computer can refuse. The file is then sent
+    // there, and that computer looks after its drive.
+    #[cfg(target_os = "macos")]
+    if synced.is_err() {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn fsync(fd: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        // SAFETY: the file is open for as long as the call runs.
+        return match unsafe { fsync(file.as_raw_fd()) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        };
+    }
+    synced
 }
 
 /// Makes a rename into `path`'s folder durable where the system needs the
 /// folder itself synced; NTFS journals the rename on its own.
-fn sync_parent(path: &Path) {
+pub(crate) fn sync_parent(path: &Path) {
     #[cfg(unix)]
     if let Some(parent) = path.parent()
         && let Ok(dir) = fs::File::open(parent)
@@ -384,6 +406,16 @@ mod tests {
 
     fn space() -> SpaceId {
         SpaceId::from_bytes(&[1; 16]).unwrap()
+    }
+
+    /// `/dev/null` refuses to have a drive's cache emptied, as a shared
+    /// folder does, and takes a plain sync.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_whose_drive_has_no_cache_to_empty_still_syncs() {
+        let file = fs::File::create("/dev/null").unwrap();
+        assert!(file.sync_all().is_err());
+        sync_file(&file).unwrap();
     }
 
     fn id(n: u8) -> BlockId {

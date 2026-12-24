@@ -1070,7 +1070,7 @@ fn write_swapped_by(
     };
     let result = (|| {
         write(&mut file, bytes)?;
-        file.sync_all()?;
+        flumen_store::export::sync_file(&file)?;
         drop(file);
         std::fs::rename(&temp, path)
     })();

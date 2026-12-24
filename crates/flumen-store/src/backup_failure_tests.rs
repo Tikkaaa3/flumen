@@ -992,3 +992,30 @@ fn only_a_pin_versions_file_name_is_a_pin() {
         assert!(!crate::is_pin_file_name(&name), "{name}");
     }
 }
+
+/// Both renames on whatever disk the tests run on. With `TMPDIR` on an
+/// exFAT disk the first one ends in the second, as on a USB stick.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_name_is_claimed_before_an_incomplete_backup_takes_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let (part, zip) = (temp.path().join("a.part"), temp.path().join("a.zip"));
+    for rename in [rename_no_replace, rename_to_claimed] {
+        fs::write(&part, b"new").unwrap();
+        rename(&part, &zip).unwrap();
+        assert_eq!(fs::read(&zip).unwrap(), b"new");
+        assert!(!part.exists());
+
+        fs::write(&part, b"newer").unwrap();
+        let taken = rename(&part, &zip).unwrap_err();
+        assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&zip).unwrap(), b"new", "the old file stays");
+        assert_eq!(fs::read(&part).unwrap(), b"newer");
+        fs::remove_file(&zip).unwrap();
+
+        // With nothing to rename, no empty file is left at the name.
+        fs::remove_file(&part).unwrap();
+        assert!(rename(&part, &zip).is_err());
+        assert!(fs::symlink_metadata(&zip).is_err());
+    }
+}
