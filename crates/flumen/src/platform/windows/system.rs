@@ -2,6 +2,7 @@
 //! a path names, its short name, a network drive, the user's `PATH`, random
 //! bytes, and whether Windows is dark.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// The volume serial number and file index of the file at `path`, which
@@ -17,6 +18,19 @@ pub fn file_identity(path: &Path) -> Option<(u32, u64)> {
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
     Some((info.dwVolumeSerialNumber, index))
+}
+
+/// A file's name as text.
+pub fn name_text(name: &OsStr) -> String {
+    name.to_string_lossy().into_owned()
+}
+
+/// Whether a file whose name starts with a dot is hidden.
+pub const DOT_FILES_HIDE: bool = false;
+
+/// Nothing: a file that replaces another keeps only its own details here.
+pub fn take_over_details(_old: &Path, _new: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 pub fn short_path(path: &Path) -> Option<String> {

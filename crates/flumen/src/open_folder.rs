@@ -19,6 +19,7 @@ use flumen_store::ImageStore;
 use serde_json::{Map, Value, json};
 
 use crate::editor::{canvas_image_width, page_image_width};
+use crate::platform::{DOT_FILES_HIDE, name_text};
 
 /// The most notes one folder brings in. The rest are counted in the notice.
 pub const MAX_FILES: usize = 5_000;
@@ -83,7 +84,7 @@ pub struct FolderPlan {
 /// out: links (never followed), folders past `MAX_DEPTH`, files Flumen
 /// doesn't open, files past `MAX_FILES`, and every folder past `MAX_DIRS`.
 /// Folders whose name starts with `.`, as Obsidian's `.obsidian` settings,
-/// are passed over without a word.
+/// are passed over without a word, and so are a Mac's hidden files.
 fn walk(root: &Path, left_out: &mut Vec<String>) -> Vec<Found> {
     let mut found = vec![];
     let mut links = 0usize;
@@ -111,7 +112,7 @@ fn walk(root: &Path, left_out: &mut Vec<String>) -> Vec<Found> {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = name_text(&entry.file_name());
             let rel = format!("{prefix}{name}");
             if kind.is_symlink() {
                 links += 1;
@@ -128,6 +129,8 @@ fn walk(root: &Path, left_out: &mut Vec<String>) -> Vec<Found> {
                     continue;
                 }
                 stack.push((entry.path(), format!("{rel}/"), depth + 1));
+            } else if name.starts_with('.') && (DOT_FILES_HIDE || is_mac_side_file(&entry.path())) {
+                continue;
             } else if let Some(kind) = file_kind(&name) {
                 if found.len() >= MAX_FILES {
                     over += 1;
@@ -186,6 +189,20 @@ fn shown(prefix: &str) -> String {
     }
 }
 
+/// Whether the file at `path` is one a Mac makes on a USB stick beside
+/// `note.md`, named `._note.md`. It holds what the stick has no room for,
+/// such as the file's tags, and nothing to read.
+fn is_mac_side_file(path: &Path) -> bool {
+    use std::io::Read;
+    let named = path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("._"));
+    let mut start = [0; 4];
+    named
+        && std::fs::File::open(path).is_ok_and(|mut file| file.read_exact(&mut start).is_ok())
+        && start == [0, 5, 0x16, 7]
+}
+
 /// The files the walk found, by path and by name, which an embed or a
 /// canvas's file node is looked up in. Nothing else on disk can be named.
 struct Index {
@@ -215,7 +232,7 @@ impl Index {
         if target.is_empty() || target.contains(':') || target.starts_with('/') {
             return None;
         }
-        let lower = target.to_lowercase();
+        let lower = name_text(target.as_ref()).to_lowercase();
         if let Some(joined) = join(from, &lower)
             && let Some(ix) = self.by_rel.get(&joined)
         {
@@ -798,10 +815,9 @@ pub fn read_folder(root: &Path, store: &ImageStore) -> FolderPlan {
         })
         .collect();
     FolderPlan {
-        root: root.file_name().map_or_else(
-            || "Imported".to_owned(),
-            |n| n.to_string_lossy().into_owned(),
-        ),
+        root: root
+            .file_name()
+            .map_or_else(|| "Imported".to_owned(), name_text),
         files,
         left_out,
         changed,
@@ -869,6 +885,27 @@ mod tests {
         assert_eq!(join("a/", "./x/y.png"), Some("a/x/y.png".into()));
         assert_eq!(join("", "../x.png"), None);
         assert_eq!(join("a/", "../../x.png"), None);
+    }
+
+    #[test]
+    fn a_macs_side_files_on_a_usb_stick_make_no_notes() {
+        let base = std::env::temp_dir().join(format!("flumen-side-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("note.md"), "text").unwrap();
+        std::fs::write(base.join("._note.md"), [0, 5, 0x16, 7, 0, 2, 0, 0]).unwrap();
+        std::fs::write(base.join("._mine.md"), "a person's own").unwrap();
+        let mut left_out = vec![];
+        let found: Vec<String> = walk(&base, &mut left_out)
+            .into_iter()
+            .map(|found| found.rel)
+            .collect();
+        match DOT_FILES_HIDE {
+            true => assert_eq!(found, ["note.md"]),
+            false => assert_eq!(found, ["._mine.md", "note.md"]),
+        }
+        assert!(left_out.is_empty(), "nothing is said: {left_out:?}");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

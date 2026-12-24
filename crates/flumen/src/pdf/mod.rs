@@ -381,10 +381,8 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
+    path.file_name()
+        .map_or_else(|| path.display().to_string(), crate::platform::name_text)
 }
 
 /// **Keep a copy in Flumen** on a linked PDF: its file is copied into the

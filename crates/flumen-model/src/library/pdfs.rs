@@ -663,6 +663,9 @@ fn fresh_ids(document: &Document, markups: Vec<Markup>) -> Option<(Document, Vec
 /// name.
 pub fn file_title(path: &str) -> String {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    // A Mac can hand a name over with its accents apart from their letters.
+    #[cfg(target_os = "macos")]
+    let name = &*unicode_normalization::UnicodeNormalization::nfc(name).collect::<String>();
     match name.len().checked_sub(4) {
         Some(at) if name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(".pdf") => {
             name[..at].to_owned()

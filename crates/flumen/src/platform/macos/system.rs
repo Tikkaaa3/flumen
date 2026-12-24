@@ -1,7 +1,11 @@
 //! What the rest of the app asks macOS for that needs no window: which file
-//! a path names, the user's `PATH`, and random bytes.
+//! a path names, what the system keeps beside a file, the user's `PATH`, and
+//! random bytes.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+use unicode_normalization::UnicodeNormalization;
 
 /// The device and inode of the file at `path`, which every name of one file
 /// shares. `None` when it can't be read.
@@ -10,6 +14,51 @@ pub fn file_identity(path: &Path) -> Option<(u64, u64)> {
     let info = std::fs::metadata(path).ok()?;
     Some((info.dev(), info.ino()))
 }
+
+/// Gives `new`, about to replace the file at `old`, what a Mac keeps beside a
+/// file's bytes, as other apps do when they save: who may open it, the tags
+/// from Finder, and when it was made. Fails when `old` may not be written.
+/// With no file at `old` it does nothing.
+pub fn take_over_details(old: &Path, new: &Path) -> std::io::Result<()> {
+    use std::os::darwin::fs::FileTimesExt;
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(info) = std::fs::metadata(old) else {
+        return Ok(());
+    };
+    let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+    let (from, to) = (name(old)?, name(new)?);
+    // SAFETY: both names end in a NUL and live through the calls.
+    unsafe {
+        if libc::access(from.as_ptr(), libc::W_OK) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // A disk with no room for these, such as a USB stick, still takes
+        // the file.
+        libc::copyfile(
+            from.as_ptr(),
+            to.as_ptr(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
+        );
+    }
+    if let Ok(made) = info.created() {
+        let file = std::fs::File::options().write(true).open(new)?;
+        let _ = file.set_times(std::fs::FileTimes::new().set_created(made));
+    }
+    let _ = std::fs::set_permissions(new, info.permissions());
+    Ok(())
+}
+
+/// A file's name as text, with `\u{e9}` as one character. A Mac can hand it
+/// over as two, `e` and its accent, which no longer equals the same name
+/// typed in a note.
+pub fn name_text(name: &OsStr) -> String {
+    name.to_string_lossy().nfc().collect()
+}
+
+/// Whether a file whose name starts with a dot is hidden, as `.DS_Store`,
+/// which Finder leaves in most folders.
+pub const DOT_FILES_HIDE: bool = true;
 
 /// Only Windows keeps a second, short name of a file.
 pub fn short_path(_path: &Path) -> Option<String> {
@@ -39,6 +88,46 @@ pub fn random_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_replaces_another_keeps_its_tags_and_its_date() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("flumen-details-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = (dir.join("old"), dir.join("new"));
+        std::fs::write(&old, "a").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let tag = |args: &[&str], path: &Path| {
+            let out = std::process::Command::new("/usr/bin/xattr")
+                .args(args)
+                .arg(path)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        tag(&["-w", "com.apple.metadata:test", "red"], &old);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&new, "b").unwrap();
+        let made = |path: &Path| std::fs::metadata(path).unwrap().created().unwrap();
+        assert_ne!(made(&old), made(&new));
+
+        take_over_details(&old, &new).unwrap();
+        assert_eq!(tag(&["-p", "com.apple.metadata:test"], &new).trim(), "red");
+        assert_eq!(made(&old), made(&new));
+        let mode = std::fs::metadata(&new).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+        assert_eq!(std::fs::read(&new).unwrap(), b"b", "the bytes stay");
+
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o440)).unwrap();
+        assert!(take_over_details(&old, &new).is_err(), "it is read-only");
+        assert!(take_over_details(&dir.join("none"), &new).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_in_two_parts_reads_as_the_typed_one() {
+        assert_eq!(name_text(OsStr::new("cafe\u{301}.md")), "caf\u{e9}.md");
+    }
 
     #[test]
     fn two_names_of_one_file_are_the_same_file() {

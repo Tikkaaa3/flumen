@@ -57,7 +57,10 @@ pub use end_session::{
 };
 pub use shortcuts::sync_app_icon_shortcuts;
 pub use speech::speak;
-pub use system::{file_identity, random_token, remote_drive, short_path, user_path, windows_dark};
+pub use system::{
+    DOT_FILES_HIDE, file_identity, name_text, random_token, remote_drive, short_path,
+    take_over_details, user_path, windows_dark,
+};
 pub use toast_click::{CLICK_ARG, allow as allow_toast_click, serve_toast_click};
 pub use version::{
     caption_font, draws_top_line, pretend_windows_build, pretends_older_windows, windows_build,

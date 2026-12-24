@@ -1071,6 +1071,7 @@ fn write_swapped_by(
     };
     let result = (|| {
         write(&mut file, bytes)?;
+        crate::platform::take_over_details(path, &temp)?;
         flumen_store::export::sync_file(&file)?;
         drop(file);
         std::fs::rename(&temp, path)
