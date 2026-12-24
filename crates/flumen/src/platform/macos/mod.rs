@@ -47,6 +47,31 @@ pub const STAYS_IN_DOCK: bool = true;
 pub const UI_FONT: &str = ".SystemUIFont";
 pub const MONO_FONT: &str = "Menlo";
 
+/// The font of a note saved or copied as a PNG picture. San Francisco comes
+/// as one file for every weight, which the picture's renderer can't use.
+/// This is the system's closest font with a file for each.
+pub const PICTURE_FONT: &str = "Helvetica Neue";
+/// The fonts of a note saved as an SVG picture, as the file names them. A
+/// browser takes the first, San Francisco on a Mac.
+pub const SVG_FONTS: &str = "system-ui, -apple-system, 'Helvetica Neue', sans-serif";
+
+/// The system's fonts a typed note in a PDF may be written with when
+/// Helvetica can't spell it, tried in order: each is one TrueType face, which
+/// PDFium can embed. Arial Unicode has nearly every script, Chinese and
+/// Japanese too, but is large, and the PDF holds the whole font.
+pub const NOTE_FONTS: [&str; 5] = [
+    "Supplemental/Arial.ttf",
+    "Supplemental/Tahoma.ttf",
+    "Supplemental/AppleGothic.ttf",
+    "Apple Symbols.ttf",
+    "Supplemental/Arial Unicode.ttf",
+];
+
+/// Where `NOTE_FONTS` are.
+pub fn fonts_dir() -> PathBuf {
+    PathBuf::from("/System/Library/Fonts")
+}
+
 /// A Mac has no font of window button icons, so these are plain signs of
 /// the interface font.
 pub const FLUENT_ICONS: &str = UI_FONT;

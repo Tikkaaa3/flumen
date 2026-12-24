@@ -357,10 +357,6 @@ fn marks_land_where_they_show_on_a_turned_and_cropped_page() {
 }
 
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "a typed note in a PDF takes no font from a Mac yet"
-)]
 fn a_typed_note_helvetica_cannot_spell_embeds_a_font_that_draws_it() {
     let engine = engine();
     let note = |lines: &[&str], payload: &str| {
@@ -411,4 +407,44 @@ fn a_typed_note_helvetica_cannot_spell_embeds_a_font_that_draws_it() {
         note_ink > 30,
         "the Greek text draws: {note_ink} dark pixels"
     );
+}
+
+/// The list names files of the system, and no build would miss one.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_has_a_font_for_the_scripts_people_type() {
+    use crate::platform::{NOTE_FONTS, fonts_dir};
+    let spells = |text: &str| {
+        NOTE_FONTS.into_iter().find(|name| {
+            let data = std::fs::read(fonts_dir().join(name)).expect("a font of the system");
+            super::annots::font_spells(&data, text)
+        })
+    };
+    for (text, font) in [
+        (
+            "\u{3b3}\u{3b5}\u{3b9}\u{3ac} \u{43f}\u{440}",
+            "Supplemental/Arial.ttf",
+        ),
+        (
+            "\u{11f}\u{131}\u{15f} \u{17b}\u{f3}\u{142}\u{107}",
+            "Supplemental/Arial.ttf",
+        ),
+        (
+            "\u{627}\u{644}\u{639}\u{631}\u{628}",
+            "Supplemental/Arial.ttf",
+        ),
+        ("\u{e44}\u{e17}\u{e22}", "Supplemental/Tahoma.ttf"),
+        ("\u{d55c}\u{ad6d}\u{c5b4}", "Supplemental/AppleGothic.ttf"),
+        (
+            "\u{65e5}\u{672c}\u{8a9e}\u{306e}",
+            "Supplemental/AppleGothic.ttf",
+        ),
+        ("\u{4e2d}\u{6587}\u{8fd9}", "Supplemental/Arial Unicode.ttf"),
+        (
+            "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}",
+            "Supplemental/Arial Unicode.ttf",
+        ),
+    ] {
+        assert_eq!(spells(text), Some(font), "{text}");
+    }
 }

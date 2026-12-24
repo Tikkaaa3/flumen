@@ -329,20 +329,6 @@ struct RawDoc<'a> {
     fonts: std::cell::RefCell<HashMap<&'static str, FPDF_FONT>>,
 }
 
-/// Windows fonts a typed note may be written with when Helvetica can't
-/// spell it, tried in order: each is one TrueType face, which PDFium can
-/// embed. Between them they cover Latin, Greek, Cyrillic, Hebrew, Arabic,
-/// Thai, Indic scripts, Korean, and symbols.
-const NOTE_FONTS: [&str; 7] = [
-    "segoeui.ttf",
-    "arial.ttf",
-    "tahoma.ttf",
-    "malgun.ttf",
-    "ebrima.ttf",
-    "gadugi.ttf",
-    "seguisym.ttf",
-];
-
 /// Whether Helvetica, as a standard font in WinAnsi, can spell `text`:
 /// Latin-1's printable characters and the few WinAnsi adds.
 fn helvetica_spells(text: &str) -> bool {
@@ -355,7 +341,7 @@ fn helvetica_spells(text: &str) -> bool {
 
 /// Whether the font in `data` has a glyph for every character of `text`
 /// but spaces.
-fn font_spells(data: &[u8], text: &str) -> bool {
+pub(super) fn font_spells(data: &[u8], text: &str) -> bool {
     ttf_parser::Face::parse(data, 0).is_ok_and(|face| {
         text.chars()
             .filter(|c| !c.is_whitespace())
@@ -389,13 +375,11 @@ impl<'a> RawDoc<'a> {
     /// its text).
     fn note_font(&self, lines: &[String]) -> Result<FPDF_FONT, String> {
         let text = lines.concat();
-        let fonts_dir = std::env::var_os("WINDIR")
-            .map(|dir| std::path::PathBuf::from(dir).join("Fonts"))
-            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\Fonts"));
+        let fonts_dir = crate::platform::fonts_dir();
         let file = if helvetica_spells(&text) {
             None
         } else {
-            NOTE_FONTS.into_iter().find_map(|name| {
+            crate::platform::NOTE_FONTS.into_iter().find_map(|name| {
                 let data = std::fs::read(fonts_dir.join(name)).ok()?;
                 font_spells(&data, &text).then_some((name, data))
             })

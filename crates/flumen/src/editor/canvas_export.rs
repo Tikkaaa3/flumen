@@ -28,7 +28,7 @@ use super::drawn;
 use super::embed::CardShows;
 use super::image::upright;
 use super::ink;
-use super::layout::BlockLayout;
+use super::layout::{BlockLayout, RowInk};
 use super::painter;
 use super::picks::placed_shape;
 use super::surface::{
@@ -38,7 +38,7 @@ use super::surface::{
     LINE_LABEL_SIZE, PANEL_RADIUS, PagePoint, PageRect, frame_title_band,
 };
 use crate::highlight::{self, Span};
-use crate::platform::{MONO_FONT, UI_FONT};
+use crate::platform::{MONO_FONT, PICTURE_FONT, SVG_FONTS, UI_FONT};
 use crate::theme::Theme;
 
 /// Breathing room around the exported canvas content, in canvas units.
@@ -177,7 +177,7 @@ fn svg_to_png_sized(
     let max_side = max_side.clamp(1, MAX_PNG_SIDE);
     let options = usvg::Options {
         fontdb: system_fontdb(),
-        font_family: UI_FONT.to_owned(),
+        font_family: PICTURE_FONT.to_owned(),
         ..usvg::Options::default()
     };
     let tree = usvg::Tree::from_str(svg, &options)
@@ -224,7 +224,22 @@ fn system_fontdb() -> Arc<usvg::fontdb::Database> {
         .get_or_init(|| {
             let mut db = usvg::fontdb::Database::new();
             db.load_system_fonts();
-            db.set_sans_serif_family(UI_FONT);
+            // A Mac has a font with a box for every character there is. The
+            // renderer would take it for one it finds nowhere else, and for
+            // the rest of the line too.
+            #[cfg(target_os = "macos")]
+            {
+                let boxes = |face: &&usvg::fontdb::FaceInfo| {
+                    face.families
+                        .iter()
+                        .any(|(name, _)| name.ends_with("LastResort"))
+                };
+                let boxes: Vec<_> = db.faces().filter(boxes).map(|face| face.id).collect();
+                for id in boxes {
+                    db.remove_face(id);
+                }
+            }
+            db.set_sans_serif_family(PICTURE_FONT);
             db.set_monospace_family(MONO_FONT);
             Arc::new(db)
         })
@@ -626,7 +641,7 @@ fn emit_card_shows(
         };
         let _ = writeln!(
             svg,
-            r#"    <text x="{}" y="{}" font-family="'{UI_FONT}', sans-serif" font-size="{}" font-weight="{}" fill="{hex}"{}{decoration} xml:space="preserve">{}</text>"#,
+            r#"    <text x="{}" y="{}" font-family="{SVG_FONTS}" font-size="{}" font-weight="{}" fill="{hex}"{}{decoration} xml:space="preserve">{}</text>"#,
             fmt_f(left),
             fmt_f(y + (height + size * 0.72) / 2.0),
             fmt_f(size),
@@ -885,7 +900,7 @@ fn emit_frame(svg: &mut String, art: &FrameArt<'_>, theme: &Theme) {
     let baseline = f32::from(band.top()) + (h + font_size * 0.72) / 2.0;
     let _ = writeln!(
         svg,
-        r#"    <text x="{}" y="{}" font-family="'{UI_FONT}', sans-serif" font-size="{}" fill="{edge_hex}"{} xml:space="preserve">{}</text>"#,
+        r#"    <text x="{}" y="{}" font-family="{SVG_FONTS}" font-size="{}" fill="{edge_hex}"{} xml:space="preserve">{}</text>"#,
         fmt_f(f32::from(band.left() + LINE_LABEL_PAD)),
         fmt_f(baseline),
         fmt_f(font_size),
@@ -1187,7 +1202,7 @@ fn emit_callout_title(
     let baseline = (f32::from(style.line_height) + f32::from(style.font_size) * 0.72) / 2.0;
     let _ = writeln!(
         svg,
-        r#"    <text x="{}" y="{}" font-family="'{UI_FONT}', sans-serif" font-size="{}" fill="{muted}"{}>{}</text>"#,
+        r#"    <text x="{}" y="{}" font-family="{SVG_FONTS}" font-size="{}" fill="{muted}"{}>{}</text>"#,
         fmt_f(f32::from(origin.x + style.inset)),
         fmt_f(f32::from(origin.y) + baseline),
         fmt_f(f32::from(style.font_size)),
@@ -1245,7 +1260,7 @@ fn emit_card_panel(
         let y = f32::from(part.top) + baseline;
         let _ = writeln!(
             svg,
-            r#"    <text x="{}" y="{}" font-family="'{UI_FONT}', sans-serif" font-size="{}" fill="{muted}"{}>{}</text>"#,
+            r#"    <text x="{}" y="{}" font-family="{SVG_FONTS}" font-size="{}" fill="{muted}"{}>{}</text>"#,
             fmt_f(letter_x),
             fmt_f(y),
             fmt_f(letter_size),
@@ -1255,7 +1270,7 @@ fn emit_card_panel(
         if part.blank {
             let _ = writeln!(
                 svg,
-                r#"    <text x="{}" y="{}" font-family="'{UI_FONT}', sans-serif" font-size="{}" fill="{muted}"{}>{}</text>"#,
+                r#"    <text x="{}" y="{}" font-family="{SVG_FONTS}" font-size="{}" fill="{muted}"{}>{}</text>"#,
                 fmt_f(left),
                 fmt_f(y),
                 fmt_f(text_size),
@@ -1374,7 +1389,7 @@ fn emit_code_badge(
     let baseline = y + (LABEL_HEIGHT + LABEL_FONT * 0.72) / 2.0;
     let _ = writeln!(
         svg,
-        r#"    <text x="{}" y="{}" text-anchor="middle" font-family="'{UI_FONT}', sans-serif" font-size="{}" fill="{muted}"{}>{}</text>"#,
+        r#"    <text x="{}" y="{}" text-anchor="middle" font-family="{SVG_FONTS}" font-size="{}" fill="{muted}"{}>{}</text>"#,
         fmt_f(x + w / 2.0),
         fmt_f(baseline),
         fmt_f(LABEL_FONT),
@@ -1443,7 +1458,7 @@ fn emit_marker(
             let y = f32::from(origin.y) + baseline;
             let _ = writeln!(
                 svg,
-                r#"    <text x="{}" y="{}" text-anchor="end" font-family="'{UI_FONT}', sans-serif" font-size="{}" fill="{muted}"{}>{label}</text>"#,
+                r#"    <text x="{}" y="{}" text-anchor="end" font-family="{SVG_FONTS}" font-size="{}" fill="{muted}"{}>{label}</text>"#,
                 fmt_f(x),
                 fmt_f(y),
                 fmt_f(f32::from(style.font_size)),
@@ -1518,7 +1533,7 @@ fn emit_text_block(
     let base_family = if style.mono {
         format!("{MONO_FONT}, monospace")
     } else {
-        format!("'{UI_FONT}', sans-serif")
+        SVG_FONTS.to_owned()
     };
     let base_color = if layout.muted() {
         theme.muted
@@ -1590,6 +1605,11 @@ fn emit_text_block(
                     }
                 }
             }
+            if on_other_face() {
+                cuts.extend(emoji_edges(row_ink).filter(|cut| {
+                    (lo as u32..hi as u32).contains(cut) && text.is_char_boundary(*cut as usize)
+                }));
+            }
             cuts.sort_unstable();
             cuts.dedup();
 
@@ -1633,13 +1653,26 @@ fn emit_text_block(
                 let seg_italic = mark_set.contains(Mark::Italic);
                 let seg_mono = !style.mono && mark_set.contains(Mark::Code);
 
+                // A row of one run starts where the row does, and code has
+                // the font it has on screen.
+                let place = (on_other_face() && !style.mono && cuts.len() > 2)
+                    .then(|| run_on_screen(row_ink, a..b))
+                    .flatten();
                 let needs_tspan = seg_weight != base_weight
                     || seg_italic
                     || seg_mono
                     || linked
-                    || token_color.is_some();
+                    || token_color.is_some()
+                    || place.is_some();
                 if needs_tspan {
                     svg.push_str("<tspan");
+                    if let Some(run) = place {
+                        let _ = write!(svg, r#" x="{}""#, fmt_f(x + run.x.start));
+                        if run.whole && !seg_mono && can_be_spaced(slice) {
+                            let width = run.x.end - run.x.start;
+                            let _ = write!(svg, r#" textLength="{}""#, fmt_f(width));
+                        }
+                    }
                     if seg_mono {
                         let _ = write!(svg, r#" font-family="{MONO_FONT}, monospace""#);
                     }
@@ -1679,6 +1712,54 @@ fn emit_text_block(
             );
         }
     }
+}
+
+/// Whether a picture shows text in another font than the screen does, as on
+/// a Mac. In a row of several runs, each is then placed where the screen has
+/// it and made as wide, so what is drawn behind the text still fits it.
+fn on_other_face() -> bool {
+    PICTURE_FONT != UI_FONT
+}
+
+/// A run of a row as the screen has it, from the row's left edge.
+struct ScreenRun {
+    x: std::ops::Range<f32>,
+    /// Nothing else stands between its letters, as a word of the other
+    /// direction can.
+    whole: bool,
+}
+
+/// Where the text of `bytes` is on screen, or `None` when it shows nothing.
+fn run_on_screen(ink: &RowInk, bytes: std::ops::Range<u32>) -> Option<ScreenRun> {
+    let mut at = 0.;
+    let lefts: Vec<f32> = (ink.glyphs.iter())
+        .map(|glyph| {
+            at += f32::from(glyph.advance);
+            at
+        })
+        .collect();
+    let of_run = |n: &usize| bytes.contains(&ink.glyphs[*n].byte);
+    let first = (0..lefts.len()).find(of_run)?;
+    let last = (0..lefts.len()).rfind(of_run)?;
+    let end = lefts.get(last + 1).copied();
+    Some(ScreenRun {
+        x: lefts[first]..end.unwrap_or(f32::from(ink.width)),
+        whole: (first..=last).all(|n| of_run(&n)),
+    })
+}
+
+/// The bytes where a row goes over to emoji or back. The renderer finds an
+/// emoji of several signs, such as a flag, only in a run of its own.
+fn emoji_edges(ink: &RowInk) -> impl Iterator<Item = u32> {
+    (ink.glyphs.windows(2))
+        .filter(|pair| pair[0].emoji != pair[1].emoji)
+        .map(|pair| pair[0].byte.max(pair[1].byte))
+}
+
+/// Whether room between its letters leaves `text` readable. The letters of
+/// Arabic, Hindi and the scripts beside them join or stack.
+fn can_be_spaced(text: &str) -> bool {
+    !text.contains(|c| matches!(c, '\u{590}'..='\u{109f}' | '\u{1780}'..='\u{18af}'))
 }
 
 fn emit_stroke(svg: &mut String, stroke: &Stroke, origin: PagePoint, theme: &Theme) {
@@ -1888,7 +1969,7 @@ fn emit_line_label(
     let baseline = y + (h + font_size * 0.72) / 2.0;
     let _ = writeln!(
         svg,
-        r#"    <text x="{}" y="{}" text-anchor="middle" font-family="'{UI_FONT}', sans-serif" font-size="{}" fill="{color_hex}"{} xml:space="preserve">{}</text>"#,
+        r#"    <text x="{}" y="{}" text-anchor="middle" font-family="{SVG_FONTS}" font-size="{}" fill="{color_hex}"{} xml:space="preserve">{}</text>"#,
         fmt_f(label.middle[0]),
         fmt_f(baseline),
         fmt_f(font_size),
@@ -2603,6 +2684,35 @@ mod tests {
             0,
             "transparent PNG margin has zero alpha"
         );
+    }
+
+    /// On a Mac a picture has another font than the screen, and Windows the
+    /// same one, which needs no places.
+    #[test]
+    fn a_run_starts_where_the_screen_has_it_when_the_font_is_another() {
+        let text_system = test_text_system();
+        let textbox = TextBox::from_stored(box_id(1), space_id(), [0., 0.], 600., 0).unwrap();
+        let text = "Some words and code, \u{1f1f9}\u{1f1f7} \u{0639}\u{0631}\u{0628}";
+        let code = MarkSpan {
+            mark: Mark::Code,
+            start: 15,
+            end: 19,
+        };
+        let block = make_block(1, box_id(1), BlockKind::Paragraph, text, &[code]);
+        let doc = Document::canvas(space_id(), None, vec![textbox], vec![block], vec![]).unwrap();
+        let svg = canvas_svg(
+            &doc,
+            &text_system,
+            CanvasBackground::Light,
+            &CardsShown::new(),
+            |_| None,
+        );
+        let runs = svg.matches("<tspan x=").count();
+        if !on_other_face() {
+            assert_eq!(runs, 0);
+            return;
+        }
+        assert_eq!(runs, 5, "words, code, comma, flag, Arabic: {svg}");
     }
 
     #[test]

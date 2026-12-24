@@ -180,6 +180,32 @@ pub const STAYS_IN_DOCK: bool = false;
 pub const UI_FONT: &str = "Segoe UI";
 pub const MONO_FONT: &str = "Consolas";
 
+/// The font of a note saved or copied as a PNG picture.
+pub const PICTURE_FONT: &str = UI_FONT;
+/// The fonts of a note saved as an SVG picture, as the file names them.
+pub const SVG_FONTS: &str = "'Segoe UI', sans-serif";
+
+/// The system's fonts a typed note in a PDF may be written with when
+/// Helvetica can't spell it, tried in order: each is one TrueType face, which
+/// PDFium can embed. Between them they cover Latin, Greek, Cyrillic, Hebrew,
+/// Arabic, Thai, Indic scripts, Korean, and symbols.
+pub const NOTE_FONTS: [&str; 7] = [
+    "segoeui.ttf",
+    "arial.ttf",
+    "tahoma.ttf",
+    "malgun.ttf",
+    "ebrima.ttf",
+    "gadugi.ttf",
+    "seguisym.ttf",
+];
+
+/// Where `NOTE_FONTS` are.
+pub fn fonts_dir() -> PathBuf {
+    std::env::var_os("WINDIR")
+        .map(|dir| PathBuf::from(dir).join("Fonts"))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"))
+}
+
 /// Windows 11's icon font, the source of the caption button glyphs.
 pub const FLUENT_ICONS: &str = "Segoe Fluent Icons";
 /// Windows 10's, with the same glyphs. `caption_font` picks between them.
