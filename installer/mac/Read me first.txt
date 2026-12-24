@@ -1,0 +1,32 @@
+Flumen for Mac, test version
+
+You need a Mac with Apple silicon (M1 or newer) and macOS 15 or newer.
+
+Opening it the first time
+
+Apple hasn't checked this test version, so macOS stops it once. You allow it
+once, and after that it opens like any other app.
+
+1. Drag Flumen onto the Applications folder next to it.
+2. Open Flumen from Applications. macOS says "Flumen" Not Opened. Click Done,
+   not Move to Trash.
+3. Open System Settings, then Privacy & Security. Scroll down to Security. It
+   says "Flumen" was blocked to protect your Mac. Click Open Anyway.
+4. Click Open Anyway again, and enter your Mac's password or use Touch ID.
+
+The Open Anyway button stays for about an hour. If it is gone, open Flumen
+once more and go back to step 3. A new test version asks for this again.
+
+Only do this for a copy that came straight from the person who makes Flumen.
+
+Good to know
+
+- This is an early version. Reminders, sounds, calendars, the floating
+  companion and connections to AI apps don't work on a Mac yet.
+- Your notes stay on your Mac, in the folder Library/Application Support/Flumen
+  in your home folder. Save a backup now and then: Settings, Back up now.
+- macOS may ask whether Flumen may open files in your Documents, Desktop or
+  Downloads folder. Allow it if your notes use PDFs from there. A new test
+  version asks again.
+- If something goes wrong, tell the person who gave you Flumen, with the number
+  in the menu Flumen > About Flumen.
