@@ -785,15 +785,23 @@ fn main() {
         // Before the window, which hands macOS the reminders.
         #[cfg(target_os = "macos")]
         platform::hear_notices(&args.data_dir, shell::reopen, cx);
-        let mcp_allowed = launch.system_wide;
-        mcp::McpBridge::init(
-            library.clone(),
-            writer.clone(),
-            args.data_dir.clone(),
-            mcp_allowed,
-            cx,
-        );
-        calendars::init(library.clone(), args.data_dir.clone(), google, cx);
+        // Where Flumen has no AI apps or no calendars, their code never
+        // starts: it would change what notes from another system hold for
+        // them, such as sign out of a Google account it finds no key for.
+        if platform::HAS_AI_APPS {
+            mcp::McpBridge::init(
+                library.clone(),
+                writer.clone(),
+                args.data_dir.clone(),
+                launch.system_wide,
+                cx,
+            );
+        } else {
+            mcp::keep_sharing_tag(&library, &args.data_dir, cx);
+        }
+        if platform::HAS_CALENDARS {
+            calendars::init(library.clone(), args.data_dir.clone(), google, cx);
+        }
         shell::bind_navigation(library.clone(), cx);
         let opens = library.clone();
         shell::open_main_window(

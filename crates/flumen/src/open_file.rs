@@ -365,13 +365,14 @@ fn open_canvas(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
 /// The tags an opened file never gives a note: the AI apps bridge's
 /// allowlist tag, `ai` and the one it is set to, so a file can't share a
 /// note with AI apps without the person tagging it.
-fn withheld_tags(cx: &App) -> Vec<String> {
+fn withheld_tags(library: &Entity<AppLibrary>, cx: &App) -> Vec<String> {
     let mut tags = vec![DEFAULT_AI_TAG.to_owned()];
-    if let Some(bridge) = crate::mcp::get(cx) {
-        let tag = bridge.read(cx).settings().allowlist_tag.clone();
-        if !tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
-            tags.push(tag);
-        }
+    let tag = crate::mcp::get(cx).map_or_else(
+        || library.read(cx).ai_tag().as_str().to_owned(),
+        |bridge| bridge.read(cx).settings().allowlist_tag.clone(),
+    );
+    if !tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+        tags.push(tag);
     }
     tags
 }
@@ -534,7 +535,7 @@ fn open_folder(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
         loop {
             let done = cx.update(|cx| {
                 let started = Instant::now();
-                let withheld = withheld_tags(cx);
+                let withheld = withheld_tags(&library, cx);
                 let withheld: Vec<&str> = withheld.iter().map(String::as_str).collect();
                 let wts = WindowTextSystem::new(cx.text_system().clone());
                 let measure = |doc: &Document, id| measure_box(doc, id, &wts);
@@ -807,7 +808,7 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
                 }
             };
             let now = Clock::now(cx);
-            let withheld = withheld_tags(cx);
+            let withheld = withheld_tags(&library, cx);
             let withheld: Vec<&str> = withheld.iter().map(String::as_str).collect();
             let (space, left_off) = library.update(cx, |library, cx| {
                 let title = stem(&name);

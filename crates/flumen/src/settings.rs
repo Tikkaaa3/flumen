@@ -614,6 +614,15 @@ impl Section {
         Section::Storage,
     ];
 
+    /// Whether this system's Flumen has the section.
+    fn is_here(self) -> bool {
+        match self {
+            Section::Calendars => platform::HAS_CALENDARS,
+            Section::LocalAi => platform::HAS_AI_APPS,
+            Section::General | Section::Timer | Section::Backup | Section::Storage => true,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Section::General => tr("General"),
@@ -1016,7 +1025,10 @@ impl SettingsPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let entries = Section::ALL.into_iter().enumerate().map(|(k, each)| {
+        // Each keeps its place in the list, so its probe is the same with
+        // the ones this system lacks left out.
+        let here = Section::ALL.into_iter().enumerate();
+        let entries = here.filter(|(_, each)| each.is_here()).map(|(k, each)| {
             let on = each == self.section;
             let hover = theme.hover;
             keys::tab_stop(
@@ -1446,7 +1458,9 @@ impl SettingsPage {
             .into_any_element(),
         ];
         let mut rows = group(tr("Look"), look, false, theme);
-        rows.extend(group(tr("Companion"), companion_rows, false, theme));
+        if platform::HAS_COMPANION {
+            rows.extend(group(tr("Companion"), companion_rows, false, theme));
+        }
         rows.extend(group(tr("Reminders"), reminders, false, theme));
         rows.extend(group(tr("Note spaces"), spaces, false, theme));
         rows.extend(group(tr("Keys"), keys_row, true, theme));

@@ -29,7 +29,7 @@ use super::tags::{Control, Popover};
 use super::tree::Row;
 use super::{Notice, SpacesPage};
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::{KeyBinding, command_held};
+use crate::platform::{self, KeyBinding, command_held};
 use crate::replay::probe;
 use crate::theme::Theme;
 
@@ -819,10 +819,11 @@ impl SpacesPage {
             cx.notify();
             return;
         }
-        let shares = picks.iter().any(|pick| match pick {
-            Pick::Note(id) => ai_share::note_move_shares(library, *id, target, &scope),
-            Pick::Folder(id) => ai_share::folder_move_shares(library, *id, target, &scope),
-        });
+        let shares = platform::HAS_AI_APPS
+            && picks.iter().any(|pick| match pick {
+                Pick::Note(id) => ai_share::note_move_shares(library, *id, target, &scope),
+                Pick::Folder(id) => ai_share::folder_move_shares(library, *id, target, &scope),
+            });
         if let Some(into) = target
             && shares
         {
@@ -1059,15 +1060,17 @@ impl SpacesPage {
         } else {
             ("pick-share", tr("Share with AI"))
         };
-        items.push(
-            item(self, 2, key, label, icon::AI, cx)
-                .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
-                    let by_key = matches!(event, ClickEvent::Keyboard(_));
-                    page.close_popover(by_key, window, cx);
-                    page.share_picks(!shared, cx);
-                }))
-                .into_any_element(),
-        );
+        if platform::HAS_AI_APPS {
+            items.push(
+                item(self, 2, key, label, icon::AI, cx)
+                    .on_click(cx.listener(move |page, event: &ClickEvent, window, cx| {
+                        let by_key = matches!(event, ClickEvent::Keyboard(_));
+                        page.close_popover(by_key, window, cx);
+                        page.share_picks(!shared, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
         items.push(super::row_menu::menu_rule(theme));
         items.push(
             item(self, 3, "pick-trash", tr("Move to Trash"), icon::TRASH, cx)

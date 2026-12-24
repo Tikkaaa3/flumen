@@ -14,6 +14,7 @@ use gpui::{AnyElement, App, Context, Role, SharedString, Window, div, prelude::*
 use super::SpacesPage;
 use super::bar_tree::TreeUndo;
 use super::tags::{Control, popover_button};
+use crate::platform;
 use crate::replay::probe;
 use crate::theme::Theme;
 
@@ -80,6 +81,15 @@ pub(super) fn folder_mark<P: Persist>(library: &Library<P>, id: FolderId) -> Opt
     library
         .folder(root)
         .map(|folder| Shared::Through(folder.name().to_owned()))
+}
+
+/// `folder_mark` where Flumen has AI apps. Elsewhere a folder shared on
+/// another system stays shared, with nothing to say so.
+pub(super) fn shown_folder_mark<P: Persist>(library: &Library<P>, id: FolderId) -> Option<Shared> {
+    match platform::HAS_AI_APPS {
+        true => folder_mark(library, id),
+        false => None,
+    }
 }
 
 /// Why note `space` shows the AI mark, if it does: AI apps see it.

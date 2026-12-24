@@ -215,6 +215,15 @@ enum TagPass {
     Recorded(usize),
 }
 
+/// Where no bridge runs, the library still takes the tag `mcp.json` names, if
+/// the data folder came with one: a note moved out of a shared folder loses
+/// the tag that shares it, so no AI app sees it back on the other system.
+/// Changes no file.
+pub fn keep_sharing_tag(library: &Entity<AppLibrary>, data_dir: &std::path::Path, cx: &mut App) {
+    let tag = McpSettings::load(data_dir).allowlist_tag;
+    library.update(cx, |library, _| library.set_ai_tag(&tag));
+}
+
 /// `tag_shared_notes_once` on the library itself. The pass runs only when
 /// its record can be saved: a `mcp.json` that didn't load as written is
 /// never saved over, and one that can't be written (read-only, say) would

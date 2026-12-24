@@ -22,7 +22,7 @@ use super::row_menu::NoteItem;
 use super::{Notice, SpacesPage, TOGGLES, display_title};
 use crate::keys;
 use crate::picker::{Dismissed, Listed, PickKey, PickRow, Picked, Picker, popup_frame};
-use crate::platform::KeyBinding;
+use crate::platform::{self, KeyBinding};
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Submitted, TextField, on_left};
@@ -1068,6 +1068,7 @@ impl SpacesPage {
         ];
         let flag_buttons: Vec<AnyElement> = flag_items
             .into_iter()
+            .filter(|(k, ..)| platform::HAS_AI_APPS || *k != 6)
             .map(|(k, label, picked)| {
                 let handle = self.controls.handle(Control::Toggle(k), cx);
                 option(format!("filter-{}", TOGGLES[k].1).into(), label, picked)
@@ -1284,7 +1285,8 @@ impl SpacesPage {
         });
 
         // 5. The saved filters.
-        let saved_count = self.workspace.read(cx).saved_filters().len();
+        let saved = self.workspace.read(cx).saved_filters();
+        let saved_count = saved.iter().filter(|saved| saved.is_here()).count();
         let saved_list = self.saved_rows(theme, window, cx);
 
         // The design's last line: Show N notes closes the card; the list
@@ -1982,7 +1984,7 @@ impl SpacesPage {
         let scope = super::ai_share::bar_scope(cx);
         let shares =
             super::ai_share::tag_rename_shares(self.library.read(cx), tag, name.as_str(), &scope);
-        if shares > 0 {
+        if platform::HAS_AI_APPS && shares > 0 {
             let question = (
                 trn!(
                     "Share {count} note with AI apps?",

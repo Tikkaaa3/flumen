@@ -178,6 +178,12 @@ pub const HAS_COMPANION: bool = true;
 pub const SYSTEM_BUTTONS: bool = false;
 
 /// Closing the main window quits, unless the companion can bring it back.
+/// Whether Flumen reads calendars here and shows their events.
+pub const HAS_CALENDARS: bool = true;
+
+/// Whether AI apps can reach Flumen here.
+pub const HAS_AI_APPS: bool = true;
+
 pub const STAYS_IN_DOCK: bool = false;
 
 pub const UI_FONT: &str = "Segoe UI";

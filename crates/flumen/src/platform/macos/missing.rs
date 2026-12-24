@@ -48,7 +48,7 @@ pub fn serve_toast_click() -> i32 {
     1
 }
 
-// AI apps.
+// AI apps. `HAS_AI_APPS` keeps the bridge from starting.
 
 /// The way in for AI apps, which never opens on a Mac.
 pub struct PipeServer;

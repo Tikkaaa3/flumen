@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::tags::{Control, Popover};
 use super::{BAR_WIDTH, Notice, SpacesPage};
+use crate::platform;
 use crate::replay::probe;
 use crate::shell::AppLibrary;
 use crate::text_field::{Cancelled, Submitted, TextField, on_left};
@@ -92,6 +93,12 @@ impl SavedFilter {
     /// Whether it narrows the list at all.
     fn narrows(&self) -> bool {
         self.kind.is_some() || !self.tags.is_empty() || self.changed_by_ai
+    }
+
+    /// Whether the bar lists it on this system. One with **Changed by AI**
+    /// is kept, unseen, where Flumen has no AI apps.
+    pub fn is_here(&self) -> bool {
+        platform::HAS_AI_APPS || !self.changed_by_ai
     }
 
     fn to_json(&self) -> Value {
@@ -236,7 +243,7 @@ impl SpacesPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let filters = self.workspace.read(cx).saved_filters().to_vec();
-        if filters.is_empty() {
+        if !filters.iter().any(SavedFilter::is_here) {
             return None;
         }
         let (hover, accent) = (theme.hover, theme.accent);
@@ -251,6 +258,7 @@ impl SpacesPage {
         let rows: Vec<AnyElement> = filters
             .into_iter()
             .enumerate()
+            .filter(|(_, saved)| saved.is_here())
             .map(|(k, saved)| {
                 if let Some((_, field)) = renaming.as_ref().filter(|(at, _)| *at == k) {
                     return div()

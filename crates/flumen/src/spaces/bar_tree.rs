@@ -23,6 +23,7 @@ use super::text_hits::HitRow;
 use super::tree::{self, Row};
 use super::{BarHit, Notice, SpacesPage, layout_label};
 use crate::picker::popup_frame;
+use crate::platform;
 use crate::replay::probe;
 use crate::tabs::{NoteDrag, Tab};
 use crate::text_field::{Cancelled, Submitted, TextField, on_left};
@@ -480,6 +481,7 @@ impl SpacesPage {
         let scope = ai_share::bar_scope(cx);
         let library = self.library.read(cx);
         if let Some(folder) = target
+            && platform::HAS_AI_APPS
             && ai_share::note_move_shares(library, id, target, &scope)
         {
             let title = library
@@ -580,6 +582,7 @@ impl SpacesPage {
             });
         if let Some(into) = target
             && movable
+            && platform::HAS_AI_APPS
             && ai_share::folder_move_shares(library, id, target, &scope)
         {
             let name = folder.name().to_owned();
@@ -782,6 +785,7 @@ impl SpacesPage {
         let scope = ai_share::bar_scope(cx);
         let library = self.library.read(cx);
         let asks = match &undo {
+            _ if !platform::HAS_AI_APPS => None,
             TreeUndo::Note { space, before, .. }
                 if ai_share::note_move_shares(library, *space, *before, &scope) =>
             {
@@ -1036,7 +1040,7 @@ impl SpacesPage {
         });
         // A note made in a shared folder is shared from the start; the line
         // says so, as nothing else would.
-        let shared = match ai_share::folder_mark(self.library.read(cx), folder) {
+        let shared = match ai_share::shown_folder_mark(self.library.read(cx), folder) {
             Some(ai_share::Shared::Own) => self
                 .library
                 .read(cx)
@@ -1294,7 +1298,8 @@ impl SpacesPage {
         .on_click(cx.listener(move |page, _, window, cx| page.start_folder_rename(id, window, cx)));
         // Share with AI, or Stop sharing for a folder shared itself; a
         // folder shared by one it sits in says so instead.
-        let share_item = match ai_share::folder_mark(self.library.read(cx), id) {
+        let mark = ai_share::folder_mark(self.library.read(cx), id);
+        let share_item = platform::HAS_AI_APPS.then(|| match mark {
             Some(ai_share::Shared::Through(through)) => super::row_menu::menu_text(
                 trf!(
                     "Shared with AI through \u{201c}{through}\u{201d}",
@@ -1319,7 +1324,7 @@ impl SpacesPage {
                     }))
                     .into_any_element()
             }
-        };
+        });
         // Delete takes the folder and all it holds to the Trash, once the
         // question over the tree says how many notes go with it.
         let delete_item = item(
@@ -1359,7 +1364,7 @@ impl SpacesPage {
             .child(folder_item)
             .child(super::row_menu::menu_rule(theme))
             .child(rename_item)
-            .child(share_item)
+            .children(share_item)
             .child(super::row_menu::menu_rule(theme))
             .child(delete_item)
             .into_any_element()
@@ -1861,7 +1866,7 @@ impl SpacesPage {
         // mark would say nothing; the main tree and Find keep it.
         let shared = match self.ai_only() {
             true => None,
-            false => ai_share::folder_mark(self.library.read(cx), id),
+            false => ai_share::shown_folder_mark(self.library.read(cx), id),
         };
         // A closed folder that hides the open note says so by its glyph,
         // in the accent, and its tooltip.

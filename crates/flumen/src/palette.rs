@@ -15,7 +15,7 @@ use gpui::{Action, App, FocusHandle, Global, SharedString, Window, actions};
 
 use crate::editor::{ToggleGrid, ToggleSnap};
 use crate::key_sheet::{self, Offer, Way, boxed};
-use crate::platform::KeyBinding;
+use crate::platform::{self, KeyBinding};
 use crate::shell::AppLibrary;
 use crate::spaces::{NoteItem, NoteMenu};
 
@@ -97,6 +97,12 @@ impl Note {
 /// applies wherever the keys are, and keys that are no binding of its own.
 type Wanted = (&'static str, Box<dyn Action>, bool, Option<String>);
 
+/// Whether this system's Flumen has the part `action` opens.
+fn is_here(action: &dyn Action) -> bool {
+    (platform::HAS_AI_APPS || !action.partial_eq(&OpenLocalAi))
+        && (platform::HAS_COMPANION || !action.partial_eq(&QuickCapture))
+}
+
 /// Every action that applies where the keys are now, in the palette's
 /// order: the note's own, then those of the keys sheet's table in its
 /// order, which names them.
@@ -149,6 +155,7 @@ pub fn entries(
         (tx("Tasks"), key_sheet::go_tasks(), true, None),
         (tx("Focus"), key_sheet::go_focus(), true, None),
     ];
+    wanted.retain(|(_, action, ..)| is_here(&**action));
     if let Some(note) = &note {
         let item = |item: NoteItem| -> Box<dyn Action> {
             Box::new(NoteMenu {

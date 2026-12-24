@@ -200,7 +200,7 @@ impl Workspace {
         // on a note they can't see now.
         let ai_tag = crate::mcp::get(cx)
             .map(|bridge| bridge.read(cx).settings().allowlist_tag.clone())
-            .unwrap_or_else(|| flumen_model::DEFAULT_AI_TAG.to_owned());
+            .unwrap_or_else(|| self.library.read(cx).ai_tag().as_str().to_owned());
         self.library.update(cx, |library, cx| {
             if library.restore_version(note, &version, now)
                 && let Some(card) = &card

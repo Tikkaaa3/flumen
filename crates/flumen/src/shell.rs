@@ -958,7 +958,8 @@ impl Shell {
                 let restore = window.focused(cx);
                 // Quick capture's keys, while the companion takes them.
                 let companion = self.library.read(cx).companion();
-                let capture = companion.enabled().then(|| companion.hotkey().to_string());
+                let capture = (platform::HAS_COMPANION && companion.enabled())
+                    .then(|| companion.hotkey().to_string());
                 let sheet = cx
                     .new(|cx| crate::key_sheet::KeySheet::new(first, capture, restore, window, cx));
                 cx.subscribe_in(&sheet, window, Self::keys_sheet_event)

@@ -53,6 +53,14 @@ pub const HAS_COMPANION: bool = false;
 pub const SYSTEM_BUTTONS: bool = true;
 
 /// Closing the main window leaves Flumen running, and a click on it in the
+/// Whether Flumen reads calendars here and shows their events. A Mac leaves
+/// what notes from Windows hold of them as it is.
+pub const HAS_CALENDARS: bool = false;
+
+/// Whether AI apps can reach Flumen here. A Mac leaves what notes from
+/// Windows hold for them as it is.
+pub const HAS_AI_APPS: bool = false;
+
 /// Dock brings the window back.
 pub const STAYS_IN_DOCK: bool = true;
 
