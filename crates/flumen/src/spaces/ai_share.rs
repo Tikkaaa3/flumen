@@ -86,7 +86,8 @@ pub(super) fn folder_mark<P: Persist>(library: &Library<P>, id: FolderId) -> Opt
 }
 
 /// `folder_mark` where Flumen has AI apps. Elsewhere a folder shared on
-/// another system stays shared, with nothing to say so.
+/// another system stays shared, without a mark; what would share a note
+/// still asks, and a note made there still says so.
 pub(super) fn shown_folder_mark<P: Persist>(library: &Library<P>, id: FolderId) -> Option<Shared> {
     match platform::HAS_AI_APPS {
         true => folder_mark(library, id),

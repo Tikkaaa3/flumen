@@ -1984,7 +1984,7 @@ impl SpacesPage {
         let scope = super::ai_share::bar_scope(&self.library, cx);
         let shares =
             super::ai_share::tag_rename_shares(self.library.read(cx), tag, name.as_str(), &scope);
-        if platform::HAS_AI_APPS && shares > 0 {
+        if shares > 0 {
             let question = (
                 trn!(
                     "Share {count} note with AI apps?",

@@ -58,7 +58,8 @@ pub const HAS_COMPANION: bool = false;
 pub const HAS_CALENDARS: bool = false;
 
 /// Whether AI apps can reach Flumen here. A Mac leaves what notes from
-/// Windows hold for them as it is, and asks before a move shares a note.
+/// Windows hold for them as it is, and asks or says so when a note gets
+/// shared.
 pub const HAS_AI_APPS: bool = false;
 
 /// The red, yellow and green buttons are the system's own, over the left
