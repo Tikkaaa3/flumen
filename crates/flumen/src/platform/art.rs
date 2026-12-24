@@ -362,8 +362,9 @@ impl Master {
     }
 
     /// The stem's middle line, from the hook's end to the tail's. Its lower
-    /// half is its upper half turned about the box's middle.
-    fn stem_line(&self) -> Vec<(f32, f32)> {
+    /// half is its upper half turned about the box's middle. `fine` is how
+    /// many times the usual number of points it has.
+    fn stem_line(&self, fine: usize) -> Vec<(f32, f32)> {
         let a = [(32., 32.), (33., 27.5), (34., 21.5), (35.2, 17.)];
         let b = [
             (35.2, 17.),
@@ -373,10 +374,10 @@ impl Master {
         ];
         let turned = |p: (f32, f32)| (64. - p.0, 64. - p.1);
         let mut line = vec![b[3]];
-        line.extend(cubic([b[3], b[2], b[1], b[0]], 14));
-        line.extend(cubic([a[3], a[2], a[1], a[0]], 14));
-        line.extend(cubic(a.map(turned), 14));
-        line.extend(cubic(b.map(turned), 14));
+        line.extend(cubic([b[3], b[2], b[1], b[0]], 14 * fine));
+        line.extend(cubic([a[3], a[2], a[1], a[0]], 14 * fine));
+        line.extend(cubic(a.map(turned), 14 * fine));
+        line.extend(cubic(b.map(turned), 14 * fine));
         let lean = if self.upright { 0.2133 } else { 0. };
         line.into_iter()
             .map(|(x, y)| {
@@ -388,7 +389,7 @@ impl Master {
             .collect()
     }
 
-    fn wave_line(&self) -> Vec<(f32, f32)> {
+    fn wave_line(&self, fine: usize) -> Vec<(f32, f32)> {
         let (h, r) = (self.half, self.rise);
         let ends = [
             (32. - h, 32. + r),
@@ -397,7 +398,7 @@ impl Master {
             (32. + h, 32. - r),
         ];
         let mut line = vec![ends[0]];
-        line.extend(cubic(ends, 28));
+        line.extend(cubic(ends, 28 * fine));
         line
     }
 }
@@ -415,12 +416,19 @@ pub struct Glyph {
 
 impl Glyph {
     fn from(master: &Master) -> Glyph {
+        Glyph::fine(master, 1)
+    }
+
+    /// The f with `fine` times the usual number of points along each stroke,
+    /// so a drawing larger than any the app shows has no corners in its
+    /// curves.
+    fn fine(master: &Master, fine: usize) -> Glyph {
         let [end, middle] = master.stem;
-        let stem = Ribbon::new(master.stem_line(), |s| {
+        let stem = Ribbon::new(master.stem_line(fine), |s| {
             end + (middle - end) * (std::f32::consts::PI * s).sin().max(0.).powf(1.1)
         });
         let [end, middle] = master.wave;
-        let wave = Ribbon::new(master.wave_line(), |s| {
+        let wave = Ribbon::new(master.wave_line(fine), |s| {
             end + (middle - end) * (std::f32::consts::PI * s).sin().max(0.).powf(0.55)
         });
         Glyph {
@@ -574,7 +582,7 @@ impl Tile {
         let shine = master.rich.then(|| {
             let [end, middle] = master.wave;
             let line = master
-                .wave_line()
+                .wave_line(1)
                 .into_iter()
                 .map(|(x, y)| (x, y - 0.26 * middle))
                 .collect();
@@ -929,10 +937,15 @@ mod tests {
         if dark {
             return tile_rgba(true, blue, n);
         }
-        let master = Master::of(n as f32, true);
-        let glyph = Glyph::from(&master);
+        paint(n, 64., light_tile(n as f32, 1))
+    }
+
+    /// The white tile `px` pixels square, with `fine` as `Glyph::fine` has it.
+    fn light_tile(px: f32, fine: usize) -> impl Fn(f32, f32, f32) -> (Rgb, f32) {
+        let master = Master::of(px, true);
+        let glyph = Glyph::fine(&master, fine);
         let ink = lin([21., 28., 52.]);
-        paint(n, 64., |x, y, aa| {
+        move |x, y, aa| {
             let alpha = cover(squircle(x, y, master.tile), aa);
             let wave = glyph.wave.distance(x, y, 4.);
             let mut stem = cover(glyph.stem.distance(x, y, 4.), aa);
@@ -942,6 +955,23 @@ mod tests {
             let base = over([1.; 3], 1., ink, stem).0;
             let colour = lin(spectrum(glyph.share(x), true));
             (over(base, 1., colour, cover(wave, aa)).0, alpha)
+        }
+    }
+
+    /// A Mac's icon `n` pixels square: the white tile in Apple's grid, where
+    /// it leaves a clear edge all round, on the soft shadow a Mac's icons
+    /// stand on. Without that a white tile is lost on a white window.
+    fn mac_icon(n: u32) -> Vec<u8> {
+        // The tile's own box is seven eighths of the icon.
+        let units = 64. * 8. / 7.;
+        let edge = (units - 64.) / 2.;
+        let px = n as f32 * 7. / 8.;
+        let (tile, half) = (light_tile(px, 8), Master::of(px, true).tile);
+        paint(n, units, move |x, y, aa| {
+            let (x, y) = (x - edge, y - edge);
+            let shadow = 0.3 * 0.5 * (1. - erf(squircle(x, y - 0.75, half) / 1.4));
+            let (rgb, alpha) = tile(x, y, aa);
+            over([0.; 3], shadow, rgb, alpha)
         })
     }
 
@@ -1003,5 +1033,64 @@ mod tests {
                     .save(preview);
             }
         }
+    }
+    /// The drawings in a Mac's icon file: the name macOS knows each by, and
+    /// its side in pixels. The old names for the smallest two are left out,
+    /// since macOS 27 shows PNGs under them as noise. It takes `ic11` there.
+    const MAC_DRAWINGS: [(&[u8; 4], u32); 8] = [
+        (b"ic11", 32),
+        (b"ic12", 64),
+        (b"ic07", 128),
+        (b"ic13", 256),
+        (b"ic08", 256),
+        (b"ic14", 512),
+        (b"ic09", 512),
+        (b"ic10", 1024),
+    ];
+
+    fn mac_icon_file() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../installer/mac/Flumen.icns")
+    }
+
+    #[test]
+    fn the_macs_icon_has_every_size_with_a_white_tile_and_a_clear_edge() {
+        let file = std::fs::read(mac_icon_file()).unwrap();
+        let number = |at: usize| u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((&file[..4], number(4)), (&b"icns"[..], file.len()));
+        let mut at = 8;
+        for (name, side) in MAC_DRAWINGS {
+            assert_eq!(&file[at..at + 4], name);
+            let next = at + number(at + 4);
+            let drawn = image::load_from_memory(&file[at + 8..next])
+                .unwrap()
+                .into_rgba8();
+            assert_eq!(drawn.dimensions(), (side, side));
+            assert_eq!(drawn.get_pixel(side / 4, side / 4).0, [255; 4], "{side}");
+            assert!(drawn.get_pixel(side / 2, side / 32)[3] < 64, "{side}");
+            at = next;
+        }
+        assert_eq!(at, file.len());
+    }
+
+    /// Writes the Mac's icon. Run it after changing the artwork, which takes
+    /// about two minutes: `cargo test -p flumen write_mac_icon -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_mac_icon() {
+        let mut drawings = Vec::new();
+        for (name, side) in MAC_DRAWINGS {
+            let mut png = Vec::new();
+            image::RgbaImage::from_raw(side, side, mac_icon(side))
+                .unwrap()
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            drawings.extend(name);
+            drawings.extend((png.len() as u32 + 8).to_be_bytes());
+            drawings.extend(png);
+        }
+        let mut file = b"icns".to_vec();
+        file.extend((drawings.len() as u32 + 8).to_be_bytes());
+        file.extend(drawings);
+        std::fs::write(mac_icon_file(), file).unwrap();
     }
 }
