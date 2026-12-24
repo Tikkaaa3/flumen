@@ -58,8 +58,8 @@ struct Bar {
     items: Vec<Item>,
 }
 
-/// Shows the menu bar, and keeps it in the language in use. Again once the
-/// keys are bound, so the menus show them.
+/// Shows the menu bar, and keeps it in the language and on the keyboard in
+/// use. Again once the keys are bound, so the menus show them.
 pub fn show_menu_bar(cx: &mut App) {
     if !cx.has_global::<Shown>() {
         cx.set_global(Shown);
@@ -67,6 +67,7 @@ pub fn show_menu_bar(cx: &mut App) {
         dim_behind_dialogs();
         cx.on_action(|_: &Quit, cx| cx.defer(quit));
         cx.observe_global::<LanguageChanged>(build).detach();
+        super::keyboard::follow(cx, build);
     }
     build(cx);
 }
@@ -219,9 +220,11 @@ fn put(menu: &NSMenu, item: &NSMenuItem, at: NSInteger) {
     }
 }
 
-/// Has the item show and take `keys`, written as the keymap writes them.
+/// Has the item show and take `keys`, written as the keymap writes them for
+/// a US keyboard.
 fn set_keys(item: &NSMenuItem, keys: &'static str) {
-    let Ok(keys) = Keystroke::parse(keys) else {
+    let here = super::keyboard::keys_here(keys);
+    let Some(Ok(keys)) = here.first().map(|keys| Keystroke::parse(keys)) else {
         return;
     };
     let held = keys.modifiers;

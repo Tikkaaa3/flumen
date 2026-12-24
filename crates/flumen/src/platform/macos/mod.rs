@@ -7,6 +7,7 @@ use std::path::PathBuf;
 mod clipboard;
 mod dialogs;
 mod instance;
+mod keyboard;
 mod keys;
 mod menu;
 mod missing;

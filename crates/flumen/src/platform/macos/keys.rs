@@ -9,6 +9,7 @@ use objc2::{ffi, msg_send, sel};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_foundation::{NSPoint, ns_string};
 
+use super::keyboard::{is_second_form, kept, keys_here, us_key};
 use crate::i18n::tx;
 use crate::keys::Bind;
 
@@ -22,8 +23,8 @@ pub const KEY_JOINT: &str = "";
 /// What the list of shortcuts says over them.
 pub const KEYS_HINT: &str = tx("Type a name or keys to find one.");
 
-/// A shortcut of the app with the keys a Mac has for it, the ones the menus
-/// and the tooltips show last. A few have none here.
+/// A shortcut of the app with the keys a Mac has for it on the keyboard in
+/// use, the ones the menus and the tooltips show last. A few have none here.
 pub struct KeyBinding(Vec<gpui::KeyBinding>);
 
 impl KeyBinding {
@@ -32,6 +33,7 @@ impl KeyBinding {
         let own = own_keys(action.name(), keys);
         KeyBinding(
             own.into_iter()
+                .flat_map(keys_here)
                 .map(|keys| gpui::KeyBinding::new(keys, action.clone(), context))
                 .collect(),
         )
@@ -126,8 +128,7 @@ fn own_keys(action: &str, keys: &'static str) -> Vec<&'static str> {
             | "ctrl-shift-pagedown",
         ) => vec![keys],
         _ => match keys.contains("ctrl-") {
-            // Kept for as long as the app runs, as the keymap is.
-            true => vec![keys.replace("ctrl-", "cmd-").leak()],
+            true => vec![kept(keys.replace("ctrl-", "cmd-"))],
             false => vec![keys],
         },
     }
@@ -186,8 +187,12 @@ pub fn repeats(keystroke: &Keystroke) -> bool {
         && !held.platform
         && keystroke.key.len() == 1
         && keystroke.key.as_bytes()[0].is_ascii_lowercase();
+    let us = us_key(keystroke);
+    let brace = matches!(us.as_str(), "{" | "}") && us == keystroke.key;
     control_letter
-        || matches!(keystroke.key.as_str(), "!" | "@" | "{" | "}" | "=")
+        || brace
+        || is_second_form(keystroke)
+        || matches!(us.as_str(), "!" | "@" | "=")
         || (keystroke.key == "backspace" && held.shift)
 }
 
@@ -207,6 +212,10 @@ pub fn key_sign(key: &str) -> Option<&'static str> {
         "pagedown" => "\u{21df}",
         "home" => "\u{2196}",
         "end" => "\u{2198}",
+        // Letters with no capital of their own: `ß` would be "SS", and the
+        // Turkish `ı` the `I` of another key.
+        "\u{df}" => "\u{df}",
+        "\u{131}" => "\u{131}",
         _ => return None,
     })
 }
@@ -315,6 +324,7 @@ pub fn types_text(held: &Modifiers) -> bool {
 /// shortcut's keys rather than by its action.
 pub fn windows_keys(keystroke: &Keystroke) -> Keystroke {
     let mut keys = keystroke.clone();
+    keys.key = us_key(keystroke);
     let held = &mut keys.modifiers;
     std::mem::swap(&mut held.control, &mut held.platform);
     match keys.key.as_str() {
