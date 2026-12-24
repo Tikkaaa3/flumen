@@ -160,6 +160,9 @@ pub enum Lit {
     /// Idle: `ink_3`, the hover fill under the pointer.
     #[default]
     Off,
+    /// Idle, and the danger's ink under the pointer: it takes something
+    /// away.
+    Danger,
     /// Selected or on: the accent's soft fill and the accent's ink.
     On,
     /// Its menu is open, or it is held down: the press fill, `ink`.
@@ -207,6 +210,11 @@ pub fn on_hover(
 /// mark, such as the notes bar's toggle.
 pub fn icon_frame(control: Stateful<Div>, size: f32, lit: Lit, theme: &Theme) -> Stateful<Div> {
     let (hover, press, ink) = (theme.hover, theme.press, theme.ink);
+    let under = if lit == Lit::Danger {
+        theme.danger
+    } else {
+        ink
+    };
     control
         .relative()
         .flex()
@@ -216,9 +224,9 @@ pub fn icon_frame(control: Stateful<Div>, size: f32, lit: Lit, theme: &Theme) ->
         .size(px(size))
         .rounded(px(R2))
         .map(|control| match lit {
-            Lit::Off => control
+            Lit::Off | Lit::Danger => control
                 .text_color(theme.ink_3)
-                .hover(move |s| s.bg(hover).text_color(ink))
+                .hover(move |s| s.bg(hover).text_color(under))
                 .active(move |s| s.bg(press)),
             Lit::On => control
                 .bg(theme.accent_soft)
@@ -263,14 +271,30 @@ pub fn button_frame(
     live: bool,
     theme: &Theme,
 ) -> Stateful<Div> {
+    let (hover, ink) = (theme.hover, theme.ink);
+    let raised_hover = Theme::mix(theme.raised, theme.ink, 0.08);
+    let accent_hover = Theme::mix(theme.accent, theme.ink, 0.10);
+    let control = button_rest(control, kind, size, theme);
+    if !live {
+        return control.opacity(0.45);
+    }
+    let control = match kind {
+        Kind::Default => control.hover(move |s| s.bg(raised_hover)),
+        Kind::Primary => control.hover(move |s| s.bg(accent_hover)),
+        Kind::Quiet => control.hover(move |s| s.bg(hover).text_color(ink)),
+    };
+    control.cursor_pointer()
+}
+
+/// A `button_frame` as it looks at rest, for a button with a look of its own
+/// under the pointer. GPUI takes one for an element: a second replaces the
+/// first, and ends a debug build.
+pub fn button_rest(control: Stateful<Div>, kind: Kind, size: Size, theme: &Theme) -> Stateful<Div> {
     let (height, pad, radius, text) = match size {
         Size::Small => (H, 9., R2, TEXT_SM),
         Size::Medium => (H_LG, 12., R3, TEXT),
         Size::Large => (H_XL, 26., 11., 15.),
     };
-    let (hover, ink) = (theme.hover, theme.ink);
-    let raised_hover = Theme::mix(theme.raised, theme.ink, 0.08);
-    let accent_hover = Theme::mix(theme.accent, theme.ink, 0.10);
     let control = control
         .relative()
         .flex()
@@ -284,7 +308,7 @@ pub fn button_frame(
         .text_size(px(text))
         .font_weight(MEDIUM)
         .whitespace_nowrap();
-    let control = match kind {
+    match kind {
         Kind::Default => control
             .bg(theme.raised)
             .shadow(theme.shadow(1))
@@ -295,16 +319,7 @@ pub fn button_frame(
             .text_color(theme.on_accent)
             .font_weight(SEMIBOLD),
         Kind::Quiet => control.text_color(theme.ink_2),
-    };
-    if !live {
-        return control.opacity(0.45);
     }
-    let control = match kind {
-        Kind::Default => control.hover(move |s| s.bg(raised_hover)),
-        Kind::Primary => control.hover(move |s| s.bg(accent_hover)),
-        Kind::Quiet => control.hover(move |s| s.bg(hover).text_color(ink)),
-    };
-    control.cursor_pointer()
 }
 
 /// A segmented control's track: the well, 2 px inside, 2 px between its
@@ -665,7 +680,11 @@ pub fn toast_action(control: Stateful<Div>, theme: &Theme) -> Stateful<Div> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::i18n::check::{self, Tok};
 
     #[test]
     fn a_tip_splits_into_its_words_and_its_keys() {
@@ -682,5 +701,112 @@ mod tests {
             split_tip("Trash \u{b7} 1 note"),
             ("Trash \u{b7} 1 note".into(), None)
         );
+    }
+
+    /// The index after the bracket that closes the one at `at`.
+    fn after(tokens: &[Tok], at: usize) -> usize {
+        let mut depth = 0;
+        for (i, token) in tokens.iter().enumerate().skip(at) {
+            match token {
+                Tok::Punct('(' | '{' | '[') => depth += 1,
+                Tok::Punct(')' | '}' | ']') => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                return i + 1;
+            }
+        }
+        tokens.len()
+    }
+
+    fn calls_hover(tokens: &[Tok]) -> bool {
+        let hover = [Tok::Punct('.'), Tok::Ident("hover".into()), Tok::Punct('(')];
+        tokens.windows(hover.len()).any(|three| *three == hover)
+    }
+
+    /// Whether the methods called on what ends at `at` set a hover look,
+    /// themselves or in what `map` and `when` do.
+    fn hovers_later(tokens: &[Tok], mut at: usize) -> bool {
+        while let [Tok::Punct('.'), Tok::Ident(method), Tok::Punct('('), ..] = &tokens[at..] {
+            let end = after(tokens, at + 2);
+            let within = matches!(method.as_str(), "map" | "when" | "when_some" | "when_none");
+            if method == "hover" || within && calls_hover(&tokens[at + 2..end]) {
+                return true;
+            }
+            at = end;
+        }
+        false
+    }
+
+    /// GPUI takes one hover look for an element. A second replaces the first
+    /// in a release build, and ends a debug build. This follows the methods
+    /// called on a control where it is made, not one kept in a variable.
+    #[test]
+    fn no_control_gets_a_second_hover_look() {
+        let mut paths = vec![];
+        check::rust_files(&check::src(), &mut paths);
+        let files: Vec<(PathBuf, Vec<Tok>)> = paths
+            .into_iter()
+            .map(|path| {
+                let text = std::fs::read_to_string(&path).unwrap();
+                (path, check::without_tests(check::tokens(&text)))
+            })
+            .collect();
+
+        // The functions that hand out a control, each with its body.
+        let mut makers: Vec<(&str, &[Tok])> = vec![];
+        for (_, tokens) in &files {
+            for (i, two) in tokens.windows(2).enumerate() {
+                let [Tok::Ident(word), Tok::Ident(name)] = two else {
+                    continue;
+                };
+                if word != "fn" {
+                    continue;
+                }
+                let brace = |t: &Tok| matches!(t, Tok::Punct('{' | ';'));
+                let Some(body) = tokens[i..].iter().position(brace).map(|at| i + at) else {
+                    continue;
+                };
+                let arrow = [Tok::Punct('-'), Tok::Punct('>')];
+                let gives = tokens[i..body].windows(2).rposition(|two| *two == arrow);
+                let control = Tok::Ident("Stateful".into());
+                if gives.is_some_and(|at| tokens[i + at..body].contains(&control)) {
+                    makers.push((name, &tokens[body..after(tokens, body)]));
+                }
+            }
+        }
+        // Those whose control has a hover look, from themselves or from
+        // another of these.
+        let mut hovering: HashSet<&str> = HashSet::new();
+        loop {
+            let before = hovering.len();
+            for (name, body) in &makers {
+                let passes_on = |two: &[Tok]| match two {
+                    [Tok::Ident(called), Tok::Punct('(')] => hovering.contains(called.as_str()),
+                    _ => false,
+                };
+                if calls_hover(body) || body.windows(2).any(passes_on) {
+                    hovering.insert(name);
+                }
+            }
+            if hovering.len() == before {
+                break;
+            }
+        }
+        assert!(hovering.contains("button_frame") && hovering.contains("icon_button"));
+
+        let mut twice = vec![];
+        for (path, tokens) in &files {
+            for (i, two) in tokens.windows(2).enumerate() {
+                let [Tok::Ident(called), Tok::Punct('(')] = two else {
+                    continue;
+                };
+                let made = hovering.contains(called.as_str()) || called == "hover";
+                if made && hovers_later(tokens, after(tokens, i + 1)) {
+                    twice.push(format!("{} after {called}", path.display()));
+                }
+            }
+        }
+        assert!(twice.is_empty(), "a second hover look: {twice:#?}");
     }
 }

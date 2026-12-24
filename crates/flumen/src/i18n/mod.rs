@@ -25,7 +25,7 @@ mod pseudo;
 mod system;
 
 #[cfg(test)]
-mod check;
+pub(crate) mod check;
 
 use std::collections::HashMap;
 use std::fmt::Display;

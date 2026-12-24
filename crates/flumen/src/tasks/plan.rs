@@ -1559,7 +1559,8 @@ impl TasksPage {
             page.save_inspector(cx);
             window.focus(&keys, cx);
         }));
-        let delete = ui::button_frame(
+        let (red, red_fill) = (theme.danger, theme.danger.opacity(0.10));
+        let delete = ui::button_rest(
             keys::tab_stop(
                 div().id("inspector-delete"),
                 Role::Button,
@@ -1568,13 +1569,10 @@ impl TasksPage {
             ),
             ui::Kind::Quiet,
             ui::Size::Medium,
-            true,
             theme,
         )
-        .map(|button| {
-            let (red, red_fill) = (theme.danger, theme.danger.opacity(0.10));
-            button.hover(move |s| s.bg(red_fill).text_color(red))
-        })
+        .hover(move |s| s.bg(red_fill).text_color(red))
+        .cursor_pointer()
         .tooltip(crate::key_sheet::tooltip(tr("Delete this task"), &[]))
         .child(probe("inspector-delete", 0))
         .child(ui::glyph(icons::menu::TRASH, ui::ICON))

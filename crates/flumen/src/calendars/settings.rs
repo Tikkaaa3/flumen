@@ -102,17 +102,19 @@ impl CalendarSettings {
     }
 }
 
-/// A link's own action, a frameless glyph that lights on hover.
+/// A link's own action, a frameless glyph that lights on hover as `lit`
+/// says.
 fn icon(
     id: (&'static str, usize),
     glyph: icons::Glyph,
     name: String,
+    lit: crate::ui::Lit,
     theme: &Theme,
 ) -> Stateful<gpui::Div> {
     crate::ui::icon_frame(
         keys::tab_stop(div().id(id), Role::Button, name.clone(), theme),
         crate::ui::H,
-        crate::ui::Lit::Off,
+        lit,
         theme,
     )
     .tooltip(crate::key_sheet::tooltip(name, &[]))
@@ -196,7 +198,6 @@ impl Render for CalendarSettings {
                     })
                     .into_any_element()
             });
-            let (hover, danger) = (theme.hover, theme.danger);
             let actions = div()
                 .flex()
                 .flex_none()
@@ -207,6 +208,7 @@ impl Render for CalendarSettings {
                         ("calendar-refresh", ix),
                         icons::RESTART,
                         trf!("Read {calendar} now", calendar = calendar.name),
+                        crate::ui::Lit::Off,
                         &theme,
                     )
                     .cursor_pointer()
@@ -219,9 +221,9 @@ impl Render for CalendarSettings {
                         ("calendar-remove", ix),
                         icons::menu::TRASH,
                         trf!("Remove {calendar}", calendar = calendar.name),
+                        crate::ui::Lit::Danger,
                         &theme,
                     )
-                    .hover(move |s| s.bg(hover).text_color(danger))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.calendars.update(cx, |c, cx| c.remove(id, cx));

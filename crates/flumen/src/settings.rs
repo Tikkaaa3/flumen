@@ -2252,7 +2252,7 @@ impl SettingsPage {
                 }
             };
             let danger = theme.danger;
-            let remove = crate::ui::button_frame(
+            let remove = crate::ui::button_rest(
                 keys::tab_stop(
                     div().id(("storage-remove", ix)),
                     Role::Button,
@@ -2265,7 +2265,6 @@ impl SettingsPage {
                 ),
                 crate::ui::Kind::Quiet,
                 crate::ui::Size::Small,
-                true,
                 theme,
             )
             .hover(move |s| s.text_color(danger))

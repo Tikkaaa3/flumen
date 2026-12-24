@@ -24,7 +24,7 @@ fn locales() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("locales")
 }
 
-fn src() -> PathBuf {
+pub(crate) fn src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
@@ -42,7 +42,7 @@ struct Used {
 // ------------------------------------------------------------ the scanner
 
 #[derive(Clone, Debug, PartialEq)]
-enum Tok {
+pub(crate) enum Tok {
     Ident(String),
     Str(String),
     Punct(char),
@@ -50,7 +50,7 @@ enum Tok {
 
 /// The tokens of a Rust file that matter here: names, string literals
 /// (decoded), and punctuation. Comments, chars and lifetimes are skipped.
-fn tokens(src: &str) -> Vec<Tok> {
+pub(crate) fn tokens(src: &str) -> Vec<Tok> {
     let chars: Vec<char> = src.chars().collect();
     let mut out = vec![];
     let mut i = 0;
@@ -188,7 +188,7 @@ fn tokens(src: &str) -> Vec<Tok> {
 }
 
 /// The tokens with every `#[cfg(test)]` item left out.
-fn without_tests(tokens: Vec<Tok>) -> Vec<Tok> {
+pub(crate) fn without_tests(tokens: Vec<Tok>) -> Vec<Tok> {
     let attr = [
         Tok::Punct('#'),
         Tok::Punct('['),
@@ -276,7 +276,7 @@ fn calls(tokens: &[Tok]) -> Vec<(Option<String>, String, Option<String>)> {
 }
 
 /// Every `.rs` file under `dir`, sorted, as paths from `src`.
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
     };

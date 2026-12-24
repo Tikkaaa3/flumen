@@ -542,18 +542,36 @@ fn row_button(
     muted: bool,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let (hover, text) = (theme.hover, theme.text);
-    // A muted one brightens on hover; its frame's own hover would only
-    // change the fill.
+    if muted {
+        return muted_button(id, label, theme.text, theme);
+    }
     button_frame(
         keys::tab_stop(div().id(id), Role::Button, label, theme),
-        !muted,
+        true,
         theme,
     )
     .min_w(px(88.))
-    .when(muted, |button| {
-        button.hover(move |s| s.bg(hover).text_color(text))
-    })
+    .child(label)
+}
+
+/// A `row_button` that is faded and still works. Its words are `lit` under
+/// the pointer.
+fn muted_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    lit: gpui::Hsla,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let hover = theme.hover;
+    crate::ui::button_rest(
+        keys::tab_stop(div().id(id), Role::Button, label, theme),
+        crate::ui::Kind::Default,
+        crate::ui::Size::Small,
+        theme,
+    )
+    .opacity(0.45)
+    .min_w(px(88.))
+    .hover(move |s| s.bg(hover).text_color(lit))
     .child(label)
 }
 
@@ -1158,15 +1176,13 @@ impl Render for LocalAiSettings {
                 .to_owned()
                 .into(),
             };
-            let (hover, danger) = (theme.hover, theme.danger);
             let action_el: AnyElement = match &client.status {
-                ClientStatus::Connected => row_button(
+                ClientStatus::Connected => muted_button(
                     ("settings-mcp-disconnect", idx),
                     tr("Disconnect"),
-                    true,
+                    theme.danger,
                     &theme,
                 )
-                .hover(move |s| s.bg(hover).text_color(danger))
                 .child(probe("settings-mcp-disconnect", idx))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
