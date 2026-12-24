@@ -34,9 +34,10 @@ $needNothing = @('docs/**', '**/*.md')
 # Markdown the app embeds with include_str! (mcp/skill.rs), which the build
 # and the skill's tests in check.ps1 read. $needNothing never skips it.
 $embedded = @('crates/flumen/skill/**')
-# Code only a Mac compiles. A change there can't reach a Windows build, so it
-# selects check alone, whatever the gates list.
-$macOnly = @('crates/flumen/src/platform/macos/**', 'vendor/gpui-pre-apple/**')
+# Code only a Mac compiles, and what packs the app there. A change to them can't
+# reach a Windows build, so it selects check alone, whatever the gates list.
+$macOnly = @('crates/flumen/src/platform/macos/**', 'vendor/gpui-pre-apple/**',
+    'installer/mac/**', 'scripts/build-mac-app.sh', '.github/workflows/mac-app.yml')
 
 # Paths that every gate depends on: the model, the store and its examples
 # the checks seed and dump with, the replay runner and the reports every

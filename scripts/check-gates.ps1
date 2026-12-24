@@ -49,6 +49,8 @@ $cases = @(
     @{ what = 'the quit question'; files = 'crates/flumen/src/quit_ask.rs'; with = @('check', 'check-save-fail') }
     @{ what = 'a Mac file'; files = 'crates/flumen/src/platform/macos/window.rs'; only = @('check'); session = @() }
     @{ what = 'a file of the UI framework''s Mac crate'; files = 'vendor/gpui-pre-apple/src/text_system.rs'; only = @('check'); session = @() }
+    @{ what = 'what packs the Mac app'; files = 'installer/mac/Info.plist,scripts/build-mac-app.sh,.github/workflows/mac-app.yml'; only = @('check'); session = @() }
+    @{ what = 'the notices both systems share'; files = 'installer/about.toml'; with = @('check', 'check-installer') }
     @{ what = 'Mac files beside a shared one'; files = 'crates/flumen/src/platform/macos/window.rs,crates/flumen/src/platform/session_end.rs,vendor/gpui-pre-apple/src/text_system.rs'
         only = @('check', 'check-save-fail', 'check-keyboard', 'check-a11y'); session = @('check-float-real') }
     @{ what = 'this check'; files = 'scripts/check-gates.ps1'; only = @('check', 'check-gates') }
