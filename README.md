@@ -2,9 +2,11 @@
 
 Flumen is a local notebook for **Windows 11 x64**. Write on a page, sketch a diagram on an infinite canvas, or open a PDF beside your notes. Turn a question into a flashcard where you wrote it, then review it without leaving the notebook.
 
-Your notes live on your PC. You can write, draw, study and plan offline without an account. Calendars and connections to AI apps are optional.
+A version for the **Mac** is in the works and has no download yet. [On a Mac](#on-a-mac) says what it leaves out.
 
-[Install](#install) · [First steps](#first-steps) · [Notes and diagrams](#notes-and-diagrams) · [Study](#study) · [Tasks and focus](#tasks-and-focus) · [Your data](#your-data) · [AI apps](#ai-apps) · [Build from source](#build-from-source) · [Feedback](#feedback) · [License](#license)
+Your notes live on your computer. You can write, draw, study and plan offline without an account. Calendars and connections to AI apps are optional.
+
+[Install](#install) · [On a Mac](#on-a-mac) · [First steps](#first-steps) · [Notes and diagrams](#notes-and-diagrams) · [Study](#study) · [Tasks and focus](#tasks-and-focus) · [Your data](#your-data) · [AI apps](#ai-apps) · [Build from source](#build-from-source) · [Feedback](#feedback) · [License](#license)
 
 ![A light Flumen window showing a mountain journal with a landscape cover and a flashcard about larches](docs/images/main-window.png)
 
@@ -24,11 +26,26 @@ From 1.0.1, GitHub builds each installer from this repository's release tag ([In
 gh attestation verify .\Flumen-<version>-setup.exe -R Tikkaaa3/flumen --signer-workflow Tikkaaa3/flumen/.github/workflows/installer.yml --source-ref refs/tags/flumen-v<version>
 ```
 
-Windows 10 is untested. There are no macOS or Linux builds. To build the installer yourself, see [Build from source](#build-from-source).
+Windows 10 is untested. There is no Mac download yet, and there are no Linux builds. To build the installer yourself, see [Build from source](#build-from-source).
+
+## On a Mac
+
+The Mac version isn't finished, so for now it runs only when you [build it from source](#build-from-source). It needs a Mac with Apple silicon and macOS 15 or later. Notes, spaces, ink, PDFs, flashcards, tasks, reminders and the focus timer are there. These parts are not:
+
+- calendars, both `.ics` feeds and Google Calendar
+- the companion, with its shortcut to capture from another app
+- AI apps, and the `flumen` command
+
+The Mac version shows no buttons or settings for them. Shortcuts take **Command** in place of `Ctrl`, with a few exceptions, and Command+/ lists them all.
+
+Backups work on both systems. The Mac version leaves your calendars, your companion settings and what you share with AI apps as Windows saved them, so they are still there when you go back. Two things to know:
+
+- A backup never holds your Google sign-in. On another PC, you sign in to Google Calendar again.
+- A note you move into a folder shared with AI apps is shared too, as on Windows, but the Mac version doesn't ask first.
 
 ## First steps
 
-Press **Ctrl+N** and start typing. Flumen saves as you write. A scratch note uses its first line as its name until you give it a title with **F2**. Open the notes bar with the panel button beside the tabs to browse your folders and tags.
+Press **Ctrl+N**, or Command+N on a Mac, and start typing. Flumen saves as you write. A scratch note uses its first line as its name until you give it a title with **F2**. Open the notes bar with the panel button beside the tabs to browse your folders and tags.
 
 | What you want to do | Shortcut |
 | --- | --- |
@@ -50,7 +67,7 @@ With the companion enabled, closing the main window keeps Flumen in the tray. Yo
 
 ### Make it yours
 
-In **Settings → General**, choose a language, accent and appearance. Follow Windows or choose light or dark. The light theme uses a standalone mark inside Flumen and a white tile for the Windows app icon. Dark mode uses the midnight tile. Choose **Dock** for floating tools or **Ribbon** for a toolbar along the top.
+In **Settings → General**, choose a language, accent and appearance. Follow the system or choose light or dark. The light theme uses a standalone mark inside Flumen and a white tile for the Windows app icon. Dark mode uses the midnight tile. Choose **Dock** for floating tools or **Ribbon** for a toolbar along the top.
 
 ## Notes and diagrams
 
@@ -93,12 +110,12 @@ Flumen uses FSRS spaced repetition to schedule reviews. Study one note or review
 
 ## Your data
 
-The installed app stores its SQLite database at `%APPDATA%\Flumen\flumen.db`. Images and PDFs you ask Flumen to keep live alongside it. Uninstalling from Windows Settings leaves the data folder in place.
+The installed app stores its SQLite database at `%APPDATA%\Flumen\flumen.db`. Images and PDFs you ask Flumen to keep live alongside it. Uninstalling from Windows Settings leaves the data folder in place. On a Mac the folder is `~/Library/Application Support/Flumen`.
 
 | Goal | Where to go |
 | --- | --- |
 | Recover an earlier edit | Open the note’s **History**. Flumen keeps fewer versions as they age, for up to 30 days subject to storage limits. |
-| Move to another PC | In **Settings → Your data**, choose **Back up now**. Transfer the ZIP and use **Restore** on the other PC. Restore keeps the previous data folder beside the restored one. |
+| Move to another computer | In **Settings → Your data**, choose **Back up now**. Transfer the ZIP and use **Restore** on the other computer. Restore keeps the previous data folder beside the restored one. |
 | Read notes in other apps | Under **Export all notes**, choose **Export Markdown**. Pages become Markdown and spaces become JSON Canvas files. Folder structure is preserved. |
 | Bring existing notes into Flumen | Open Markdown, plain text, images, PDFs, `.canvas` files or a folder of Markdown notes. Folder import brings in subfolders, tags, links and images. |
 
@@ -108,7 +125,7 @@ For a single note, open **Export**. Depending on the note, you can choose Markdo
 
 ## AI apps
 
-AI access is off by default. Flumen can give compatible tools on your PC a shared set of notes, preferences and reusable skills. For example, share a route plan with an assistant and ask it to make a packing list while keeping your journal private.
+AI access is off by default, and the Mac version doesn't have it yet. Flumen can give compatible tools on your PC a shared set of notes, preferences and reusable skills. For example, share a route plan with an assistant and ask it to make a packing list while keeping your journal private.
 
 ### Connect and control access
 
@@ -142,6 +159,8 @@ Use `flumen help <tool>` for the available parameters. See the [bundled skill](c
 
 ## Build from source
 
+### On Windows
+
 Use Windows 11 x64, Git, stable Rust with the MSVC toolchain, Visual Studio Build Tools with the C++ workload and Windows SDK, and PowerShell 7. To package the installer, also install Inno Setup 6.3 or later.
 
 ```powershell
@@ -163,13 +182,27 @@ cargo run --release -p flumen-store --example seed -- "$env:TEMP\flumen-sample" 
 
 For Google Calendar sign-in, supply your own `FLUMEN_GOOGLE_CLIENT_ID` and `FLUMEN_GOOGLE_CLIENT_SECRET` environment variables at build time. Without them, `.ics` feeds still work.
 
-### Package the installer
+#### Package the installer
 
 Close any copy running from `target\release` first. The script rebuilds the app and CLI for installation and writes the setup file under `target\installer`.
 
 ```powershell
 pwsh -File scripts/build-installer.ps1
 ```
+
+### On macOS
+
+Use a Mac with Apple silicon and macOS 15 or later, Git, stable Rust and Xcode's command line tools.
+
+```sh
+git clone https://github.com/Tikkaaa3/flumen.git
+cd flumen
+sh scripts/fetch-pdfium.sh
+cargo build --release --locked -p flumen
+./target/release/flumen --data-dir /tmp/flumen-test
+```
+
+A normal source build uses `~/Library/Application Support/Flumen-dev`. macOS only shows notifications from an app, so a Flumen started this way shows no reminders.
 
 ### Tests and checks
 
@@ -192,9 +225,9 @@ Most gates use `--replay` to send input directly to Flumen. Scripts such as `che
 | `crates/flumen-mcp` | The MCP bridge behind `flumen.exe --mcp`, and the pipe client it shares with the command |
 | `crates/flumen-cli` | The `flumen` command |
 | `crates/flumen-calendar` | `.ics` calendars and Google Calendar |
-| `vendor/` | Three GPUI crates with Flumen's patches for touchpad panning and right-to-left text |
-| `installer/` | The Inno Setup script, the third-party notices and the notice generator's settings |
-| `scripts/` | Checks, gates, the setup build and the PDFium fetch |
+| `vendor/` | Three GPUI crates with Flumen's patches for touchpad panning, right-to-left text and the Mac |
+| `installer/` | The Inno Setup script, what the Mac app is packed with, the third-party notices and the notice generator's settings |
+| `scripts/` | Checks, gates, the builds for both systems and the PDFium fetch |
 | `spikes/` | Small test apps that measured GPUI before the app was built |
 | `docs/` | The architecture notes and decision records |
 

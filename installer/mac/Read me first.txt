@@ -22,7 +22,8 @@ Only do this for a copy that came straight from the person who makes Flumen.
 Good to know
 
 - This is an early version. Calendars, the floating companion and connections
-  to AI apps don't work on a Mac yet.
+  to AI apps aren't in the Mac version yet, so Flumen doesn't show them. A
+  backup from Windows keeps what it holds for them.
 - When you set your first reminder, macOS asks whether Flumen may show
   notifications. Click Allow. If you don't, Flumen says so where you set
   reminders, and you can allow them later in System Settings, Notifications.
