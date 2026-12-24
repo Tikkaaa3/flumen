@@ -1,9 +1,9 @@
-//! The Windows display language, for Settings' "System" choice.
+//! The system's display language, for Settings' "System" choice.
 
 use super::Lang;
 
-/// The person's preferred Windows display languages that the app has a
-/// catalog for, most preferred first.
+/// The person's preferred display languages that the app has a catalog for,
+/// most preferred first.
 pub fn preferred() -> Vec<Lang> {
     tags().iter().filter_map(|tag| matching(tag)).collect()
 }
@@ -41,9 +41,14 @@ fn tags() -> Vec<String> {
     }
 }
 
-#[cfg(not(windows))]
+/// The list in System Settings, with the language picked there for Flumen
+/// alone, if any, at its top.
+#[cfg(target_os = "macos")]
 fn tags() -> Vec<String> {
-    vec![]
+    objc2_foundation::NSLocale::preferredLanguages()
+        .iter()
+        .map(|tag| tag.to_string())
+        .collect()
 }
 
 /// The app's language for a BCP 47 tag, regional variants mapped to the

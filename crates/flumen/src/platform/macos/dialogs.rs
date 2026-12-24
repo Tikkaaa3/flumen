@@ -336,7 +336,8 @@ fn saved_path(panel: &NSSavePanel) -> Option<PathBuf> {
     })
 }
 
-fn path_of(url: &NSURL) -> Option<PathBuf> {
+/// The path of a file's address, and nothing for any other.
+pub(super) fn path_of(url: &NSURL) -> Option<PathBuf> {
     url.isFileURL()
         .then(|| url.path())?
         .map(|path| PathBuf::from(path.to_string()))

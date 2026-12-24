@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What macOS reads about Flumen.app. scripts/build-mac-app.sh puts the
+     version from crates/flumen/Cargo.toml in place of VERSION, and the number
+     of commits in place of BUILD, which tells two test builds of one version
+     apart in the About panel. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Flumen</string>
+	<key>CFBundleDisplayName</key>
+	<string>Flumen</string>
+	<!-- macOS keeps the folders and settings a person allowed under this
+	     name. Changing it makes Flumen a new app that has to ask again. -->
+	<key>CFBundleIdentifier</key>
+	<string>app.flumennote.flumen</string>
+	<key>CFBundleExecutable</key>
+	<string>Flumen</string>
+	<key>CFBundleIconFile</key>
+	<string>Flumen</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>VERSION</string>
+	<key>CFBundleVersion</key>
+	<string>BUILD</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>MacOSX</string>
+	</array>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright 2026 Tikkaaa3</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+
+	<!-- The app's languages (crates/flumen/locales, and English), so macOS
+	     puts its own menu items and dialogs in Flumen in them too. -->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>ar</string>
+		<string>de</string>
+		<string>es</string>
+		<string>fr</string>
+		<string>hi</string>
+		<string>id</string>
+		<string>it</string>
+		<string>ja</string>
+		<string>ko</string>
+		<string>nl</string>
+		<string>pl</string>
+		<string>pt-BR</string>
+		<string>ru</string>
+		<string>tr</string>
+		<string>uk</string>
+		<string>vi</string>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+	</array>
+
+	<!-- macOS asks once before an app opens a file in these places that the
+	     person didn't just pick, and shows this sentence. -->
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Flumen opens the PDFs and files your notes use, and saves the ones you change.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Flumen opens the PDFs and files your notes use, and saves the ones you change.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Flumen opens the PDFs and files your notes use, and saves the ones you change.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Flumen opens the PDFs and files your notes use, and saves your files and backups.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Flumen opens the PDFs and files your notes use, and saves your files and backups.</string>
+
+	<!-- The files Finder offers Flumen for under Open With: the kinds it is
+	     offered for on Windows (installer/flumen.iss). "Alternate" keeps it
+	     from becoming the app a double-click opens them with.
+	     Markdown is claimed only as the plain text it is. macOS lets the app
+	     with the closest claim open a file, whatever its rank, so a claim on
+	     Markdown itself would make Flumen its app on a Mac with no other one
+	     for it, in place of TextEdit. The price is that Finder offers Flumen
+	     for scripts and logs too, which it says it doesn't open. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>PDF document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Text file</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.plain-text</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Image</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.png</string>
+				<string>public.jpeg</string>
+				<string>com.compuserve.gif</string>
+				<string>org.webmproject.webp</string>
+				<string>com.microsoft.bmp</string>
+			</array>
+		</dict>
+	</array>
+
+	<!-- What Markdown is, for a macOS that doesn't know it. -->
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>net.daringfireball.markdown</string>
+			<key>UTTypeDescription</key>
+			<string>Markdown</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.plain-text</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>md</string>
+					<string>markdown</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

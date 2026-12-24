@@ -11,6 +11,7 @@ mod keyboard;
 mod keys;
 mod menu;
 mod missing;
+mod open;
 mod quit;
 mod system;
 mod time;
@@ -27,6 +28,7 @@ pub use keys::{
 };
 pub use menu::{MENU_BAR, show_menu_bar};
 pub use missing::*;
+pub use open::hear_files;
 pub use quit::{ask_session_end, guard_session_end, session_end_answered, set_saves_failing};
 pub use system::{
     DOT_FILES_HIDE, file_identity, name_text, random_token, remote_drive, short_path,

@@ -318,7 +318,8 @@ pub const LIBRARY: &str = if cfg!(windows) {
 /// Where [`LIBRARY`] is looked for: `FLUMEN_PDFIUM` when set, and beside
 /// the exe. A test binary, which lives in `deps`, also looks one folder up,
 /// where the build script put the copy beside the app; the app itself never
-/// loads a DLL from outside its own folder.
+/// loads a DLL from outside its own folder. In a Mac's `Flumen.app` it is in
+/// `Contents/Frameworks`, where a Mac app keeps its libraries.
 pub fn pdfium_paths() -> Vec<PathBuf> {
     let mut paths = vec![];
     if let Some(path) = std::env::var_os("FLUMEN_PDFIUM") {
@@ -328,6 +329,10 @@ pub fn pdfium_paths() -> Vec<PathBuf> {
         && let Some(dir) = exe.parent()
     {
         paths.push(dir.join(LIBRARY));
+        #[cfg(target_os = "macos")]
+        if dir.ends_with("Contents/MacOS") {
+            paths.push(dir.with_file_name("Frameworks").join(LIBRARY));
+        }
         #[cfg(test)]
         if dir.file_name().is_some_and(|name| name == "deps")
             && let Some(up) = dir.parent()

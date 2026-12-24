@@ -590,6 +590,8 @@ fn main() {
         || args.start_in_tray
         || args.no_activate;
     let (data_dir, language) = (args.data_dir.clone(), args.language);
+    #[cfg(target_os = "macos")]
+    let (give, given) = async_channel::unbounded();
     let on_start = move |cx: &mut App| {
         // The Windows backend keeps running after the last window closes,
         // and a companion window alone does not keep the app open.
@@ -807,12 +809,16 @@ fn main() {
             launch,
             cx,
         );
+        #[cfg(target_os = "macos")]
+        open_file::open_given(given, opens.clone(), cx);
         pdf::open_on_launch(std::mem::take(&mut args.open), opens, cx);
     };
     let ran = run_app(|begun| {
         let app = application();
         // Only a Mac asks this.
         app.on_reopen(shell::reopen);
+        #[cfg(target_os = "macos")]
+        platform::hear_files(&app, give);
         app.run(move |cx| {
             begun.set(true);
             on_start(cx);

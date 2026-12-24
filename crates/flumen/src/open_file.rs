@@ -5,7 +5,7 @@
 //! the file. A
 //! folder brings in every file of those kinds in it (`open_folder.rs`). The
 //! new tab page's **Open**, the notes bar's `+`, a drop on the window, and
-//! Explorer's **Open with** all come here.
+//! **Open with** in Explorer or Finder all come here.
 
 use crate::i18n::{tr, trc, tx};
 use std::path::{Path, PathBuf};
@@ -173,6 +173,25 @@ pub fn pick_and_open(library: Entity<AppLibrary>, window: &mut Window, cx: &mut 
 /// nothing.
 pub fn open_paths(paths: Vec<PathBuf>, library: Entity<AppLibrary>, cx: &mut App) {
     open_each(paths, library, true, cx);
+}
+
+/// Opens the files a Mac gives Flumen for as long as it runs, those it was
+/// started with first, and brings the window forward for them.
+#[cfg(target_os = "macos")]
+pub fn open_given(
+    files: async_channel::Receiver<Vec<PathBuf>>,
+    library: Entity<AppLibrary>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        while let Ok(paths) = files.recv().await {
+            cx.update(|cx| {
+                open_paths(paths, library.clone(), cx);
+                crate::shell::reopen(cx);
+            });
+        }
+    })
+    .detach();
 }
 
 /// Opens each of `paths` picked in a dialog, as `open_paths` does, but a
