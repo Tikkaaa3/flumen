@@ -43,12 +43,13 @@ pub fn bindings(binding: KeyBinding) -> impl Iterator<Item = gpui::KeyBinding> {
     binding.0.into_iter()
 }
 
-/// Shortcuts of every Mac text field that Windows has no keys for, or that
-/// the app has only in a note there.
+/// Shortcuts of every Mac app or Mac text field that Windows has no keys
+/// for, or that the app has only in a note there.
 pub fn bind_own_keys(cx: &mut impl Bind) {
     use crate::editor as e;
     let field = Some(crate::text_field::CONTEXT);
     cx.bind_keys([
+        KeyBinding::new("cmd-o", crate::palette::OpenAFile, None),
         KeyBinding::new("cmd-backspace", e::DeleteToLineStart, Some(e::TYPING)),
         KeyBinding::new("cmd-backspace", e::DeleteToLineStart, field),
         KeyBinding::new("ctrl-left", e::WordLeft, field),

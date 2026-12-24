@@ -193,7 +193,7 @@ impl SettingsJobs {
         }
     }
 
-    fn backup_now(&mut self, cx: &mut Context<Self>) {
+    fn backup_now(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !matches!(self.mode, Mode::Idle) {
             return;
         }
@@ -209,7 +209,7 @@ impl SettingsJobs {
         let folder = std::env::var_os("USERPROFILE")
             .map(|home| PathBuf::from(home).join("Documents"))
             .unwrap_or_else(|| self.data_dir.clone());
-        let picked = cx.prompt_for_new_path(&folder, Some(&name));
+        let picked = platform::prompt_for_new_path(&folder, &name, window, cx);
         cx.spawn(async move |jobs, cx| {
             if let Some(picked) = platform::dialog_answer(picked.await) {
                 let _ = jobs.update(cx, |jobs, cx| jobs.backup_picked(picked, cx));
@@ -279,7 +279,7 @@ impl SettingsJobs {
         .detach();
     }
 
-    fn restore_now(&mut self, cx: &mut Context<Self>) {
+    fn restore_now(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !matches!(self.mode, Mode::Idle) {
             return;
         }
@@ -291,12 +291,13 @@ impl SettingsJobs {
             eprintln!("replay: the restore picker opens only for a restore step");
             return;
         }
-        let picked = cx.prompt_for_paths(PathPromptOptions {
+        let options = PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some(tr("Restore").into()),
-        });
+        };
+        let picked = platform::prompt_for_paths(options, &["zip"], window, cx);
         cx.spawn(async move |jobs, cx| {
             let picked = platform::dialog_answer(picked.await)
                 .and_then(|paths| paths.map(|paths| paths.into_iter().next()).transpose());
@@ -1622,14 +1623,15 @@ impl SettingsPage {
         };
         let backup =
             job_button("settings-backup", tr("Back up now\u{2026}")).when(!busy, |button| {
-                button.on_click(cx.listener(|page, _, _, cx| {
-                    page.jobs.update(cx, |jobs, cx| jobs.backup_now(cx))
+                button.on_click(cx.listener(|page, _, window, cx| {
+                    page.jobs.update(cx, |jobs, cx| jobs.backup_now(window, cx))
                 }))
             });
         let restore = job_button("settings-restore", tr("Restore\u{2026}")).when(!busy, |button| {
-            button.on_click(
-                cx.listener(|page, _, _, cx| page.jobs.update(cx, |jobs, cx| jobs.restore_now(cx))),
-            )
+            button.on_click(cx.listener(|page, _, window, cx| {
+                page.jobs
+                    .update(cx, |jobs, cx| jobs.restore_now(window, cx))
+            }))
         });
         let export_all = job_button("settings-export-all", tr("Export Markdown\u{2026}")).when(
             !busy,

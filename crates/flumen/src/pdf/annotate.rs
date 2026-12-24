@@ -823,7 +823,8 @@ impl PdfView {
             eprintln!("replay: Save a copy opens its picker only after a pdf answer step");
             return;
         }
-        let picked = cx.prompt_for_new_path(&crate::platform::documents_dir(), Some(&name));
+        let folder = crate::platform::documents_dir();
+        let picked = crate::platform::prompt_for_new_path(&folder, &name, window, cx);
         cx.spawn_in(window, async move |view, cx| {
             if let Some(Ok(path)) = crate::platform::dialog_answer(picked.await) {
                 let _ = view.update_in(cx, |view, window, cx| view.save_copy_at(path, window, cx));

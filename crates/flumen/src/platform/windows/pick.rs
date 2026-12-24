@@ -3,8 +3,9 @@
 //! the window that asked as its owner, so the window waits while it is
 //! open.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use gpui::{App, PathPromptOptions, Window};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx,
@@ -19,6 +20,27 @@ use windows::core::{HRESULT, HSTRING};
 
 use super::desk::Hwnd;
 use super::shared::FileKind;
+
+/// GPUI's open dialog. It has no list of kinds, so it shows every file, not
+/// only those with the extensions in `_only`.
+pub fn prompt_for_paths(
+    options: PathPromptOptions,
+    _only: &[&'static str],
+    _: &Window,
+    cx: &App,
+) -> impl Future<Output = Result<gpui::Result<Option<Vec<PathBuf>>>, impl Sized + use<>>> + use<> {
+    cx.prompt_for_paths(options)
+}
+
+/// GPUI's save dialog, in `folder` and with `name` filled in.
+pub fn prompt_for_new_path(
+    folder: &Path,
+    name: &str,
+    _: &Window,
+    cx: &App,
+) -> impl Future<Output = Result<gpui::Result<Option<PathBuf>>, impl Sized + use<>>> + use<> {
+    cx.prompt_for_new_path(folder, Some(name))
+}
 
 /// Shows the open dialog over `owner` with `kinds` in its list, the first
 /// one picked, and many files allowed. It answers on the returned channel:

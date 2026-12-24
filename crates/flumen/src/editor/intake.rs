@@ -10,6 +10,7 @@ use gpui::{
 use super::DocumentEditor;
 use super::capture::Did;
 use crate::images::Images;
+use crate::open_file::IMAGES;
 use crate::replay::probing;
 
 /// A new canvas image is its natural width in units, up to this.
@@ -258,12 +259,13 @@ impl DocumentEditor {
             eprintln!("replay: the image picker opens only for a pick step");
             return;
         }
-        let picked = cx.prompt_for_paths(PathPromptOptions {
+        let options = PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
             prompt: Some(tr("Add").into()),
-        });
+        };
+        let picked = crate::platform::prompt_for_paths(options, &IMAGES, window, cx);
         cx.spawn_in(window, async move |editor, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;
@@ -299,12 +301,13 @@ impl DocumentEditor {
             eprintln!("replay: the cover picker opens only for a pick step");
             return;
         }
-        let picked = cx.prompt_for_paths(PathPromptOptions {
+        let options = PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some(tr("Use as cover").into()),
-        });
+        };
+        let picked = crate::platform::prompt_for_paths(options, &IMAGES, window, cx);
         cx.spawn_in(window, async move |editor, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;

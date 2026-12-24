@@ -46,7 +46,7 @@ const KINDS: &[FileKind] = &[
     (tx("Flashcards (TSV or CSV)"), "*.tsv;*.csv"),
 ];
 
-const IMAGES: [&str; 7] = ["png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp"];
+pub const IMAGES: [&str; 7] = ["png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp"];
 const TEXTS: [&str; 3] = ["md", "markdown", "txt"];
 
 /// The largest Markdown or text file Flumen opens, so a huge log can't

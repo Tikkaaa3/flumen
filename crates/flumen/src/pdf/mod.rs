@@ -248,7 +248,7 @@ fn read_file_within(path: &Path, limit: u64) -> io::Result<(PdfSeen, Vec<u8>)> {
 
 /// Asks for a PDF with the system's open dialog, or takes what a replay
 /// answered. A replay never opens a real dialog.
-pub fn pick_pdf(_window: &mut Window, cx: &mut App) -> gpui::Task<Option<PathAnswer>> {
+pub fn pick_pdf(window: &mut Window, cx: &mut App) -> gpui::Task<Option<PathAnswer>> {
     if let Some(answer) = cx.global_mut::<PdfAnswer>().0.take() {
         return gpui::Task::ready(Some(answer));
     }
@@ -256,12 +256,13 @@ pub fn pick_pdf(_window: &mut Window, cx: &mut App) -> gpui::Task<Option<PathAns
         eprintln!("replay: the PDF picker opens only after a pdf answer step");
         return gpui::Task::ready(None);
     }
-    let picked = cx.prompt_for_paths(PathPromptOptions {
+    let options = PathPromptOptions {
         files: true,
         directories: false,
         multiple: false,
         prompt: Some(tr("Open").into()),
-    });
+    };
+    let picked = crate::platform::prompt_for_paths(options, &["pdf"], window, cx);
     cx.spawn(async move |_| match picked.await {
         Ok(Ok(Some(paths))) => paths.into_iter().next().map(Ok),
         Ok(Ok(None)) | Err(_) => None,

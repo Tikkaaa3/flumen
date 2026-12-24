@@ -105,6 +105,8 @@ extern "C-unwind" fn should_terminate(
     _: *mut AnyObject,
 ) -> NSApplicationTerminateReply {
     if asked_from_outside() && must_wait() {
+        // It would cover the question the app may ask.
+        super::dialogs::cancel_open();
         ANSWER_DUE.set(true);
         NSApplicationTerminateReply::TerminateLater
     } else {

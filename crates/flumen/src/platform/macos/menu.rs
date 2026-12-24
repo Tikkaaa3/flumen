@@ -2,8 +2,11 @@
 //! are. What the system does itself, such as Hide or Minimize, goes in after
 //! that as the system's own items, which it dims and runs on its own.
 
+use std::cell::Cell;
+
 use gpui::{App, Keystroke, Menu, MenuItem, OsAction, actions};
-use objc2::runtime::Sel;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool, Imp, Sel};
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::{NSInteger, NSString};
@@ -11,7 +14,7 @@ use objc2_foundation::{NSInteger, NSString};
 use crate::editor as e;
 use crate::i18n::{self, Lang, LanguageChanged, tr, trc, tx};
 use crate::key_sheet::{ActionFn, boxed, go_focus, go_tasks};
-use crate::palette::{NewNotePage, NewNoteSpace, TogglePalette};
+use crate::palette::{NewNotePage, NewNoteSpace, OpenAFile, OpenAFolder, TogglePalette};
 use crate::quit_ask::QuitWay;
 use crate::search::ToggleSearch;
 use crate::shell::{NewScratch, ShowNotes, ToggleSettings};
@@ -61,6 +64,7 @@ pub fn show_menu_bar(cx: &mut App) {
     if !cx.has_global::<Shown>() {
         cx.set_global(Shown);
         super::keys::hear_context_menu_key();
+        dim_behind_dialogs();
         cx.on_action(|_: &Quit, cx| cx.defer(quit));
         cx.observe_global::<LanguageChanged>(build).detach();
     }
@@ -73,12 +77,53 @@ struct Shown;
 impl gpui::Global for Shown {}
 
 /// While saves fail, quitting would lose the unsaved changes: the main
-/// window comes up with the question instead.
+/// window comes up with the question instead, and an open dialog, which
+/// would cover it, closes.
 fn quit(cx: &mut App) {
     if crate::quit_ask::asks(QuitWay::Quit, cx) {
+        super::dialogs::cancel_open();
         crate::shell::reopen(cx);
     } else {
         cx.quit();
+    }
+}
+
+type Validate = extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> Bool;
+
+thread_local! {
+    /// GPUI's answer to whether an item can run now.
+    static VALIDATE: Cell<Option<Validate>> = const { Cell::new(None) };
+}
+
+/// Dims the app's items while a dialog of the system's is open. They would
+/// change the note behind it. Once, as the app starts.
+fn dim_behind_dialogs() {
+    let delegate =
+        MainThreadMarker::new().and_then(|main| NSApplication::sharedApplication(main).delegate());
+    let Some(delegate) = delegate else {
+        return;
+    };
+    // SAFETY: a delegate is an object.
+    let class = unsafe { &*Retained::as_ptr(&delegate).cast::<AnyObject>() }.class();
+    let Some(method) = class.instance_method(sel!(validateMenuItem:)) else {
+        return;
+    };
+    // SAFETY: both functions have the signature of `validateMenuItem:`,
+    // which takes the item. The class is GPUI's own, made for this one
+    // delegate, and only the main thread asks it anything.
+    unsafe {
+        let gpui = method.set_implementation(std::mem::transmute::<Validate, Imp>(validate));
+        VALIDATE.set(Some(std::mem::transmute::<Imp, Validate>(gpui)));
+    }
+}
+
+extern "C-unwind" fn validate(delegate: &AnyObject, selector: Sel, item: *mut AnyObject) -> Bool {
+    // SAFETY: AppKit asks about one of its items, or about none.
+    let quits = unsafe { item.cast::<NSMenuItem>().as_ref() }
+        .is_some_and(|item| item.keyEquivalent().to_string() == "q");
+    match VALIDATE.get() {
+        Some(gpui) if quits || !super::dialogs::is_open() => gpui(delegate, selector, item),
+        _ => Bool::NO,
     }
 }
 
@@ -207,7 +252,8 @@ fn title(name: &str) -> String {
     name.split(' ')
         .enumerate()
         .map(|(n, word)| {
-            let small = n > 0 && n < last && matches!(word, "and" | "in" | "the" | "to" | "of");
+            let small =
+                n > 0 && n < last && matches!(word, "a" | "and" | "in" | "the" | "to" | "of");
             let mut letters = word.chars();
             match letters.next() {
                 Some(first) if !small => first.to_uppercase().chain(letters).collect(),
@@ -261,6 +307,9 @@ fn bars() -> Vec<Bar> {
                 app(tx("New scratch note"), boxed::<NewScratch>),
                 app(tx("New note page"), boxed::<NewNotePage>),
                 app(tx("New note space"), boxed::<NewNoteSpace>),
+                Line,
+                app(tx("Open a file\u{2026}"), boxed::<OpenAFile>),
+                app(tx("Open a folder\u{2026}"), boxed::<OpenAFolder>),
                 Line,
                 app(tx("New tab"), boxed::<NewTab>),
                 app(tx("Reopen closed tab"), boxed::<ReopenTab>),

@@ -39,7 +39,7 @@ pub use keys::{
     KEY_JOINT, KEYS_HINT, KeyBinding, MODIFIER_KEYS, bind_own_keys, bindings, command_held,
     is_shortcut, key_sign, keys_in, read_keys, repeats, spelled, types_text, windows_keys,
 };
-pub use pick::{pick_files, pick_folder};
+pub use pick::{pick_files, pick_folder, prompt_for_new_path, prompt_for_paths};
 pub use pipe::PipeServer;
 pub use save::save_file;
 

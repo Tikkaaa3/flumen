@@ -463,7 +463,8 @@ impl DocumentEditor {
             return;
         }
         let source = store.path(image.hash);
-        let picked = cx.prompt_for_new_path(&crate::platform::documents_dir(), Some(&name));
+        let folder = crate::platform::documents_dir();
+        let picked = crate::platform::prompt_for_new_path(&folder, &name, window, cx);
         cx.spawn_in(window, async move |_, _| {
             if let Some(Ok(mut path)) = crate::platform::dialog_answer(picked.await) {
                 if path.extension().is_none() {

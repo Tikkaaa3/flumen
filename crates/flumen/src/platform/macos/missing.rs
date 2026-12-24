@@ -3,42 +3,15 @@
 //! None pretends to have worked. One leaves this file when its real code
 //! comes.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::Hwnd;
-use crate::platform::shared::Saved;
-use crate::platform::{
-    Badge, Cursor, FileKind, Foreground, Monitor, OsSender, PhysRect, SaveAsk, ScheduledToast,
-};
+use crate::platform::{Badge, Cursor, Foreground, Monitor, OsSender, PhysRect, ScheduledToast};
 
 /// The reason given where the app shows one.
 const NOT_YET: &str = "Flumen can’t do this on a Mac yet.";
 
-type Answer<T> = async_channel::Receiver<Result<T, String>>;
-
-/// A dialog that doesn't open, with the reason as its answer.
-fn no_dialog<T>() -> Answer<T> {
-    let (send, answer) = async_channel::bounded(1);
-    let _ = send.try_send(Err(NOT_YET.into()));
-    answer
-}
-
-// Dialogs and the clipboard.
-
-pub fn pick_files(_owner: Option<Hwnd>, _kinds: &'static [FileKind]) -> Answer<Vec<PathBuf>> {
-    no_dialog()
-}
-
-pub fn pick_folder(_owner: Option<Hwnd>) -> Answer<Option<PathBuf>> {
-    no_dialog()
-}
-
-pub fn save_file(_owner: Option<Hwnd>, _ask: SaveAsk) -> Answer<Option<Saved>> {
-    no_dialog()
-}
-
-/// The caller has already written the reason to stderr.
-pub fn show_fatal_error(_title: &str, _message: &str) {}
+// The clipboard.
 
 pub fn copy_png(_png: &[u8], _boxed: bool) -> bool {
     false

@@ -3547,13 +3547,13 @@ msgstr "Neue Notizfläche"
 
 #. Menu item and command: opens a file from the PC (a PDF, a Markdown file or a
 #. canvas file) as a note. The "…" means a file dialog follows.
-#: key_sheet.rs spaces.rs
+#: key_sheet.rs platform/macos/menu.rs spaces.rs
 msgid "Open a file…"
 msgstr "Datei öffnen…"
 
 #. Menu item and command: opens a folder of Markdown files on the PC as notes.
 #. The "…" means a folder dialog follows.
-#: key_sheet.rs search.rs spaces.rs
+#: key_sheet.rs platform/macos/menu.rs search.rs spaces.rs
 msgid "Open a folder…"
 msgstr "Ordner öffnen…"
 
@@ -6003,6 +6003,18 @@ msgid "{count} more. Type to find one."
 msgid_plural "{count} more. Type to find one."
 msgstr[0] "{count} weitere. Tippe, um eine zu finden."
 msgstr[1] "{count} weitere. Tippe, um eine zu finden."
+
+#. A label in a Mac's save dialog, before the list of file formats such as
+#. "PNG image". A noun. Keep the colon.
+#: platform/macos/dialogs.rs
+msgid "Format:"
+msgstr "Format:"
+
+#. A label in a Mac's save dialog, before the list of what a picture is drawn on:
+#. Light, Dark or Transparent. A noun. Keep the colon.
+#: platform/macos/dialogs.rs
+msgid "Background:"
+msgstr "Hintergrund:"
 
 #. Subtitle of the keyboard shortcuts window on a Mac: typing an action's name or
 #. its keys filters the list. "One" is a shortcut.

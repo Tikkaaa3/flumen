@@ -39,7 +39,7 @@ impl Hwnd {
 
     /// The window the view is in, hidden or not. The view's address is only
     /// compared, so for a view that is gone there is none.
-    fn window(self, app: &NSApplication) -> Option<Retained<NSWindow>> {
+    pub(super) fn window(self, app: &NSApplication) -> Option<Retained<NSWindow>> {
         app.windows().iter().find(|window| {
             window.contentView().is_some_and(|content| {
                 Retained::as_ptr(&content) as isize == self.0
