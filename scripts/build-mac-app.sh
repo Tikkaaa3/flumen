@@ -144,6 +144,9 @@ if [ -z "${CI:-}" ]; then
 fi
 
 rm -f "$out"/Flumen-*.dmg
-hdiutil create -quiet -volname Flumen -srcfolder "$stage" -fs APFS -format ULMO "$out/$name"
+# hdiutil's own guess at the size is too small for some, and then it stops with
+# "No space left on device". Room that stays empty takes next to none in the file.
+size=$(($(du -sm "$stage" | cut -f1) + 64))
+hdiutil create -quiet -size "${size}m" -volname Flumen -srcfolder "$stage" -fs APFS -format ULMO "$out/$name"
 (cd "$out" && shasum -a 256 "$name" >SHA256SUMS.txt)
 echo "$out/$name"
