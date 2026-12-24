@@ -1981,7 +1981,7 @@ impl SpacesPage {
         self.popover = None;
         // Renaming a tag to the AI tag's name shares its notes with AI
         // apps, so it asks first, as a move into a shared folder does.
-        let scope = super::ai_share::bar_scope(cx);
+        let scope = super::ai_share::bar_scope(&self.library, cx);
         let shares =
             super::ai_share::tag_rename_shares(self.library.read(cx), tag, name.as_str(), &scope);
         if platform::HAS_AI_APPS && shares > 0 {

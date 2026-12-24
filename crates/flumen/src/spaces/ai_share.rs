@@ -8,21 +8,23 @@
 //! app can see.
 
 use crate::i18n::tr;
-use flumen_model::{AiScope, DEFAULT_AI_TAG, FolderId, Library, Persist, SpaceId};
-use gpui::{AnyElement, App, Context, Role, SharedString, Window, div, prelude::*, px};
+use flumen_model::{AiScope, FolderId, Library, Persist, SpaceId};
+use gpui::{AnyElement, App, Context, Entity, Role, SharedString, Window, div, prelude::*, px};
 
 use super::SpacesPage;
 use super::bar_tree::TreeUndo;
 use super::tags::{Control, popover_button};
 use crate::platform;
 use crate::replay::probe;
+use crate::shell::AppLibrary;
 use crate::theme::Theme;
 
 /// What every AI app can see: the sharing tag from the AI apps settings,
-/// no project.
-pub(super) fn bar_scope(cx: &App) -> AiScope {
+/// no project. Where Flumen has no AI apps, the library holds the tag that
+/// came with the notes, and a move asks by that one.
+pub(super) fn bar_scope(library: &Entity<AppLibrary>, cx: &App) -> AiScope {
     let tag = crate::mcp::get(cx).map_or_else(
-        || DEFAULT_AI_TAG.to_owned(),
+        || library.read(cx).ai_tag().as_str().to_owned(),
         |mcp| mcp.read(cx).settings().allowlist_tag.clone(),
     );
     AiScope::new(tag)

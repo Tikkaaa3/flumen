@@ -38,10 +38,7 @@ The Mac version isn't finished, so for now it runs only when you [build it from 
 
 The Mac version shows no buttons or settings for them. Shortcuts take **Command** in place of `Ctrl`, with a few exceptions, and Command+/ lists them all.
 
-Backups work on both systems. The Mac version leaves your calendars, your companion settings and what you share with AI apps as Windows saved them, so they are still there when you go back. Two things to know:
-
-- A backup never holds your Google sign-in. On another PC, you sign in to Google Calendar again.
-- A note you move into a folder shared with AI apps is shared too, as on Windows, but the Mac version doesn't ask first.
+Backups work on both systems. The Mac version leaves your calendars, your companion settings and what you share with AI apps as Windows saved them, so they are still there when you go back. It asks before a note moves into a folder shared with AI apps, as on Windows. A backup never holds your Google sign-in, so on another PC you sign in to Google Calendar again.
 
 ## First steps
 

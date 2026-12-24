@@ -478,10 +478,9 @@ impl SpacesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = ai_share::bar_scope(cx);
+        let scope = ai_share::bar_scope(&self.library, cx);
         let library = self.library.read(cx);
         if let Some(folder) = target
-            && platform::HAS_AI_APPS
             && ai_share::note_move_shares(library, id, target, &scope)
         {
             let title = library
@@ -567,7 +566,7 @@ impl SpacesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = ai_share::bar_scope(cx);
+        let scope = ai_share::bar_scope(&self.library, cx);
         let library = self.library.read(cx);
         let Some(folder) = library.folder(id) else {
             return;
@@ -582,7 +581,6 @@ impl SpacesPage {
             });
         if let Some(into) = target
             && movable
-            && platform::HAS_AI_APPS
             && ai_share::folder_move_shares(library, id, target, &scope)
         {
             let name = folder.name().to_owned();
@@ -782,10 +780,9 @@ impl SpacesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = ai_share::bar_scope(cx);
+        let scope = ai_share::bar_scope(&self.library, cx);
         let library = self.library.read(cx);
         let asks = match &undo {
-            _ if !platform::HAS_AI_APPS => None,
             TreeUndo::Note { space, before, .. }
                 if ai_share::note_move_shares(library, *space, *before, &scope) =>
             {
@@ -2097,7 +2094,7 @@ impl SpacesPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let scope = ai_share::bar_scope(cx);
+        let scope = ai_share::bar_scope(&self.library, cx);
         let library = self.library.read(cx);
         let Some(space) = library.space(id) else {
             return div().h(px(TREE_ROW)).into_any_element();

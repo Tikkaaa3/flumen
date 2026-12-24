@@ -804,7 +804,7 @@ impl SpacesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = ai_share::bar_scope(cx);
+        let scope = ai_share::bar_scope(&self.library, cx);
         let library = self.library.read(cx);
         let picks = roots(library, self.picks.items());
         if let Some(folder) = holds_target(library, &picks, target) {
@@ -819,11 +819,10 @@ impl SpacesPage {
             cx.notify();
             return;
         }
-        let shares = platform::HAS_AI_APPS
-            && picks.iter().any(|pick| match pick {
-                Pick::Note(id) => ai_share::note_move_shares(library, *id, target, &scope),
-                Pick::Folder(id) => ai_share::folder_move_shares(library, *id, target, &scope),
-            });
+        let shares = picks.iter().any(|pick| match pick {
+            Pick::Note(id) => ai_share::note_move_shares(library, *id, target, &scope),
+            Pick::Folder(id) => ai_share::folder_move_shares(library, *id, target, &scope),
+        });
         if let Some(into) = target
             && shares
         {
@@ -1144,7 +1143,7 @@ impl SpacesPage {
         // What stopping couldn't stop, and why, so the line never says a
         // shared note went private.
         if !share {
-            let scope = ai_share::bar_scope(cx);
+            let scope = ai_share::bar_scope(&self.library, cx);
             let library = self.library.read(cx);
             let still = still_shared(library, self.picks.items(), &scope);
             if let Some(line) = still_shared_line(&still) {
