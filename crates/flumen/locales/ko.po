@@ -6866,6 +6866,25 @@ msgstr "{when} · 노트: {spaces} · 이미지: {images}"
 msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
 msgstr "현재 데이터는 이 PC의 Flumen 데이터 폴더 옆에 “{folder}-before-restore-<시간>”이라는 폴더로 보관됩니다. 아무것도 삭제되지 않습니다. Flumen이 닫혔다가 다시 열리며, 설정의 AI 앱에서 다시 켤 때까지 AI 앱의 노트 액세스는 꺼집니다."
 
+#. On a Mac, where reminders are set, while macOS doesn't allow Flumen to show
+#. notifications. "System Settings" is the name of macOS's own app; use its
+#. name in your language.
+#: settings.rs
+msgid "macOS doesn’t show Flumen’s notifications. You can allow them in System Settings."
+msgstr "macOS가 Flumen의 알림을 표시하지 않습니다. 시스템 설정에서 허용할 수 있습니다."
+
+#. The name of a row in Settings, over the sentence that macOS doesn't show
+#. Flumen's notifications. Keep it short.
+#: settings.rs
+msgid "Notifications are off"
+msgstr "알림이 꺼져 있음"
+
+#. A button that opens macOS's own app "System Settings", at the page for
+#. Flumen's notifications. Use the app's name in your language. Imperative.
+#: settings.rs tasks/plan.rs
+msgid "Open System Settings"
+msgstr "시스템 설정 열기"
+
 #. A file size in megabytes, such as "2.4 MB", in Settings. {size} is a number
 #. with one decimal, written with your language's decimal mark (the "decimal
 #. mark" entry). Use your language's abbreviation for megabytes.

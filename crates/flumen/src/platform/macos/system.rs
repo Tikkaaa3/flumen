@@ -1,6 +1,6 @@
 //! What the rest of the app asks macOS for that needs no window: which file
-//! a path names, what the system keeps beside a file, the user's `PATH`, and
-//! random bytes.
+//! a path names, what the system keeps beside a file, the user's `PATH`,
+//! random bytes, and how long nobody has used the Mac.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -83,6 +83,21 @@ pub fn random_token() -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// How long since the last key press or mouse move anywhere, in any app.
+pub fn idle_ms() -> Option<u64> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
+    }
+    /// `kCGEventSourceStateCombinedSessionState`.
+    const THIS_SESSION: i32 = 0;
+    /// `kCGAnyInputEventType`.
+    const ANY_INPUT: u32 = u32::MAX;
+    // SAFETY: takes two numbers and only reads a clock.
+    let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(THIS_SESSION, ANY_INPUT) };
+    (seconds >= 0.).then_some((seconds * 1000.) as u64)
 }
 
 #[cfg(test)]

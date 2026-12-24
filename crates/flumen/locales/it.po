@@ -6956,6 +6956,25 @@ msgstr "{when} · Note: {spaces} · Immagini: {images}"
 msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
 msgstr "I tuoi dati attuali vengono conservati su questo PC, in una cartella accanto alla cartella dei dati di Flumen, chiamata “{folder}-before-restore-<ora>”. Non viene eliminato nulla. Flumen si chiude e si riapre, con l’accesso delle app di IA alle tue note disattivato finché non lo riattivi in Impostazioni, App di IA."
 
+#. On a Mac, where reminders are set, while macOS doesn't allow Flumen to show
+#. notifications. "System Settings" is the name of macOS's own app; use its
+#. name in your language.
+#: settings.rs
+msgid "macOS doesn’t show Flumen’s notifications. You can allow them in System Settings."
+msgstr "macOS non mostra le notifiche di Flumen. Puoi consentirle in Impostazioni di Sistema."
+
+#. The name of a row in Settings, over the sentence that macOS doesn't show
+#. Flumen's notifications. Keep it short.
+#: settings.rs
+msgid "Notifications are off"
+msgstr "Le notifiche sono disattivate"
+
+#. A button that opens macOS's own app "System Settings", at the page for
+#. Flumen's notifications. Use the app's name in your language. Imperative.
+#: settings.rs tasks/plan.rs
+msgid "Open System Settings"
+msgstr "Apri Impostazioni di Sistema"
+
 #. A file size in megabytes, such as "2.4 MB", in Settings. {size} is a number
 #. with one decimal, written with your language's decimal mark (the "decimal
 #. mark" entry). Use your language's abbreviation for megabytes.

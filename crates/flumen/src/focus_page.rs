@@ -2108,7 +2108,7 @@ pub(crate) fn timer_settings_rows(
                 .into_any_element(),
         );
     }
-    let ends = vec![
+    let mut ends = vec![
         rows_switch(
             library,
             "pref-sound",
@@ -2128,6 +2128,9 @@ pub(crate) fn timer_settings_rows(
             row,
         ),
     ];
+    if prefs.notify() && platform::notices_off() {
+        ends.push(crate::settings::notices_off_row(theme));
+    }
     let mut rows = crate::settings::group(tr("Lengths"), lengths, false, theme);
     rows.extend(crate::settings::group(
         tr("When an interval ends"),

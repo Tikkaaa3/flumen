@@ -106,6 +106,7 @@ gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 libc = "=0.2.191"
 # The versions GPUI's own Mac backend uses.
 block2 = "=0.6.2"
+dispatch2 = "=0.3.1"
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "std",
@@ -130,6 +131,7 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "NSResponder",
     "NSRunningApplication",
     "NSSavePanel",
+    "NSSound",
     "NSTextField",
     "NSView",
     "NSWindow",
@@ -140,7 +142,10 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "NSAppleEventDescriptor",
     "NSAppleEventManager",
     "NSArray",
+    "NSBundle",
+    "NSCalendar",
     "NSData",
+    "NSDate",
     "NSDictionary",
     "NSError",
     "NSGeometry",
@@ -149,7 +154,19 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "NSObject",
     "NSOperation",
     "NSString",
+    "NSTimeZone",
     "NSURL",
+] }
+objc2-user-notifications = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSettings",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
 ] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

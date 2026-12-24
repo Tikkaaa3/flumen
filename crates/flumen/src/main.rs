@@ -782,6 +782,9 @@ fn main() {
         cx.set_reduce_motion(platform::reduced_motion());
         keys::bind_all(cx);
         platform::show_menu_bar(cx);
+        // Before the window, which hands macOS the reminders.
+        #[cfg(target_os = "macos")]
+        platform::hear_notices(&args.data_dir, shell::reopen, cx);
         let mcp_allowed = launch.system_wide;
         mcp::McpBridge::init(
             library.clone(),

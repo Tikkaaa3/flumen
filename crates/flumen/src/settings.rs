@@ -902,7 +902,9 @@ impl SettingsPage {
             library.set_prefs(prefs);
             cx.notify();
         });
-        if !probing(cx) {
+        // A Mac asks the person for permission here, which waits for the first
+        // reminder.
+        if cfg!(windows) && !probing(cx) {
             platform::register_toasts();
         }
     }
@@ -1409,13 +1411,14 @@ impl SettingsPage {
             setting_row(tr("Show floating icon"), None, icon_switch).into_any_element(),
             setting_row(tr("Capture shortcut"), detail, shortcut).into_any_element(),
         ];
-        let reminders = [
+        let notices_off = platform::notices_off().then(|| notices_off_row(theme));
+        let reminders = notices_off.into_iter().chain([
             self.reminder_mode_row(theme, cx),
             self.test_reminder_row(theme, cx),
             self.move_reminder_row(theme, cx),
             self.move_sound_row(theme, cx).into_any_element(),
             self.hold_reminders_row(theme, cx),
-        ];
+        ]);
         let vim_row = setting_row(
             tr("Vim mode"),
             Some(
@@ -1832,6 +1835,28 @@ pub(crate) fn detail_text(text: impl Into<SharedString>, theme: &Theme) -> gpui:
         .line_height(gpui::relative(1.4))
         .text_color(theme.ink_3)
         .child(text.into())
+}
+
+/// Said where reminders are set while the system keeps Flumen's
+/// notifications back.
+pub(crate) fn notices_off_text() -> &'static str {
+    tr("macOS doesn’t show Flumen’s notifications. You can allow them in System Settings.")
+}
+
+/// The same as a row, with the way to System Settings.
+pub(crate) fn notices_off_row(theme: &Theme) -> AnyElement {
+    let said = notices_off_text();
+    setting_row(
+        tr("Notifications are off"),
+        Some(
+            crate::ui::says(div().id("settings-notices-off"), said)
+                .child(detail_text(said, theme))
+                .into_any_element(),
+        ),
+        button("settings-notices-open", tr("Open System Settings"), theme)
+            .on_click(|_, _, _| platform::open_notice_settings()),
+    )
+    .into_any_element()
 }
 
 /// A shortened line under a setting's name, whose whole text shows on

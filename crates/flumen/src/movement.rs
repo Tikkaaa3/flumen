@@ -5,13 +5,17 @@
 //! Flumen. While it is off, nothing wakes.
 
 use crate::i18n::tr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use flumen_model::{Interval, State};
 use gpui::{Context, Entity, Task};
 
 use crate::chime;
 use crate::platform;
+#[cfg(target_os = "macos")]
+use crate::platform::Instant;
 use crate::reminders::holding_in_focus;
 use crate::replay;
 use crate::report::FocusReport;

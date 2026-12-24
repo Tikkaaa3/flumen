@@ -29,6 +29,17 @@ pub use shared::{
 };
 pub use tray::{Hotkeys, OsEvent, OsEvents, OsSender, Refusal, Tray, TrayItem};
 
+/// Whether the system keeps Flumen's notifications from showing, where the
+/// app can tell. It doesn't ask Windows.
+#[cfg(windows)]
+pub fn notices_off() -> bool {
+    false
+}
+
+/// Opens the system's settings for Flumen's notifications.
+#[cfg(windows)]
+pub fn open_notice_settings() {}
+
 /// The system's text system, for tests, each of which runs on a thread of
 /// its own. GPUI makes a Mac's whole platform on the main thread only.
 #[cfg(test)]

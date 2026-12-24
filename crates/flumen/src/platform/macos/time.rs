@@ -1,5 +1,9 @@
-//! The wall clock, by the time zone the Mac is set to.
+//! The wall clock, by the time zone the Mac is set to, and clocks that go on
+//! while the Mac sleeps. The standard library's and GPUI's stand still then.
 
+use std::time::Duration;
+
+use dispatch2::{DispatchQueue, DispatchTime, GlobalQueueIdentifier};
 use flumen_model::{Day, Timestamp};
 
 use crate::platform::LocalTime;
@@ -65,4 +69,56 @@ pub fn local_to_timestamp(day: Day, hour: u16, minute: u16) -> Timestamp {
         );
     }
     Timestamp::from_millis(seconds * 1000)
+}
+
+/// Waits until the wall clock is `wait` further on. When the Mac sleeps past
+/// that, it ends as the Mac wakes.
+pub async fn wall_timer(wait: Duration) {
+    let (done, waits) = async_channel::bounded::<()>(1);
+    let wait = i64::try_from(wait.as_nanos()).unwrap_or(i64::MAX);
+    // SAFETY: a null start is the time now.
+    let when = unsafe { DispatchTime::walltime(std::ptr::null(), wait) };
+    let queue = DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(
+        dispatch2::DispatchQoS::UserInitiated,
+    ));
+    let _ = queue.after(when, move || {
+        let _ = done.try_send(());
+    });
+    let _ = waits.recv().await;
+}
+
+/// `std::time::Instant` on a clock that counts the time asleep too.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Instant(Duration);
+
+impl Instant {
+    pub fn now() -> Instant {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the pointer is to a live `timespec`. The clock always
+        // exists, and never runs below zero.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+        Instant(Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
+    }
+
+    pub fn duration_since(&self, earlier: Instant) -> Duration {
+        self.0.saturating_sub(earlier.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_ends_after_its_time_and_the_clock_goes_on() {
+        let before = Instant::now();
+        gpui::block_on(wall_timer(Duration::from_millis(30)));
+        let waited = Instant::now().duration_since(before);
+        assert!(waited >= Duration::from_millis(29), "{waited:?}");
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        assert_eq!(before.duration_since(Instant::now()), Duration::ZERO);
+    }
 }

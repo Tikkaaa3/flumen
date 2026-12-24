@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use super::Hwnd;
-use crate::platform::{Badge, Cursor, Foreground, Monitor, OsSender, PhysRect, ScheduledToast};
+use crate::platform::{Cursor, Foreground, Monitor, OsSender, PhysRect};
 
 /// The reason given where the app shows one.
 const NOT_YET: &str = "Flumen can’t do this on a Mac yet.";
@@ -34,21 +34,8 @@ pub fn reduced_motion() -> bool {
     false
 }
 
-// Notifications and sound.
-
-pub fn register_toasts() {}
-
-pub fn notify(_badge: Badge, _title: impl Into<String>, _body: impl Into<String>) {}
-
-pub fn notify_tagged(
-    _title: impl Into<String>,
-    _body: impl Into<String>,
-    _tag: String,
-    _group: &'static str,
-) {
-}
-
-pub fn sync_scheduled_toasts(_toasts: Vec<ScheduledToast>) {}
+// Windows' own ways with notifications. A Mac gives a click on one to the
+// app, which it starts when it doesn't run.
 
 pub fn forget_legacy_app_id() {}
 
@@ -59,16 +46,6 @@ pub fn allow_toast_click(_allowed: bool) {}
 
 pub fn serve_toast_click() -> i32 {
     1
-}
-
-pub fn speak(_text: impl Into<String>) {}
-
-pub fn play_wav(_wav: &'static [u8]) -> bool {
-    false
-}
-
-pub fn idle_ms() -> Option<u64> {
-    None
 }
 
 // AI apps.

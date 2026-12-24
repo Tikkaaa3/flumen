@@ -387,7 +387,7 @@ pub struct Shell {
     /// The session's timer as the Ribbon holds it.
     ribbon_timer: Entity<RibbonTimer>,
     _ticker: Entity<Ticker>,
-    _reminders: Entity<ReminderScheduler>,
+    reminders: Entity<ReminderScheduler>,
     _movement: Entity<MoveReminder>,
     float: Entity<Float>,
     /// The Settings page, while it shows in the content area in place of
@@ -789,7 +789,11 @@ impl Shell {
                 }
                 workspace.before_quit(cx);
             });
-            closing_reminders.update(cx, |scheduler, cx| scheduler.before_quit(cx));
+            // A Mac's window closes while Flumen runs on, and still shows the
+            // reminders itself. `before_quit` below hands them over.
+            if !crate::platform::STAYS_IN_DOCK {
+                closing_reminders.update(cx, |scheduler, cx| scheduler.before_quit(cx));
+            }
             closes
         });
         cx.spawn(async move |shell, cx| {
@@ -822,7 +826,7 @@ impl Shell {
             session,
             ribbon_timer,
             _ticker: ticker,
-            _reminders: reminders,
+            reminders,
             _movement: movement,
             float,
             settings: None,
@@ -1099,6 +1103,10 @@ impl Shell {
             workspace.before_quit(cx)
         });
         self.float.update(cx, |float, cx| float.before_quit(cx));
+        if crate::platform::STAYS_IN_DOCK {
+            self.reminders
+                .update(cx, |scheduler, cx| scheduler.before_quit(cx));
+        }
     }
 
     /// The editor of the pane that holds the keys, while a note shows.

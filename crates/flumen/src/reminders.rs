@@ -1,6 +1,5 @@
-//! Schedules optional task reminders while Flumen is open, syncs scheduled
-//! Windows toasts for when Flumen is closed, and respects active Flumen
-//! intervals.
+//! Schedules optional task reminders while Flumen is open, has the system
+//! show them when Flumen is closed, and respects active Flumen intervals.
 
 use crate::i18n::tr;
 use std::time::Duration;
@@ -104,6 +103,8 @@ impl ReminderScheduler {
             self.last_synced = Some(toasts.clone());
             platform::sync_scheduled_toasts(toasts);
         }
+        #[cfg(target_os = "macos")]
+        platform::finish_schedule();
     }
 
     fn collect_scheduled(
@@ -212,7 +213,11 @@ impl ReminderScheduler {
             self.next = None;
             return;
         };
+        #[cfg(windows)]
         let timer = cx.background_executor().timer(wait);
+        // GPUI's timer stands still while a Mac sleeps.
+        #[cfg(target_os = "macos")]
+        let timer = platform::wall_timer(wait);
         self.next = Some(cx.spawn(async move |scheduler, cx| {
             timer.await;
             let _ = scheduler.update(cx, |scheduler, cx| scheduler.reconcile(cx));

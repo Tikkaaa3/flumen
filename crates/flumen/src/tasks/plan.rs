@@ -374,6 +374,38 @@ fn subtle_link(
         .child(label)
 }
 
+/// Under a reminder that won't show, because the system keeps Flumen's
+/// notifications back: what to do about it.
+fn notices_off_note(theme: &Theme) -> Div {
+    let said = crate::settings::notices_off_text();
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(4.))
+        .pb(px(10.))
+        .child(
+            ui::says(div().id("reminder-notices-off"), said)
+                .relative()
+                .px(px(7.))
+                .text_size(px(ui::TEXT_SM))
+                .line_height(gpui::relative(1.4))
+                .text_color(theme.ink_2)
+                .child(probe("reminder-notices-off", 0))
+                .child(said),
+        )
+        .child(
+            subtle_link(
+                "reminder-notices-open",
+                tr("Open System Settings"),
+                true,
+                theme,
+            )
+            .cursor_pointer()
+            .on_click(|_, _, _| crate::platform::open_notice_settings()),
+        )
+}
+
 /// A property's name in the task panel: its icon in the third ink and its
 /// word in the second, in a 92 px column of their own, so the values line
 /// up beside them. A longer word, in another language, ends in an
@@ -1295,6 +1327,11 @@ impl TasksPage {
                 reminder.is_some(),
                 cx,
             )))
+            .when(
+                crate::platform::notices_off()
+                    && (reminder.is_some() || insp.open == Some(InspectorProp::Reminder)),
+                |s| s.child(notices_off_note(theme)),
+            )
             .when(insp.open == Some(InspectorProp::Reminder), |s| {
                 s.child(self.inspector_reminder_editor(
                     id,
