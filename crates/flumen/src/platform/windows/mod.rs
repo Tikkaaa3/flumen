@@ -31,6 +31,7 @@ mod speech;
 mod system;
 mod toast_click;
 mod version;
+mod words;
 
 pub use backdrop::acrylic;
 pub use clipboard::{FILES_COME_WITH_NAMES, copy_png, holds_box_picture, png_from_tiff};
@@ -64,6 +65,10 @@ pub use system::{
 pub use toast_click::{CLICK_ARG, allow as allow_toast_click, serve_toast_click};
 pub use version::{
     caption_font, draws_top_line, pretend_windows_build, pretends_older_windows, windows_build,
+};
+pub use words::{
+    LINKED_PDFS_STAY, NOT_KEPT_AS_FILE, RESTORE_STILL_CLOSING, SYSTEM_LANGUAGE, graphics_failure,
+    pdfium_missing, restore_question, sharing_tag_left_off,
 };
 
 /// Whether the app's menus are in a bar of the system's, which stays with no
@@ -173,17 +178,17 @@ pub fn show_fatal_error(_title: &str, _message: &str) {}
 /// here.
 pub const HAS_COMPANION: bool = true;
 
-/// Flumen draws the main window's own buttons, at the right end of the
-/// title row.
-pub const SYSTEM_BUTTONS: bool = false;
-
-/// Closing the main window quits, unless the companion can bring it back.
 /// Whether Flumen reads calendars here and shows their events.
 pub const HAS_CALENDARS: bool = true;
 
 /// Whether AI apps can reach Flumen here.
 pub const HAS_AI_APPS: bool = true;
 
+/// Flumen draws the main window's own buttons, at the right end of the
+/// title row.
+pub const SYSTEM_BUTTONS: bool = false;
+
+/// Closing the main window quits, unless the companion can bring it back.
 pub const STAYS_IN_DOCK: bool = false;
 
 pub const UI_FONT: &str = "Segoe UI";

@@ -4352,28 +4352,6 @@ msgstr ""
 "\n"
 "Je gegevens zijn niet verloren: het herstellen wordt opnieuw geprobeerd wanneer Flumen de volgende keer start. Blijft dit gebeuren, sluit dan alle programma’s die de map {folder} kunnen gebruiken en start Flumen opnieuw."
 
-#. A message box shown when Flumen can't start because Windows can't start
-#. Direct3D, which draws its windows. {error} is the reason, in English.
-#: main.rs
-msgid ""
-"Flumen could not start its graphics (Direct3D).\n"
-"\n"
-"{error}\n"
-"\n"
-"Restart your PC or update its graphics driver, then start Flumen again. Your notes are safe."
-msgstr ""
-"Flumen kon de grafische weergave (Direct3D) niet starten.\n"
-"\n"
-"{error}\n"
-"\n"
-"Start je pc opnieuw op of werk het grafische stuurprogramma bij en start Flumen daarna opnieuw. Je notities zijn veilig."
-
-#. A message box shown when Flumen starts while a restore of a backup waits and
-#. another Flumen window is still open.
-#: main.rs
-msgid "Another Flumen window is still open, so your backup has not been restored yet. Close every Flumen window, then start Flumen again: the restore will finish then."
-msgstr "Er is nog een ander Flumen-venster geopend, dus je back-up is nog niet hersteld. Sluit alle Flumen-vensters en start Flumen dan opnieuw: dan wordt het herstellen voltooid."
-
 #. A notice in Flumen about a folder an AI app moved, renamed, or removed.
 #. {app} is the AI app's name, such as Claude Code. {folder} is the folder's
 #. path, such as AI/Topics/Rust. {what} says what the app did, in English,
@@ -5305,12 +5283,6 @@ msgstr "{name} kan niet als notitievlak worden geopend."
 msgid "Opened {name}. {left_out}"
 msgstr "{name} geopend. {left_out}"
 
-#. A sentence after opening files whose notes carried the tag that shares notes
-#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
-#: open_file.rs
-msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
-msgstr "De tag {tag} is weggelaten; voeg zelf tags toe aan notities om ze met AI-apps te delen."
-
 #. A message after opening a folder. {name} is the folder's name, such as
 #. Recipes, or the entry "The folder".
 #: open_file.rs
@@ -5808,13 +5780,6 @@ msgstr "Deze PDF is beveiligd met een wachtwoord; Flumen kan hem niet openen."
 msgid "This PDF can’t be read. {reason}"
 msgstr "Deze PDF kan niet worden gelezen. {reason}"
 
-#. An error in the PDF view when the PDF library is missing. PDFium is the
-#. library's name. {reason} is a sentence from the system, in English. Keep
-#. scripts/fetch-pdfium.ps1 as it is.
-#: pdf/engine.rs
-msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.ps1."
-msgstr "PDF’s kunnen niet worden geopend omdat PDFium ontbreekt. {reason} Voer in een build vanuit de broncode scripts/fetch-pdfium.ps1 uit."
-
 #. A sentence put into "This PDF can't be read. {reason}". "It" is the file.
 #: pdf/engine.rs
 msgid "It isn’t a PDF, or it is damaged."
@@ -6138,6 +6103,60 @@ msgctxt "menu bar"
 msgid "Help"
 msgstr "Help"
 
+#. A hint under the Language setting in Settings on a Mac. "System" quotes the
+#. first choice in its menu.
+#: platform/macos/words.rs
+msgid "System follows the language of your Mac."
+msgstr "Systeem volgt de taal van je Mac."
+
+#. On a Mac, a sentence added after "Exported {notes} to {folder}.": PDFs that
+#. Flumen only links to were not copied into the export folder.
+#: platform/macos/words.rs
+msgid "Linked PDFs stay where they are on your Mac."
+msgstr "Gekoppelde PDF’s blijven waar ze op je Mac staan."
+
+#. On a Mac, a message box shown when Flumen starts while a restore of a backup
+#. waits and another Flumen still runs, maybe with no window open.
+#: platform/macos/words.rs
+msgid "Another Flumen is still running, so your backup has not been restored yet. Quit it, then start Flumen again: the restore will finish then."
+msgstr "Er draait nog een ander Flumen, dus je back-up is nog niet hersteld. Stop het en start Flumen dan opnieuw: dan wordt het herstellen voltooid."
+
+#. On a Mac, text in the "Restore this backup?" dialog. {folder} is the data
+#. folder's name, such as Flumen. "<time>" stands for the date and time added to
+#. the name; you may translate the word inside the angle brackets.
+#: platform/macos/words.rs
+msgid "Your current data is kept on this Mac in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens."
+msgstr "Je huidige gegevens blijven op deze Mac bewaard in een map naast de gegevensmap van Flumen, met de naam ‘{folder}-before-restore-<tijd>’. Er wordt niets verwijderd. Flumen sluit en opent opnieuw."
+
+#. A message box shown when Flumen can't start because macOS can't start Metal,
+#. which draws its windows. {error} is the reason, in English.
+#: platform/macos/words.rs
+msgid ""
+"Flumen could not start its graphics (Metal).\n"
+"\n"
+"{error}\n"
+"\n"
+"Restart your Mac, then start Flumen again. Your notes are safe."
+msgstr ""
+"Flumen kon de grafische weergave (Metal) niet starten.\n"
+"\n"
+"{error}\n"
+"\n"
+"Start je Mac opnieuw op en start Flumen daarna opnieuw. Je notities zijn veilig."
+
+#. On a Mac, an error in the PDF view when the PDF library is missing. PDFium is
+#. the library's name. {reason} is a sentence from the system, in English. Keep
+#. scripts/fetch-pdfium.sh as it is.
+#: platform/macos/words.rs
+msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.sh."
+msgstr "PDF’s kunnen niet worden geopend omdat PDFium ontbreekt. {reason} Voer in een build vanuit de broncode scripts/fetch-pdfium.sh uit."
+
+#. On a Mac, a sentence after opening files that name a tag Flumen never takes
+#. from a file. {tag} is that tag's name, such as ai.
+#: platform/macos/words.rs
+msgid "The tag {tag} was left off. If you want it on a note, add it yourself."
+msgstr "De tag {tag} is weggelaten. Als je die op een notitie wilt, voeg je die zelf toe."
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6182,6 +6201,60 @@ msgstr "Windows-sneltoetsen. Typ een naam of toetsen."
 #: platform/windows/pick.rs
 msgid "Open a folder"
 msgstr "Map openen"
+
+#. A hint under the Language setting in Settings. "System" quotes the first
+#. choice in its menu.
+#: platform/windows/words.rs
+msgid "System follows the Windows display language."
+msgstr "Systeem volgt de weergavetaal van Windows."
+
+#. A sentence added after "Exported {notes} to {folder}.": PDFs that Flumen
+#. only links to were not copied into the export folder.
+#: platform/windows/words.rs
+msgid "Linked PDFs stay where they are on your PC."
+msgstr "Gekoppelde PDF’s blijven waar ze op je pc staan."
+
+#. A message box shown when Flumen starts while a restore of a backup waits and
+#. another Flumen window is still open.
+#: platform/windows/words.rs
+msgid "Another Flumen window is still open, so your backup has not been restored yet. Close every Flumen window, then start Flumen again: the restore will finish then."
+msgstr "Er is nog een ander Flumen-venster geopend, dus je back-up is nog niet hersteld. Sluit alle Flumen-vensters en start Flumen dan opnieuw: dan wordt het herstellen voltooid."
+
+#. Text in the "Restore this backup?" dialog. {folder} is the data folder's
+#. name, such as Flumen. "<time>" stands for the date and time added to the
+#. name; you may translate the word inside the angle brackets.
+#: platform/windows/words.rs
+msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
+msgstr "Je huidige gegevens blijven op deze pc bewaard in een map naast de gegevensmap van Flumen, met de naam ‘{folder}-before-restore-<tijd>’. Er wordt niets verwijderd. Flumen sluit en opent opnieuw, en de toegang van AI-apps tot je notities staat uit tot je die weer aanzet in Instellingen, AI-apps."
+
+#. A message box shown when Flumen can't start because Windows can't start
+#. Direct3D, which draws its windows. {error} is the reason, in English.
+#: platform/windows/words.rs
+msgid ""
+"Flumen could not start its graphics (Direct3D).\n"
+"\n"
+"{error}\n"
+"\n"
+"Restart your PC or update its graphics driver, then start Flumen again. Your notes are safe."
+msgstr ""
+"Flumen kon de grafische weergave (Direct3D) niet starten.\n"
+"\n"
+"{error}\n"
+"\n"
+"Start je pc opnieuw op of werk het grafische stuurprogramma bij en start Flumen daarna opnieuw. Je notities zijn veilig."
+
+#. An error in the PDF view when the PDF library is missing. PDFium is the
+#. library's name. {reason} is a sentence from the system, in English. Keep
+#. scripts/fetch-pdfium.ps1 as it is.
+#: platform/windows/words.rs
+msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.ps1."
+msgstr "PDF’s kunnen niet worden geopend omdat PDFium ontbreekt. {reason} Voer in een build vanuit de broncode scripts/fetch-pdfium.ps1 uit."
+
+#. A sentence after opening files whose notes carried the tag that shares notes
+#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
+#: platform/windows/words.rs
+msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
+msgstr "De tag {tag} is weggelaten; voeg zelf tags toe aan notities om ze met AI-apps te delen."
 
 #. A bar over the page when the person restores a backup while saves are
 #. failing, with Keep trying and Restore and lose changes.
@@ -6526,12 +6599,6 @@ msgstr "{notes} en {pdfs} geëxporteerd naar {folder}."
 msgid "Exported {notes}, {images} and {pdfs} to {folder}."
 msgstr "{notes}, {images} en {pdfs} geëxporteerd naar {folder}."
 
-#. A sentence added after "Exported {notes} to {folder}.": PDFs that Flumen
-#. only links to were not copied into the export folder.
-#: settings.rs
-msgid "Linked PDFs stay where they are on your PC."
-msgstr "Gekoppelde PDF’s blijven waar ze op je pc staan."
-
 #. A sentence added after "Exported {notes} to {folder}.". {files} is up to four
 #. file names joined by the "; " list separator, such as "Ideas.md; Trip.md".
 #: settings.rs
@@ -6695,12 +6762,6 @@ msgstr "Dock zweeft boven de notitie. Lint staat bovenaan."
 #: settings.rs
 msgid "Language"
 msgstr "Taal"
-
-#. A hint under the Language setting in Settings. "System" quotes the first
-#. choice in its menu.
-#: settings.rs
-msgid "System follows the Windows display language."
-msgstr "Systeem volgt de weergavetaal van Windows."
 
 #. A hint under "Floating companion" in Settings: what the companion gives. The
 #. "tray" is the Windows notification area.
@@ -6903,13 +6964,6 @@ msgstr "Deze back-up herstellen?"
 #: settings.rs
 msgid "{when} · Notes: {spaces} · Images: {images}"
 msgstr "{when} · Notities: {spaces} · Afbeeldingen: {images}"
-
-#. Text in the "Restore this backup?" dialog. {folder} is the data folder's
-#. name, such as Flumen. "<time>" stands for the date and time added to the
-#. name; you may translate the word inside the angle brackets.
-#: settings.rs
-msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
-msgstr "Je huidige gegevens blijven op deze pc bewaard in een map naast de gegevensmap van Flumen, met de naam ‘{folder}-before-restore-<tijd>’. Er wordt niets verwijderd. Flumen sluit en opent opnieuw, en de toegang van AI-apps tot je notities staat uit tot je die weer aanzet in Instellingen, AI-apps."
 
 #. On a Mac, where reminders are set, while macOS doesn't allow Flumen to show
 #. notifications. "System Settings" is the name of macOS's own app; use its

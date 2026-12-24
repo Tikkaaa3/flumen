@@ -387,24 +387,6 @@ fn run_app(run: impl FnOnce(Rc<Cell<bool>>)) -> Result<(), String> {
         .unwrap_or_default())
 }
 
-/// What a launch says when the graphics could not start.
-fn graphics_failure(reason: &str) -> String {
-    trf!(
-        "Flumen could not start its graphics (Direct3D).\n\n{error}\n\n\
-         Restart your PC or update its graphics driver, then start Flumen \
-         again. Your notes are safe.",
-        error = reason
-    )
-}
-
-/// What a launch says when a restore is still pending after the old instance
-/// held the single-instance claim for the whole wait.
-const RESTORE_STILL_CLOSING: &str = i18n::tx(
-    "Another Flumen window is still open, so your \
-     backup has not been restored yet. Close every Flumen window, then start \
-     Flumen again: the restore will finish then.",
-);
-
 /// Whether the five-second wait for the old instance still leaves a restore to
 /// report. It can finish while this launch waits: then another launch owns the
 /// restored data and this one is an ordinary second launch, not a warning.
@@ -503,7 +485,7 @@ fn main() {
                 // A check or silent tray launch never pops a foreground box.
                 if args.replay.is_none() && !args.exit_after_first_frame && !args.start_in_tray {
                     load_language_early(&args.data_dir, args.language);
-                    platform::show_fatal_error("Flumen", i18n::tr(RESTORE_STILL_CLOSING));
+                    platform::show_fatal_error("Flumen", i18n::tr(platform::RESTORE_STILL_CLOSING));
                 }
                 std::process::exit(1);
             }
@@ -839,7 +821,7 @@ fn main() {
         eprintln!("flumen: the graphics could not start: {reason}");
         if !quiet {
             load_language_early(&data_dir, language);
-            platform::show_fatal_error("Flumen", &graphics_failure(&reason));
+            platform::show_fatal_error("Flumen", &platform::graphics_failure(&reason));
         }
         std::process::exit(1);
     }
@@ -853,10 +835,8 @@ fn main() {
 mod tests {
     use std::path::Path;
 
-    use super::{
-        RESTORE_STILL_CLOSING, graphics_failure, restore_failure, restore_still_waiting, run_app,
-        window_size_arg,
-    };
+    use super::{restore_failure, restore_still_waiting, run_app, window_size_arg};
+    use crate::platform::{RESTORE_STILL_CLOSING, graphics_failure};
 
     #[test]
     fn a_panic_before_the_app_begins_gives_its_reason_for_the_box() {
@@ -867,7 +847,11 @@ mod tests {
         let text = graphics_failure(reason);
         assert!(text.contains("could not start its graphics"));
         assert!(text.contains(reason), "the reason is in the text");
-        assert!(text.contains("graphics driver"), "it says what to do");
+        let what_to_do = match cfg!(target_os = "macos") {
+            true => "Restart your Mac",
+            false => "graphics driver",
+        };
+        assert!(text.contains(what_to_do), "it says what to do");
     }
 
     #[test]
@@ -885,9 +869,17 @@ mod tests {
 
     #[test]
     fn a_stalled_restore_tells_the_person_to_close_every_window_and_start_again() {
-        assert!(RESTORE_STILL_CLOSING.contains("Another Flumen window is still open"));
+        // A Mac's Flumen runs on with its window closed.
+        let (still, end_it) = match cfg!(target_os = "macos") {
+            true => ("Another Flumen is still running", "Quit it"),
+            false => (
+                "Another Flumen window is still open",
+                "Close every Flumen window",
+            ),
+        };
+        assert!(RESTORE_STILL_CLOSING.contains(still));
         assert!(RESTORE_STILL_CLOSING.contains("not been restored yet"));
-        assert!(RESTORE_STILL_CLOSING.contains("Close every Flumen window"));
+        assert!(RESTORE_STILL_CLOSING.contains(end_it));
         assert!(RESTORE_STILL_CLOSING.contains("start Flumen again"));
         assert!(RESTORE_STILL_CLOSING.contains("restore will finish then"));
     }

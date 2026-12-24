@@ -252,7 +252,7 @@ fn write_new(path: &Path, bytes: &mut dyn std::io::Read) -> std::io::Result<()> 
     drop(file);
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Ok(()),
-        _ => Err(std::io::Error::other("Windows didn't keep it as a file")),
+        _ => Err(std::io::Error::other(crate::platform::NOT_KEPT_AS_FILE)),
     }
 }
 

@@ -4330,28 +4330,6 @@ msgstr ""
 "\n"
 "데이터는 손실되지 않았습니다. 다음에 Flumen을 시작할 때 복원을 다시 시도합니다. 이 문제가 계속되면 {folder} 폴더를 사용 중일 수 있는 프로그램을 모두 닫고 Flumen을 다시 시작하세요."
 
-#. A message box shown when Flumen can't start because Windows can't start
-#. Direct3D, which draws its windows. {error} is the reason, in English.
-#: main.rs
-msgid ""
-"Flumen could not start its graphics (Direct3D).\n"
-"\n"
-"{error}\n"
-"\n"
-"Restart your PC or update its graphics driver, then start Flumen again. Your notes are safe."
-msgstr ""
-"Flumen이 그래픽(Direct3D)을 시작하지 못했습니다.\n"
-"\n"
-"{error}\n"
-"\n"
-"PC를 다시 시작하거나 그래픽 드라이버를 업데이트한 다음 Flumen을 다시 시작하세요. 노트는 안전합니다."
-
-#. A message box shown when Flumen starts while a restore of a backup waits and
-#. another Flumen window is still open.
-#: main.rs
-msgid "Another Flumen window is still open, so your backup has not been restored yet. Close every Flumen window, then start Flumen again: the restore will finish then."
-msgstr "다른 Flumen 창이 아직 열려 있어 백업이 복원되지 않았습니다. Flumen 창을 모두 닫은 다음 Flumen을 다시 시작하세요. 그때 복원이 완료됩니다."
-
 #. A notice in Flumen about a folder an AI app moved, renamed, or removed.
 #. {app} is the AI app's name, such as Claude Code. {folder} is the folder's
 #. path, such as AI/Topics/Rust. {what} says what the app did, in English,
@@ -5278,12 +5256,6 @@ msgstr "{name}을(를) 캔버스 노트로 열 수 없습니다."
 msgid "Opened {name}. {left_out}"
 msgstr "{name}을(를) 열었습니다. {left_out}"
 
-#. A sentence after opening files whose notes carried the tag that shares notes
-#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
-#: open_file.rs
-msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
-msgstr "{tag} 태그는 가져오지 않았습니다. AI 앱과 공유하려면 노트에 직접 태그를 지정하세요."
-
 #. A message after opening a folder. {name} is the folder's name, such as
 #. Recipes, or the entry "The folder".
 #: open_file.rs
@@ -5769,13 +5741,6 @@ msgstr "이 PDF는 암호로 보호되어 있어 Flumen에서 열 수 없습니�
 msgid "This PDF can’t be read. {reason}"
 msgstr "이 PDF를 읽을 수 없습니다. {reason}"
 
-#. An error in the PDF view when the PDF library is missing. PDFium is the
-#. library's name. {reason} is a sentence from the system, in English. Keep
-#. scripts/fetch-pdfium.ps1 as it is.
-#: pdf/engine.rs
-msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.ps1."
-msgstr "PDFium이 없어 PDF를 열 수 없습니다. {reason} 소스에서 빌드한 경우 scripts/fetch-pdfium.ps1을 실행하세요."
-
 #. A sentence put into "This PDF can't be read. {reason}". "It" is the file.
 #: pdf/engine.rs
 msgid "It isn’t a PDF, or it is damaged."
@@ -6098,6 +6063,60 @@ msgctxt "menu bar"
 msgid "Help"
 msgstr "도움말"
 
+#. A hint under the Language setting in Settings on a Mac. "System" quotes the
+#. first choice in its menu.
+#: platform/macos/words.rs
+msgid "System follows the language of your Mac."
+msgstr "시스템은 Mac의 언어를 따릅니다."
+
+#. On a Mac, a sentence added after "Exported {notes} to {folder}.": PDFs that
+#. Flumen only links to were not copied into the export folder.
+#: platform/macos/words.rs
+msgid "Linked PDFs stay where they are on your Mac."
+msgstr "연결된 PDF는 Mac의 원래 위치에 그대로 있습니다."
+
+#. On a Mac, a message box shown when Flumen starts while a restore of a backup
+#. waits and another Flumen still runs, maybe with no window open.
+#: platform/macos/words.rs
+msgid "Another Flumen is still running, so your backup has not been restored yet. Quit it, then start Flumen again: the restore will finish then."
+msgstr "다른 Flumen이 아직 실행 중이어서 백업이 복원되지 않았습니다. 그 Flumen을 종료한 다음 Flumen을 다시 시작하세요. 그때 복원이 완료됩니다."
+
+#. On a Mac, text in the "Restore this backup?" dialog. {folder} is the data
+#. folder's name, such as Flumen. "<time>" stands for the date and time added to
+#. the name; you may translate the word inside the angle brackets.
+#: platform/macos/words.rs
+msgid "Your current data is kept on this Mac in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens."
+msgstr "현재 데이터는 이 Mac의 Flumen 데이터 폴더 옆에 “{folder}-before-restore-<시간>”이라는 폴더로 보관됩니다. 아무것도 삭제되지 않습니다. Flumen이 닫혔다가 다시 열립니다."
+
+#. A message box shown when Flumen can't start because macOS can't start Metal,
+#. which draws its windows. {error} is the reason, in English.
+#: platform/macos/words.rs
+msgid ""
+"Flumen could not start its graphics (Metal).\n"
+"\n"
+"{error}\n"
+"\n"
+"Restart your Mac, then start Flumen again. Your notes are safe."
+msgstr ""
+"Flumen이 그래픽(Metal)을 시작하지 못했습니다.\n"
+"\n"
+"{error}\n"
+"\n"
+"Mac을 다시 시작한 다음 Flumen을 다시 시작하세요. 노트는 안전합니다."
+
+#. On a Mac, an error in the PDF view when the PDF library is missing. PDFium is
+#. the library's name. {reason} is a sentence from the system, in English. Keep
+#. scripts/fetch-pdfium.sh as it is.
+#: platform/macos/words.rs
+msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.sh."
+msgstr "PDFium이 없어 PDF를 열 수 없습니다. {reason} 소스에서 빌드한 경우 scripts/fetch-pdfium.sh를 실행하세요."
+
+#. On a Mac, a sentence after opening files that name a tag Flumen never takes
+#. from a file. {tag} is that tag's name, such as ai.
+#: platform/macos/words.rs
+msgid "The tag {tag} was left off. If you want it on a note, add it yourself."
+msgstr "{tag} 태그는 가져오지 않았습니다. 노트에 필요하면 직접 추가하세요."
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6142,6 +6161,60 @@ msgstr "Windows 바로 가기 키입니다. 이름이나 키를 입력해 찾으
 #: platform/windows/pick.rs
 msgid "Open a folder"
 msgstr "폴더 열기"
+
+#. A hint under the Language setting in Settings. "System" quotes the first
+#. choice in its menu.
+#: platform/windows/words.rs
+msgid "System follows the Windows display language."
+msgstr "시스템은 Windows 표시 언어를 따릅니다."
+
+#. A sentence added after "Exported {notes} to {folder}.": PDFs that Flumen
+#. only links to were not copied into the export folder.
+#: platform/windows/words.rs
+msgid "Linked PDFs stay where they are on your PC."
+msgstr "연결된 PDF는 PC의 원래 위치에 그대로 있습니다."
+
+#. A message box shown when Flumen starts while a restore of a backup waits and
+#. another Flumen window is still open.
+#: platform/windows/words.rs
+msgid "Another Flumen window is still open, so your backup has not been restored yet. Close every Flumen window, then start Flumen again: the restore will finish then."
+msgstr "다른 Flumen 창이 아직 열려 있어 백업이 복원되지 않았습니다. Flumen 창을 모두 닫은 다음 Flumen을 다시 시작하세요. 그때 복원이 완료됩니다."
+
+#. Text in the "Restore this backup?" dialog. {folder} is the data folder's
+#. name, such as Flumen. "<time>" stands for the date and time added to the
+#. name; you may translate the word inside the angle brackets.
+#: platform/windows/words.rs
+msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
+msgstr "현재 데이터는 이 PC의 Flumen 데이터 폴더 옆에 “{folder}-before-restore-<시간>”이라는 폴더로 보관됩니다. 아무것도 삭제되지 않습니다. Flumen이 닫혔다가 다시 열리며, 설정의 AI 앱에서 다시 켤 때까지 AI 앱의 노트 액세스는 꺼집니다."
+
+#. A message box shown when Flumen can't start because Windows can't start
+#. Direct3D, which draws its windows. {error} is the reason, in English.
+#: platform/windows/words.rs
+msgid ""
+"Flumen could not start its graphics (Direct3D).\n"
+"\n"
+"{error}\n"
+"\n"
+"Restart your PC or update its graphics driver, then start Flumen again. Your notes are safe."
+msgstr ""
+"Flumen이 그래픽(Direct3D)을 시작하지 못했습니다.\n"
+"\n"
+"{error}\n"
+"\n"
+"PC를 다시 시작하거나 그래픽 드라이버를 업데이트한 다음 Flumen을 다시 시작하세요. 노트는 안전합니다."
+
+#. An error in the PDF view when the PDF library is missing. PDFium is the
+#. library's name. {reason} is a sentence from the system, in English. Keep
+#. scripts/fetch-pdfium.ps1 as it is.
+#: platform/windows/words.rs
+msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.ps1."
+msgstr "PDFium이 없어 PDF를 열 수 없습니다. {reason} 소스에서 빌드한 경우 scripts/fetch-pdfium.ps1을 실행하세요."
+
+#. A sentence after opening files whose notes carried the tag that shares notes
+#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
+#: platform/windows/words.rs
+msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
+msgstr "{tag} 태그는 가져오지 않았습니다. AI 앱과 공유하려면 노트에 직접 태그를 지정하세요."
 
 #. A bar over the page when the person restores a backup while saves are
 #. failing, with Keep trying and Restore and lose changes.
@@ -6481,12 +6554,6 @@ msgstr "{notes}와 {pdfs}를 {folder}(으)로 내보냈습니다."
 msgid "Exported {notes}, {images} and {pdfs} to {folder}."
 msgstr "{notes}, {images}, {pdfs}를 {folder}(으)로 내보냈습니다."
 
-#. A sentence added after "Exported {notes} to {folder}.": PDFs that Flumen
-#. only links to were not copied into the export folder.
-#: settings.rs
-msgid "Linked PDFs stay where they are on your PC."
-msgstr "연결된 PDF는 PC의 원래 위치에 그대로 있습니다."
-
 #. A sentence added after "Exported {notes} to {folder}.". {files} is up to four
 #. file names joined by the "; " list separator, such as "Ideas.md; Trip.md".
 #: settings.rs
@@ -6650,12 +6717,6 @@ msgstr "독은 노트 위에 떠 있고, 리본은 위쪽에 고정됩니다."
 #: settings.rs
 msgid "Language"
 msgstr "언어"
-
-#. A hint under the Language setting in Settings. "System" quotes the first
-#. choice in its menu.
-#: settings.rs
-msgid "System follows the Windows display language."
-msgstr "시스템은 Windows 표시 언어를 따릅니다."
 
 #. A hint under "Floating companion" in Settings: what the companion gives. The
 #. "tray" is the Windows notification area.
@@ -6858,13 +6919,6 @@ msgstr "이 백업을 복원할까요?"
 #: settings.rs
 msgid "{when} · Notes: {spaces} · Images: {images}"
 msgstr "{when} · 노트: {spaces} · 이미지: {images}"
-
-#. Text in the "Restore this backup?" dialog. {folder} is the data folder's
-#. name, such as Flumen. "<time>" stands for the date and time added to the
-#. name; you may translate the word inside the angle brackets.
-#: settings.rs
-msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
-msgstr "현재 데이터는 이 PC의 Flumen 데이터 폴더 옆에 “{folder}-before-restore-<시간>”이라는 폴더로 보관됩니다. 아무것도 삭제되지 않습니다. Flumen이 닫혔다가 다시 열리며, 설정의 AI 앱에서 다시 켤 때까지 AI 앱의 노트 액세스는 꺼집니다."
 
 #. On a Mac, where reminders are set, while macOS doesn't allow Flumen to show
 #. notifications. "System Settings" is the name of macOS's own app; use its

@@ -44,11 +44,7 @@ impl OpenFailed {
                 tr("This PDF is protected by a password, which Flumen can’t open.").into()
             }
             OpenFailed::Broken(reason) => trf!("This PDF can’t be read. {reason}", reason = reason),
-            OpenFailed::NoPdfium(reason) => trf!(
-                "PDFs can’t open because PDFium is missing. {reason} \
-                 In a build from source, run scripts/fetch-pdfium.ps1.",
-                reason = reason
-            ),
+            OpenFailed::NoPdfium(reason) => crate::platform::pdfium_missing(reason),
         }
     }
 }

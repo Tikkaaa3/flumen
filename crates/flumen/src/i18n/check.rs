@@ -867,6 +867,83 @@ fn a_plural_entry_holds_every_form_its_language_needs() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// The files whose texts a Mac never shows: Windows' own, and the parts a
+/// Mac's Flumen doesn't have. A part a Mac gets leaves this list, and
+/// `a_text_a_mac_shows_names_no_windows` then says which of its texts need
+/// a Mac's words.
+fn is_windows_only(file: &str) -> bool {
+    [
+        "platform/windows/",
+        "platform/tray.rs",
+        "float/",
+        "calendars/",
+        "calendars.rs",
+        "mcp/",
+    ]
+    .iter()
+    .any(|part| file.starts_with(part))
+}
+
+/// Whether `text` names Windows, or calls the computer a PC, as only a text
+/// for Windows may. Some languages write a name right against their own
+/// letters, so only a Latin letter or a digit beside it makes another word.
+fn names_windows(text: &str) -> bool {
+    let apart = |c: Option<char>| !c.is_some_and(|c| c.is_ascii_alphanumeric());
+    ["Windows", "Direct3D", "PC", "pc", "\u{41f}\u{41a}"]
+        .iter()
+        .flat_map(|name| text.match_indices(name))
+        .any(|(at, name)| {
+            apart(text[..at].chars().next_back()) && apart(text[at + name.len()..].chars().next())
+        })
+}
+
+#[test]
+fn a_text_a_mac_shows_names_no_windows() {
+    for named in [
+        "Restart your PC.",
+        "Windows-Einstellungen",
+        "op je pc staan",
+        "\u{43d}\u{430} \u{41f}\u{41a}",
+        "PC\u{c758}",
+    ] {
+        assert!(names_windows(named), "{named}");
+    }
+    for plain in [
+        "Close every Flumen window",
+        "\u{43f}\u{430}\u{43f}\u{43a}\u{430}",
+        "opciones",
+    ] {
+        assert!(!names_windows(plain), "{plain}");
+    }
+    updated();
+    // The recorder of the companion's shortcut, which Settings leaves out
+    // with the rest of the companion.
+    let hidden = [
+        "Windows refused this shortcut",
+        "Use Ctrl, Alt, or Win with a letter, digit, F key, or Space.",
+    ];
+    let shown = |entry: &Entry| {
+        !hidden.contains(&entry.id.as_str()) && !entry.refs.iter().all(|file| is_windows_only(file))
+    };
+    let english = ("locales/flumen.pot".to_owned(), template().entries);
+    let translated = catalogs()
+        .into_iter()
+        .map(|(_, path, entries)| (path, entries));
+    let mut problems = vec![];
+    for (path, entries) in std::iter::once(english).chain(translated) {
+        for entry in entries.iter().filter(|entry| shown(entry)) {
+            let texts = entry.strs.iter().chain([&entry.id]).chain(&entry.plural);
+            if texts.into_iter().any(|text| names_windows(text)) {
+                problems.push(format!(
+                    "{path}: {} names Windows, but a Mac shows it too",
+                    describe(&key_of(entry))
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 #[test]
 fn every_short_or_patterned_text_carries_a_note() {
     updated();

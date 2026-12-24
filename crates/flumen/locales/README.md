@@ -78,9 +78,12 @@ msgstr[2] "{count} notatek"
    spacing. Keep a trailing `…` when the English has one; it means the
    item opens a dialog or a menu.
 8. **Arabic:** the layout stays left to right; translate the words only.
-9. **Leave an entry empty** rather than guess. An empty entry shows in
-   English, and a reviewer can fill it later.
-10. Use the glossary below for every product term, the same way every
+9. **Name a system only where the English does.** Windows and Mac each have
+   their own entry for a text about the system. An entry that names neither
+   shows on both, so don't write Windows or PC there.
+10. **Leave an entry empty** rather than guess. An empty entry shows in
+    English, and a reviewer can fill it later.
+11. Use the glossary below for every product term, the same way every
     time.
 
 ## Glossary

@@ -4330,28 +4330,6 @@ msgstr ""
 "\n"
 "你的数据没有丢失：下次启动 Flumen 时会再次尝试恢复。如果此问题反复出现，请关闭可能正在使用文件夹 {folder} 的程序，然后重新启动 Flumen。"
 
-#. A message box shown when Flumen can't start because Windows can't start
-#. Direct3D, which draws its windows. {error} is the reason, in English.
-#: main.rs
-msgid ""
-"Flumen could not start its graphics (Direct3D).\n"
-"\n"
-"{error}\n"
-"\n"
-"Restart your PC or update its graphics driver, then start Flumen again. Your notes are safe."
-msgstr ""
-"Flumen 无法启动图形功能 (Direct3D)。\n"
-"\n"
-"{error}\n"
-"\n"
-"请重启电脑或更新显卡驱动程序，然后重新启动 Flumen。你的笔记是安全的。"
-
-#. A message box shown when Flumen starts while a restore of a backup waits and
-#. another Flumen window is still open.
-#: main.rs
-msgid "Another Flumen window is still open, so your backup has not been restored yet. Close every Flumen window, then start Flumen again: the restore will finish then."
-msgstr "另一个 Flumen 窗口仍处于打开状态，因此尚未恢复你的备份。请关闭所有 Flumen 窗口，然后重新启动 Flumen，届时将完成恢复。"
-
 #. A notice in Flumen about a folder an AI app moved, renamed, or removed.
 #. {app} is the AI app's name, such as Claude Code. {folder} is the folder's
 #. path, such as AI/Topics/Rust. {what} says what the app did, in English,
@@ -5278,12 +5256,6 @@ msgstr "{name} 无法作为白板笔记打开。"
 msgid "Opened {name}. {left_out}"
 msgstr "已打开 {name}。{left_out}"
 
-#. A sentence after opening files whose notes carried the tag that shares notes
-#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
-#: open_file.rs
-msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
-msgstr "未保留标签“{tag}”；如需与 AI 应用共享，请自行为笔记添加该标签。"
-
 #. A message after opening a folder. {name} is the folder's name, such as
 #. Recipes, or the entry "The folder".
 #: open_file.rs
@@ -5769,13 +5741,6 @@ msgstr "此 PDF 受密码保护，Flumen 无法打开。"
 msgid "This PDF can’t be read. {reason}"
 msgstr "无法读取此 PDF。{reason}"
 
-#. An error in the PDF view when the PDF library is missing. PDFium is the
-#. library's name. {reason} is a sentence from the system, in English. Keep
-#. scripts/fetch-pdfium.ps1 as it is.
-#: pdf/engine.rs
-msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.ps1."
-msgstr "缺少 PDFium，无法打开 PDF。{reason} 如果是从源代码构建的版本，请运行 scripts/fetch-pdfium.ps1。"
-
 #. A sentence put into "This PDF can't be read. {reason}". "It" is the file.
 #: pdf/engine.rs
 msgid "It isn’t a PDF, or it is damaged."
@@ -6098,6 +6063,60 @@ msgctxt "menu bar"
 msgid "Help"
 msgstr "帮助"
 
+#. A hint under the Language setting in Settings on a Mac. "System" quotes the
+#. first choice in its menu.
+#: platform/macos/words.rs
+msgid "System follows the language of your Mac."
+msgstr "“跟随系统”使用 Mac 的语言。"
+
+#. On a Mac, a sentence added after "Exported {notes} to {folder}.": PDFs that
+#. Flumen only links to were not copied into the export folder.
+#: platform/macos/words.rs
+msgid "Linked PDFs stay where they are on your Mac."
+msgstr "已链接的 PDF 仍保留在 Mac 上的原位置。"
+
+#. On a Mac, a message box shown when Flumen starts while a restore of a backup
+#. waits and another Flumen still runs, maybe with no window open.
+#: platform/macos/words.rs
+msgid "Another Flumen is still running, so your backup has not been restored yet. Quit it, then start Flumen again: the restore will finish then."
+msgstr "另一个 Flumen 仍在运行，因此尚未恢复你的备份。请将其退出，然后重新启动 Flumen，届时将完成恢复。"
+
+#. On a Mac, text in the "Restore this backup?" dialog. {folder} is the data
+#. folder's name, such as Flumen. "<time>" stands for the date and time added to
+#. the name; you may translate the word inside the angle brackets.
+#: platform/macos/words.rs
+msgid "Your current data is kept on this Mac in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens."
+msgstr "你当前的数据会保留在这台 Mac 上 Flumen 数据文件夹旁的一个文件夹中，名为“{folder}-before-restore-<时间>”。不会删除任何内容。Flumen 将关闭并重新打开。"
+
+#. A message box shown when Flumen can't start because macOS can't start Metal,
+#. which draws its windows. {error} is the reason, in English.
+#: platform/macos/words.rs
+msgid ""
+"Flumen could not start its graphics (Metal).\n"
+"\n"
+"{error}\n"
+"\n"
+"Restart your Mac, then start Flumen again. Your notes are safe."
+msgstr ""
+"Flumen 无法启动图形功能 (Metal)。\n"
+"\n"
+"{error}\n"
+"\n"
+"请重启 Mac，然后重新启动 Flumen。你的笔记是安全的。"
+
+#. On a Mac, an error in the PDF view when the PDF library is missing. PDFium is
+#. the library's name. {reason} is a sentence from the system, in English. Keep
+#. scripts/fetch-pdfium.sh as it is.
+#: platform/macos/words.rs
+msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.sh."
+msgstr "缺少 PDFium，无法打开 PDF。{reason} 如果是从源代码构建的版本，请运行 scripts/fetch-pdfium.sh。"
+
+#. On a Mac, a sentence after opening files that name a tag Flumen never takes
+#. from a file. {tag} is that tag's name, such as ai.
+#: platform/macos/words.rs
+msgid "The tag {tag} was left off. If you want it on a note, add it yourself."
+msgstr "未保留标签“{tag}”。如需为笔记添加该标签，请自行添加。"
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6142,6 +6161,60 @@ msgstr "Windows 快捷键。输入名称或按键即可查找。"
 #: platform/windows/pick.rs
 msgid "Open a folder"
 msgstr "打开文件夹"
+
+#. A hint under the Language setting in Settings. "System" quotes the first
+#. choice in its menu.
+#: platform/windows/words.rs
+msgid "System follows the Windows display language."
+msgstr "“跟随系统”使用 Windows 显示语言。"
+
+#. A sentence added after "Exported {notes} to {folder}.": PDFs that Flumen
+#. only links to were not copied into the export folder.
+#: platform/windows/words.rs
+msgid "Linked PDFs stay where they are on your PC."
+msgstr "已链接的 PDF 仍保留在电脑上的原位置。"
+
+#. A message box shown when Flumen starts while a restore of a backup waits and
+#. another Flumen window is still open.
+#: platform/windows/words.rs
+msgid "Another Flumen window is still open, so your backup has not been restored yet. Close every Flumen window, then start Flumen again: the restore will finish then."
+msgstr "另一个 Flumen 窗口仍处于打开状态，因此尚未恢复你的备份。请关闭所有 Flumen 窗口，然后重新启动 Flumen，届时将完成恢复。"
+
+#. Text in the "Restore this backup?" dialog. {folder} is the data folder's
+#. name, such as Flumen. "<time>" stands for the date and time added to the
+#. name; you may translate the word inside the angle brackets.
+#: platform/windows/words.rs
+msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
+msgstr "你当前的数据会保留在此电脑上 Flumen 数据文件夹旁的一个文件夹中，名为“{folder}-before-restore-<时间>”。不会删除任何内容。Flumen 将关闭并重新打开，AI 应用对笔记的访问会保持关闭，直到你在“设置 > AI 应用”中重新开启。"
+
+#. A message box shown when Flumen can't start because Windows can't start
+#. Direct3D, which draws its windows. {error} is the reason, in English.
+#: platform/windows/words.rs
+msgid ""
+"Flumen could not start its graphics (Direct3D).\n"
+"\n"
+"{error}\n"
+"\n"
+"Restart your PC or update its graphics driver, then start Flumen again. Your notes are safe."
+msgstr ""
+"Flumen 无法启动图形功能 (Direct3D)。\n"
+"\n"
+"{error}\n"
+"\n"
+"请重启电脑或更新显卡驱动程序，然后重新启动 Flumen。你的笔记是安全的。"
+
+#. An error in the PDF view when the PDF library is missing. PDFium is the
+#. library's name. {reason} is a sentence from the system, in English. Keep
+#. scripts/fetch-pdfium.ps1 as it is.
+#: platform/windows/words.rs
+msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.ps1."
+msgstr "缺少 PDFium，无法打开 PDF。{reason} 如果是从源代码构建的版本，请运行 scripts/fetch-pdfium.ps1。"
+
+#. A sentence after opening files whose notes carried the tag that shares notes
+#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
+#: platform/windows/words.rs
+msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
+msgstr "未保留标签“{tag}”；如需与 AI 应用共享，请自行为笔记添加该标签。"
 
 #. A bar over the page when the person restores a backup while saves are
 #. failing, with Keep trying and Restore and lose changes.
@@ -6481,12 +6554,6 @@ msgstr "已将 {notes}和 {pdfs}导出到 {folder}。"
 msgid "Exported {notes}, {images} and {pdfs} to {folder}."
 msgstr "已将 {notes}、{images}和 {pdfs}导出到 {folder}。"
 
-#. A sentence added after "Exported {notes} to {folder}.": PDFs that Flumen
-#. only links to were not copied into the export folder.
-#: settings.rs
-msgid "Linked PDFs stay where they are on your PC."
-msgstr "已链接的 PDF 仍保留在电脑上的原位置。"
-
 #. A sentence added after "Exported {notes} to {folder}.". {files} is up to four
 #. file names joined by the "; " list separator, such as "Ideas.md; Trip.md".
 #: settings.rs
@@ -6650,12 +6717,6 @@ msgstr "底栏浮在笔记上方，功能区位于顶部。"
 #: settings.rs
 msgid "Language"
 msgstr "语言"
-
-#. A hint under the Language setting in Settings. "System" quotes the first
-#. choice in its menu.
-#: settings.rs
-msgid "System follows the Windows display language."
-msgstr "“跟随系统”使用 Windows 显示语言。"
 
 #. A hint under "Floating companion" in Settings: what the companion gives. The
 #. "tray" is the Windows notification area.
@@ -6858,13 +6919,6 @@ msgstr "要恢复此备份吗？"
 #: settings.rs
 msgid "{when} · Notes: {spaces} · Images: {images}"
 msgstr "{when} · 笔记：{spaces} · 图片：{images}"
-
-#. Text in the "Restore this backup?" dialog. {folder} is the data folder's
-#. name, such as Flumen. "<time>" stands for the date and time added to the
-#. name; you may translate the word inside the angle brackets.
-#: settings.rs
-msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
-msgstr "你当前的数据会保留在此电脑上 Flumen 数据文件夹旁的一个文件夹中，名为“{folder}-before-restore-<时间>”。不会删除任何内容。Flumen 将关闭并重新打开，AI 应用对笔记的访问会保持关闭，直到你在“设置 > AI 应用”中重新开启。"
 
 #. On a Mac, where reminders are set, while macOS doesn't allow Flumen to show
 #. notifications. "System Settings" is the name of macOS's own app; use its

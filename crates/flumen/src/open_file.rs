@@ -377,14 +377,6 @@ fn withheld_tags(library: &Entity<AppLibrary>, cx: &App) -> Vec<String> {
     tags
 }
 
-/// The notice's words for a withheld tag a file named.
-fn left_off_line(tag: &str) -> String {
-    trf!(
-        "The tag {tag} was left off; tag notes yourself to share them with AI apps.",
-        tag = tag
-    )
-}
-
 /// Counts what dropped folder `path` holds on a background thread, then
 /// asks in the notice line whether to open it.
 fn ask_folder(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
@@ -633,7 +625,7 @@ fn open_folder(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
             }
             if let Some(tag) = &made.left_off {
                 line.push(' ');
-                line.push_str(&left_off_line(tag));
+                line.push_str(&platform::sharing_tag_left_off(tag));
             }
             if !left_out.is_empty() {
                 line.push(' ');
@@ -833,14 +825,14 @@ fn open_text(path: PathBuf, library: Entity<AppLibrary>, cx: &mut App) {
                     line: trf!(
                         "{notice} {left_off}",
                         notice = notice.line,
-                        left_off = left_off_line(&tag)
+                        left_off = platform::sharing_tag_left_off(&tag)
                     ),
                     ..notice
                 }),
                 (None, Some(tag)) => Some(Notice::line(trf!(
                     "Opened {name}. {left_off}",
                     name = name,
-                    left_off = left_off_line(&tag)
+                    left_off = platform::sharing_tag_left_off(&tag)
                 ))),
                 (notice, None) => notice,
             };

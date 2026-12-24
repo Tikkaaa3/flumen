@@ -18,6 +18,7 @@ mod sound;
 mod system;
 mod time;
 mod window;
+mod words;
 
 pub use clipboard::{FILES_COME_WITH_NAMES, copy_png, holds_box_picture, png_from_tiff};
 pub use dialogs::{
@@ -43,16 +44,15 @@ pub use system::{
 };
 pub use time::{Instant, local_day, local_time, local_to_timestamp, wall_timer};
 pub use window::{Hwnd, apply, is_hidden, out_of_sight, request_close};
+pub use words::{
+    LINKED_PDFS_STAY, NOT_KEPT_AS_FILE, RESTORE_STILL_CLOSING, SYSTEM_LANGUAGE, graphics_failure,
+    pdfium_missing, restore_question, sharing_tag_left_off,
+};
 
 /// Whether the floating companion, its tray icon and the global hotkey run
 /// here. A launch on a Mac is one with `--no-companion`.
 pub const HAS_COMPANION: bool = false;
 
-/// The red, yellow and green buttons are the system's own, over the left
-/// end of the title row.
-pub const SYSTEM_BUTTONS: bool = true;
-
-/// Closing the main window leaves Flumen running, and a click on it in the
 /// Whether Flumen reads calendars here and shows their events. A Mac leaves
 /// what notes from Windows hold of them as it is.
 pub const HAS_CALENDARS: bool = false;
@@ -61,6 +61,11 @@ pub const HAS_CALENDARS: bool = false;
 /// Windows hold for them as it is.
 pub const HAS_AI_APPS: bool = false;
 
+/// The red, yellow and green buttons are the system's own, over the left
+/// end of the title row.
+pub const SYSTEM_BUTTONS: bool = true;
+
+/// Closing the main window leaves Flumen running, and a click on it in the
 /// Dock brings the window back.
 pub const STAYS_IN_DOCK: bool = true;
 

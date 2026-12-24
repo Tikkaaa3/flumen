@@ -579,7 +579,7 @@ fn exported_text(done: &crate::export_all::Exported) -> String {
     };
     if done.linked_pdfs > 0 {
         text.push(' ');
-        text.push_str(tr("Linked PDFs stay where they are on your PC."));
+        text.push_str(tr(platform::LINKED_PDFS_STAY));
     }
     if !done.failed.is_empty() {
         let shown: Vec<&str> = done.failed.iter().take(4).map(String::as_str).collect();
@@ -1395,10 +1395,7 @@ impl SettingsPage {
             .into_any_element(),
             setting_row(
                 tr("Language"),
-                Some(
-                    detail_text(tr("System follows the Windows display language."), theme)
-                        .into_any_element(),
-                ),
+                Some(detail_text(tr(platform::SYSTEM_LANGUAGE), theme).into_any_element()),
                 language,
             )
             .into_any_element(),
@@ -1768,13 +1765,7 @@ impl SettingsPage {
                     .text_size(px(crate::ui::TEXT))
                     .line_height(gpui::relative(1.45))
                     .text_color(theme.ink_2)
-                    .child(trf!(
-                        "Your current data is kept on this PC in a folder beside Flumen’s data \
-                         folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. \
-                         Flumen closes and reopens, with AI apps’ access to your notes off \
-                         until you turn it on again in Settings, AI apps.",
-                        folder = folder
-                    )),
+                    .child(platform::restore_question(&folder)),
             )
             .child(
                 div()

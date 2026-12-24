@@ -4330,28 +4330,6 @@ msgstr ""
 "\n"
 "Data Anda tidak hilang: pemulihan akan dicoba lagi saat Flumen dimulai berikutnya. Jika ini terus terjadi, tutup program yang mungkin sedang menggunakan folder {folder} lalu mulai Flumen lagi."
 
-#. A message box shown when Flumen can't start because Windows can't start
-#. Direct3D, which draws its windows. {error} is the reason, in English.
-#: main.rs
-msgid ""
-"Flumen could not start its graphics (Direct3D).\n"
-"\n"
-"{error}\n"
-"\n"
-"Restart your PC or update its graphics driver, then start Flumen again. Your notes are safe."
-msgstr ""
-"Flumen tidak dapat memulai grafisnya (Direct3D).\n"
-"\n"
-"{error}\n"
-"\n"
-"Mulai ulang PC Anda atau perbarui driver grafisnya, lalu mulai Flumen lagi. Catatan Anda aman."
-
-#. A message box shown when Flumen starts while a restore of a backup waits and
-#. another Flumen window is still open.
-#: main.rs
-msgid "Another Flumen window is still open, so your backup has not been restored yet. Close every Flumen window, then start Flumen again: the restore will finish then."
-msgstr "Jendela Flumen lain masih terbuka, jadi cadangan Anda belum dipulihkan. Tutup semua jendela Flumen, lalu mulai Flumen lagi: pemulihan akan selesai saat itu."
-
 #. A notice in Flumen about a folder an AI app moved, renamed, or removed.
 #. {app} is the AI app's name, such as Claude Code. {folder} is the folder's
 #. path, such as AI/Topics/Rust. {what} says what the app did, in English,
@@ -5278,12 +5256,6 @@ msgstr "{name} tidak dapat dibuka sebagai ruang catatan."
 msgid "Opened {name}. {left_out}"
 msgstr "{name} dibuka. {left_out}"
 
-#. A sentence after opening files whose notes carried the tag that shares notes
-#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
-#: open_file.rs
-msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
-msgstr "Tag {tag} tidak disertakan; beri tag sendiri pada catatan untuk membagikannya dengan aplikasi AI."
-
 #. A message after opening a folder. {name} is the folder's name, such as
 #. Recipes, or the entry "The folder".
 #: open_file.rs
@@ -5769,13 +5741,6 @@ msgstr "PDF ini dilindungi kata sandi, yang tidak dapat dibuka Flumen."
 msgid "This PDF can’t be read. {reason}"
 msgstr "PDF ini tidak dapat dibaca. {reason}"
 
-#. An error in the PDF view when the PDF library is missing. PDFium is the
-#. library's name. {reason} is a sentence from the system, in English. Keep
-#. scripts/fetch-pdfium.ps1 as it is.
-#: pdf/engine.rs
-msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.ps1."
-msgstr "PDF tidak dapat dibuka karena PDFium tidak ada. {reason} Pada build dari kode sumber, jalankan scripts/fetch-pdfium.ps1."
-
 #. A sentence put into "This PDF can't be read. {reason}". "It" is the file.
 #: pdf/engine.rs
 msgid "It isn’t a PDF, or it is damaged."
@@ -6098,6 +6063,60 @@ msgctxt "menu bar"
 msgid "Help"
 msgstr "Bantuan"
 
+#. A hint under the Language setting in Settings on a Mac. "System" quotes the
+#. first choice in its menu.
+#: platform/macos/words.rs
+msgid "System follows the language of your Mac."
+msgstr "Sistem mengikuti bahasa Mac Anda."
+
+#. On a Mac, a sentence added after "Exported {notes} to {folder}.": PDFs that
+#. Flumen only links to were not copied into the export folder.
+#: platform/macos/words.rs
+msgid "Linked PDFs stay where they are on your Mac."
+msgstr "PDF yang ditautkan tetap berada di tempatnya di Mac Anda."
+
+#. On a Mac, a message box shown when Flumen starts while a restore of a backup
+#. waits and another Flumen still runs, maybe with no window open.
+#: platform/macos/words.rs
+msgid "Another Flumen is still running, so your backup has not been restored yet. Quit it, then start Flumen again: the restore will finish then."
+msgstr "Flumen lain masih berjalan, jadi cadangan Anda belum dipulihkan. Keluar dari Flumen itu, lalu mulai Flumen lagi: pemulihan akan selesai saat itu."
+
+#. On a Mac, text in the "Restore this backup?" dialog. {folder} is the data
+#. folder's name, such as Flumen. "<time>" stands for the date and time added to
+#. the name; you may translate the word inside the angle brackets.
+#: platform/macos/words.rs
+msgid "Your current data is kept on this Mac in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens."
+msgstr "Data Anda saat ini disimpan di Mac ini dalam folder di samping folder data Flumen, bernama “{folder}-before-restore-<waktu>”. Tidak ada yang dihapus. Flumen akan ditutup lalu dibuka lagi."
+
+#. A message box shown when Flumen can't start because macOS can't start Metal,
+#. which draws its windows. {error} is the reason, in English.
+#: platform/macos/words.rs
+msgid ""
+"Flumen could not start its graphics (Metal).\n"
+"\n"
+"{error}\n"
+"\n"
+"Restart your Mac, then start Flumen again. Your notes are safe."
+msgstr ""
+"Flumen tidak dapat memulai grafisnya (Metal).\n"
+"\n"
+"{error}\n"
+"\n"
+"Mulai ulang Mac Anda, lalu mulai Flumen lagi. Catatan Anda aman."
+
+#. On a Mac, an error in the PDF view when the PDF library is missing. PDFium is
+#. the library's name. {reason} is a sentence from the system, in English. Keep
+#. scripts/fetch-pdfium.sh as it is.
+#: platform/macos/words.rs
+msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.sh."
+msgstr "PDF tidak dapat dibuka karena PDFium tidak ada. {reason} Pada build dari kode sumber, jalankan scripts/fetch-pdfium.sh."
+
+#. On a Mac, a sentence after opening files that name a tag Flumen never takes
+#. from a file. {tag} is that tag's name, such as ai.
+#: platform/macos/words.rs
+msgid "The tag {tag} was left off. If you want it on a note, add it yourself."
+msgstr "Tag {tag} tidak disertakan. Jika Anda menginginkannya pada catatan, tambahkan sendiri."
+
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
 #. it short.
@@ -6142,6 +6161,60 @@ msgstr "Pintasan Windows. Ketik nama atau tombol untuk mencari."
 #: platform/windows/pick.rs
 msgid "Open a folder"
 msgstr "Buka folder"
+
+#. A hint under the Language setting in Settings. "System" quotes the first
+#. choice in its menu.
+#: platform/windows/words.rs
+msgid "System follows the Windows display language."
+msgstr "Sistem mengikuti bahasa tampilan Windows."
+
+#. A sentence added after "Exported {notes} to {folder}.": PDFs that Flumen
+#. only links to were not copied into the export folder.
+#: platform/windows/words.rs
+msgid "Linked PDFs stay where they are on your PC."
+msgstr "PDF yang ditautkan tetap berada di tempatnya di PC Anda."
+
+#. A message box shown when Flumen starts while a restore of a backup waits and
+#. another Flumen window is still open.
+#: platform/windows/words.rs
+msgid "Another Flumen window is still open, so your backup has not been restored yet. Close every Flumen window, then start Flumen again: the restore will finish then."
+msgstr "Jendela Flumen lain masih terbuka, jadi cadangan Anda belum dipulihkan. Tutup semua jendela Flumen, lalu mulai Flumen lagi: pemulihan akan selesai saat itu."
+
+#. Text in the "Restore this backup?" dialog. {folder} is the data folder's
+#. name, such as Flumen. "<time>" stands for the date and time added to the
+#. name; you may translate the word inside the angle brackets.
+#: platform/windows/words.rs
+msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
+msgstr "Data Anda saat ini disimpan di PC ini dalam folder di samping folder data Flumen, bernama “{folder}-before-restore-<waktu>”. Tidak ada yang dihapus. Flumen akan ditutup lalu dibuka lagi, dan akses aplikasi AI ke catatan Anda nonaktif sampai Anda menyalakannya lagi di Pengaturan, Aplikasi AI."
+
+#. A message box shown when Flumen can't start because Windows can't start
+#. Direct3D, which draws its windows. {error} is the reason, in English.
+#: platform/windows/words.rs
+msgid ""
+"Flumen could not start its graphics (Direct3D).\n"
+"\n"
+"{error}\n"
+"\n"
+"Restart your PC or update its graphics driver, then start Flumen again. Your notes are safe."
+msgstr ""
+"Flumen tidak dapat memulai grafisnya (Direct3D).\n"
+"\n"
+"{error}\n"
+"\n"
+"Mulai ulang PC Anda atau perbarui driver grafisnya, lalu mulai Flumen lagi. Catatan Anda aman."
+
+#. An error in the PDF view when the PDF library is missing. PDFium is the
+#. library's name. {reason} is a sentence from the system, in English. Keep
+#. scripts/fetch-pdfium.ps1 as it is.
+#: platform/windows/words.rs
+msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.ps1."
+msgstr "PDF tidak dapat dibuka karena PDFium tidak ada. {reason} Pada build dari kode sumber, jalankan scripts/fetch-pdfium.ps1."
+
+#. A sentence after opening files whose notes carried the tag that shares notes
+#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
+#: platform/windows/words.rs
+msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
+msgstr "Tag {tag} tidak disertakan; beri tag sendiri pada catatan untuk membagikannya dengan aplikasi AI."
 
 #. A bar over the page when the person restores a backup while saves are
 #. failing, with Keep trying and Restore and lose changes.
@@ -6481,12 +6554,6 @@ msgstr "{notes} dan {pdfs} diekspor ke {folder}."
 msgid "Exported {notes}, {images} and {pdfs} to {folder}."
 msgstr "{notes}, {images}, dan {pdfs} diekspor ke {folder}."
 
-#. A sentence added after "Exported {notes} to {folder}.": PDFs that Flumen
-#. only links to were not copied into the export folder.
-#: settings.rs
-msgid "Linked PDFs stay where they are on your PC."
-msgstr "PDF yang ditautkan tetap berada di tempatnya di PC Anda."
-
 #. A sentence added after "Exported {notes} to {folder}.". {files} is up to four
 #. file names joined by the "; " list separator, such as "Ideas.md; Trip.md".
 #: settings.rs
@@ -6650,12 +6717,6 @@ msgstr "Dock mengambang di atas catatan. Pita berada di bagian atas."
 #: settings.rs
 msgid "Language"
 msgstr "Bahasa"
-
-#. A hint under the Language setting in Settings. "System" quotes the first
-#. choice in its menu.
-#: settings.rs
-msgid "System follows the Windows display language."
-msgstr "Sistem mengikuti bahasa tampilan Windows."
 
 #. A hint under "Floating companion" in Settings: what the companion gives. The
 #. "tray" is the Windows notification area.
@@ -6858,13 +6919,6 @@ msgstr "Pulihkan cadangan ini?"
 #: settings.rs
 msgid "{when} · Notes: {spaces} · Images: {images}"
 msgstr "{when} · Catatan: {spaces} · Gambar: {images}"
-
-#. Text in the "Restore this backup?" dialog. {folder} is the data folder's
-#. name, such as Flumen. "<time>" stands for the date and time added to the
-#. name; you may translate the word inside the angle brackets.
-#: settings.rs
-msgid "Your current data is kept on this PC in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
-msgstr "Data Anda saat ini disimpan di PC ini dalam folder di samping folder data Flumen, bernama “{folder}-before-restore-<waktu>”. Tidak ada yang dihapus. Flumen akan ditutup lalu dibuka lagi, dan akses aplikasi AI ke catatan Anda nonaktif sampai Anda menyalakannya lagi di Pengaturan, Aplikasi AI."
 
 #. On a Mac, where reminders are set, while macOS doesn't allow Flumen to show
 #. notifications. "System Settings" is the name of macOS's own app; use its
