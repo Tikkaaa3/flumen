@@ -1,0 +1,58 @@
+# Builds Flumen for Macs with Apple silicon on GitHub's machines, with
+# scripts/build-mac-app.sh, for people who try it before the first Mac release.
+#
+# It runs only when asked (Run workflow) and publishes nothing. No release uses
+# it: the Windows setup and the release come from installer.yml.
+#
+# The disk image is kept as a build artifact for one day. While the repository
+# is public, anyone signed in to GitHub can download it on that day.
+#
+# It uses no secret. Nothing is signed with an Apple account, so macOS stops
+# the app the first time it is opened, and "installer/mac/Read me first.txt"
+# says how to allow it.
+name: Mac app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.98.1"
+  CARGO_ABOUT_VERSION: "0.9.3"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    # A Mac with Apple silicon and Xcode 27, whose SDK the app is made for.
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the script counts the commits
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+
+      - name: Install cargo-about ${{ env.CARGO_ABOUT_VERSION }}
+        run: cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked --features cli
+
+      - name: Build the app
+        run: |
+          sh scripts/build-mac-app.sh target/mac
+          cat target/mac/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flumen-mac
+          path: |
+            target/mac/Flumen-*.dmg
+            target/mac/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
