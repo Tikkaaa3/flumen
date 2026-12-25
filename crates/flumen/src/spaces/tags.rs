@@ -765,6 +765,20 @@ impl SpacesPage {
             return;
         };
         cx.notify();
+        // In the tags dialog a tag's field and its question stand in its
+        // row, so they go back to the list.
+        if by_key
+            && !self.filter_open
+            && let Popover::Rename { tag, .. } | Popover::Delete(tag) = &popover
+        {
+            let from = match &popover {
+                Popover::Rename { .. } => Control::ManageRename(*tag),
+                _ => Control::ManageDelete(*tag),
+            };
+            self.popover = Some(Popover::Manage);
+            self.controls.focus(from, window, cx);
+            return;
+        }
         let back = match &popover {
             Popover::Sort => Some(Control::Sort),
             Popover::Plus => Some(Control::Plus),
@@ -785,7 +799,7 @@ impl SpacesPage {
                 from: PickerFrom::Heading,
                 ..
             } => None,
-            Popover::Manage => Some(Control::Manage),
+            Popover::Manage => self.filter_open.then_some(Control::Manage),
             Popover::FolderMenu(folder) | Popover::FolderRename { folder, .. } => {
                 Some(Control::FolderMore(*folder))
             }
@@ -1686,7 +1700,7 @@ impl SpacesPage {
                 (
                     tag.id(),
                     tag.name().as_str().to_owned().into(),
-                    carried.active(tag.id()),
+                    carried.all(tag.id()),
                     tag.color(),
                     tag.picked_color(),
                     TagColor::from_name(&tag.key()),
@@ -1699,85 +1713,105 @@ impl SpacesPage {
         {
             self.manage_color = None;
         }
-        let rows: Vec<AnyElement> =
-            tags.into_iter()
-                .enumerate()
-                .map(|(k, (tag, name, count, color, picked, auto))| {
-                    let rename = self.controls.handle(Control::ManageRename(tag), cx);
-                    let delete = self.controls.handle(Control::ManageDelete(tag), cx);
-                    let colour = self.controls.handle(Control::ManageColor(tag), cx);
-                    let open = self.manage_color == Some(tag);
-                    let swatches = open.then(|| {
-                        let swatches = self.swatches(tag, picked, auto, theme, cx);
-                        div().pl(px(22.)).child(swatches)
-                    });
-                    let (fill, text) = theme.tag(color);
-                    let accent = theme.accent;
-                    let _ = count;
-                    let dot = div()
-                        .id(SharedString::from(format!("manage-colour-{tag}")))
-                        .track_focus(&colour)
+        let rows: Vec<AnyElement> = tags
+            .into_iter()
+            .enumerate()
+            .map(|(k, (tag, name, count, color, picked, auto))| {
+                let rename = self.controls.handle(Control::ManageRename(tag), cx);
+                let delete = self.controls.handle(Control::ManageDelete(tag), cx);
+                let colour = self.controls.handle(Control::ManageColor(tag), cx);
+                let open = self.manage_color == Some(tag);
+                let swatches = open.then(|| {
+                    let swatches = self.swatches(tag, picked, auto, theme, cx);
+                    div().pl(px(22.)).child(swatches)
+                });
+                // With the filter card closed there is no chip to stand
+                // at, so the tag's field and its question show here.
+                let field = match &self.popover {
+                    Some(Popover::Rename { tag: at, field, .. }) if *at == tag => {
+                        Some(field.clone())
+                    }
+                    _ => None,
+                };
+                let asks = matches!(&self.popover, Some(Popover::Delete(at)) if *at == tag);
+                let question = asks.then(|| {
+                    let body = self.delete_confirm(tag, count, theme, cx);
+                    div().flex().justify_end().child(body)
+                });
+                let renames = field.is_some();
+                let (fill, text) = theme.tag(color);
+                let accent = theme.accent;
+                let dot = div()
+                    .id(SharedString::from(format!("manage-colour-{tag}")))
+                    .track_focus(&colour)
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(trf!(
+                        "Colour of {name}: {colour}",
+                        name = name,
+                        colour = tr(color.label())
+                    )))
+                    .aria_expanded(open)
+                    .relative()
+                    .flex_none()
+                    .size(px(20.))
+                    .rounded(px(10.))
+                    .bg(fill)
+                    .border_2()
+                    .border_color(if open { text } else { fill })
+                    .focus_visible(move |s| s.border_color(accent))
+                    .cursor_pointer()
+                    .child(probe("manage-colour", k))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.manage_color = (page.manage_color != Some(tag)).then_some(tag);
+                        cx.notify();
+                    }));
+                let button = |id: String, label: SharedString, handle: &FocusHandle| {
+                    let hover = theme.hover;
+                    div()
+                        .id(SharedString::from(id))
+                        .track_focus(handle)
                         .role(Role::Button)
-                        .aria_label(SharedString::from(trf!(
-                            "Colour of {name}: {colour}",
-                            name = name,
-                            colour = tr(color.label())
-                        )))
-                        .aria_expanded(open)
+                        .aria_label(label)
                         .relative()
-                        .flex_none()
-                        .size(px(20.))
-                        .rounded(px(10.))
-                        .bg(fill)
-                        .border_2()
-                        .border_color(if open { text } else { fill })
-                        .focus_visible(move |s| s.border_color(accent))
-                        .cursor_pointer()
-                        .child(probe("manage-colour", k))
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            page.manage_color = (page.manage_color != Some(tag)).then_some(tag);
-                            cx.notify();
-                        }));
-                    let button = |id: String, label: SharedString, handle: &FocusHandle| {
-                        let hover = theme.hover;
-                        div()
-                            .id(SharedString::from(id))
-                            .track_focus(handle)
-                            .role(Role::Button)
-                            .aria_label(label)
-                            .relative()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .h(px(32.))
-                            .rounded(px(crate::ui::R2))
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .text_size(px(14.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .hover(move |s| s.bg(hover))
-                            .focus_visible(move |s| s.border_color(accent))
-                    };
-                    // The design's row: the colour well, #name, Rename, and a
-                    // bin that asks before it deletes.
-                    let line = div()
                         .flex()
+                        .flex_none()
                         .items_center()
-                        .gap(px(10.))
-                        .h(px(44.))
-                        .child(dot)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(14.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(format!("#{name}")),
-                        )
-                        .child(
+                        .justify_center()
+                        .h(px(32.))
+                        .rounded(px(crate::ui::R2))
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .text_size(px(14.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .hover(move |s| s.bg(hover))
+                        .focus_visible(move |s| s.border_color(accent))
+                };
+                // The design's row: the colour well, #name, Rename, and a
+                // bin that asks before it deletes.
+                let line = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(44.))
+                    .child(dot)
+                    .child(match field {
+                        Some(field) => div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(field)
+                            .child(probe("tag-rename-field", 0)),
+                        None => div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(format!("#{name}")),
+                    })
+                    .when(!renames, |line| {
+                        line.child(
                             button(format!("manage-rename-{tag}"), tr("Rename").into(), &rename)
                                 .px(px(10.))
                                 .child(tr("Rename"))
@@ -1787,31 +1821,35 @@ impl SpacesPage {
                                     page.start_rename(tag, window, cx)
                                 })),
                         )
-                        .child(
-                            button(
-                                format!("manage-delete-{tag}"),
-                                trf!("Delete #{name}", name = name).into(),
-                                &delete,
-                            )
-                            .w(px(32.))
-                            .child(crate::context_menu::menu_icon(
-                                crate::editor::icons::menu::TRASH,
-                                theme.muted,
-                            ))
-                            .child(probe("manage-delete", k))
-                            .cursor_pointer()
-                            .on_click(cx.listener(
-                                move |page, _, window, cx| page.ask_delete(tag, window, cx),
-                            )),
-                        );
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(line)
-                        .children(swatches)
-                        .into_any_element()
-                })
-                .collect();
+                    })
+                    .child(
+                        button(
+                            format!("manage-delete-{tag}"),
+                            trf!("Delete #{name}", name = name).into(),
+                            &delete,
+                        )
+                        .w(px(32.))
+                        .child(crate::context_menu::menu_icon(
+                            crate::editor::icons::menu::TRASH,
+                            theme.muted,
+                        ))
+                        .child(probe("manage-delete", k))
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |page, _, window, cx| {
+                                page.ask_delete(tag, window, cx)
+                            }),
+                        ),
+                    );
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(line)
+                    .children(swatches)
+                    .children(question)
+                    .into_any_element()
+            })
+            .collect();
         div()
             .id("manage-tags")
             .flex()
@@ -1903,7 +1941,10 @@ impl SpacesPage {
         self.notice = deleted
             .is_ok()
             .then(|| Notice::Brief(trf!("Deleted the tag {name}.", name = quoted(name))));
-        window.focus(&self.list_focus, cx);
+        // After the tags dialog the keys go back to the open note, as the
+        // bar may be folded.
+        let home = self.keys_home(cx).filter(|_| !self.filter_open);
+        window.focus(home.as_ref().unwrap_or(&self.list_focus), cx);
     }
 
     fn start_rename(&mut self, tag: TagId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1937,7 +1978,7 @@ impl SpacesPage {
         // A rename can merge two tags, so only Enter applies it.
         let _blur = on_left(&field, window, cx, |page, window, cx| {
             if matches!(page.popover, Some(Popover::Rename { .. })) {
-                page.popover = None;
+                page.popover = (!page.filter_open).then_some(Popover::Manage);
                 page.clear_notice(cx);
                 cx.notify();
                 if window.focused(cx).is_none() {
@@ -2062,7 +2103,10 @@ impl SpacesPage {
                 into
             }
         };
-        self.controls.focus(Control::Chip(survivor), window, cx);
+        match self.keys_fallback(cx).filter(|_| !self.filter_open) {
+            Some(keys) => window.focus(&keys, cx),
+            None => self.controls.focus(Control::Chip(survivor), window, cx),
+        }
         cx.notify();
     }
 }

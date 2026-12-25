@@ -79,8 +79,11 @@ impl SpacesPage {
                         |page, window, cx| page.close_popover(false, window, cx),
                     )
                 }
-                // From the Tags dialog; the filter card draws its own.
-                Some(Popover::Manage) if !self.filter_open => {
+                // From the Tags dialog and the commands; the filter card draws
+                // its own. A tag's field and its question stand in its row.
+                Some(Popover::Manage | Popover::Rename { .. } | Popover::Delete(_))
+                    if !self.filter_open =>
+                {
                     let carried = Carried::count(self.library.read(cx));
                     let body = self.manage_menu(&carried, theme, cx);
                     dialog(
