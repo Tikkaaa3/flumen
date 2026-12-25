@@ -55,6 +55,12 @@ public static class FocusFreeze {
 }
 '@
 
+# The history counts by day, and the replays move the clock up to an hour on
+# and five minutes back. Close to midnight a run would cross into another
+# day, so there every launch starts ten minutes into the next one.
+$now = Get-Date
+$clockStart = if ($now.AddMinutes(-10).Date -eq $now.AddHours(2).Date) { 0 } else { [long]($now.AddHours(2).Date.AddMinutes(10) - $now).TotalMilliseconds }
+
 $script:failures = 0
 $script:passes = 0
 function Check([bool]$ok, [string]$what) {
@@ -206,6 +212,7 @@ function Start-Flumen([string]$dir, [string]$replay, [string[]]$Extra = @()) {
         $saved = if (Test-Path $barFile) { Get-Content -Raw $barFile | ConvertFrom-Json -AsHashtable } else { @{} }
         $saved['notes_bar'] = $true
         [IO.File]::WriteAllText($barFile, (ConvertTo-Json $saved -Depth 10 -Compress)) }
+    if ($Extra -notcontains '--clock-offset') { $Extra += '--clock-offset', "$clockStart" }
     foreach ($a in @('--no-companion', '--data-dir', $dir, '--no-activate', '--replay', $replay, '--report-focus') + $Extra) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
