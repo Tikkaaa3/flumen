@@ -5,8 +5,9 @@
 # the filters bringing the notes back; a chip's menu renaming a tag, a
 # rename that merges two, a colour picked from its swatches, and delete
 # after a confirm whose keys start on Cancel; the Trash keeping a note's
-# tags and star; and a restart that shows the same tags, colours, stars,
-# and order. Focus 1.0's star and tag row on the open note are gone: a
+# tags and star; a restart that shows the same tags, colours, stars, and
+# order; and a new note in a folder shared with AI apps saying that they see
+# it, for a few seconds. Focus 1.0's star and tag row on the open note are gone: a
 # note's tags are set from its row's menu or its page's menu.
 #   pwsh -File scripts/check-tags.ps1
 # It sends no input through Windows and never takes the foreground. Every
@@ -191,6 +192,29 @@ Check (Has $run "trash=true fav=false tags=``[deep WORK teal``] rows=``[$S2``* {
 $again = Invoke-Flumen $dir (Save-Replay 'again' @(Wait 'tree-note' 1; Pause 300))
 $first = $again.Bars | Select-Object -First 1
 Check ($first -and (Show $first) -like "trash=false fav=false tags=``[deep WORK teal``] rows=``[$S3 {deep WORK} | $S1 {deep WORK}``]*") "after a restart the bar has the same tags, colour, and notes ($(if ($first) { Show $first }))"
+
+# A folder shares its notes by the sharing tag, so a note made in a shared
+# one says that AI apps see it, and the line goes by itself after 6 seconds.
+# The same folder says nothing before it is shared.
+$dir = Join-Path $Data 'shared'
+& "$examples\seed.exe" $dir 1 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
+$steps = @(
+    Wait 'tree-note' 0; Click 'tree-new-folder'; Wait 'folder-rename-field'; Text 'Team'; Key 'enter'; Pause 300
+    RightClick 'tree-folder'; Wait 'folder-new-page'; Click 'folder-new-page'; Pause 600
+    RightClick 'tree-folder'; Wait 'folder-share'; Click 'folder-share'; Pause 600
+    RightClick 'tree-folder'; Wait 'folder-new-page'; Click 'folder-new-page'; Pause 6600
+    RightClick 'tree-folder'; Wait 'folder-new-space'; Click 'folder-new-space'; Pause 6600
+)
+$run = Invoke-Flumen $dir (Save-Replay 'shared' $steps)
+Check (Ran $run $steps) "the shared folder's replay ran all its steps and quit ($($run.Steps.Count) step lines)"
+$said = @(); foreach ($b in $run.Bars) { if (-not $said.Count -or $said[-1] -cne $b.Notice) { $said += $b.Notice } }
+$line = 'Connected AI apps see the new note, as ?Team? is shared.'
+$sharedAt = [array]::FindIndex([string[]]$said, [Predicate[string]]{ param($s) $s -clike 'Shared ?Team? with AI apps.' })
+$lineAt = @(0..($said.Count - 1) | Where-Object { $said[$_] -clike $line })
+Check ($sharedAt -ge 0 -and @($lineAt | Where-Object { $_ -lt $sharedAt }).Count -eq 0) 'a new note in a folder that is not shared says nothing'
+Check ($lineAt.Count -eq 2) "a new page and a new space in a shared folder each say that AI apps see them (notices: $($said -join ' | '))"
+Check ($lineAt.Count -eq 2 -and @($lineAt | Where-Object { $said[$_ + 1] -ceq '' }).Count -eq 2) 'the line goes by itself each time'
 
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 "$($script:passes) passed, $($script:failures) failed"

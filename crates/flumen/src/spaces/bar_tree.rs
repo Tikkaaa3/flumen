@@ -1035,8 +1035,8 @@ impl SpacesPage {
                 library.mark_made_new(id);
             }
         });
-        // A note made in a shared folder is shared from the start; the line
-        // says so, as nothing else would.
+        // A note made in a shared folder is shared from the start, and the
+        // line says so.
         let shared = match ai_share::folder_mark(self.library.read(cx), folder) {
             Some(ai_share::Shared::Own) => self
                 .library
@@ -1051,23 +1051,18 @@ impl SpacesPage {
                 "Connected AI apps see the new note, as \u{201c}{name}\u{201d} is shared.",
                 name = name
             ));
-            if platform::HAS_AI_APPS {
-                self.notice = Some(line);
-            } else {
-                // No mark on the note or its folder says so here. `sync`
-                // clears a brief line as another note opens, so this one
-                // comes after it.
-                let page = cx.entity();
-                cx.defer(move |cx| {
-                    page.update(cx, |page, cx| {
-                        page.notice = Some(line);
-                        // A second note in the folder says the same words,
-                        // which go by themselves again.
-                        page.toast_seen = None;
-                        cx.notify();
-                    });
+            // `sync` clears a brief line as another note opens, so this one
+            // comes after it.
+            let page = cx.entity();
+            cx.defer(move |cx| {
+                page.update(cx, |page, cx| {
+                    page.notice = Some(line);
+                    // A second note in the folder says the same words, which
+                    // go by themselves again.
+                    page.toast_seen = None;
+                    cx.notify();
                 });
-            }
+            });
         }
         self.open_down_to(Some(folder), cx);
     }
