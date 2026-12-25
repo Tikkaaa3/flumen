@@ -407,9 +407,10 @@ fn notices_off_note(theme: &Theme) -> Div {
 }
 
 /// A property's name in the task panel: its icon in the third ink and its
-/// word in the second, in a 92 px column of their own, so the values line
-/// up beside them. A longer word, in another language, ends in an
-/// ellipsis, with the whole word in a tooltip.
+/// word in the second, in a column of their own (92 px, and 100 px on a
+/// Mac, whose letters are a little wider), so the values line up beside
+/// them. A longer word, in another language, ends in an ellipsis, with the
+/// whole word in a tooltip.
 pub(super) fn prop_key(
     glyph: icons::Glyph,
     label: &'static str,
@@ -423,10 +424,10 @@ pub(super) fn prop_key(
         .gap(px(8.))
         // Other languages' names run longer, so their column takes more of
         // the panel's room; one too long still ends in "…" with a tooltip.
-        .w(px(if crate::i18n::current() == crate::i18n::Lang::En {
-            92.
-        } else {
-            150.
+        .w(px(match crate::i18n::current() {
+            crate::i18n::Lang::En if cfg!(target_os = "macos") => 100.,
+            crate::i18n::Lang::En => 92.,
+            _ => 150.,
         }))
         .text_size(px(ui::TEXT))
         .text_color(theme.ink_2)

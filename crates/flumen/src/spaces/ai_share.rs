@@ -250,7 +250,8 @@ pub(super) struct ShareAsk {
 
 impl SpacesPage {
     /// Asks before `act`, with **Cancel** taking the keys, so a stray
-    /// Enter keeps the note private.
+    /// Enter keeps the note private. The question stands in the notes bar,
+    /// so a folded bar opens for it.
     pub(super) fn ask_share(
         &mut self,
         (title, detail): (String, String),
@@ -261,6 +262,8 @@ impl SpacesPage {
         self.popover = None;
         self.clear_notice(cx);
         self.share_ask = Some(ShareAsk { title, detail, act });
+        self.workspace
+            .update(cx, |workspace, cx| workspace.set_bar_open(true, cx));
         self.controls.focus(Control::ShareCancel, window, cx);
         cx.notify();
     }

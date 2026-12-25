@@ -6,9 +6,11 @@
 # rename that merges two, a colour picked from its swatches, and delete
 # after a confirm whose keys start on Cancel; the Trash keeping a note's
 # tags and star; a restart that shows the same tags, colours, stars, and
-# order; and a new note in a folder shared with AI apps saying that they see
-# it, for a few seconds. Focus 1.0's star and tag row on the open note are gone: a
-# note's tags are set from its row's menu or its page's menu.
+# order; a new note in a folder shared with AI apps saying that they see
+# it, for a few seconds; and, with the bar folded, a rename and a delete in
+# the tags dialog and the question before a move. Focus 1.0's star and tag
+# row on the open note are gone: a note's tags are set from its row's menu
+# or its page's menu.
 #   pwsh -File scripts/check-tags.ps1
 # It sends no input through Windows and never takes the foreground. Every
 # launch passes --no-activate and --no-companion and drives the window with
@@ -215,6 +217,30 @@ $lineAt = @(0..($said.Count - 1) | Where-Object { $said[$_] -clike $line })
 Check ($sharedAt -ge 0 -and @($lineAt | Where-Object { $_ -lt $sharedAt }).Count -eq 0) 'a new note in a folder that is not shared says nothing'
 Check ($lineAt.Count -eq 2) "a new page and a new space in a shared folder each say that AI apps see them (notices: $($said -join ' | '))"
 Check ($lineAt.Count -eq 2 -and @($lineAt | Where-Object { $said[$_ + 1] -ceq '' }).Count -eq 2) 'the line goes by itself each time'
+
+# With the notes bar folded: a rename and a delete in the tags dialog of the
+# open note, whose field and question stand in the tag's row, then a move
+# into a shared folder, whose question opens the bar. Each wait fails the
+# replay when what it waits for shows nowhere.
+$dir = Join-Path $Data 'folded'
+& "$examples\seed.exe" $dir 1 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'seed failed' }
+$steps = @(
+    Wait 'tree-note' 0; Tag-Row 0 @('Work', 'home')
+    Click 'tree-new-folder'; Wait 'folder-rename-field'; Text 'Team'; Key 'enter'; Pause 300
+    RightClick 'tree-folder'; Wait 'folder-share'; Click 'folder-share'; Pause 600
+    Click 'tree-note' 1; Wait 'note-more'; Key 'ctrl-2'; Pause 400
+    Click 'note-more'; Wait 'note-menu-tags'; Click 'note-menu-tags'; Wait 'tags-dialog-manage'; Click 'tags-dialog-manage'
+    Wait 'manage-rename' 1; Click 'manage-rename' 1; Wait 'tag-rename-field'; Key 'escape'
+    Wait 'manage-rename' 1; Click 'manage-rename' 1; Wait 'tag-rename-field'; Key 'ctrl-a'; Text 'Deep work'; Key 'enter'; Pause 400
+    Click 'note-more'; Wait 'note-menu-tags'; Click 'note-menu-tags'; Wait 'tags-dialog-manage'; Click 'tags-dialog-manage'
+    Wait 'manage-delete' 1; Click 'manage-delete' 1; Wait 'delete-confirm'; Click 'delete-confirm'; Pause 400
+    Click 'note-more'; Wait 'note-menu-move'; Click 'note-menu-move'; Wait 'move-picker-field'; Text 'Team'; Pause 200; Key 'enter'
+    Wait 'share-confirm'; Click 'share-confirm'; Pause 600
+)
+$run = Invoke-Flumen $dir (Save-Replay 'folded' $steps)
+Check (Ran $run $steps) "with the bar folded, a tag's rename and delete and a move's question all show ($($run.Steps.Count) step lines)"
+Check (Has $run "*tags=``[ai *, Deep work *``] rows=``[$S1 {ai,Deep work}``]*notice=``[Moved *$S1* to Team.``]*") 'the rename, the delete and the move are done'
 
 Remove-Item -Recurse -Force $Data -ErrorAction SilentlyContinue
 "$($script:passes) passed, $($script:failures) failed"
