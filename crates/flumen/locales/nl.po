@@ -6622,6 +6622,19 @@ msgstr "Je gegevens"
 msgid "Storage"
 msgstr "Opslag"
 
+#. The first choice of "Reminder voice" in Settings, General: Flumen picks a
+#. voice for each reminder. Keep it short.
+#: settings.rs
+msgctxt "voice"
+msgid "Automatic"
+msgstr "Automatisch"
+
+#. The screen-reader name of the menu of voices that opens from "Reminder
+#. voice". A plural noun.
+#: settings.rs
+msgid "Voices"
+msgstr "Stemmen"
+
 #. The screen-reader name of the menu of languages that opens from the Language
 #. setting. A plural noun.
 #: settings.rs
@@ -6877,6 +6890,36 @@ msgstr "Manier van taakherinneringen"
 #: settings.rs
 msgid "Task reminders"
 msgstr "Taakherinneringen"
+
+#. The screen-reader name of the Reminder voice button in Settings. {voice} is
+#. a voice's name, such as "Microsoft Tolga", or the entry "Automatic".
+#: settings.rs
+msgid "Reminder voice, {voice}"
+msgstr "Stem voor herinneringen, {voice}"
+
+#. Under "Reminder voice" in Settings, when the PC has no voice for Flumen's
+#. language. {language} is that language's own name, such as "Deutsch".
+#: settings.rs
+msgid "No voice for {language} is installed, so reminders use another voice or the chime."
+msgstr "Er is geen stem voor {language} geïnstalleerd. Herinneringen gebruiken een andere stem of het belsignaal."
+
+#. Under "Reminder voice" in Settings. "Automatic" is the first choice of that
+#. setting.
+#: settings.rs
+msgid "Automatic fits the voice to each reminder’s language."
+msgstr "‘Automatisch’ kiest de stem bij de taal van elke herinnering."
+
+#. A button beside "Reminder voice" in Settings. It opens Windows' own
+#. settings, where voices are added. Keep it short.
+#: settings.rs
+msgid "Add a voice…"
+msgstr "Stem toevoegen…"
+
+#. A setting name in Settings, General: which of the PC's voices reads task
+#. reminders aloud. Not the choice "Voice", which turns reading aloud on.
+#: settings.rs
+msgid "Reminder voice"
+msgstr "Stem voor herinneringen"
 
 #. A setting name in Settings, General, and its switch's screen-reader name:
 #. task reminders wait until a Focus session ends.

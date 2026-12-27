@@ -6667,6 +6667,19 @@ msgstr "Seus dados"
 msgid "Storage"
 msgstr "Armazenamento"
 
+#. The first choice of "Reminder voice" in Settings, General: Flumen picks a
+#. voice for each reminder. Keep it short.
+#: settings.rs
+msgctxt "voice"
+msgid "Automatic"
+msgstr "Automática"
+
+#. The screen-reader name of the menu of voices that opens from "Reminder
+#. voice". A plural noun.
+#: settings.rs
+msgid "Voices"
+msgstr "Vozes"
+
 #. The screen-reader name of the menu of languages that opens from the Language
 #. setting. A plural noun.
 #: settings.rs
@@ -6922,6 +6935,36 @@ msgstr "Forma de entrega dos lembretes de tarefas"
 #: settings.rs
 msgid "Task reminders"
 msgstr "Lembretes de tarefas"
+
+#. The screen-reader name of the Reminder voice button in Settings. {voice} is
+#. a voice's name, such as "Microsoft Tolga", or the entry "Automatic".
+#: settings.rs
+msgid "Reminder voice, {voice}"
+msgstr "Voz dos lembretes, {voice}"
+
+#. Under "Reminder voice" in Settings, when the PC has no voice for Flumen's
+#. language. {language} is that language's own name, such as "Deutsch".
+#: settings.rs
+msgid "No voice for {language} is installed, so reminders use another voice or the chime."
+msgstr "Nenhuma voz instalada para este idioma ({language}); os lembretes usam outra voz ou o toque."
+
+#. Under "Reminder voice" in Settings. "Automatic" is the first choice of that
+#. setting.
+#: settings.rs
+msgid "Automatic fits the voice to each reminder’s language."
+msgstr "Automática escolhe a voz pelo idioma de cada lembrete."
+
+#. A button beside "Reminder voice" in Settings. It opens Windows' own
+#. settings, where voices are added. Keep it short.
+#: settings.rs
+msgid "Add a voice…"
+msgstr "Adicionar voz…"
+
+#. A setting name in Settings, General: which of the PC's voices reads task
+#. reminders aloud. Not the choice "Voice", which turns reading aloud on.
+#: settings.rs
+msgid "Reminder voice"
+msgstr "Voz dos lembretes"
 
 #. A setting name in Settings, General, and its switch's screen-reader name:
 #. task reminders wait until a Focus session ends.

@@ -194,7 +194,7 @@ impl ReminderScheduler {
                     REMINDER_TOAST_GROUP,
                 );
                 if mode == ReminderMode::Voice {
-                    platform::speak(reminder_speech_text(title));
+                    platform::speak(reminder_speech_text(title), title);
                 }
             }
         }

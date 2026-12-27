@@ -6667,6 +6667,19 @@ msgstr "Ваші дані"
 msgid "Storage"
 msgstr "Сховище"
 
+#. The first choice of "Reminder voice" in Settings, General: Flumen picks a
+#. voice for each reminder. Keep it short.
+#: settings.rs
+msgctxt "voice"
+msgid "Automatic"
+msgstr "Автоматично"
+
+#. The screen-reader name of the menu of voices that opens from "Reminder
+#. voice". A plural noun.
+#: settings.rs
+msgid "Voices"
+msgstr "Голоси"
+
 #. The screen-reader name of the menu of languages that opens from the Language
 #. setting. A plural noun.
 #: settings.rs
@@ -6922,6 +6935,36 @@ msgstr "Спосіб нагадування про завдання"
 #: settings.rs
 msgid "Task reminders"
 msgstr "Нагадування про завдання"
+
+#. The screen-reader name of the Reminder voice button in Settings. {voice} is
+#. a voice's name, such as "Microsoft Tolga", or the entry "Automatic".
+#: settings.rs
+msgid "Reminder voice, {voice}"
+msgstr "Голос нагадувань, {voice}"
+
+#. Under "Reminder voice" in Settings, when the PC has no voice for Flumen's
+#. language. {language} is that language's own name, such as "Deutsch".
+#: settings.rs
+msgid "No voice for {language} is installed, so reminders use another voice or the chime."
+msgstr "Для цієї мови ({language}) не встановлено голосу, тому нагадування використовують інший голос або сигнал."
+
+#. Under "Reminder voice" in Settings. "Automatic" is the first choice of that
+#. setting.
+#: settings.rs
+msgid "Automatic fits the voice to each reminder’s language."
+msgstr "«Автоматично» добирає голос за мовою кожного нагадування."
+
+#. A button beside "Reminder voice" in Settings. It opens Windows' own
+#. settings, where voices are added. Keep it short.
+#: settings.rs
+msgid "Add a voice…"
+msgstr "Додати голос…"
+
+#. A setting name in Settings, General: which of the PC's voices reads task
+#. reminders aloud. Not the choice "Voice", which turns reading aloud on.
+#: settings.rs
+msgid "Reminder voice"
+msgstr "Голос нагадувань"
 
 #. A setting name in Settings, General, and its switch's screen-reader name:
 #. task reminders wait until a Focus session ends.

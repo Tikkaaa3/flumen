@@ -57,7 +57,7 @@ pub use end_session::{
     ask_session_end, guard_session_end, session_end_answered, set_saves_failing,
 };
 pub use shortcuts::sync_app_icon_shortcuts;
-pub use speech::speak;
+pub use speech::{HAS_VOICES, open_voice_settings, speak, voices};
 pub use system::{
     DOT_FILES_HIDE, file_identity, name_text, random_token, remote_drive, short_path,
     take_over_details, user_path, windows_dark,
@@ -88,11 +88,16 @@ pub fn out_of_sight(_: Hwnd) -> bool {
 /// so only `http`, `https`, and `mailto` addresses open, and the address is
 /// handed over as the file to open, never as a command line.
 pub fn open_link(url: &flumen_model::WebUrl) -> Result<(), String> {
+    open_shell(url.as_str())
+}
+
+/// Opens `address` through the shell's open verb.
+fn open_shell(address: &str) -> Result<(), String> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::PCWSTR;
     let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
-    let file: Vec<u16> = url.as_str().encode_utf16().chain(Some(0)).collect();
+    let file: Vec<u16> = address.encode_utf16().chain(Some(0)).collect();
     // SAFETY: both strings are NUL-terminated and live across the call,
     // which no window owns.
     let done = unsafe {

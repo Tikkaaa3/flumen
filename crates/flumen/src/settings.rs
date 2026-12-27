@@ -35,6 +35,7 @@ use crate::replay::{probe, probing};
 use crate::shell::AppLibrary;
 use crate::tasks::dates;
 use crate::theme::{self, Accent, Appearance, Theme, ToolbarStyle};
+use crate::voice::{self, Voice};
 
 /// What a keystroke means to the hotkey recorder.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -676,6 +677,10 @@ pub struct SettingsPage {
     scroll_bar: std::rc::Rc<crate::scrollbar::State>,
     /// Where the Language menu opened, while it is open.
     language_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// Where the Voice menu opened, while it is open.
+    voice_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// The voices the system has, once they are read.
+    voices: Option<Vec<Voice>>,
 }
 
 impl EventEmitter<Dismissed> for SettingsPage {}
@@ -708,6 +713,9 @@ impl SettingsPage {
                 page.set_recorder(Recorder::Idle, cx);
                 cx.notify();
             }
+            if window.is_window_active() {
+                page.read_voices(cx);
+            }
         })
         .detach();
         // Settings closed while listening gives the hotkey back.
@@ -722,7 +730,7 @@ impl SettingsPage {
         });
         let local_ai =
             crate::mcp::get(cx).map(|mcp| cx.new(|cx| LocalAiSettings::new(mcp, window, cx)));
-        SettingsPage {
+        let mut page = SettingsPage {
             library,
             float,
             jobs,
@@ -739,7 +747,75 @@ impl SettingsPage {
             scroll: gpui::ScrollHandle::new(),
             scroll_bar: Default::default(),
             language_menu: None,
+            voice_menu: None,
+            voices: None,
+        };
+        page.read_voices(cx);
+        page
+    }
+
+    /// Reads the voices off this thread, for the Voice row. Read again as
+    /// Flumen comes back to the front, so one just added in the system's
+    /// settings is there.
+    fn read_voices(&mut self, cx: &mut Context<Self>) {
+        if !platform::HAS_VOICES
+            || self.library.read(cx).prefs().reminder_mode() != ReminderMode::Voice
+        {
+            return;
         }
+        let voices = cx.background_spawn(async { platform::voices() });
+        cx.spawn(async move |page, cx| {
+            let voices = voices.await;
+            let _ = page.update(cx, |page, cx| {
+                if page.voices.as_ref() != Some(&voices) {
+                    page.voices = Some(voices);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The Voice row's menu: Automatic, then every voice the system has
+    /// with its language, the one chosen checked.
+    fn voice_menu_element(
+        &self,
+        at: gpui::Point<gpui::Pixels>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::context_menu::{MenuRow, menu};
+        let voices = self.voices.as_deref().unwrap_or_default();
+        let chosen = voice::chosen().filter(|id| voices.iter().any(|each| each.id == *id));
+        let row = |id: &'static str, label: &'static str, voice: Option<String>| {
+            let on = voice == chosen;
+            MenuRow::new(id, label, move |page: &mut Self, _, cx| {
+                page.voice_menu = None;
+                voice::choose(voice.clone());
+                cx.notify();
+            })
+            .checked(on)
+        };
+        let mut rows = vec![row("settings-voice-auto", trc("voice", "Automatic"), None)];
+        rows.extend(voices.iter().enumerate().map(|(k, each)| {
+            row(
+                voice::kept(format!("settings-voice-{k}")),
+                voice::kept(format!("{} \u{b7} {}", each.name, each.language)),
+                Some(each.id.clone()),
+            )
+        }));
+        menu(
+            "settings-voice-menu",
+            tx("Voices"),
+            at,
+            rows,
+            theme,
+            |page: &mut Self, cx| {
+                page.voice_menu = None;
+                cx.notify();
+            },
+            cx,
+        )
     }
 
     /// The Language row's menu: System, then every language listed, each
@@ -916,6 +992,7 @@ impl SettingsPage {
         if cfg!(windows) && !probing(cx) {
             platform::register_toasts();
         }
+        self.read_voices(cx);
     }
 
     fn set_move_every(&mut self, minutes: u16, cx: &mut Context<SettingsPage>) {
@@ -970,7 +1047,8 @@ impl SettingsPage {
                 platform::play_wav(crate::chime::wav());
             }
             ReminderMode::Voice => {
-                platform::speak(tr("Reminder: This is how Flumen reminders sound."));
+                let said = tr("Reminder: This is how Flumen reminders sound.");
+                platform::speak(said, said);
             }
         }
     }
@@ -1421,8 +1499,10 @@ impl SettingsPage {
             setting_row(tr("Capture shortcut"), detail, shortcut).into_any_element(),
         ];
         let notices_off = platform::notices_off().then(|| notices_off_row(theme));
-        let reminders = notices_off.into_iter().chain([
-            self.reminder_mode_row(theme, cx),
+        let reminders = notices_off
+            .into_iter()
+            .chain([self.reminder_mode_row(theme, cx)]);
+        let reminders = reminders.chain(self.voice_row(theme, cx)).chain([
             self.test_reminder_row(theme, cx),
             self.move_reminder_row(theme, cx),
             self.move_sound_row(theme, cx).into_any_element(),
@@ -1463,6 +1543,9 @@ impl SettingsPage {
         rows.extend(group(tr("Keys"), keys_row, true, theme));
         if let Some(at) = self.language_menu {
             rows.push(self.language_menu_element(at, theme, cx));
+        }
+        if let Some(at) = self.voice_menu {
+            rows.push(self.voice_menu_element(at, theme, cx));
         }
         rows
     }
@@ -1577,6 +1660,66 @@ impl SettingsPage {
         )
         .children(options);
         setting_row(tr("Task reminders"), None, group).into_any_element()
+    }
+
+    /// Which voice speaks the reminders, under the Voice delivery. Says so
+    /// when none speaks Flumen's language, with the way to add one.
+    fn voice_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let voices = self.voices.as_deref()?;
+        if self.library.read(cx).prefs().reminder_mode() != ReminderMode::Voice {
+            return None;
+        }
+        let chosen = voice::chosen().and_then(|id| voices.iter().find(|each| each.id == id));
+        let name: SharedString = match chosen {
+            Some(voice) => voice.name.clone().into(),
+            None => trc("voice", "Automatic").into(),
+        };
+        let open = self.voice_menu.is_some();
+        let pick = dropdown(
+            keys::tab_stop(
+                div().id("settings-voice"),
+                Role::Button,
+                trf!("Reminder voice, {voice}", voice = name),
+                theme,
+            ),
+            name,
+            open,
+            true,
+            theme,
+        )
+        .aria_expanded(open)
+        .child(probe("settings-voice", 0))
+        .on_click(cx.listener(|page, event: &gpui::ClickEvent, _, cx| {
+            page.voice_menu = match page.voice_menu {
+                Some(_) => None,
+                None => Some(event.position()),
+            };
+            cx.notify();
+        }));
+        let app = i18n::current();
+        let missing = chosen.is_none() && !voice::speaks_app(voices, app);
+        let detail = match missing {
+            true => trf!(
+                "No voice for {language} is installed, so reminders use another voice or the chime.",
+                language = app.native_name()
+            )
+            .into(),
+            false => SharedString::from(tr("Automatic fits the voice to each reminder’s language.")),
+        };
+        let control = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .when(missing, |row| {
+                row.child(
+                    button("settings-voice-add", tr("Add a voice\u{2026}"), theme)
+                        .on_click(|_, _, _| platform::open_voice_settings()),
+                )
+            })
+            .child(pick);
+        let detail = detail_text(detail, theme).into_any_element();
+        Some(setting_row(tr("Reminder voice"), Some(detail), control).into_any_element())
     }
 
     fn hold_reminders_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

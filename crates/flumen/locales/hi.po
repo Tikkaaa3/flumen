@@ -6622,6 +6622,19 @@ msgstr "आपका डेटा"
 msgid "Storage"
 msgstr "स्टोरेज"
 
+#. The first choice of "Reminder voice" in Settings, General: Flumen picks a
+#. voice for each reminder. Keep it short.
+#: settings.rs
+msgctxt "voice"
+msgid "Automatic"
+msgstr "अपने आप"
+
+#. The screen-reader name of the menu of voices that opens from "Reminder
+#. voice". A plural noun.
+#: settings.rs
+msgid "Voices"
+msgstr "आवाज़ें"
+
 #. The screen-reader name of the menu of languages that opens from the Language
 #. setting. A plural noun.
 #: settings.rs
@@ -6877,6 +6890,36 @@ msgstr "कार्य रिमाइंडर का तरीका"
 #: settings.rs
 msgid "Task reminders"
 msgstr "कार्य रिमाइंडर"
+
+#. The screen-reader name of the Reminder voice button in Settings. {voice} is
+#. a voice's name, such as "Microsoft Tolga", or the entry "Automatic".
+#: settings.rs
+msgid "Reminder voice, {voice}"
+msgstr "रिमाइंडर की आवाज़, {voice}"
+
+#. Under "Reminder voice" in Settings, when the PC has no voice for Flumen's
+#. language. {language} is that language's own name, such as "Deutsch".
+#: settings.rs
+msgid "No voice for {language} is installed, so reminders use another voice or the chime."
+msgstr "{language} के लिए कोई आवाज़ इंस्टॉल नहीं है, इसलिए रिमाइंडर दूसरी आवाज़ या घंटी का उपयोग करते हैं।"
+
+#. Under "Reminder voice" in Settings. "Automatic" is the first choice of that
+#. setting.
+#: settings.rs
+msgid "Automatic fits the voice to each reminder’s language."
+msgstr "“अपने आप” हर रिमाइंडर की भाषा के हिसाब से आवाज़ चुनता है।"
+
+#. A button beside "Reminder voice" in Settings. It opens Windows' own
+#. settings, where voices are added. Keep it short.
+#: settings.rs
+msgid "Add a voice…"
+msgstr "आवाज़ जोड़ें…"
+
+#. A setting name in Settings, General: which of the PC's voices reads task
+#. reminders aloud. Not the choice "Voice", which turns reading aloud on.
+#: settings.rs
+msgid "Reminder voice"
+msgstr "रिमाइंडर की आवाज़"
 
 #. A setting name in Settings, General, and its switch's screen-reader name:
 #. task reminders wait until a Focus session ends.

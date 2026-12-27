@@ -28,9 +28,19 @@ pub fn play_wav(wav: &'static [u8]) -> bool {
     })
 }
 
+/// Whether Settings can offer a choice of voices here. A Mac speaks with
+/// the one picked in System Settings.
+pub const HAS_VOICES: bool = false;
+
+pub fn voices() -> Vec<crate::voice::Voice> {
+    Vec::new()
+}
+
+pub fn open_voice_settings() {}
+
 /// Speaks `text` with the voice picked in System Settings, after what is
 /// spoken already. Returns at once.
-pub fn speak(text: impl Into<String>) {
+pub fn speak(text: impl Into<String>, _title: &str) {
     let text = text.into();
     if text.trim().is_empty() {
         return;

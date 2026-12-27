@@ -60,6 +60,7 @@ $spaces = @('crates/flumen/src/spaces.rs', 'crates/flumen/src/spaces/**')
 $tasks = @('crates/flumen/src/tasks.rs', 'crates/flumen/src/tasks/**', 'crates/flumen/src/picker.rs')
 $timer = @('crates/flumen/src/focus_page.rs', 'crates/flumen/src/session.rs', 'crates/flumen/src/ticker.rs', 'crates/flumen/src/chime.rs')
 $float = @('crates/flumen/src/float/**', 'crates/flumen/src/platform/tray.rs', 'crates/flumen/src/settings.rs')
+$voice = @('crates/flumen/src/voice.rs', 'crates/flumen/src/platform/windows/speech.rs', 'crates/flumen/src/reminders.rs', 'crates/flumen/src/settings.rs')
 $pdf = @('crates/flumen/src/pdf/**', 'crates/flumen/build.rs', 'crates/flumen/examples/**', 'scripts/fetch-pdfium.ps1')
 
 # The one list of standing gates. Run is one of:
@@ -91,7 +92,7 @@ $gates = @(
     @{ Name = 'check-sessions'; Run = 'beside'; Args = @()
         Paths = @($timer, $tasks, $spaces, 'crates/flumen/src/session.rs', 'crates/flumen/src/capture.rs', 'scripts/check-sessions.ps1') }
     @{ Name = 'check-focus'; Run = 'beside'; Long = $true; Args = @()
-        Paths = @($timer, $tasks, $spaces, 'scripts/check-focus.ps1') }
+        Paths = @($timer, $tasks, $spaces, $voice, 'scripts/check-focus.ps1') }
     @{ Name = 'check-slice'; Run = 'beside'; Args = @()
         Paths = @($editor, $spaces, $tasks, $timer, 'scripts/check-slice.ps1') }
     @{ Name = 'check-tags'; Run = 'beside'; Args = @()

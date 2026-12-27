@@ -6667,6 +6667,19 @@ msgstr "Tus datos"
 msgid "Storage"
 msgstr "Almacenamiento"
 
+#. The first choice of "Reminder voice" in Settings, General: Flumen picks a
+#. voice for each reminder. Keep it short.
+#: settings.rs
+msgctxt "voice"
+msgid "Automatic"
+msgstr "Automática"
+
+#. The screen-reader name of the menu of voices that opens from "Reminder
+#. voice". A plural noun.
+#: settings.rs
+msgid "Voices"
+msgstr "Voces"
+
 #. The screen-reader name of the menu of languages that opens from the Language
 #. setting. A plural noun.
 #: settings.rs
@@ -6922,6 +6935,36 @@ msgstr "Forma de aviso de los recordatorios de tareas"
 #: settings.rs
 msgid "Task reminders"
 msgstr "Recordatorios de tareas"
+
+#. The screen-reader name of the Reminder voice button in Settings. {voice} is
+#. a voice's name, such as "Microsoft Tolga", or the entry "Automatic".
+#: settings.rs
+msgid "Reminder voice, {voice}"
+msgstr "Voz de los recordatorios, {voice}"
+
+#. Under "Reminder voice" in Settings, when the PC has no voice for Flumen's
+#. language. {language} is that language's own name, such as "Deutsch".
+#: settings.rs
+msgid "No voice for {language} is installed, so reminders use another voice or the chime."
+msgstr "No hay ninguna voz instalada para este idioma ({language}), así que los recordatorios usan otra voz o el timbre."
+
+#. Under "Reminder voice" in Settings. "Automatic" is the first choice of that
+#. setting.
+#: settings.rs
+msgid "Automatic fits the voice to each reminder’s language."
+msgstr "Automática elige una voz para el idioma de cada recordatorio."
+
+#. A button beside "Reminder voice" in Settings. It opens Windows' own
+#. settings, where voices are added. Keep it short.
+#: settings.rs
+msgid "Add a voice…"
+msgstr "Añadir una voz…"
+
+#. A setting name in Settings, General: which of the PC's voices reads task
+#. reminders aloud. Not the choice "Voice", which turns reading aloud on.
+#: settings.rs
+msgid "Reminder voice"
+msgstr "Voz de los recordatorios"
 
 #. A setting name in Settings, General, and its switch's screen-reader name:
 #. task reminders wait until a Focus session ends.

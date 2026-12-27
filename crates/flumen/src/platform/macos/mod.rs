@@ -37,7 +37,7 @@ pub use notices::{
 };
 pub use open::hear_files;
 pub use quit::{ask_session_end, guard_session_end, session_end_answered, set_saves_failing};
-pub use sound::{play_wav, speak};
+pub use sound::{HAS_VOICES, open_voice_settings, play_wav, speak, voices};
 pub use system::{
     DOT_FILES_HIDE, file_identity, idle_ms, name_text, random_token, remote_drive, short_path,
     take_over_details, user_path,

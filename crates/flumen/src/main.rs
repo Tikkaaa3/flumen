@@ -49,6 +49,8 @@ mod theme;
 mod ticker;
 mod titlebar;
 mod ui;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod voice;
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};

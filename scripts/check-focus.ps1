@@ -5,7 +5,8 @@
 # what a session works on through Working on and a task's Focus button, the
 # history by day, a restart while running, while paused, and after an end
 # passed while closed, and a clock moved back. Then, in real time, the
-# window minimized for 30 seconds and the process frozen for 20.
+# window minimized for 30 seconds and the process frozen for 20. Settings'
+# Reminder voice row is checked too, without a sound.
 #   pwsh -File scripts/check-focus.ps1 [-Shots <folder>]
 # It sends no input through Windows and never takes the foreground, so it
 # can run while someone else uses this PC. Every launch passes
@@ -453,6 +454,21 @@ $shown = @($run.Faces | ForEach-Object { $_.Shown } | Where-Object { $_ -match '
 Check (($shown -join ',') -eq '25:00,30:00,20:00') "the gear lengthens focus to 30 min, Settings' Focus timer reads that and shortens it to 20, and the Focus page shows each ($($shown -join ', '))"
 $fillPrefs = @(Get-Dump $fill | Where-Object { $_ -like 'prefs *' })
 Check ($fillPrefs.Count -eq 1 -and $fillPrefs[0] -match '^prefs 20/5/15 ') "the gear takes back the short break the page lengthened, so both change the one record ($fillPrefs)"
+
+# Settings' Reminder voice: the row shows once reminders are spoken, its menu
+# lists this PC's voices, and the choice is saved and read back. A replay
+# never speaks.
+$voice = New-Data 'voice' 'spaces'
+$voiceFile = Join-Path $voice 'appearance.json'
+function Saved-Voice { if (Test-Path $voiceFile) { (Get-Content -Raw $voiceFile | ConvertFrom-Json).voice } }
+function Open-Voice { (Key 'ctrl-,'), (Wait 'settings-accent'), @{ scroll = 'settings-accent'; nth = 0; notches = -20 }, (Pause 200) }
+$steps = @((Open-Voice); Click 'settings-reminder-mode' 2; Wait 'settings-voice'; Click 'settings-voice'; Wait 'settings-voice-0'; Click 'settings-voice-0'; Pause 200)
+$null = Invoke-Flumen $voice (Save-Replay 'voice-choose' $steps) @('--window-size', '1280x800')
+$chosen = Saved-Voice
+Check ($chosen -like 'HKEY_*') "Voice reminders show Reminder voice, whose menu lists this PC's voices and saves the one clicked ($chosen)"
+$steps = @((Open-Voice); Wait 'settings-voice'; Click 'settings-voice'; Wait 'settings-voice-auto'; Click 'settings-voice-auto'; Pause 200; Click 'settings-reminder-mode' 0; Pause 200)
+$null = Invoke-Flumen $voice (Save-Replay 'voice-auto' $steps) @('--window-size', '1280x800')
+Check ((Saved-Voice) -eq '') "after a restart the row is there, and Automatic takes the choice back"
 
 # What a session works on: picks from Working on, then a task's Focus
 # button, clicked twice, and the history's chips.

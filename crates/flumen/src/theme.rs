@@ -224,6 +224,7 @@ pub fn load_appearance(
 ) {
     let text = std::fs::read(&path).ok();
     crate::i18n::load(text.as_deref(), language);
+    crate::voice::load(text.as_deref());
     let choice = Appearance::read(text.as_deref());
     CHOSEN.store(choice as u8, Ordering::Relaxed);
     ACCENT.store(Accent::read(text.as_deref()) as u8, Ordering::Relaxed);
@@ -325,7 +326,8 @@ pub fn set_toolbar_style(choice: ToolbarStyle, cx: &mut App) {
 
 /// Writes one setting into `appearance.json`, keeping every other key the
 /// file holds, so the appearance and the toolbar never undo each other.
-/// The Language setting is saved here too, from `i18n`.
+/// The Language and Voice settings are saved here too, from `i18n` and
+/// `voice`.
 pub fn save_setting(key: &str, value: &str) {
     save(key, value);
 }
