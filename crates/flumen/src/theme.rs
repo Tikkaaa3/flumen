@@ -231,6 +231,7 @@ pub fn load_appearance(
     let style = toolbar.unwrap_or_else(|| ToolbarStyle::read(text.as_deref()));
     TOOLBAR.store(style as u8, Ordering::Relaxed);
     SYSTEM_CURSORS.store(reads_system_cursors(text.as_deref()), Ordering::Relaxed);
+    crate::looks::load(text.as_deref());
     let _ = SAVED_AT.set(path);
 }
 
@@ -365,8 +366,8 @@ fn reads_system_cursors(text: Option<&[u8]>) -> bool {
 
 /// Writes one setting into `appearance.json`, keeping every other key the
 /// file holds, so the appearance and the toolbar never undo each other.
-/// The Language and Voice settings are saved here too, from `i18n` and
-/// `voice`.
+/// The Language and Voice settings and the Focus page's look are saved here
+/// too, from `i18n`, `voice` and `looks`.
 pub fn save_setting(key: &str, value: &str) {
     save(key, value);
 }
@@ -492,6 +493,9 @@ pub struct Theme {
     pub well: Hsla,
     /// A fainter inset: a key cap, a board lane, a table's head.
     pub well_2: Hsla,
+    /// A segmented control's picked option: the raised surface in the light
+    /// palette, a lighter step than the well in the dark one.
+    pub segment: Hsla,
     pub line: Hsla,
     pub line_2: Hsla,
     pub ink: Hsla,
@@ -616,6 +620,7 @@ impl Theme {
             sheet,
             well: rgb(0xeceef4).into(),
             well_2: rgb(0xf6f7fa).into(),
+            segment: raised,
             line,
             line_2,
             ink,
@@ -693,6 +698,7 @@ impl Theme {
             sheet,
             well: rgb(0x262a36).into(),
             well_2: rgb(0x1f222b).into(),
+            segment: rgb(0x343949).into(),
             line,
             line_2,
             ink,
@@ -858,15 +864,6 @@ impl Theme {
         rgba(0xffffff4d).into()
     }
 
-    /// A segmented control's picked option: the raised surface in the
-    /// light palette, a lighter step than the well in the dark one.
-    pub fn segment_on(&self) -> Hsla {
-        match self.dark {
-            true => rgb(0x343949).into(),
-            false => self.raised,
-        }
-    }
-
     /// The logo's spectrum at `u`, from 0 at its left end to 1 at its
     /// right: the deeper set on the light palette, the brighter on the
     /// dark. Only the Focus progress line and the companion's ring use it.
@@ -1008,11 +1005,11 @@ impl Theme {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// WCAG's contrast of two opaque colours.
-    fn contrast(a: Hsla, b: Hsla) -> f32 {
+    pub(crate) fn contrast(a: Hsla, b: Hsla) -> f32 {
         let lum = |c: Hsla| {
             let rgb = c.to_rgb();
             let lin = |v: f32| match v <= 0.039_28 {

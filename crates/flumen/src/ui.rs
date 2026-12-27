@@ -364,7 +364,7 @@ pub fn segment(option: Stateful<Div>, on: bool, live: bool, theme: &Theme) -> St
         .font_weight(MEDIUM)
         .when(on, |option| {
             option
-                .bg(theme.segment_on())
+                .bg(theme.segment)
                 .shadow(theme.shadow(1))
                 .text_color(theme.ink)
                 .font_weight(SEMIBOLD)

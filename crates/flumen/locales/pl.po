@@ -3270,6 +3270,12 @@ msgstr "Długości"
 msgid "When an interval ends"
 msgstr "Po zakończeniu interwału"
 
+#. A group heading in Settings, Focus timer, over six small pictures to choose
+#. from. "Focus" is the page with the timer, as it is named in the rail.
+#: focus_page.rs looks.rs
+msgid "Look of the Focus page"
+msgstr "Wygląd strony Skupienie"
+
 #. Read by screen readers for a + button in timer settings. {setting} is the
 #. setting's name, such as "Short break".
 #: focus_page.rs
@@ -4356,6 +4362,54 @@ msgstr "notatka wczytała się, ale nie można jej otworzyć"
 #: loads.rs search.rs
 msgid "the storage thread stopped"
 msgstr "wątek zapisu danych przestał działać"
+
+#. A choice of picture behind the timer on the Focus page, in Settings, Focus
+#. timer, under a small preview: a plain page with no picture. A noun or
+#. adjective; keep it short.
+#: looks.rs
+msgctxt "look of the Focus page"
+msgid "Plain"
+msgstr "Gładki"
+
+#. A choice of picture behind the timer on the Focus page, in Settings, Focus
+#. timer, under a small preview: thin lines of water. A noun or adjective; keep
+#. it short.
+#: looks.rs
+msgctxt "look of the Focus page"
+msgid "River"
+msgstr "Rzeka"
+
+#. A choice of picture behind the timer on the Focus page, in Settings, Focus
+#. timer, under a small preview: hills at dawn or dusk. A noun or adjective;
+#. keep it short.
+#: looks.rs
+msgctxt "look of the Focus page"
+msgid "Hills"
+msgstr "Wzgórza"
+
+#. A choice of picture behind the timer on the Focus page, in Settings, Focus
+#. timer, under a small preview: pines in mist. A noun or adjective; keep it
+#. short.
+#: looks.rs
+msgctxt "look of the Focus page"
+msgid "Forest"
+msgstr "Las"
+
+#. A choice of picture behind the timer on the Focus page, in Settings, Focus
+#. timer, under a small preview: clouds by day, stars at night. A noun or
+#. adjective; keep it short.
+#: looks.rs
+msgctxt "look of the Focus page"
+msgid "Sky"
+msgstr "Niebo"
+
+#. A choice of picture behind the timer on the Focus page, in Settings, Focus
+#. timer, under a small preview: ruled paper, or a squared chalkboard in the
+#. dark theme. A noun or adjective; keep it short.
+#: looks.rs
+msgctxt "look of the Focus page"
+msgid "Notebook"
+msgstr "Zeszyt"
 
 #. A message box shown when Flumen starts and a backup restore it was told to
 #. do fails. {error} is the reason from Windows, often in English. {folder} is

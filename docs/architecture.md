@@ -480,7 +480,7 @@ Migration 9 adds three FTS5 tables with external content: `block_fts` over `bloc
 | Page | File | What it shows |
 |---|---|---|
 | Spaces | `tabs.rs`, `spaces.rs`, `spaces/` | The tabs in the title bar, one or two panes of open notes, the new tab page, Home while no tab is open, and the notes bar beside them with its folders, search, sort, filters, and the Trash. A note page heads its first sheet with its name over a row of its tags and details, with Study, Linked, and the `...` menu in the pane's top-right corner |
-| Focus | `focus_page.rs` | The time, the mode, the buttons, "Working on", the settings menu, and the session history |
+| Focus | `focus_page.rs` | The time, the mode, the buttons, "Working on", the settings menu, and the session history. `looks.rs` draws the picture behind the timer and gives the page's colours on it |
 | Tasks | `tasks.rs` | The Today, Upcoming, and All views, the add field, and each task's row |
 
 - `Navigate(Page)`, `ShowTask`, and `OpenLine` are app-level actions, so they work wherever focus is. `Ctrl+1` and `Ctrl+N` start a new scratch note in a new tab, `Ctrl+2` opens the notes bar, `Ctrl+3` and `Ctrl+4` show Focus and Tasks, and `Ctrl+,` opens Settings (`bind_navigation_keys`). The companion's windows stop these keys at their roots, so those keys typed there never change the page of a main window the user cannot see.

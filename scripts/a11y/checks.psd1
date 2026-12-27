@@ -52,7 +52,8 @@
             'Button "Add a note" collapsed' }
         @{ Name = 'Focus, timer settings'; Keys = @('tab', 'enter', 'wait:pref-focus-more')
             Has = 'Button "Settings" expanded', 'TabItem "Focus timer" selected', 'Spinner "Focus"', 'Button "Decrease Focus"',
-            'Button "Increase Focus"', 'Button "Sound when an interval ends" on', 'Button "Notification when an interval ends" off'
+            'Button "Increase Focus"', 'Button "Sound when an interval ends" on', 'Button "Notification when an interval ends" off',
+            'Group "Look of the Focus page"', 'RadioButton "Plain" selected', 'RadioButton "Hills" unselected'
             Focus = 'Group "Settings"' }
         @{ Name = 'Focus, a stepper'; Keys = @('tab')
             Focus = 'Spinner "Focus"' }

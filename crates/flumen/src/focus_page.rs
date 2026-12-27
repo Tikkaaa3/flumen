@@ -20,6 +20,7 @@ use gpui::{
 use crate::clock::Clock;
 use crate::editor::icons;
 use crate::keys;
+use crate::looks::{self, Look};
 use crate::motion::{self, Tween};
 use crate::picker::{self, Dismissed, PickKey, PickRow, Picked, Picker, popup_frame};
 use crate::platform::{self, KeyBinding, LocalTime};
@@ -1048,18 +1049,24 @@ impl FocusPage {
                         .gap(px(7.))
                         .text_color(theme.ink)
                         .font_weight(ui::SEMIBOLD)
-                        .child(div().flex_none().size(px(7.)).rounded_full().bg(dot).when(
-                            face.state == FaceState::Running,
-                            |dot| {
-                                dot.shadow(vec![gpui::BoxShadow {
-                                    color: halo,
-                                    offset: gpui::point(px(0.), px(0.)),
-                                    blur_radius: px(0.),
-                                    spread_radius: px(4.),
-                                    inset: false,
-                                }])
-                            },
-                        ))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .size(px(7.))
+                                .when(face.state == FaceState::Running, |at| {
+                                    at.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(-4.))
+                                            .left(px(-4.))
+                                            .size(px(15.))
+                                            .rounded_full()
+                                            .bg(halo),
+                                    )
+                                })
+                                .child(div().absolute().size_full().rounded_full().bg(dot)),
+                        )
                         .child(state),
                 )
                 .when_some(interval, |line, interval| {
@@ -1081,7 +1088,7 @@ impl FocusPage {
         // A stopwatch has no length, so its line stays empty.
         let line = progress.or((mode == Some(Mode::Stopwatch)).then_some(0.));
         if let Some(done) = line {
-            parts.push(progress_line(done, theme).into_any_element());
+            parts.push(progress_line(done, looks::current(), theme).into_any_element());
         }
         // The caption under the line: when the time ends, what a paused
         // timer waits for, or what a stopwatch does.
@@ -1381,6 +1388,10 @@ impl FocusPage {
         .aria_expanded(spaces_open)
         .when(spaces_open, |button| button.bg(theme.press))
         .on_click(cx.listener(|page, _, window, cx| page.open_space_picker(window, cx)));
+        // Over a look's picture the links' small words have a ground of their
+        // own, as they can reach down to its hills and trees.
+        let links = study_button.is_some() || due_button.is_some() || next.is_some();
+        let grounded = links && looks::current() != Look::Plain;
         // The picked tasks in the soft tint, then Choose task, then the
         // picked notes, then Add note.
         div()
@@ -1411,6 +1422,7 @@ impl FocusPage {
                     .gap(px(6.))
                     .text_size(px(ui::TEXT))
                     .text_color(theme.ink_3)
+                    .when(grounded, |row| row.rounded(px(ui::R2)).bg(theme.well))
                     .children(study_button)
                     .children(due_button)
                     .children(next),
@@ -2046,7 +2058,7 @@ fn next_event(now: Timestamp, theme: &Theme, cx: &mut App) -> Option<AnyElement>
 /// timer (the Focus page's gear opens them there): under the head Lengths,
 /// a row per length with its number box and unit, and under When an
 /// interval ends, a switch for the sound and one for the notification,
-/// each group's rows in the page's bordered box.
+/// each group's rows in the page's bordered box, then the Focus page's look.
 pub(crate) fn timer_settings_rows(
     library: &Entity<AppLibrary>,
     theme: &Theme,
@@ -2135,6 +2147,13 @@ pub(crate) fn timer_settings_rows(
     rows.extend(crate::settings::group(
         tr("When an interval ends"),
         ends,
+        false,
+        theme,
+    ));
+    let look = looks::setting(theme);
+    rows.extend(crate::settings::group(
+        tr("Look of the Focus page"),
+        [look],
         true,
         theme,
     ));
@@ -2359,8 +2378,10 @@ const LINE_W: f32 = 420.;
 
 /// The session's progress: a 4 px line on the well, filled with the
 /// logo's spectrum, each colour fixed by its place on the line, so the
-/// fill shows more of the spectrum as the time runs.
-fn progress_line(done: f32, theme: &Theme) -> gpui::Div {
+/// fill shows more of the spectrum as the time runs. A look other than
+/// Plain has its own two colours in place of the well and the spectrum.
+fn progress_line(done: f32, look: Look, theme: &Theme) -> gpui::Div {
+    let plain = look == Look::Plain;
     const STEPS: usize = 6;
     let step = LINE_W / STEPS as f32;
     let spectrum = div()
@@ -2387,7 +2408,7 @@ fn progress_line(done: f32, theme: &Theme) -> gpui::Div {
         .max_w_full()
         .h(px(4.))
         .rounded(px(2.))
-        .bg(theme.well)
+        .bg(if plain { theme.well } else { theme.line })
         .overflow_hidden()
         .child(
             div()
@@ -2395,7 +2416,10 @@ fn progress_line(done: f32, theme: &Theme) -> gpui::Div {
                 .w(gpui::relative(done.clamp(0., 1.)))
                 .rounded(px(2.))
                 .overflow_hidden()
-                .child(spectrum),
+                .map(|fill| match plain {
+                    true => fill.child(spectrum),
+                    false => fill.bg(theme.accent),
+                }),
         )
 }
 
@@ -2592,7 +2616,11 @@ impl Render for FocusPage {
         }
         .min(((wide - 220.) / face.time().len() as f32 * 1.6).max(44.));
         let idle = face.state == FaceState::Idle;
-        let next = next_event(now, &theme, cx);
+        // The timer and the History line are in the look's colours; the
+        // history itself and what pops up keep the app's.
+        let look = looks::current();
+        let drawn = look.theme(&theme);
+        let next = next_event(now, &drawn, cx);
         let reporting = cx.has_global::<FocusReport>();
         let card = div()
             .id("focus-card")
@@ -2614,7 +2642,7 @@ impl Render for FocusPage {
                 }))
             })
             .child(probe("focus-card", 0))
-            .child(self.card_top(mode, idle, quiet, &theme, cx))
+            .child(self.card_top(mode, idle, quiet, &drawn, cx))
             .child(
                 div()
                     .flex()
@@ -2633,17 +2661,17 @@ impl Render for FocusPage {
                         shown_progress,
                         active_blend,
                         digits,
-                        &theme,
+                        &drawn,
                         cx,
                     ))
-                    .when(!quiet, |card| card.child(self.working_on(next, &theme, cx))),
+                    .when(!quiet, |card| card.child(self.working_on(next, &drawn, cx))),
             );
-        let hover = theme.hover;
+        let hover = drawn.hover;
         let history_line = keys::tab_stop(
             div().id("focus-history"),
             Role::Button,
             trf!("History. {today}", today = self.today_line),
-            &theme,
+            &drawn,
         )
         .relative()
         .flex()
@@ -2653,9 +2681,9 @@ impl Render for FocusPage {
         .h(px(HISTORY_LINE_H))
         .px(px(24.))
         .border_t_1()
-        .border_color(theme.line)
+        .border_color(drawn.line)
         .text_size(px(ui::TEXT))
-        .text_color(theme.ink_3)
+        .text_color(drawn.ink_3)
         .hover(move |s| s.bg(hover))
         .when(reporting, |line| {
             line.child(note_bounds(&self.placed, |placed, at| {
@@ -2663,17 +2691,17 @@ impl Render for FocusPage {
             }))
         })
         .child(probe("focus-history", 0))
-        .child(icons::icon(icons::menu::HISTORY, ui::ICON, theme.ink_3))
+        .child(icons::icon(icons::menu::HISTORY, ui::ICON, drawn.ink_3))
         .child(
             div()
                 .font_weight(ui::SEMIBOLD)
-                .text_color(theme.ink)
+                .text_color(drawn.ink)
                 .child(trc("focus sessions", "History")),
         )
         .child(div().child(today_glance(&self.history_stats)))
         .child(div().flex_1())
-        .child(week_bars(&self.history_stats.last_7_days, &theme))
-        .child(icons::icon(icons::menu::RIGHT, ui::ICON, theme.ink_3))
+        .child(week_bars(&self.history_stats.last_7_days, &drawn))
+        .child(icons::icon(icons::menu::RIGHT, ui::ICON, drawn.ink_3))
         .cursor_pointer()
         .on_click(cx.listener(|page, _, _, cx| {
             page.history_open = true;
@@ -2689,8 +2717,31 @@ impl Render for FocusPage {
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                // Behind the timer, down to the History line, which stays
+                // plain so its words read. The sheet's corner is square in
+                // Quiet view.
+                .children(
+                    look.picture(theme.dark, if quiet { 0. } else { ui::R_POP })
+                        .map(|picture| {
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .bottom(px(if quiet { 0. } else { HISTORY_LINE_H }))
+                                .child(picture)
+                        }),
+                )
                 .child(card)
-                .when(!quiet, |el| el.child(history_line))
+                .when(!quiet, |el| {
+                    let foot = (look != Look::Plain).then_some(drawn.well);
+                    el.child(
+                        div()
+                            .flex_none()
+                            .when_some(foot, |el, foot| el.bg(foot))
+                            .child(history_line),
+                    )
+                })
                 .into_any_element(),
         };
         let dialog = self.dialog(&theme, window, cx);

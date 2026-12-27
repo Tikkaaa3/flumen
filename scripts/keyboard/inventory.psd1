@@ -111,7 +111,8 @@
                     Expect = '^focus-face snapshot=1 state=idle ' }
                 # The gear opens the Settings page on Focus timer with the keys
                 # on the page: Tab reaches each length's number box in turn, Up
-                # and Down step a box, and Tab goes on to the two switches.
+                # and Down step a box, and Tab goes on to the two switches and
+                # the six looks.
                 @{ Page = 'Focus'; Action = 'Lengthen the focus interval'; Pointer = 'focus-gear', 'pref-focus-more'
                     Keys = 'tab', 'enter', 'wait:pref-focus-more', 'tab', 'up'
                     Expect = '^timer snapshot=\d+ state=idle mode=pomodoro phase=- shown=30:00 ' }
@@ -133,6 +134,9 @@
                 @{ Page = 'Focus'; Action = 'Turn notifications on'; Pointer = 'pref-notify'
                     Keys = 'tab', 'enter'
                     Dump = ' notify on$' }
+                @{ Page = 'Focus'; Action = 'Choose a look for the page'; Pointer = 'settings-look'
+                    Keys = 'tab*3', 'enter', 'pause:200'
+                    Dump = '^appearance.json .*"focus_look":"hills"' }
                 # Past the gear and Quiet view, the modes: Pomodoro, Stopwatch, Countdown.
                 @{ Page = 'Focus'; Action = 'Switch the mode'; Pointer = 'focus-mode'
                     Keys = 'escape', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter'

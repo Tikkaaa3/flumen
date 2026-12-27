@@ -21,6 +21,7 @@ mod images;
 mod key_sheet;
 mod keys;
 mod loads;
+mod looks;
 mod mcp;
 mod motion;
 mod movement;
