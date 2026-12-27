@@ -1968,7 +1968,7 @@ impl Bar {
         };
         let target_active = if paused { 0. } else { 1. };
         self.ring_part
-            .retarget(target_part, crate::motion::TIMER_STATE, now_inst);
+            .follow(target_part, crate::motion::TIMER_STATE, now_inst);
         self.ring_active
             .retarget(target_active, crate::motion::TIMER_STATE, now_inst);
         let shown_part = self.ring_part.value(now_inst).clamp(0., 1.);

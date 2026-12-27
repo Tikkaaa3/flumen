@@ -139,6 +139,23 @@ impl Tween {
         }
     }
 
+    /// Follows a value that creeps on by itself, as a timer's share of its
+    /// interval does. A jump, as at Start and Reset, moves as `retarget`
+    /// does. A creep is less than anyone sees, so it takes no frames, and
+    /// one during a jump only moves where the jump ends. Were each creep a
+    /// movement of its own, the frames it asks for would show the next one,
+    /// and the drawing would never rest.
+    pub fn follow(&mut self, to: f32, length: Duration, now: Instant) {
+        const CREEP: f32 = 0.01;
+        if (to - self.to).abs() >= CREEP {
+            self.retarget(to, length, now);
+        } else if self.moving(now) {
+            self.to = to;
+        } else {
+            self.snap(to);
+        }
+    }
+
     pub fn value(&self, now: Instant) -> f32 {
         if !enabled() {
             return self.to;
@@ -367,6 +384,24 @@ pub fn popover_enter<E: Styled + IntoElement + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session's line moves on with the clock while its frames are drawn,
+    /// and comes to rest between two seconds.
+    #[test]
+    fn a_creeping_value_takes_no_frames_and_lets_a_jump_end() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        // 25 minutes, drawn at 60 frames a second, from a jump at Start.
+        let share = |ms: u64| 0.5 + ms as f32 / 1_500_000.;
+        let mut line = Tween::between(0., share(0), start, TIMER_STATE);
+        for ms in (0..2_000).step_by(16) {
+            line.follow(share(ms), TIMER_STATE, at(ms));
+            if ms >= 180 {
+                assert!(!line.moving(at(ms)), "still moving after {ms} ms");
+                assert_eq!(line.value(at(ms)), share(ms));
+            }
+        }
+    }
 
     #[test]
     fn a_moving_label_shows_for_a_moment_after_the_last_movement() {

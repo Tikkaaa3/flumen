@@ -473,7 +473,7 @@ impl Render for IconView {
             self.ring_active.snap(1.);
         } else {
             self.ring_part
-                .retarget(target_part, motion::TIMER_STATE, now_inst);
+                .follow(target_part, motion::TIMER_STATE, now_inst);
             self.ring_active
                 .retarget(target_active, motion::TIMER_STATE, now_inst);
         }

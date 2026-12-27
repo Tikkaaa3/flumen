@@ -2555,7 +2555,7 @@ impl Render for FocusPage {
                     self.progress_tween.snap(target);
                 } else {
                     self.progress_tween
-                        .retarget(target, motion::TIMER_STATE, now_inst);
+                        .follow(target, motion::TIMER_STATE, now_inst);
                 }
                 Some(self.progress_tween.value(now_inst).clamp(0., 1.))
             }
