@@ -31,6 +31,7 @@ use crate::keys;
 use crate::mcp::LocalAiSettings;
 use crate::picker::Dismissed;
 use crate::platform::{self, PathAnswer, Refusal};
+use crate::playlist::PlaylistSettings;
 use crate::replay::{probe, probing};
 use crate::shell::AppLibrary;
 use crate::tasks::dates;
@@ -657,6 +658,8 @@ pub struct SettingsPage {
     section: Section,
     /// The Calendars section's own block.
     calendars: Option<Entity<CalendarSettings>>,
+    /// The focus timer's playlist.
+    playlist: Entity<PlaylistSettings>,
     /// The AI apps section's own block.
     local_ai: Option<Entity<LocalAiSettings>>,
     _keys: Subscription,
@@ -722,8 +725,15 @@ impl SettingsPage {
         });
         let local_ai =
             crate::mcp::get(cx).map(|mcp| cx.new(|cx| LocalAiSettings::new(mcp, window, cx)));
+        let focus = cx.focus_handle();
+        let playlist = {
+            let library = library.clone();
+            let page = focus.clone();
+            cx.new(|cx| PlaylistSettings::new(library, page, window, cx))
+        };
         SettingsPage {
             library,
+            playlist,
             float,
             jobs,
             recorder: Recorder::Idle,
@@ -731,7 +741,7 @@ impl SettingsPage {
             calendars,
             local_ai,
             _keys: Self::watch_keys(window.window_handle(), cx),
-            focus: cx.focus_handle(),
+            focus,
             nav_focus: cx.focus_handle(),
             confirm_keys: cx.focus_handle(),
             confirming: false,
@@ -835,10 +845,11 @@ impl SettingsPage {
             // Only while the page or its section list has the keys: an overlay
             // on top (search, a menu, its own too) and the Calendars link field keep their
             // own `Escape`, so it never closes the page over them.
-            let typing = self
-                .calendars
-                .as_ref()
-                .is_some_and(|calendars| calendars.read(cx).typing(window, cx))
+            let typing = self.playlist.read(cx).typing(window, cx)
+                || self
+                    .calendars
+                    .as_ref()
+                    .is_some_and(|calendars| calendars.read(cx).typing(window, cx))
                 || self
                     .local_ai
                     .as_ref()
@@ -2402,7 +2413,9 @@ impl Render for SettingsPage {
             // The timer's one set of settings: number boxes with their
             // units, and the two switches, under the page's heads.
             (Section::Timer, None) => {
-                crate::focus_page::timer_settings_rows(&self.library, &theme, cx)
+                let mut rows = crate::focus_page::timer_settings_rows(&self.library, &theme, cx);
+                rows.push(self.playlist.clone().into_any_element());
+                rows
             }
             (Section::Calendars, None) => self
                 .calendars

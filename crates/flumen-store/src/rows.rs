@@ -9,10 +9,10 @@ use flumen_model::{
     Gradient, GradientDir, GroupId, Head, HeadingLevel, IconOffset, IconPlace, Image, ImageFit,
     ImageHash, ImageWidth, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line,
     LineStyle, Link, LinkFrom, LinkId, Look, Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey,
-    Page, PdfFile, PenKind, Phase, Picks, PixelSize, Prefs, Reminder, ReminderMode, Rough, Run,
-    SessionId, Shape, ShapeId, ShapeKind, Snapshot, Space, SpaceId, State, Stroke, StrokeId,
-    StrokeLook, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp,
-    Tint, Title, UiState, Viewport,
+    Page, PdfFile, PenKind, Phase, Picks, PixelSize, Playlist, Prefs, Reminder, ReminderMode,
+    Rough, Run, SessionId, Shape, ShapeId, ShapeKind, Snapshot, Space, SpaceId, State, Stroke,
+    StrokeId, StrokeLook, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer,
+    Timestamp, Tint, Title, UiState, Viewport,
 };
 use flumen_model::{BoxText, Callout, CalloutLook, CalloutName, Table, TextAlign, TextSize};
 use flumen_model::{
@@ -729,6 +729,8 @@ commit_statements! {
     TIMER_PICK_INSERT = "INSERT INTO timer_pick (space) VALUES (?1)";
     TIMER_PICK_TASKS_CLEAR = "DELETE FROM timer_pick_task";
     TIMER_PICK_TASK_INSERT = "INSERT INTO timer_pick_task (task) VALUES (?1)";
+    // The row is there from the first migration that made it.
+    PLAYLIST_UPDATE = "UPDATE prefs SET playlist = ?1, playlist_with_sessions = ?2 WHERE id = 1";
     PREFS_UPSERT = "INSERT INTO prefs (id, focus_min, short_min, long_min, long_every, countdown_min,
                                     sound, notify, reminder_mode, hold_reminders_in_focus,
                                     move_every_min, move_sound)
@@ -1391,6 +1393,12 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 prefs.move_sound(),
             ])?;
         }
+        Change::Playlist(playlist) => {
+            conn.prepare_cached(PLAYLIST_UPDATE)?.execute(params![
+                playlist.link().map(WebUrl::as_str),
+                playlist.with_sessions(),
+            ])?;
+        }
         Change::CaptureDraft(text) => {
             conn.prepare_cached(DRAFT_UPDATE)?.execute(params![text])?;
         }
@@ -1682,6 +1690,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
         )?,
         timer: load_timer(conn)?,
         prefs: load_prefs(conn)?,
+        playlist: load_playlist(conn)?,
         capture_draft,
         companion: load_companion(conn)?,
         icon_places: rows_of(
@@ -2644,6 +2653,20 @@ fn load_prefs(conn: &Connection) -> Result<Prefs, OpenError> {
                 .with_move_sound(move_sound)
         })
         .ok_or_else(|| bad("a value is out of its range".into()))
+}
+
+/// The playlist. An address no link may open reads as none, so it never
+/// keeps the database from opening.
+fn load_playlist(conn: &Connection) -> Result<Playlist, OpenError> {
+    let (link, with_sessions): (Option<String>, bool) = conn
+        .query_row(
+            "SELECT playlist, playlist_with_sessions FROM prefs WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(sql_error)?;
+    let link = link.as_deref().and_then(WebUrl::parse);
+    Ok(Playlist::new(link, with_sessions))
 }
 
 fn load_companion(conn: &Connection) -> Result<Companion, OpenError> {

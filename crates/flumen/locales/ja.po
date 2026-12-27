@@ -2955,6 +2955,12 @@ msgstr "ノートを選択"
 msgid "Timer settings"
 msgstr "タイマーの設定"
 
+#. The name of a button with a music note on the Focus page: opens the
+#. playlist's page. Imperative.
+#: focus_page.rs
+msgid "Open playlist"
+msgstr "プレイリストを開く"
+
 #. Tooltip of the button that leaves the timer's quiet view (only the clock
 #. shown).
 #: focus_page.rs
@@ -6215,6 +6221,41 @@ msgstr "PDFium がないため PDF を開けません。{reason} ソースから
 #: platform/windows/words.rs
 msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
 msgstr "タグ「{tag}」は付けませんでした。AI アプリと共有するには、ノートに自分でタグを付けてください。"
+
+#. Grey text in the empty "Playlist link" field. Imperative, short.
+#: playlist.rs
+msgid "Paste a link"
+msgstr "リンクを貼り付け"
+
+#. A setting's name in Settings, Focus timer: the web address of a playlist,
+#. typed or pasted beside it.
+#: playlist.rs
+msgid "Playlist link"
+msgstr "プレイリストのリンク"
+
+#. Shown in red under "Playlist link" in Settings when what was typed can't be
+#. opened as a web page.
+#: playlist.rs
+msgid "That isn’t a web address. Copy the playlist’s link and paste it here."
+msgstr "ウェブアドレスではありません。プレイリストのリンクをコピーして、ここに貼り付けてください。"
+
+#. Under "Playlist link" in Settings: where the link may come from, and where
+#. it opens. "It" is the playlist.
+#: playlist.rs
+msgid "From Spotify, YouTube or any other site. It opens in your browser, or in the site’s own app."
+msgstr "Spotify、YouTube、その他のサイトのリンクを使えます。ブラウザーか、そのサイトのアプリで開きます。"
+
+#. A switch in Settings, Focus timer: opens the playlist's page each time the
+#. person starts a focus session.
+#: playlist.rs
+msgid "Open the playlist when a session starts"
+msgstr "セッションの開始時にプレイリストを開く"
+
+#. Heading in Settings, Focus timer, over the link to the music someone plays
+#. while they focus. A noun.
+#: playlist.rs
+msgid "Playlist"
+msgstr "プレイリスト"
 
 #. A bar over the page when the person restores a backup while saves are
 #. failing, with Keep trying and Restore and lose changes.

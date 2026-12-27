@@ -233,7 +233,10 @@ fn a_release_s_data_folder_and_backup_open_with_nothing_changed() {
 
 /// The columns added since the first release, at the end of their tables,
 /// which hold nothing in a row that release wrote.
-const ADDED: &[(&str, &str)] = &[("card_cloze_schedule", " last_grade=null")];
+const ADDED: &[(&str, &str)] = &[
+    ("card_cloze_schedule", " last_grade=null"),
+    ("prefs", " playlist=null playlist_with_sessions=0"),
+];
 
 /// `rows` of `table` less its added columns. One that isn't empty stays, so
 /// the row won't match the release's.

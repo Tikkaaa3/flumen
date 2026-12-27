@@ -833,6 +833,21 @@ impl FocusPage {
                 })),
             )
         });
+        let has_playlist = self.library.read(cx).playlist().link().is_some();
+        let playlist = has_playlist.then(|| {
+            let name = tr("Open playlist");
+            ui::icon_button(
+                "focus-playlist",
+                icons::menu::MUSIC,
+                name,
+                ui::H,
+                ui::Lit::Off,
+                theme,
+            )
+            .tooltip(crate::key_sheet::tooltip(name, &[]))
+            .child(probe("focus-playlist", 0))
+            .on_click(cx.listener(|page, _, _, cx| crate::playlist::open(&page.library, cx)))
+        });
         // Its own element in each view, so the tooltip shown as it is
         // clicked goes, and the next hover reads Exit quiet view.
         let (expand_id, name) = match quiet {
@@ -855,6 +870,7 @@ impl FocusPage {
             .flex()
             .items_center()
             .gap(px(2.))
+            .children(playlist)
             .children(gear)
             .child(expand);
         // The modes as the design's segments; they change only while the
@@ -2135,7 +2151,7 @@ pub(crate) fn timer_settings_rows(
     rows.extend(crate::settings::group(
         tr("When an interval ends"),
         ends,
-        true,
+        false,
         theme,
     ));
     rows

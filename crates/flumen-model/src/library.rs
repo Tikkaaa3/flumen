@@ -20,6 +20,7 @@ use crate::ink::Stroke;
 use crate::link::Link;
 use crate::marks::Marks;
 use crate::pdf::{PdfFile, PdfMarks};
+use crate::playlist::Playlist;
 use crate::prefs::Prefs;
 use crate::repeat::Completion;
 use crate::session::FocusSession;
@@ -97,6 +98,8 @@ pub enum Change {
     /// The whole timer, picks included. One per database.
     Timer(Timer),
     Prefs(Prefs),
+    /// The link to what someone listens to in a session. One per database.
+    Playlist(Playlist),
     /// The capture box's unsent text. One per database, apart from `Ui`,
     /// which every navigation rewrites.
     CaptureDraft(String),
@@ -256,6 +259,7 @@ pub struct Snapshot {
     /// As stored. `Library::open` repairs it and catches it up.
     pub timer: Timer,
     pub prefs: Prefs,
+    pub playlist: Playlist,
     /// The capture box's unsent text.
     pub capture_draft: String,
     pub companion: Companion,
@@ -314,6 +318,7 @@ pub struct Library<P: Persist> {
     sessions: BTreeMap<SessionId, FocusSession>,
     timer: Timer,
     prefs: Prefs,
+    playlist: Playlist,
     /// The time set by hand for the next countdown, until it starts or what
     /// it works on changes. It is not saved.
     countdown_set: Option<i64>,
@@ -417,6 +422,7 @@ impl<P: Persist> Library<P> {
                 .collect(),
             timer: snapshot.timer,
             prefs: snapshot.prefs,
+            playlist: snapshot.playlist,
             countdown_set: None,
             blocked: None,
             made_new: HashMap::new(),

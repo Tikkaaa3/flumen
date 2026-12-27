@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use super::{Change, Library, Persist};
 use crate::id::{LinkId, SessionId, SpaceId, TaskId};
 use crate::link::{Link, LinkFrom};
+use crate::playlist::Playlist;
 use crate::prefs::Prefs;
 use crate::session::{Ending, FocusSession, Mode};
 use crate::space::Layout;
@@ -314,6 +315,18 @@ impl<P: Persist> Library<P> {
             self.prefs = prefs;
             self.commit(vec![Change::Prefs(prefs)]);
         }
+    }
+
+    /// Saves the playlist's link and whether it opens with a session.
+    pub fn set_playlist(&mut self, playlist: Playlist) {
+        if self.playlist != playlist {
+            self.playlist = playlist.clone();
+            self.commit(vec![Change::Playlist(playlist)]);
+        }
+    }
+
+    pub fn playlist(&self) -> &Playlist {
+        &self.playlist
     }
 
     pub fn timer(&self) -> &Timer {

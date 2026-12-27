@@ -299,6 +299,10 @@ pub mod menu {
     pub const LINK: Glyph = glyph(
         "M10.5 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M13.5 10.5a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2",
     );
+    /// Two notes on one beam.
+    pub const MUSIC: Glyph = glyph(
+        "M9 17.5V6l11-2v11.5M6.5 15a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM17.5 13a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z",
+    );
     pub const BELL: Glyph = glyph("M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0");
     pub const KEYBOARD: Glyph = glyph(
         "M5 6h14a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 19 18H5a2.5 2.5 0 0 1-2.5-2.5v-7A2.5 2.5 0 0 1 5 6zM6.5 10h.2M10 10h.2M13.5 10h.2M17 10h.2M7.5 14h9",

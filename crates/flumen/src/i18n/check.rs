@@ -768,7 +768,7 @@ const NAMES: &str = "Ctrl PDF PDFs JSON Canvas Markdown Flumen Google TSV px MB 
 const SHARED: &[(&str, &str)] = &[
     (
         "de",
-        "A Apps April August Board Box Code Countdown Details Dock Ellipse Filter Format Fr Hand in Indigo Label Labels Lasso Link Links Mo Name November Orange Pomodoro Sa September System Tab Tabs Tag Tags Text Timer Transparent Zoom",
+        "A Apps April August Board Box Code Countdown Details Dock Ellipse Filter Format Fr Hand in Indigo Label Labels Lasso Link Links Mo Name November Orange Playlist Pomodoro Sa September System Tab Tabs Tag Tags Text Timer Transparent Zoom",
     ),
     (
         "es",
@@ -776,7 +776,7 @@ const SHARED: &[(&str, &str)] = &[
     ),
     (
         "fr",
-        "Apps Capture Code copies Danger Description Dock due Ellipse Format Image image images Images Indigo Lasso note Note Notes notes Orange Page Pages Pause Pomodoro Q Question Rectangle Services Sessions Style Transparent Versions Zoom",
+        "Apps Capture Code copies Danger Description Dock due Ellipse Format Image image images Images Indigo Lasso note Note Notes notes Orange Page Pages Pause Playlist Pomodoro Q Question Rectangle Services Sessions Style Transparent Versions Zoom",
     ),
     (
         "id",
@@ -784,7 +784,7 @@ const SHARED: &[(&str, &str)] = &[
     ),
     (
         "it",
-        "Backup Calendar Card Dock editor File Flashcard Focus Link note Pomodoro Tab tag Tag timer Timer Zoom",
+        "Backup Calendar Card Dock editor File Flashcard Focus Link note Playlist Pomodoro Tab tag Tag timer Timer Zoom",
     ),
     (
         "nl",
@@ -796,7 +796,7 @@ const SHARED: &[(&str, &str)] = &[
     ),
     (
         "pt-BR",
-        "Apps Backup bytes Dock editor Flashcard Flashcards Link Links Pomodoro Zoom",
+        "Apps Backup bytes Dock editor Flashcard Flashcards Link Links Playlist Pomodoro Zoom",
     ),
     ("tr", "block Dock Mar May Pomodoro Visual"),
     ("vi", "block Dock Pomodoro Tab Visual"),

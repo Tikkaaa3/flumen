@@ -30,6 +30,7 @@ mod palette;
 mod pdf;
 mod picker;
 mod platform;
+mod playlist;
 mod quit_ask;
 mod reminders;
 mod replay;

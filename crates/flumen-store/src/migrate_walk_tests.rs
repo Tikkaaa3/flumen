@@ -1454,6 +1454,9 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vi(1),
             vi(0),
             vi(0),
+            // Migration 46: no playlist.
+            vn(),
+            vi(0),
         ]]
     } else {
         vec![vec![
@@ -1468,6 +1471,9 @@ fn expected(v: usize) -> BTreeMap<&'static str, Vec<Vec<Value>>> {
             vt("toast"),
             vi(1),
             vi(0),
+            vi(0),
+            // Migration 46: no playlist.
+            vn(),
             vi(0),
         ]]
     };

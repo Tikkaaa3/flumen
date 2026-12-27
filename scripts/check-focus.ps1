@@ -5,7 +5,8 @@
 # what a session works on through Working on and a task's Focus button, the
 # history by day, a restart while running, while paused, and after an end
 # passed while closed, and a clock moved back. Then, in real time, the
-# window minimized for 30 seconds and the process frozen for 20.
+# window minimized for 30 seconds and the process frozen for 20. The
+# playlist's link is checked too: a replay prints what it would open.
 #   pwsh -File scripts/check-focus.ps1 [-Shots <folder>]
 # It sends no input through Windows and never takes the foreground, so it
 # can run while someone else uses this PC. Every launch passes
@@ -147,6 +148,7 @@ function Read-Report([string[]]$lines) {
                         Scale = [double]::Parse($Matches[7], $c); Time = [long]$Matches[8]; Line = $_ }
                 } })
         Steps = @($lines | Where-Object { $_ -like 'replay step=*' })
+        Opened = @($lines | Where-Object { $_ -like 'link-open *' })
         StepTimes = $times
         Offset = [long](@($lines | Where-Object { $_ -like 'clock-offset=*' }) -join '' -replace 'clock-offset=', '')
     }
@@ -591,6 +593,25 @@ foreach ($pair in @(, @('minimized for 30 s', $minimized, $restored)) + @(, @('f
     $drawnReal = ($d1.Time - $d0.Time) / 1000
     Check ($d0 -and $d1 -and $d1.Time - ($to + 1500) -le 1100 -and [Math]::Abs($drawnMoved - $drawnReal) -le 1) "after $what the Focus page drew the time again each second, $drawnMoved s on in $([Math]::Round($drawnReal, 2)) s of real time ($($d0.Shown) -> $($d1.Shown), drawn $(if ($d1) { $d1.Time - $to } else { '-' }) ms after)"
 }
+
+# The playlist: the settings take a web address and nothing else, the Focus
+# page's button opens it, and with the switch on so does Start, but neither
+# a break, the next interval, nor a resumed one.
+$playlist = New-Data 'playlist' 'spaces'
+$link = 'https://example.com/study?list=1'
+function To-Playlist { Open-Focus; Click 'focus-gear'; Wait 'pref-sound'; @{ scroll = 'pref-sound'; nth = 0; notches = -20 }; Pause 200; Wait 'playlist-link' }
+$steps = @((To-Playlist); Click 'playlist-link'; Text 'study music'; Key 'enter'; Wait 'playlist-refused'
+    Key 'ctrl-a'; Text 'example.com/study?list=1'; Key 'enter'; Wait 'playlist-with-sessions'; Key 'escape'; Key 'escape'; Wait 'settings-closed'
+    Open-Focus; Click 'focus-playlist'; Pause 200; Click 'focus-start'; Wait 'focus-pause'; Click 'focus-stop'; Wait 'focus-start')
+$run = Invoke-Flumen $playlist (Save-Replay 'playlist-link' $steps) @('--window-size', '1280x860')
+$opened = $run.Opened
+Check ($opened.Count -eq 1 -and $opened[0] -eq "link-open url=$link") "the playlist takes a web address, its button opens it, and Start opens nothing until that is on ($($opened -join ', '))"
+$steps = @((To-Playlist); Click 'playlist-with-sessions'; Pause 200
+    Open-Focus; Click 'focus-start'; Wait 'focus-pause'; Click 'focus-pause'; Wait 'focus-resume'; Click 'focus-resume'; Wait 'focus-pause'
+    Advance '3h'; Wait 'focus-next'; Click 'focus-next'; Wait 'focus-pause'; Click 'focus-stop'; Wait 'focus-start')
+$run = Invoke-Flumen $playlist (Save-Replay 'playlist-start' $steps) @('--window-size', '1280x860')
+$opened = $run.Opened
+Check ($opened.Count -eq 1 -and $opened[0] -eq "link-open url=$link") "after a restart the link is kept, and with the switch on a session opens it once ($($opened -join ', '))"
 
 if ($Shots) {
     New-Item -ItemType Directory -Force $Shots | Out-Null

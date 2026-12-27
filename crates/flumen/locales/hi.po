@@ -2974,6 +2974,12 @@ msgstr "नोट चुनें"
 msgid "Timer settings"
 msgstr "टाइमर सेटिंग"
 
+#. The name of a button with a music note on the Focus page: opens the
+#. playlist's page. Imperative.
+#: focus_page.rs
+msgid "Open playlist"
+msgstr "प्लेलिस्ट खोलें"
+
 #. Tooltip of the button that leaves the timer's quiet view (only the clock
 #. shown).
 #: focus_page.rs
@@ -6255,6 +6261,41 @@ msgstr "PDFium नहीं है, इसलिए PDF नहीं खुल �
 #: platform/windows/words.rs
 msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
 msgstr "टैग {tag} नहीं रखा गया; AI ऐप के साथ साझा करने के लिए नोटों पर ख़ुद टैग लगाएँ।"
+
+#. Grey text in the empty "Playlist link" field. Imperative, short.
+#: playlist.rs
+msgid "Paste a link"
+msgstr "लिंक पेस्ट करें"
+
+#. A setting's name in Settings, Focus timer: the web address of a playlist,
+#. typed or pasted beside it.
+#: playlist.rs
+msgid "Playlist link"
+msgstr "प्लेलिस्ट का लिंक"
+
+#. Shown in red under "Playlist link" in Settings when what was typed can't be
+#. opened as a web page.
+#: playlist.rs
+msgid "That isn’t a web address. Copy the playlist’s link and paste it here."
+msgstr "यह वेब पता नहीं है। प्लेलिस्ट का लिंक कॉपी करके यहाँ पेस्ट करें।"
+
+#. Under "Playlist link" in Settings: where the link may come from, and where
+#. it opens. "It" is the playlist.
+#: playlist.rs
+msgid "From Spotify, YouTube or any other site. It opens in your browser, or in the site’s own app."
+msgstr "Spotify, YouTube या किसी भी दूसरी साइट से। यह आपके ब्राउज़र में या साइट के अपने ऐप में खुलती है।"
+
+#. A switch in Settings, Focus timer: opens the playlist's page each time the
+#. person starts a focus session.
+#: playlist.rs
+msgid "Open the playlist when a session starts"
+msgstr "सत्र शुरू होने पर प्लेलिस्ट खोलें"
+
+#. Heading in Settings, Focus timer, over the link to the music someone plays
+#. while they focus. A noun.
+#: playlist.rs
+msgid "Playlist"
+msgstr "प्लेलिस्ट"
 
 #. A bar over the page when the person restores a backup while saves are
 #. failing, with Keep trying and Restore and lose changes.

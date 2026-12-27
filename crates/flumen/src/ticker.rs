@@ -179,12 +179,18 @@ pub fn timer_verb(
     act: impl FnOnce(&mut AppLibrary, Timestamp) -> Chime,
 ) {
     let now = Clock::now(cx);
-    let chime = library.update(cx, |library, cx| {
+    let (chime, began) = library.update(cx, |library, cx| {
+        let before = library.timer().run().is_none();
         let chime = act(library, now);
         cx.notify();
-        chime
+        (chime, before && library.timer().run().is_some())
     });
     chime_for(library, chime, verb, cx);
+    // Once for a session, whichever button started it: its later intervals
+    // and a resumed one are the same run.
+    if began {
+        crate::playlist::session_started(library, cx);
+    }
 }
 
 /// Plays the chime when the sound is on, and shows a toast when the

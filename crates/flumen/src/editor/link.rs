@@ -646,7 +646,7 @@ pub(super) fn open_note(note: SpaceId, window: &mut Window, cx: &mut App) {
 
 /// Opens `url` in the default browser or mail app. A replay prints it
 /// instead.
-pub(super) fn open(url: &WebUrl, cx: &App) {
+pub(crate) fn open(url: &WebUrl, cx: &App) {
     if crate::replay::probing(cx) {
         println!("link-open url={}", url.as_str());
         return;

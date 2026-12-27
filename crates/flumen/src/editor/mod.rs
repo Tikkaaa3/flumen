@@ -22,6 +22,7 @@ mod find;
 mod gone;
 pub use find::{FindInNote, FindNext, FindPrev};
 pub(crate) use ink::Tool as DrawTool;
+pub(crate) use link::open as open_web;
 pub use outline::{is_open as outline_open, toggle as toggle_outline};
 pub use painter::{CHIP_PAD, CHIP_RADIUS};
 mod fit;

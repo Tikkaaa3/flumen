@@ -1037,6 +1037,8 @@
         'vscroll', 'vscroll-thumb',
         'search-answer', 'search-empty', 'float-hint', 'check-line', 'linked-session', 'space-tag',
         'settings-backup-done', 'picker-more', 'settings-keys', 'pane-keyed', 'tab-shown', 'tab-drop-line', 'drop-lit', 'recent-notes', 'focus-task-chip', 'session-blocked',
+        # The playlist's link, its button and its switch, which check-focus.ps1 drives.
+        'playlist-link', 'playlist-refused', 'playlist-with-sessions', 'focus-playlist',
         # The calendars, which check-calendars.ps1 drives.
         'calendar-event', 'focus-next-event', 'calendar-row', 'calendar-refresh', 'calendar-remove', 'calendar-problem',
         'calendar-link', 'calendar-add', 'calendar-refused', 'google-sign-in', 'google-cancel', 'google-sync',

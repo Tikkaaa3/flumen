@@ -2955,6 +2955,12 @@ msgstr "노트 선택"
 msgid "Timer settings"
 msgstr "타이머 설정"
 
+#. The name of a button with a music note on the Focus page: opens the
+#. playlist's page. Imperative.
+#: focus_page.rs
+msgid "Open playlist"
+msgstr "재생목록 열기"
+
 #. Tooltip of the button that leaves the timer's quiet view (only the clock
 #. shown).
 #: focus_page.rs
@@ -6215,6 +6221,41 @@ msgstr "PDFium이 없어 PDF를 열 수 없습니다. {reason} 소스에서 빌�
 #: platform/windows/words.rs
 msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
 msgstr "{tag} 태그는 가져오지 않았습니다. AI 앱과 공유하려면 노트에 직접 태그를 지정하세요."
+
+#. Grey text in the empty "Playlist link" field. Imperative, short.
+#: playlist.rs
+msgid "Paste a link"
+msgstr "링크 붙여넣기"
+
+#. A setting's name in Settings, Focus timer: the web address of a playlist,
+#. typed or pasted beside it.
+#: playlist.rs
+msgid "Playlist link"
+msgstr "재생목록 링크"
+
+#. Shown in red under "Playlist link" in Settings when what was typed can't be
+#. opened as a web page.
+#: playlist.rs
+msgid "That isn’t a web address. Copy the playlist’s link and paste it here."
+msgstr "웹 주소가 아닙니다. 재생목록의 링크를 복사해 여기에 붙여넣으세요."
+
+#. Under "Playlist link" in Settings: where the link may come from, and where
+#. it opens. "It" is the playlist.
+#: playlist.rs
+msgid "From Spotify, YouTube or any other site. It opens in your browser, or in the site’s own app."
+msgstr "Spotify, YouTube 또는 다른 사이트의 링크를 넣으세요. 브라우저나 해당 사이트의 앱에서 열립니다."
+
+#. A switch in Settings, Focus timer: opens the playlist's page each time the
+#. person starts a focus session.
+#: playlist.rs
+msgid "Open the playlist when a session starts"
+msgstr "세션이 시작되면 재생목록 열기"
+
+#. Heading in Settings, Focus timer, over the link to the music someone plays
+#. while they focus. A noun.
+#: playlist.rs
+msgid "Playlist"
+msgstr "재생목록"
 
 #. A bar over the page when the person restores a backup while saves are
 #. failing, with Keep trying and Restore and lose changes.

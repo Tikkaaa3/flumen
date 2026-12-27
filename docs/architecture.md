@@ -764,6 +764,7 @@ A Canvas Space places each text box's rows in a column at the box's origin, on a
 - `Face::of` turns the timer into what a view shows, `ticker::ring` into how much of the icon's ring is drawn, and `focus_page::timer_controls` into the buttons for a face. The Focus page, the icon, and the bar all draw the timer through them.
 - The window title is the time and "Flumen", such as `24:13 · Flumen`. Paused adds "Paused", and `Waiting` shows "Break time" or "Back to focus".
 - When a verb returns `Chime::Ring`, the ticker plays the chime if the sound is on and shows a toast if notifications are on.
+- The playlist is a web address in the prefs (`Playlist` in `flumen-model`, `http` and `https` only). `playlist.rs` opens it in the default browser from the Focus page's note button. With its switch in Settings on, `Ticker` opens it when a focus session begins, and not when one resumes.
 
 ### The floating companion
 

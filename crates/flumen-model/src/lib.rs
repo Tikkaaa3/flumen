@@ -28,6 +28,7 @@ mod marks;
 mod order;
 mod pdf;
 pub mod plain;
+mod playlist;
 mod prefs;
 mod repeat;
 mod review;
@@ -136,6 +137,7 @@ pub use pdf::{
     KeptCopy, Located, Markup, MarkupKind, PdfFile, PdfMarks, PdfSeen, UNUSED_COPY_DAYS,
     foreign_key, foreign_key_nth, same_path,
 };
+pub use playlist::Playlist;
 pub use prefs::{Prefs, ReminderMode};
 pub use repeat::{Completion, MOST_EVERY, MonthDay, Repeat, RepeatFrom, Rule, Unit, Weekdays};
 pub use review::{

@@ -525,6 +525,7 @@ impl Rows {
                 | Change::LinkRemoved { .. }
                 | Change::Timer(_)
                 | Change::Prefs(_)
+                | Change::Playlist(_)
                 | Change::Tag(_)
                 | Change::TagRemoved { .. }
                 | Change::SpaceRemoved { .. }

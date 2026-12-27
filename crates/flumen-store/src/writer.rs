@@ -169,6 +169,7 @@ enum Key {
     Link(LinkId),
     Timer,
     Prefs,
+    Playlist,
     CaptureDraft,
     Companion,
     IconPlace(MonitorKey),
@@ -210,6 +211,7 @@ fn key(change: &Change) -> Key {
         Change::LinkRemoved { id } => Key::Link(*id),
         Change::Timer(_) => Key::Timer,
         Change::Prefs(_) => Key::Prefs,
+        Change::Playlist(_) => Key::Playlist,
         Change::CaptureDraft(_) => Key::CaptureDraft,
         Change::Companion(_) => Key::Companion,
         Change::IconPlace(place) => Key::IconPlace(place.monitor().clone()),
@@ -320,6 +322,7 @@ fn names_space(change: &Change, space: SpaceId) -> bool {
         | Change::LinkRemoved { .. }
         | Change::Timer(_)
         | Change::Prefs(_)
+        | Change::Playlist(_)
         | Change::CaptureDraft(_)
         | Change::Companion(_)
         | Change::IconPlace(_)
@@ -914,6 +917,7 @@ impl Storage {
                                 | Key::Link(_)
                                 | Key::Timer
                                 | Key::Prefs
+                                | Key::Playlist
                                 | Key::CaptureDraft
                                 | Key::Companion
                                 | Key::IconPlace(_)
