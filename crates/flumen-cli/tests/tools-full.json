@@ -229,6 +229,50 @@
       }
     },
     {
+      "name": "cards",
+      "description": "Flashcards the user studied, hardest first, with their grades.",
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "last_grade": {
+            "type": [
+              "string",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "again, hard, good, easy"
+          },
+          "since": {
+            "type": "string",
+            "description": "Studied since YYYY-MM-DD"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Default 20"
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      },
+      "example": {
+        "last_grade": [
+          "again",
+          "hard"
+        ]
+      }
+    },
+    {
       "name": "create_page",
       "description": "Create and log a page from Markdown or fields.",
       "annotations": {

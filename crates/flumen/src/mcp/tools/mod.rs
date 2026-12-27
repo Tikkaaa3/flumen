@@ -34,6 +34,7 @@ mod review;
 mod schema;
 mod search;
 mod setup;
+mod study;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -641,7 +642,9 @@ fn with_receipts(
 }
 
 /// The tools that only read notes.
-const READS_ONLY: &[&str] = &["browse", "search", "read", "view", "context", "tasks"];
+const READS_ONLY: &[&str] = &[
+    "browse", "search", "read", "cards", "view", "context", "tasks",
+];
 
 /// Whether `name` called with `args` may change a note: any tool but those
 /// that only read, and `timer` asking only how it stands.
@@ -701,7 +704,10 @@ pub(super) async fn may_place<H: Host>(
 /// (`Library::ai_home`), which every tool's paths hang on.
 async fn run_tool<H: Host>(host: &mut H, call: &Call, name: &str, args: &Value) -> Reply {
     // A tool that reads finds an image only in a note it may read.
-    if !matches!(name, "browse" | "search" | "read" | "view" | "context") {
+    if !matches!(
+        name,
+        "browse" | "search" | "read" | "cards" | "view" | "context"
+    ) {
         may_place(host, call, note_images::named_by(args)).await?;
     }
     let top = host.lib(|lib| lib.ai_folder_index(None, &call.scope));
@@ -714,6 +720,7 @@ async fn run_tool<H: Host>(host: &mut H, call: &Call, name: &str, args: &Value) 
         "browse" => browse::browse(host, call, args).await,
         "search" => search::search(host, call, args).await,
         "read" => read::read(host, call, args).await,
+        "cards" => study::cards(host, call, args).await,
         "view" => view::view(host, call, args).await,
         "context" => context::context(host, call, args).await,
         "create_page" => create::create_page(host, call, args).await,

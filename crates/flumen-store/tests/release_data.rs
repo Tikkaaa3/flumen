@@ -179,7 +179,8 @@ fn opens_unchanged(dir: &Path, kept: &Rows, kept_files: &BTreeMap<String, Vec<u8
             "{when}: the same tables"
         );
         for (table, before) in kept {
-            assert_eq!(&now[table], before, "{when}: the table {table}");
+            let now = without_added(table, &now[table]);
+            assert_eq!(&now, before, "{when}: the table {table}");
         }
         assert_eq!(&files(dir), kept_files, "{when}: the pictures and PDFs");
     }
@@ -228,6 +229,25 @@ fn a_release_s_data_folder_and_backup_open_with_nothing_changed() {
             "{name}: no file left"
         );
     }
+}
+
+/// The columns added since the first release, at the end of their tables,
+/// which hold nothing in a row that release wrote.
+const ADDED: &[(&str, &str)] = &[("card_cloze_schedule", " last_grade=null")];
+
+/// `rows` of `table` less its added columns. One that isn't empty stays, so
+/// the row won't match the release's.
+fn without_added(table: &str, rows: &[String]) -> Vec<String> {
+    let added = ADDED.iter().filter(|(of, _)| *of == table);
+    let mut rows = rows.to_vec();
+    for (_, column) in added {
+        for row in &mut rows {
+            if let Some(kept) = row.strip_suffix(column) {
+                *row = kept.to_owned();
+            }
+        }
+    }
+    rows
 }
 
 /// Only a Google sign-in fills these, which a made-up library has none of.

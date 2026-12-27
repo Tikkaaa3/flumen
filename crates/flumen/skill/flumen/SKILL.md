@@ -68,7 +68,7 @@ Each is a file beside this one, for your file reader, not a note: never `{{cmd}}
 - `rulebooks/preferences.md`: where a preference goes, or a change to one.
 - `rulebooks/projects.md`: plans, roadmaps, decisions, research, a project's log or `Index`.
 <!-- only write -->
-- `rulebooks/pages.md`: writing or changing pages, topic notes, and flashcards.
+- `rulebooks/pages.md`: writing or changing pages, topic notes, flashcards and their grades.
 - `rulebooks/canvas.md`: diagrams.
 - `rulebooks/tidy.md`: tidying or sorting notes, moving or removing folders, stars, covers.
 - `rulebooks/skills.md`: the user's own skills.

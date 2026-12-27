@@ -231,6 +231,12 @@ impl<P: Persist> Library<P> {
         self.card_study.schedule(block, cloze)
     }
 
+    /// Every schedule kept, by card and cloze: what the user has graded in
+    /// any note, whether its text is in memory or not.
+    pub fn card_schedules(&self) -> impl Iterator<Item = &CardSchedule> + '_ {
+        self.card_study.schedules.values()
+    }
+
     /// Whether `block` is left out of study until it is turned back on.
     pub fn card_suspended(&self, block: BlockId) -> bool {
         self.card_study.suspended.contains_key(&block)

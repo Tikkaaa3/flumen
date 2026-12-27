@@ -31,6 +31,10 @@ pub struct CardSchedule {
     pub difficulty: f32,
     pub reps: u32,
     pub lapses: u32,
+    /// The hardest grade given on `last_day`: a card failed and then got
+    /// right in one session was a hard one. `None` when it was last graded
+    /// before Flumen kept grades.
+    pub last_grade: Option<Grade>,
 }
 
 impl CardSchedule {
@@ -65,7 +69,13 @@ impl CardSchedule {
             difficulty,
             reps,
             lapses,
+            last_grade: None,
         })
+    }
+
+    /// This schedule with the grade stored beside it.
+    pub fn with_last_grade(self, last_grade: Option<Grade>) -> CardSchedule {
+        CardSchedule { last_grade, ..self }
     }
 
     /// True when the card is scheduled for `today` or earlier.
@@ -109,6 +119,11 @@ impl CardSchedule {
                 )
             }
         };
+        let last_grade = current
+            .filter(|stored| stored.last_day == Some(today))
+            .and_then(|stored| stored.last_grade)
+            .filter(|stored| stored.index() < grade.index())
+            .unwrap_or(grade);
         CardSchedule {
             block,
             space,
@@ -119,6 +134,7 @@ impl CardSchedule {
             difficulty: difficulty as f32,
             reps,
             lapses,
+            last_grade: Some(last_grade),
         }
     }
 
@@ -322,6 +338,28 @@ mod tests {
         assert!(good > hard);
         assert!(easy > good);
         assert_eq!([again, hard, good, easy], [0, 1, 3, 15]);
+    }
+
+    /// A day keeps its hardest grade, and the next day starts over.
+    #[test]
+    fn a_schedule_keeps_the_hardest_grade_of_its_last_day() {
+        let day = Day::from_days(20_000);
+        let grade = |current: Option<&CardSchedule>, grade, day| {
+            CardSchedule::review(current, bid(1), sid(1), 0, grade, day)
+        };
+        let failed = grade(None, Grade::Again, day);
+        assert_eq!(failed.last_grade, Some(Grade::Again));
+        let passed = grade(Some(&failed), Grade::Good, day);
+        assert_eq!(passed.last_grade, Some(Grade::Again));
+        let next = grade(Some(&passed), Grade::Easy, day.plus(3));
+        assert_eq!(next.last_grade, Some(Grade::Easy));
+        let harder = grade(Some(&next), Grade::Hard, day.plus(3));
+        assert_eq!(harder.last_grade, Some(Grade::Hard));
+        // One graded before grades were kept takes today's.
+        let old = passed.with_last_grade(None);
+        let graded = grade(Some(&old), Grade::Good, day);
+        assert_eq!(graded.last_grade, Some(Grade::Good));
+        assert_eq!(graded.with_last_grade(None).due_day, graded.due_day);
     }
 
     #[test]

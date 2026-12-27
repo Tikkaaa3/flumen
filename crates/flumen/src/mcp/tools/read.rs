@@ -10,8 +10,8 @@ use flumen_model::{
 use serde_json::{Map, Value, json};
 
 use super::{
-    Call, Host, Reply, bool_arg, day_text, diagram, full, keys, kind_of, note_ref, open_note,
-    require_read, shown_tags, stamp, str_arg, text,
+    Call, Host, Reply, bool_arg, diagram, full, keys, kind_of, note_ref, open_note, require_read,
+    shown_tags, stamp, str_arg, text,
 };
 use crate::editor::check_canvas;
 use crate::mcp::canvas_json::{
@@ -460,7 +460,7 @@ fn block_entry(lib: &AppLibrary, doc: &Document, block: &Block, today: Day) -> V
 
 /// The cloze numbers a card is studied by: each of a cloze card's, or 0
 /// for a card with a question and an answer.
-fn clozes_of(block: &Block) -> Vec<u16> {
+pub(super) fn clozes_of(block: &Block) -> Vec<u16> {
     let clozes: Vec<u16> = flumen_model::cloze_indices(block.text());
     match clozes.is_empty() {
         true => vec![0],
@@ -469,7 +469,7 @@ fn clozes_of(block: &Block) -> Vec<u16> {
 }
 
 /// How each cloze of a card stands for study on `today`: new, due, later
-/// (with the day it comes back), or suspended.
+/// (with the day it comes back), or suspended, and how its reviews went.
 fn card_study(lib: &AppLibrary, block: &Block, today: Day) -> Vec<Value> {
     clozes_of(block)
         .into_iter()
@@ -490,8 +490,7 @@ fn card_study(lib: &AppLibrary, block: &Block, today: Day) -> Vec<Value> {
                 entry["cloze"] = json!(cloze);
             }
             if let Some(schedule) = lib.card_schedule(block.id(), cloze) {
-                entry["due"] = json!(day_text(schedule.due_day));
-                entry["reviews"] = json!(schedule.reps);
+                super::study::add_reviews(&mut entry, schedule);
             }
             entry
         })

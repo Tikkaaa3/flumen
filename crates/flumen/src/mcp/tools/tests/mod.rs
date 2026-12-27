@@ -14,6 +14,7 @@ mod reach;
 mod rest;
 mod setup;
 mod shared_notes;
+mod study;
 mod written;
 
 use std::future::Future;

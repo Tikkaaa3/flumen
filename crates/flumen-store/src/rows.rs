@@ -5,14 +5,14 @@ use std::num::NonZeroU32;
 
 use flumen_model::{
     Block, BlockId, BlockKind, BoxFill, BoxFrame, BoxId, BoxSide, CardSchedule, Change, CodeLang,
-    Companion, ConnectionId, Dash, Day, Document, End, EndAt, Ending, Fill, FocusSession, Gradient,
-    GradientDir, GroupId, Head, HeadingLevel, IconOffset, IconPlace, Image, ImageFit, ImageHash,
-    ImageWidth, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line, LineStyle, Link,
-    LinkFrom, LinkId, Look, Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey, Page, PdfFile,
-    PenKind, Phase, Picks, PixelSize, Prefs, Reminder, ReminderMode, Rough, Run, SessionId, Shape,
-    ShapeId, ShapeKind, Snapshot, Space, SpaceId, State, Stroke, StrokeId, StrokeLook, Tag,
-    TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp, Tint, Title,
-    UiState, Viewport,
+    Companion, ConnectionId, Dash, Day, Document, End, EndAt, Ending, Fill, FocusSession, Grade,
+    Gradient, GradientDir, GroupId, Head, HeadingLevel, IconOffset, IconPlace, Image, ImageFit,
+    ImageHash, ImageWidth, InkAnchor, InkColor, InkWidth, Interval, Layout, Lifecycle, Line,
+    LineStyle, Link, LinkFrom, LinkId, Look, Mark, MarkSpan, Marks, Mode, MonitorKey, OrderKey,
+    Page, PdfFile, PenKind, Phase, Picks, PixelSize, Prefs, Reminder, ReminderMode, Rough, Run,
+    SessionId, Shape, ShapeId, ShapeKind, Snapshot, Space, SpaceId, State, Stroke, StrokeId,
+    StrokeLook, Tag, TagColor, TagId, TagName, Task, TaskId, TasksView, TextBox, Timer, Timestamp,
+    Tint, Title, UiState, Viewport,
 };
 use flumen_model::{BoxText, Callout, CalloutLook, CalloutName, Table, TextAlign, TextSize};
 use flumen_model::{
@@ -817,15 +817,17 @@ commit_statements! {
                      text = excluded.text,
                      seq = excluded.seq";
     CARD_SCHEDULE_UPSERT = "INSERT INTO card_cloze_schedule (block, cloze, due_day, last_day,
-                                                       stability, difficulty, reps, lapses)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                                                       stability, difficulty, reps, lapses,
+                                                       last_grade)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (block, cloze) DO UPDATE SET
                      due_day = excluded.due_day,
                      last_day = excluded.last_day,
                      stability = excluded.stability,
                      difficulty = excluded.difficulty,
                      reps = excluded.reps,
-                     lapses = excluded.lapses";
+                     lapses = excluded.lapses,
+                     last_grade = excluded.last_grade";
     CARD_SCHEDULE_DELETE = "DELETE FROM card_cloze_schedule WHERE block = ?1 AND cloze = ?2";
     CARD_SUSPENDED_INSERT = "INSERT OR IGNORE INTO card_suspended (block) VALUES (?1)";
     CARD_SUSPENDED_DELETE = "DELETE FROM card_suspended WHERE block = ?1";
@@ -1486,6 +1488,7 @@ pub(crate) fn apply(conn: &Connection, change: &Change) -> rusqlite::Result<()> 
                 f64::from(schedule.difficulty),
                 i64::from(schedule.reps),
                 i64::from(schedule.lapses),
+                schedule.last_grade.map(grade_to_column),
             ])?;
         }
         Change::CardScheduleRemoved { block, cloze, .. } => {
@@ -1708,13 +1711,33 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, OpenError> {
     })
 }
 
+/// A grade as its column holds it: 1 for Again to 4 for Easy.
+fn grade_to_column(grade: Grade) -> i64 {
+    match grade {
+        Grade::Again => 1,
+        Grade::Hard => 2,
+        Grade::Good => 3,
+        Grade::Easy => 4,
+    }
+}
+
+fn grade_from_column(raw: i64) -> Option<Grade> {
+    match raw {
+        1 => Some(Grade::Again),
+        2 => Some(Grade::Hard),
+        3 => Some(Grade::Good),
+        4 => Some(Grade::Easy),
+        _ => None,
+    }
+}
+
 /// Every stored FSRS card schedule. A row that doesn't parse is left out so
 /// one bad schedule never prevents opening the database.
 fn load_card_schedules(conn: &Connection) -> Result<Vec<CardSchedule>, OpenError> {
     let mut stmt = conn
         .prepare(
             "SELECT c.block, b.space, c.cloze, c.due_day, c.last_day, c.stability, c.difficulty,
-                    c.reps, c.lapses
+                    c.reps, c.lapses, c.last_grade
              FROM card_cloze_schedule c
              JOIN block b ON b.id = c.block
              ORDER BY c.block, c.cloze",
@@ -1731,6 +1754,7 @@ fn load_card_schedules(conn: &Connection) -> Result<Vec<CardSchedule>, OpenError
             let difficulty: f64 = row.get(6)?;
             let reps: i64 = row.get(7)?;
             let lapses: i64 = row.get(8)?;
+            let last_grade: Option<i64> = row.get(9)?;
             let parsed = (|| {
                 let block = BlockId::from_bytes(&block_raw)?;
                 let space = SpaceId::from_bytes(&space_raw)?;
@@ -1753,6 +1777,7 @@ fn load_card_schedules(conn: &Connection) -> Result<Vec<CardSchedule>, OpenError
                     reps,
                     lapses,
                 )
+                .map(|schedule| schedule.with_last_grade(last_grade.and_then(grade_from_column)))
             })();
             Ok(parsed)
         })

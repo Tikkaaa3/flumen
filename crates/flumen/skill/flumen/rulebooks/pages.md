@@ -57,11 +57,11 @@ Cards are Markdown in a page, with a blank line between them:
 
 - A question: `?? ` and the question, the answer on the lines below.
 - A cloze: `?? The capital of France is {{c1::Paris}}.`, a hint after a second `::`, as `{{c1::Paris::a city}}`. Blanks `c1`, `c2` in one card are reviewed apart. Hide one fact per blank: a key word, not half the sentence.
-- Cards on a topic go in one page in its folder, as `AI/Topics/Rust/Rust cards`, unless the user names one. Make it as a page above; add to one with `append`, the cards as Markdown:
+- Cards on a topic go in one page in its folder, as `AI/Topics/Rust/Rust cards`, unless the user names one. Make it as a page above; add to one with `append`:
 <!-- only command -->
   `{{cmd}} edit_page note="AI/Topics/Rust/Rust cards" append='?? What is a lifetime?\nHow long a reference stays valid.\n\n?? What does the ? operator do?\nIt returns the error early.'`
 <!-- end -->
 <!-- only mcp -->
   `{{call:edit_page note="AI/Topics/Rust/Rust cards" append="?? What is a lifetime?\nHow long a reference stays valid.\n\n?? What does the ? operator do?\nIt returns the error early."}}`
 <!-- end -->
-- The user studies them in Flumen; a read shows them as `??` Markdown.
+- The user grades them. The hard ones: `{{call:cards last_grade="again,hard"}}`. Explain those; copy no card.
