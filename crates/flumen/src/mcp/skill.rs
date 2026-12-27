@@ -73,12 +73,13 @@ impl SkillFlavor {
     }
 }
 
-/// The 21 tools the skill may name.
+/// The 22 tools the skill may name.
 #[cfg(test)]
-pub const SKILL_TOOLS: [&str; 21] = [
+pub const SKILL_TOOLS: [&str; 22] = [
     "browse",
     "search",
     "read",
+    "cards",
     "context",
     "create_page",
     "create_canvas",

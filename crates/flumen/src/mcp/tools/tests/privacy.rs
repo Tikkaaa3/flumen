@@ -660,7 +660,7 @@ fn access_that_is_off_refuses_and_isnt_listed_as() {
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    assert_eq!(listed(&mut bench).len(), 21);
+    assert_eq!(listed(&mut bench).len(), 22);
 
     // Read only: every write is refused, and nothing changed.
     bench.settings = crate::mcp::McpSettings {
@@ -726,6 +726,7 @@ fn access_that_is_off_refuses_and_isnt_listed_as() {
     for (tool, args) in [
         ("browse", json!({})),
         ("search", json!({ "query": "sync" })),
+        ("cards", json!({})),
         ("read", json!({ "note": "Loose note" })),
         ("read", json!({ "note": "Loose note", "render": true })),
     ] {

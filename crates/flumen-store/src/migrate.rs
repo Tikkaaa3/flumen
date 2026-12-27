@@ -50,6 +50,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0042_exact_border.sql"),
     include_str!("../migrations/0043_box_width.sql"),
     include_str!("../migrations/0044_cover.sql"),
+    include_str!("../migrations/0045_card_grade.sql"),
 ];
 
 /// Rust that runs in a migration's transaction just before its SQL, for a step
@@ -302,7 +303,7 @@ mod tests {
     fn expected_strokes(version: usize) -> StrokeRows {
         match version {
             0..=2 => vec![],
-            11..=44 => {
+            11..=45 => {
                 let mut rows = expected_strokes(10);
                 rows.push((
                     4,
@@ -390,7 +391,7 @@ mod tests {
                 ));
                 Some(rows)
             }
-            11..=44 => {
+            11..=45 => {
                 let mut rows = expected_document(10).unwrap();
                 rows.insert(
                     4,
@@ -411,7 +412,7 @@ mod tests {
     /// every capture out, so each loads empty.
     fn expected_inbox(version: usize) -> DocumentRows {
         match version {
-            0..=44 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
+            0..=45 => vec![(BlockKind::Paragraph, String::new(), vec![], None)],
             _ => panic!("add the expected Inbox for fixture v{version}"),
         }
     }
@@ -886,6 +887,13 @@ mod tests {
             42 | 43 => expected(41),
             // Migration 44 adds a page's cover, and no seeded note has one.
             44 => expected(43),
+            // Migration 45 adds a card's last grade, on one of the two seeded.
+            45 => {
+                let mut snapshot = expected(44);
+                let schedule = &mut snapshot.card_schedules[1];
+                *schedule = schedule.with_last_grade(Some(flumen_model::Grade::Hard));
+                snapshot
+            }
             // Migration 25 keys schedules by cloze, the old one becoming
             // cloze 0, and adds suspended cards.
             25 => {

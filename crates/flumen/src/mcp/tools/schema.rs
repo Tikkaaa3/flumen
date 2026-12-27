@@ -378,9 +378,10 @@ pub fn tool_definitions(settings: &McpSettings) -> Vec<Value> {
 /// two diagram tools may take; the other tools share the rest, so neither
 /// part grows into the other's room. 12,000 at first; 13,100 since AI apps
 /// reach reminders, deleting tasks, card colours, the `board` tool, stars,
-/// page covers, and the timer's settings.
+/// page covers, and the timer's settings; 13,500 since they reach how
+/// flashcards were graded.
 #[cfg(test)]
-pub(super) const LIST_MAX: usize = 13_100;
+pub(super) const LIST_MAX: usize = 13_500;
 #[cfg(test)]
 pub(super) const DIAGRAM_SHARE: usize = 3_320;
 
@@ -400,7 +401,7 @@ pub(super) fn list_shares(tools: &[Value]) -> (usize, usize) {
 /// Fields the MCP list leaves out to stay short, which every call still
 /// takes and `flumen help` shows: what a reply or an error names when it is
 /// needed (a cut-off read's `next_from`), and what few jobs use.
-const UNLISTED: [(&str, &str); 30] = [
+const UNLISTED: [(&str, &str); 31] = [
     ("edit_page", "detail"),
     ("create_page", "rules"),
     ("browse", "detail"),
@@ -429,6 +430,7 @@ const UNLISTED: [(&str, &str); 30] = [
     ("tick", "add_before"),
     ("tick", "project"),
     ("tick", "log"),
+    ("cards", "limit"),
     ("tasks", "include_done"),
     ("tasks", "detail"),
 ];
@@ -520,7 +522,7 @@ pub(super) fn not_a_tool(settings: &McpSettings, name: &str) -> String {
         "setup" if !settings.notes_access.can_write() => {
             return super::setup::NEEDS_EDIT.to_owned();
         }
-        "browse" | "search" | "read" => super::require_read(settings),
+        "browse" | "search" | "read" | "cards" => super::require_read(settings),
         _ => super::require_write(settings),
     };
     what.err().unwrap_or_else(|| format!("{name} is off"))
@@ -597,6 +599,17 @@ fn definitions(settings: &McpSettings, full: bool) -> Vec<Value> {
             "description": "Read Markdown, boxes, lines and links.",
             "annotations": reads(),
             "inputSchema": { "type": "object", "properties": read, "required": ["note"] }
+        }));
+        tools.push(json!({
+            "name": "cards",
+            "description": "Flashcards the user studied, hardest first, with their grades.",
+            "annotations": reads(),
+            "inputSchema": { "type": "object", "properties": {
+                "folder": { "type": "string" },
+                "last_grade": { "type": ["string", "array"], "items": { "type": "string" }, "description": "again, hard, good, easy" },
+                "since": { "type": "string", "description": "Studied since YYYY-MM-DD" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": super::study::MAX_CARDS, "description": "Default 20" }
+            } }
         }));
     }
 
@@ -1059,6 +1072,7 @@ fn example(tool: &str) -> Option<Value> {
         "browse" => json!({ "folder": "AI/Projects/Flumen" }),
         "search" => json!({ "query": "sync conflicts" }),
         "read" => json!({ "note": "AI/Projects/Flumen/Plans/Sync plan" }),
+        "cards" => json!({ "last_grade": ["again", "hard"] }),
         "create_page" => {
             json!({ "kind": "plan", "title": "Sync plan", "goal": "Keep notes the same on two PCs.", "steps": ["Pick a format", "Upload changes"] })
         }
@@ -1222,6 +1236,7 @@ mod tests {
                 "browse",
                 "search",
                 "read",
+                "cards",
                 "create_page",
                 "create_canvas",
                 "edit_page",
@@ -1248,7 +1263,10 @@ mod tests {
             allow_timer: false,
             ..all_on()
         };
-        assert_eq!(names(&read_only), ["context", "browse", "search", "read"]);
+        assert_eq!(
+            names(&read_only),
+            ["context", "browse", "search", "read", "cards"]
+        );
         let no_trash = McpSettings {
             allow_trash: false,
             ..all_on()
@@ -1335,7 +1353,7 @@ mod tests {
                 .unwrap()["annotations"][key]
                 .clone()
         };
-        for read in ["context", "browse", "search", "read", "tasks"] {
+        for read in ["context", "browse", "search", "read", "cards", "tasks"] {
             assert_eq!(hint(read, "readOnlyHint"), json!(true), "{read}");
         }
         for removes in ["edit_page", "edit_canvas", "trash"] {
