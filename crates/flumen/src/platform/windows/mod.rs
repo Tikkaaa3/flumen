@@ -35,7 +35,7 @@ mod words;
 
 pub use backdrop::acrylic;
 pub use clipboard::{FILES_COME_WITH_NAMES, copy_png, holds_box_picture, png_from_tiff};
-pub use cursors::{adopt_cursors, want_cursor};
+pub use cursors::{OWN_CURSORS, adopt_cursors, cursors_changed, want_cursor};
 pub use keys::{
     KEY_JOINT, KEYS_HINT, KeyBinding, MODIFIER_KEYS, bind_own_keys, bindings, command_held,
     is_shortcut, key_sign, keys_in, read_keys, repeats, spelled, types_text, windows_keys,

@@ -24,6 +24,11 @@ pub fn pointer_in_client(_hwnd: Hwnd) -> Option<(i32, i32)> {
 /// GPUI's own cursors show instead.
 pub fn adopt_cursors(_hwnd: Hwnd) {}
 
+/// Whether Settings offers the system's cursors in place of Flumen's.
+pub const OWN_CURSORS: bool = false;
+
+pub fn cursors_changed() {}
+
 pub fn want_cursor(_owner: u64, _cursor: Option<Cursor>, _scale: f32) {}
 
 pub fn set_window_icon(_hwnd: Hwnd, _index: u8) {}

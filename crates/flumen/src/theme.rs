@@ -1,7 +1,7 @@
 use crate::i18n::tr;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use flumen_model::{InkColor, TagColor, Tint};
 use gpui::{App, BoxShadow, Global, Hsla, WindowAppearance, point, px, rgb, rgba};
@@ -230,6 +230,7 @@ pub fn load_appearance(
     ACCENT.store(Accent::read(text.as_deref()) as u8, Ordering::Relaxed);
     let style = toolbar.unwrap_or_else(|| ToolbarStyle::read(text.as_deref()));
     TOOLBAR.store(style as u8, Ordering::Relaxed);
+    SYSTEM_CURSORS.store(reads_system_cursors(text.as_deref()), Ordering::Relaxed);
     let _ = SAVED_AT.set(path);
 }
 
@@ -322,6 +323,32 @@ pub fn set_toolbar_style(choice: ToolbarStyle, cx: &mut App) {
     TOOLBAR.store(choice as u8, Ordering::Relaxed);
     save("toolbar", choice.key());
     cx.refresh_windows();
+}
+
+/// The Cursors setting: the system's instead of Flumen's own.
+static SYSTEM_CURSORS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the system's cursors show over Flumen's windows.
+pub fn system_cursors() -> bool {
+    SYSTEM_CURSORS.load(Ordering::Relaxed)
+}
+
+/// Saves the Cursors setting. The next move of the pointer shows it.
+pub fn set_system_cursors(on: bool, cx: &mut App) {
+    if on == system_cursors() {
+        return;
+    }
+    SYSTEM_CURSORS.store(on, Ordering::Relaxed);
+    save("cursors", if on { "system" } else { "flumen" });
+    crate::platform::cursors_changed();
+    cx.refresh_windows();
+}
+
+/// The setting `appearance.json`'s text holds, Flumen's when it holds none
+/// or the file is unreadable.
+fn reads_system_cursors(text: Option<&[u8]>) -> bool {
+    text.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+        .is_some_and(|value| value.get("cursors").and_then(|v| v.as_str()) == Some("system"))
 }
 
 /// Writes one setting into `appearance.json`, keeping every other key the
@@ -1061,6 +1088,18 @@ mod tests {
         let file = merged(Some(br#"{"later":1}"#), "toolbar", "ribbon");
         let file = merged(Some(file.as_bytes()), "appearance", "dark");
         assert!(file.contains(r#""later":1"#));
+    }
+
+    #[test]
+    fn the_cursors_are_flumens_until_the_setting_says_otherwise() {
+        assert!(!reads_system_cursors(None));
+        let file = merged(None, "appearance", "dark");
+        assert!(!reads_system_cursors(Some(file.as_bytes())));
+        let file = merged(Some(file.as_bytes()), "cursors", "system");
+        assert!(reads_system_cursors(Some(file.as_bytes())));
+        assert_eq!(Appearance::read(Some(file.as_bytes())), Appearance::Dark);
+        let file = merged(Some(file.as_bytes()), "cursors", "flumen");
+        assert!(!reads_system_cursors(Some(file.as_bytes())));
     }
 
     #[test]

@@ -1262,6 +1262,39 @@ impl SettingsPage {
             .on_click(move |_, _, cx| theme::set_toolbar_style(each, cx))
         });
         let toolbar = segments("settings-toolbar", tr("Toolbar"), theme).children(styles);
+        let cursors = platform::OWN_CURSORS.then(|| {
+            let system = theme::system_cursors();
+            let options = [("Flumen", false), (trc("cursors", "System"), true)];
+            let options = options.into_iter().enumerate().map(|(k, (name, each))| {
+                segment(
+                    keys::tab_stop(
+                        div().id(("settings-cursors", k)),
+                        Role::RadioButton,
+                        name,
+                        theme,
+                    ),
+                    each == system,
+                    true,
+                    theme,
+                )
+                .child(probe("settings-cursors", k))
+                .child(name)
+                .cursor_pointer()
+                .on_click(move |_, _, cx| theme::set_system_cursors(each, cx))
+            });
+            setting_row(
+                tr("Cursors"),
+                Some(
+                    detail_text(
+                        tr("System shows the cursors your computer is set to use."),
+                        theme,
+                    )
+                    .into_any_element(),
+                ),
+                segments("settings-cursors", tr("Cursors"), theme).children(options),
+            )
+            .into_any_element()
+        });
         let language_open = self.language_menu.is_some();
         let language_name = i18n::choice().label();
         let language = dropdown(
@@ -1478,6 +1511,7 @@ impl SettingsPage {
             )
             .into_any_element(),
         ];
+        let look = look.into_iter().chain(cursors);
         let spaces = [
             setting_row(tr("Dot grid"), None, dots).into_any_element(),
             setting_row(tr("Snap to grid"), None, snap).into_any_element(),

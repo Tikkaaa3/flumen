@@ -6895,6 +6895,24 @@ msgstr "لون التمييز"
 msgid "Toolbar"
 msgstr "شريط الأدوات"
 
+#. A choice for "Cursors" in Settings, General: the computer's own mouse
+#. cursors. The other choice is "Flumen". Keep it short.
+#: settings.rs
+msgctxt "cursors"
+msgid "System"
+msgstr "النظام"
+
+#. A setting name in Settings, General: whose mouse cursors show over Flumen,
+#. "Flumen" or "System". The mouse pointer, not the text caret.
+#: settings.rs
+msgid "Cursors"
+msgstr "مؤشرات الماوس"
+
+#. Under "Cursors" in Settings. "System" is one of that setting's two choices.
+#: settings.rs
+msgid "System shows the cursors your computer is set to use."
+msgstr "يعرض «النظام» المؤشرات المضبوطة على جهازك."
+
 #. The screen-reader name of the Language button in Settings. {language} is the
 #. chosen language's own name, such as "Deutsch", or the entry "System".
 #: settings.rs

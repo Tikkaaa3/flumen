@@ -6760,6 +6760,24 @@ msgstr "Колір акценту"
 msgid "Toolbar"
 msgstr "Панель інструментів"
 
+#. A choice for "Cursors" in Settings, General: the computer's own mouse
+#. cursors. The other choice is "Flumen". Keep it short.
+#: settings.rs
+msgctxt "cursors"
+msgid "System"
+msgstr "Системні"
+
+#. A setting name in Settings, General: whose mouse cursors show over Flumen,
+#. "Flumen" or "System". The mouse pointer, not the text caret.
+#: settings.rs
+msgid "Cursors"
+msgstr "Вказівники миші"
+
+#. Under "Cursors" in Settings. "System" is one of that setting's two choices.
+#: settings.rs
+msgid "System shows the cursors your computer is set to use."
+msgstr "«Системні» — вказівники, вибрані на вашому комп’ютері."
+
 #. The screen-reader name of the Language button in Settings. {language} is the
 #. chosen language's own name, such as "Deutsch", or the entry "System".
 #: settings.rs

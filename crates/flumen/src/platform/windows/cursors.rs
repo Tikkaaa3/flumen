@@ -16,7 +16,8 @@
 //!
 //! Each cursor is drawn at the size Windows uses for the pointer, its size
 //! setting and the DPI included. With high contrast on, or an inverted or
-//! custom pointer colour, Flumen keeps Windows' own cursors.
+//! custom pointer colour, or when Settings' Cursors says so, Flumen keeps
+//! Windows' own cursors, a cursor theme included.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -271,8 +272,11 @@ thread_local! {
 
 /// The colour Flumen draws its cursors in: the pointer's, when it is
 /// Windows' white or black; none with high contrast on, or an inverted or
-/// custom pointer colour, which keep Windows' own cursors.
+/// custom pointer colour, or the setting that keeps Windows' own cursors.
 fn read_ours() -> Option<Ink> {
+    if crate::theme::system_cursors() {
+        return None;
+    }
     let key = windows_registry::CURRENT_USER;
     let high_contrast = key
         .open(r"Control Panel\Accessibility\HighContrast")
@@ -293,6 +297,15 @@ fn read_ours() -> Option<Ink> {
         Ok(1) => Some(Ink::Black),
         Ok(_) => None,
     }
+}
+
+/// Whether Settings offers the system's cursors in place of Flumen's.
+pub const OWN_CURSORS: bool = true;
+
+/// The Cursors setting changed: every window reads it again as the pointer
+/// next moves over it. For the windows' thread.
+pub fn cursors_changed() {
+    STATE.with(|state| state.borrow_mut().ours = None);
 }
 
 /// The pointer size set in Windows, in pixels at 96 DPI.
@@ -585,6 +598,19 @@ mod tests {
         Cursor::Pen,
         Cursor::Highlighter,
     ];
+
+    /// With Windows' cursors chosen, each of Flumen's gives way to one of
+    /// those, and the change drops what was read before.
+    #[test]
+    fn every_cursor_has_one_of_windows_to_give_way_to() {
+        STATE.with(|state| state.borrow_mut().ours = Some(None));
+        for cursor in ALL {
+            let shown = handle(cursor, 96).expect("a cursor");
+            assert_eq!(Some(shown), load(system(cursor)), "{cursor:?}");
+        }
+        cursors_changed();
+        assert!(STATE.with(|state| state.borrow().ours.is_none()));
+    }
 
     #[test]
     fn every_cursor_draws_its_body_inside_an_edge_and_fits_its_box() {

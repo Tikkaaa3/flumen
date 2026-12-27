@@ -15,11 +15,11 @@
                 @{ Page = 'Settings'; Action = 'Open the settings'; Pointer = 'rail-gear'
                     Keys = 'wait:home-content', 'tab*3', 'enter', 'wait:note-name', 'ctrl-,', 'wait:settings-keys' }
                 # Settings opens on General with the keys on its page: past the
-                # Appearance, Accent and Toolbar choices, ten, and Language are
-                # the companion's switch, Show floating icon, and the shortcut,
+                # Appearance, Accent and Toolbar choices, ten, Language and the two
+                # Cursors choices are the companion's switch, Show floating icon, and the shortcut,
                 # which records new keys.
                 @{ Page = 'Settings'; Action = 'Record a hotkey'; Pointer = 'settings-hotkey'
-                    Keys = 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'enter', 'ctrl-alt-k'
+                    Keys = 'tab*16', 'enter', 'ctrl-alt-k'
                     Expect = '^float-event kind=companion-changed '; Dump = '^companion \w+ icon \w+ hotkey Ctrl\+Alt\+K$' }
                 @{ Page = 'Settings'; Action = 'Turn the companion off'; Pointer = 'settings-companion'
                     Keys = 'shift-tab', 'shift-tab', 'enter'
@@ -729,7 +729,10 @@
                 @{ Page = 'Settings'; Action = 'Choose the language'; Pointer = 'settings-language'
                     Keys = 'tab', 'enter', 'pause:300', 'tab*2', 'enter', 'pause:300'
                     Dump = '^appearance.json .*"language":"' }
-                # Past Language are the companion's four, the reminders' ten,
+                @{ Page = 'Settings'; Action = 'Choose the cursors'; Pointer = 'settings-cursors'
+                    Keys = 'tab*2', 'enter', 'pause:200'
+                    Dump = '^appearance.json .*"cursors":"system"' }
+                # Past Cursors are the companion's four, the reminders' ten,
                 # then the dots, the grid and Vim.
                 @{ Page = 'Settings'; Action = 'Hide the dots'; Pointer = 'settings-dots'
                     Keys = 'tab*15', 'enter', 'pause:200'

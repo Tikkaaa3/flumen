@@ -63,12 +63,12 @@
             'TabItem "Calendars" unselected', 'TabItem "Your data" unselected', 'TabItem "Storage" unselected',
             'Button "Floating companion" on', 'Button "Shortcut, Ctrl+Alt+N"'
             Focus = 'Group "Settings"' }
-        @{ Name = 'Settings, Tab'; Keys = @('tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab', 'tab')
+        @{ Name = 'Settings, Tab'; Keys = @('tab*14')
             Focus = 'Button "Floating companion" on' }
         @{ Name = 'Settings, the companion off'; Keys = @('enter')
             Has = 'Button "Shortcut, Ctrl+Alt+N" disabled'
             Focus = 'Button "Floating companion" off' }
-        @{ Name = 'Settings, Backup'; Keys = @('shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'shift-tab', 'enter', 'wait:settings-backup')
+        @{ Name = 'Settings, Backup'; Keys = @('shift-tab*15', 'enter', 'wait:settings-backup')
             Has = 'TabItem "Your data" selected', 'Button "Back up now…"', 'Button "Restore…"', 'Button "Export Markdown…"'
             Focus = 'TabItem "Your data" selected' }
         # Escape closes Settings from its section list too, where Tab and
@@ -193,7 +193,7 @@
     # Settings, page by page.
     @{ Name = 'settings'; Seed = '2'; Stops = @(
         @{ Name = 'General'; Keys = @('ctrl-,', 'wait:settings-language')
-            Has = 'Group "Appearance"', 'RadioButton "Light" unselected', 'RadioButton "Indigo" selected', 'RadioButton "Dock" selected', 'Button "Vim mode" off',
+            Has = 'Group "Appearance"', 'RadioButton "Light" unselected', 'RadioButton "Indigo" selected', 'RadioButton "Dock" selected', 'Group "Cursors"', 'RadioButton "Flumen" selected', 'Button "Vim mode" off',
             'Button "Keyboard shortcuts"'
             Focus = 'Group "Settings"' }
         @{ Name = 'Languages'; Keys = @('press:settings-language')
@@ -280,7 +280,7 @@
         @{ Name = 'A cover to move'; Keys = @('escape', 'answer:images\photo.jpg', 'shift-tab*6', 'enter', 'wait:note-menu-cover-add', 'tab*8', 'enter', 'wait:note-cover', 'enter', 'wait:note-menu-cover-reposition', 'tab*9', 'enter', 'wait:cover-save')
             Has = 'Button "Cancel"', 'Button "Save"'
             Focus = 'Slider "Reposition"' }
-        @{ Name = 'Vim on'; Keys = @('escape', 'ctrl-,', 'wait:settings-language', 'tab*28', 'space', 'escape', 'pause:200')
+        @{ Name = 'Vim on'; Keys = @('escape', 'ctrl-,', 'wait:settings-language', 'tab*30', 'space', 'escape', 'pause:200')
             Has = 'StatusBar "NORMAL"' }
         @{ Name = 'Vim, writing'; Keys = @('i', 'pause:100')
             Has = 'StatusBar "INSERT"'
@@ -302,8 +302,8 @@
     # The narrowest window: what the keys reach on a page or in a menu
     # taller than it scrolls into view.
     @{ Name = 'small'; Seed = '2'; Args = '--window-size', '640x420'; InView = $true; Stops = @(
-        @{ Name = 'Settings, far down'; Keys = @('ctrl-,', 'wait:settings-keys', 'tab*13'); Quick = $true; Focus = 'Button "Show floating icon" on' }
-        @{ Name = 'Settings, back up'; Keys = @('shift-tab*12'); Quick = $true; Focus = 'RadioButton "System" selected' }
+        @{ Name = 'Settings, far down'; Keys = @('ctrl-,', 'wait:settings-keys', 'tab*15'); Quick = $true; Focus = 'Button "Show floating icon" on' }
+        @{ Name = 'Settings, back up'; Keys = @('shift-tab*14'); Quick = $true; Focus = 'RadioButton "System" selected' }
         @{ Name = 'A note''s menu, its last row'; Keys = @('escape', 'press:note-more', 'up'); Quick = $true; Focus = 'MenuItem "Move to Trash"' }
         @{ Name = 'A note''s menu, its first row'; Keys = @('down'); Quick = $true; Focus = 'MenuItem "Star"' }
     ) }
