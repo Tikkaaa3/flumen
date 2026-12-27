@@ -24,8 +24,9 @@ Good to know
 - This is an early version. Calendars, the floating companion and connections
   to AI apps aren't in the Mac version yet, so Flumen doesn't show them. A
   backup from Windows keeps what it holds for them.
-- When you set your first reminder, macOS asks whether Flumen may show
-  notifications. Click Allow. If you don't, Flumen says so where you set
+- When you set your first reminder, macOS asks at the top right whether Flumen
+  may show notifications. Point at the question, click Options, then Allow. A
+  click on the question itself counts as a no. Flumen then says so where you set
   reminders, and you can allow them later in System Settings, Notifications.
 - Task reminders arrive while Flumen's window is closed, and also after you quit
   Flumen, then without a sound. The end of a timer and the movement reminder
