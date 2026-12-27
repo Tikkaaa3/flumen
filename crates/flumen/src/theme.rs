@@ -241,8 +241,20 @@ pub fn set_appearance(choice: Appearance, cx: &mut App) {
     }
     CHOSEN.store(choice as u8, Ordering::Relaxed);
     save("appearance", choice.key());
+    // First, so what the system says below is its own look again when the
+    // choice goes back to System.
+    tell_system(cx);
     cx.set_global(Theme::for_appearance(cx.window_appearance()));
     cx.refresh_windows();
+}
+
+/// Has a Mac draw its own parts in Flumen's look: the title bar that slides in
+/// over a full screen, and the dialogs. Windows ignores it.
+fn tell_system(cx: &App) {
+    cx.set_window_appearance(match (FORCED.get().copied(), appearance()) {
+        (None, Appearance::System) => None,
+        (forced, chosen) => Some(chosen.resolve(forced, WindowAppearance::Light)),
+    });
 }
 
 /// Settings' Toolbar: every tool in one dock at the bottom of the note, or
@@ -990,6 +1002,7 @@ impl Theme {
             let _ = FORCED.set(forced);
         }
         crate::ui::init_faces(cx);
+        tell_system(cx);
         cx.set_global(Theme::for_appearance(cx.window_appearance()));
     }
 }
