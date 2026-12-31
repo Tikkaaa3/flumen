@@ -5,6 +5,7 @@
 mod diagrams;
 mod examples;
 mod folders;
+mod hidden;
 mod interface;
 mod jobs;
 mod layout;

@@ -183,9 +183,16 @@ const PUBLISH_DELAY: Duration = Duration::from_secs(3);
 /// to reach the disk before it records the pass.
 const TAG_PASS_FLUSH: Duration = Duration::from_secs(5);
 
+/// Whether the one-time pass tags the notes already in a shared folder. No
+/// Flumen on a Mac ever shared a folder without tagging its notes, and none on
+/// Windows since 1.0, so there a note without the tag in a shared folder is
+/// one the person hid.
+const PASS_TAGS_NOTES: bool = !cfg!(target_os = "macos");
+
 /// Gives the library the AI tag from `settings`, and on the first start
-/// that has the pass tags every note already in a shared folder, once. The pass
-/// is recorded in `mcp.json`, so a tag the user takes off later stays off.
+/// that has the pass tags every note already in a shared folder, once, where
+/// [`PASS_TAGS_NOTES`] says so. The pass is recorded in `mcp.json`, so a tag
+/// the user takes off later stays off.
 fn tag_shared_notes_once(
     library: &Entity<AppLibrary>,
     store: &Writer,
@@ -196,7 +203,8 @@ fn tag_shared_notes_once(
     let now = crate::clock::Clock::now(cx);
     library.update(cx, |library, cx| {
         let flush = || store.flush(TAG_PASS_FLUSH).is_ok();
-        if tag_pass(library, settings, data_dir, now, flush) != TagPass::NotRun {
+        let pass = tag_pass(library, settings, data_dir, now, PASS_TAGS_NOTES, flush);
+        if pass != TagPass::NotRun {
             cx.notify();
         }
     });
@@ -230,11 +238,16 @@ pub fn keep_sharing_tag(library: &Entity<AppLibrary>, data_dir: &std::path::Path
 /// let the pass run on every start and tag again the notes the user hid.
 /// The record is saved only after `flush` says the tags are on disk, so a
 /// crash between the two runs the pass again rather than never.
+///
+/// Without `tags` it tags no note and only saves the record, so the folder
+/// never gets the pass on another system either. A folder can lack the record
+/// though its notes had the pass: a backup doesn't hold `mcp.json`.
 fn tag_pass<P: flumen_model::Persist>(
     library: &mut flumen_model::Library<P>,
     settings: &mut McpSettings,
     data_dir: &std::path::Path,
     now: flumen_model::Timestamp,
+    tags: bool,
     flush: impl FnOnce() -> bool,
 ) -> TagPass {
     library.set_ai_tag(&settings.allowlist_tag);
@@ -244,7 +257,10 @@ fn tag_pass<P: flumen_model::Persist>(
     {
         return TagPass::NotRun;
     }
-    let tagged = library.tag_shared_notes(now);
+    let tagged = match tags {
+        true => library.tag_shared_notes(now),
+        false => 0,
+    };
     if tagged > 0 && !flush() {
         return TagPass::Unrecorded;
     }
@@ -999,7 +1015,7 @@ mod tag_pass_tests {
         let (mut lib, note) = before_m31c();
         let mut settings = agents();
         let mut flushed = false;
-        let pass = tag_pass(&mut lib, &mut settings, dir.path(), t(4), || {
+        let pass = tag_pass(&mut lib, &mut settings, dir.path(), t(4), true, || {
             flushed = true;
             true
         });
@@ -1012,7 +1028,7 @@ mod tag_pass_tests {
         let tag = lib.ai_tag_id("agents").unwrap();
         lib.untag_space(note, tag).unwrap();
         let mut again = McpSettings::load(dir.path());
-        let pass = tag_pass(&mut lib, &mut again, dir.path(), t(5), || true);
+        let pass = tag_pass(&mut lib, &mut again, dir.path(), t(5), true, || true);
         assert_eq!(pass, TagPass::NotRun);
         assert!(!lib.is_ai_note(note, "agents"));
     }
@@ -1022,7 +1038,7 @@ mod tag_pass_tests {
         let dir = Dir::new("flush");
         let (mut lib, note) = before_m31c();
         let mut settings = agents();
-        let pass = tag_pass(&mut lib, &mut settings, dir.path(), t(4), || false);
+        let pass = tag_pass(&mut lib, &mut settings, dir.path(), t(4), true, || false);
         assert_eq!(pass, TagPass::Unrecorded);
         assert!(lib.is_ai_note(note, "agents"), "tagged in memory");
         assert!(!settings.shared_notes_tagged);
@@ -1047,7 +1063,7 @@ mod tag_pass_tests {
         perms.set_readonly(true);
         std::fs::set_permissions(&file, perms).unwrap();
         let mut settings = agents();
-        let pass = tag_pass(&mut lib, &mut settings, dir.path(), t(4), || true);
+        let pass = tag_pass(&mut lib, &mut settings, dir.path(), t(4), true, || true);
         assert_eq!(pass, TagPass::NotRun);
         assert!(!lib.is_ai_note(note, "agents"));
         assert_eq!(
@@ -1063,7 +1079,7 @@ mod tag_pass_tests {
         std::fs::write(&file, b"not json").unwrap();
         let mut broken = McpSettings::load(dir.path());
         broken.allowlist_tag = "agents".into();
-        let pass = tag_pass(&mut lib, &mut broken, dir.path(), t(4), || true);
+        let pass = tag_pass(&mut lib, &mut broken, dir.path(), t(4), true, || true);
         assert_eq!(pass, TagPass::NotRun);
         assert!(!lib.is_ai_note(note, "agents"));
         assert_eq!(std::fs::read(&file).unwrap(), b"not json");
