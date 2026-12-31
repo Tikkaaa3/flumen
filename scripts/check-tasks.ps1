@@ -57,7 +57,10 @@ function Heading([DateTime]$d) {
 $daysToMonday = 1..7 | Where-Object { $today.AddDays($_).DayOfWeek -eq 'Monday' } | Select-Object -First 1
 $nextMonday = $today.AddDays($daysToMonday)
 $nextMonth15 = (Get-Date -Year $today.Year -Month $today.Month -Day 15).Date.AddMonths(1)
-$lastMonth1 = (Get-Date -Year $today.Year -Month $today.Month -Day 1).Date.AddMonths(-1)
+# Plan trip is due tomorrow, and its date menu opens on that day's month, which
+# on the last day of a month is the next one.
+$tomorrow = $today.AddDays(1)
+$lastMonth1 = (Get-Date -Year $tomorrow.Year -Month $tomorrow.Month -Day 1).Date.AddMonths(-1)
 
 function Get-Dump([string]$dir) {
     $dump = & "$examples\dump.exe" $dir 2>$null
@@ -310,7 +313,7 @@ Check ($sinceCheck -ge 400 -and $sinceCheck -le 1500) "it moved after the checkm
 
 $dated = Find-Snap { $_.View -eq 'all' -and $_.Count -eq 5 -and $_.Rows[3].Overdue }
 $expectDated = "Call mum {} $(Day $nextMonday) () | Write report {} $(Day $nextMonth15) () | Pay rent {} - () | Plan trip {overdue} $(Day $lastMonth1) () | [Done] Buy milk {done} - ()"
-Check ((Show-Rows $dated) -eq $expectDated) "the date menu sets Next Monday, the 15th of next month from the grid, Clear, and the 1st of last month, which shows overdue ($(Show-Rows $dated))"
+Check ((Show-Rows $dated) -eq $expectDated) "the date menu sets Next Monday, the 15th of next month from the grid, Clear, and the 1st of the month before its own, which shows overdue ($(Show-Rows $dated))"
 $todayView = @($snaps | Where-Object { $_.View -eq 'today' })[-1]
 Check ((Show-Rows $todayView) -eq "[$(Heading $lastMonth1)] Plan trip {overdue} $(Day $lastMonth1) ()") "Today lists what is due today or earlier, under its day's heading ($(Show-Rows $todayView))"
 $upView = @($snaps | Where-Object { $_.View -eq 'upcoming' -and $_.Count -eq 2 })[0]
