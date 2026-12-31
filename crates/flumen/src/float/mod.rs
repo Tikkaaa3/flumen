@@ -677,7 +677,10 @@ impl Float {
                 }
                 let _ = self.hotkeys.set(None);
                 self.hotkey = HotkeyStatus::Off;
-                if self.launched_hidden && platform::is_hidden(self.main) {
+                if platform::STAYS_IN_DOCK {
+                    // The Dock brings a hidden main window back.
+                    self.tray = None;
+                } else if self.launched_hidden && platform::is_hidden(self.main) {
                     // Flumen was launched silently in the tray (e.g. for MCP):
                     // keep a minimal tray icon (Open Flumen / Quit Flumen) so the
                     // user can reach or quit Flumen without popping the window.

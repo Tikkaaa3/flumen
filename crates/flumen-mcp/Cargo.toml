@@ -26,6 +26,10 @@ windows = { version = "=0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Only for a Mac build, so nothing here changes what a Windows build has.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "=0.2.191"
+
 [target.'cfg(windows)'.dev-dependencies]
 # A pipe server of the tests' own.
 windows = { version = "=0.62.2", features = ["Win32_Storage_FileSystem"] }

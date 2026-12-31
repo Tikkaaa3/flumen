@@ -13,6 +13,7 @@ mod menu;
 mod missing;
 mod notices;
 mod open;
+mod pipe;
 mod quit;
 mod sound;
 mod system;
@@ -36,6 +37,7 @@ pub use notices::{
     register_toasts, sync_scheduled_toasts,
 };
 pub use open::hear_files;
+pub use pipe::PipeServer;
 pub use quit::{ask_session_end, guard_session_end, session_end_answered, set_saves_failing};
 pub use sound::{HAS_VOICES, open_voice_settings, play_wav, speak, voices};
 pub use system::{

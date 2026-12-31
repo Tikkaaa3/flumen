@@ -1,15 +1,9 @@
-//! What Flumen can't do on a Mac yet. Each stand-in here does nothing, or
-//! says that it can't, so the rest of the app builds and runs without it.
-//! None pretends to have worked. One leaves this file when its real code
-//! comes.
-
-use std::path::Path;
+//! What Flumen can't do on a Mac yet. Each stand-in here does nothing, so
+//! the rest of the app builds and runs without it. None pretends to have
+//! worked. One leaves this file when its real code comes.
 
 use super::Hwnd;
 use crate::platform::{Cursor, Foreground, Monitor, OsSender, PhysRect};
-
-/// The reason given where the app shows one.
-const NOT_YET: &str = "Flumen can’t do this on a Mac yet.";
 
 // The main window.
 
@@ -53,25 +47,7 @@ pub fn serve_toast_click() -> i32 {
     1
 }
 
-// AI apps. `HAS_AI_APPS` keeps the bridge from starting.
-
-/// The way in for AI apps, which never opens on a Mac.
-pub struct PipeServer;
-
-impl PipeServer {
-    pub fn start(
-        _data_dir: &Path,
-        _handler: impl Fn(Vec<u8>) -> Vec<u8> + Send + 'static,
-    ) -> Result<PipeServer, String> {
-        Err(NOT_YET.into())
-    }
-
-    pub fn is_alive(&self) -> bool {
-        false
-    }
-
-    pub fn stop(self) {}
-}
+// AI apps. `HAS_AI_APPS` keeps them off.
 
 pub mod path_env {
     pub fn allow(_allowed: bool) {}

@@ -89,6 +89,7 @@ struct Args {
     no_companion: bool,
     /// `--tray` launches Flumen silently in the system tray with the main
     /// window hidden and without stealing focus (used by the `--mcp` bridge).
+    /// On a Mac it waits in the Dock.
     start_in_tray: bool,
     hotkey_taken: Vec<Hotkey>,
     slow_loads: Option<Duration>,
@@ -205,7 +206,7 @@ impl Args {
                 }
                 Some("--no-activate") => no_activate = true,
                 Some("--no-companion") => no_companion = true,
-                Some("--tray") => start_in_tray = platform::HAS_COMPANION,
+                Some("--tray") => start_in_tray = true,
                 Some("--hotkey-taken") => {
                     let hotkey = args
                         .next()
@@ -409,7 +410,8 @@ fn main() {
     // `flumen.exe --mcp` is the MCP bridge an AI app starts once the user
     // connects it in Settings. It speaks MCP on stdin and stdout and never
     // opens a window, takes the single-instance claim, or opens the store.
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
+    // Without AI apps there is no bridge either, whatever `mcp.json` says.
+    if platform::HAS_AI_APPS && std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
         let rest = std::env::args_os().skip(2).collect();
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("flumen.exe"));
         // The bridge serves the `flumen` skill, rendered here, where the

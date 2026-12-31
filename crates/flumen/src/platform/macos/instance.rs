@@ -3,7 +3,7 @@
 
 use std::fs::{File, TryLockError};
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 
 use crate::platform::{OsEvent, OsSender};
@@ -45,7 +45,7 @@ pub struct RunningInstance(File);
 pub fn claim_instance(data_dir: &Path) -> Instance {
     match lock(&lock_path(data_dir)) {
         Ok(Locked::Now(file)) => {
-            let writes = Writes::to(&file);
+            let writes = Writes::to(&file, libc::NOTE_WRITE);
             if let Err(error) = &writes {
                 eprintln!("flumen: a second launch won't bring this one forward: {error}");
             }
@@ -105,12 +105,15 @@ impl RunningInstance {
     }
 }
 
-/// Hears each write to a file, those since it was made too.
+/// Hears what happens to a file or a folder, from the moment it was made. The
+/// file must stay open.
 #[derive(Debug)]
-struct Writes(OwnedFd);
+pub(super) struct Writes(OwnedFd);
 
 impl Writes {
-    fn to(file: &File) -> io::Result<Writes> {
+    /// `what` are the `NOTE_` flags to hear of. A folder is written to when
+    /// something is added to it or taken from it.
+    pub(super) fn to(file: &File, what: u32) -> io::Result<Writes> {
         // SAFETY: makes a queue, or gives -1.
         let queue = unsafe { libc::kqueue() };
         if queue < 0 {
@@ -122,7 +125,7 @@ impl Writes {
             ident: file.as_raw_fd() as usize,
             filter: libc::EVFILT_VNODE,
             flags: libc::EV_ADD | libc::EV_CLEAR,
-            fflags: libc::NOTE_WRITE,
+            fflags: what,
             data: 0,
             udata: std::ptr::null_mut(),
         };
@@ -143,9 +146,9 @@ impl Writes {
         }
     }
 
-    /// Waits for the next write, however long it takes. Several since the
-    /// last one count as one.
-    fn wait(&self) -> io::Result<()> {
+    /// Waits for the next one, however long it takes. Several since the last
+    /// one count as one.
+    pub(super) fn wait(&self) -> io::Result<()> {
         loop {
             // SAFETY: every field may be zero, and the call fills it in.
             let mut write: libc::kevent = unsafe { std::mem::zeroed() };
@@ -168,6 +171,13 @@ impl Writes {
                 return Err(error);
             }
         }
+    }
+}
+
+/// Ready to read once there is something to hear.
+impl AsRawFd for Writes {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
     }
 }
 

@@ -50,6 +50,9 @@ pub mod pipe {
     pub use crate::platform::{
         ANSWER_WAIT, MAX_FRAME_BYTES, PipeClient, mcp_pipe_name, spawn_flumen_in_tray,
     };
+    /// Flumen's own end uses the same pieces on a Mac.
+    #[cfg(target_os = "macos")]
+    pub use crate::platform::{Link, current_user, ready};
 
     /// Whether AI apps are on in `<data_dir>/mcp.json`. A missing or broken
     /// file is off, so nothing starts Flumen for a folder that never turned it on.
