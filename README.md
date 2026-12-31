@@ -1,6 +1,6 @@
 # Flumen
 
-Flumen is a local notebook for **Windows 11 x64**. Write on a page, sketch a diagram on an infinite canvas, or open a PDF beside your notes. Turn a question into a flashcard where you wrote it, then review it without leaving the notebook.
+Flumen is a local notebook for **Windows** (64-bit). Write on a page, sketch a diagram on an infinite canvas, or open a PDF beside your notes. Turn a question into a flashcard where you wrote it, then review it without leaving the notebook.
 
 A version for the **Mac** is in the works and has no download yet. [On a Mac](#on-a-mac) says what it leaves out.
 
@@ -26,7 +26,7 @@ From 1.0.1, GitHub builds each installer from this repository's release tag ([In
 gh attestation verify .\Flumen-<version>-setup.exe -R Tikkaaa3/flumen --signer-workflow Tikkaaa3/flumen/.github/workflows/installer.yml --source-ref refs/tags/flumen-v<version>
 ```
 
-Windows 10 is untested. There is no Mac download yet, and there are no Linux builds. To build the installer yourself, see [Build from source](#build-from-source).
+Flumen is made for Windows 11. It also works on Windows 10 (version 1903 or later), but is tested less there. There is no Mac download yet, and there are no Linux builds. To build the installer yourself, see [Build from source](#build-from-source).
 
 ## On a Mac
 
