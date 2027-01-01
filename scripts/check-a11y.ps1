@@ -106,6 +106,11 @@ if (-not $Walk) {
 }
 $checks = @{ Settle = $checks.Settle; Hold = $checks.Hold; Quick = $checks.Quick; Walk = @($checks.Walks | Where-Object { $_.Name -eq $Walk })[0] }
 if (-not $checks.Walk) { throw "no walk named $Walk" }
+# The due date menu opens on the month it is now.
+$month = (Get-Date).ToString('MMMM', [Globalization.CultureInfo]::InvariantCulture)
+foreach ($stop in $checks.Walk.Stops) {
+    if ($stop.Has) { $stop.Has = @($stop.Has | ForEach-Object { $_.Replace('{month}', $month) }) }
+}
 # A stop with a Last is a round of a menu, a popover or a dialog: where the
 # focus is as it opens, Shift+Tab from there to its last control and Tab on
 # to its first, so neither leaves it, and where Escape gives the keys back.

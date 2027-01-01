@@ -4,7 +4,8 @@
 # 2, the one left open. Keys are as in scripts/keyboard/inventory.psd1, and
 # tab*3 is Tab three times. Has lists elements as
 # 'ControlType "Name" state...', where a state is on, off, selected,
-# unselected, expanded, collapsed, disabled, value=<text>, or focused.
+# unselected, expanded, collapsed, disabled, value=<text>, or focused, and
+# {month} in a name is the English name of the month it is now.
 # Focus is the element UIA reports as focused once the keys have run, and
 # Description that element's description.
 # A Quick stop reads the focus alone. A stop with a Last is a round of a
@@ -42,7 +43,7 @@
             Focus = 'Button "Plan Call mom"' }
         @{ Name = 'Tasks, due date menu'; Keys = @('tab', 'tab', 'tab', 'enter', 'wait:date-tomorrow')
             Has = 'Button "Today"', 'Button "Tomorrow"', 'Button "Next Mon"',
-            'Button "Last month"', 'Button "Next month"', 'Button "1 December"'
+            'Button "Last month"', 'Button "Next month"', 'Button "1 {month}"'
             Focus = 'Button "Due date: No date" expanded' }
         @{ Name = 'Tasks, due date menu item'; Keys = @('tab')
             Focus = 'Button "Today"' }
