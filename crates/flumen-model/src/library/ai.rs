@@ -2907,6 +2907,11 @@ fn place_label(
     let id = match label {
         Some(id) => {
             tx.resize_box(id, room, None);
+            // A shape that moved left its label behind. Away from its shape
+            // the label is a box with a bold title, which measures wider.
+            if shape_label(tx.document(), shape) != Some(id) {
+                tx.move_box(id, [(l + (w - room) / 2.).max(l), t + h / 2.]);
+            }
             if let Some(copies) = copies {
                 tx.replace_box_blocks(id, copies);
             }
