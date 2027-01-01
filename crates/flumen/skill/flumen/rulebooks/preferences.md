@@ -43,6 +43,7 @@ By what the user's words are about:
 ## Following them
 
 - Follow every Always line, in every task.
+- `context` names the topics there are, as `preference_topics`: `"Git"` is the note `AI/Preferences/Git`.
 - Read a topic when you do that kind of work, before you start it: `{{call:read note="AI/Preferences/Git"}}` before a commit, `AI/Preferences/Rust` before you write Rust. Not when its subject only comes up: flashcards about Rust don't need `AI/Preferences/Rust`.
 - When two disagree, the first here wins: what the user tells you now; the `Index` of the project or folder you work in, its `## Preferences` too; a topic, for its work; Always; `AI/Index`.
 - A date or a name in an example only shows the form. When Always says "Write dates like 26 Nov 2026", write that, even where an `Index` shows 2026-11-26.

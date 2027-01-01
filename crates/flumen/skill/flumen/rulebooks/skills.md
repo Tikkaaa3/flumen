@@ -4,9 +4,9 @@ The `AI/Skills/` folder holds the user's own skills. Flumen copies each one into
 
 ## How a skill is kept
 
-- One folder per skill, directly in `AI/Skills/`: `AI/Skills/Release`, `AI/Skills/Weekly review`.
+- One folder per skill, directly in `AI/Skills/`: `AI/Skills/release`, `AI/Skills/Weekly review`.
 - The folder's `Index` is the skill's main file. Its first line is the skill's description: what it does and when to use it. An app reads that line to decide when to load the skill.
-- The folder's other notes are the skill's rulebooks, read only when the `Index` points to them: `AI/Skills/Release/Installer`.
+- The folder's other notes are the skill's rulebooks, read only when the `Index` points to them: `AI/Skills/release/Installer`.
 - A folder without an `Index` is not a skill yet.
 - Every time you save to a skill, tell the user in one line what you saved.
 - `AI/Skills/Index` itself only says what the folder is for. It is not a skill.
@@ -16,20 +16,20 @@ The `AI/Skills/` folder holds the user's own skills. Flumen copies each one into
 Write one only when the user asks. A skill is instructions for every AI app the user has, so put in it only what the user said or agreed to.
 
 1. Check it doesn't exist: `{{call:browse folder="Skills"}}`.
-2. Pick a short folder name that says the job: `Release`, not `My release process skill`.
+2. Pick a short folder name that says the job, best in lowercase letters, digits and hyphens: `release` or `code-review`, not `My release process skill`. The apps know the skill by that name. Flumen turns any other name into one: `Weekly review` is `weekly-review` there. Don't rename a folder the user has for this.
 3. Write the `Index`:
-   - Line 1: one sentence on what it does and when to use it, under 200 characters. "Use when the user asks to release a new version: bump the version, build, tag, and write the release notes."
+   - Line 1: one or two sentences on what it does and when to use it, about 150 to 350 characters and never over 1,024, without `<` or `>`. Name the words and kinds of work that should bring the skill up. "Use when the user asks to release, ship or publish a new version, or whether one is ready: bump the version, build, tag, write the release notes, and test the installer."
    - Then the steps, short and numbered, in plain words that any model can follow. Give a concrete example where a step could be read two ways.
-   - Keep it under about 100 lines. Move long detail into a rulebook note, and name it in the `Index` by its title and `.md`: "For the installer, read `Installer.md`."
+   - Aim for 100 to 150 lines, and never go over 500 lines or about 5,000 tokens. Move long detail into a rulebook note, and name it in the `Index` by its title and `.md`: "For the installer, read `Installer.md`."
 4. Make it:
 <!-- only command -->
-   - Write the text to a `.flumen-<random>.md` file, as `SKILL.md` says, then run `{{call:create_page title="Index" folder="AI/Skills/Release" markdown="@.flumen-<random>.md"}}`.
+   - Write the text to a `.flumen-<random>.md` file, as `SKILL.md` says, then run `{{call:create_page title="Index" folder="AI/Skills/release" markdown="@.flumen-<random>.md"}}`.
 <!-- end -->
 <!-- only mcp -->
-   - `{{call:create_page title="Index" folder="AI/Skills/Release" markdown="Use when the user asks to release a new version: bump the version, build, tag, and write the release notes.\n\n1. Bump the version in Cargo.toml."}}`
+   - `{{call:create_page title="Index" folder="AI/Skills/release" markdown="Use when the user asks to release, ship or publish a new version, or whether one is ready: bump the version, build, tag, write the release notes, and test the installer.\n\n1. Bump the version in Cargo.toml."}}`
 <!-- end -->
-5. Make each rulebook the same way, in the same folder, with its own title, such as `Installer` in `AI/Skills/Release`.
-6. Tell the user: "Saved the skill to AI/Skills/Release. Flumen copies it into your connected AI apps; they load it from their next session."
+5. Make each rulebook the same way, in the same folder, with its own title, such as `Installer` in `AI/Skills/release`.
+6. Tell the user: "Saved the skill to AI/Skills/release. Flumen copies it into your connected AI apps; they load it from their next session."
 
 ## Changing a skill
 

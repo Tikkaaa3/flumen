@@ -21,6 +21,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use flumen_model::AiTopic;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use super::McpCommand;
 use super::block;
@@ -394,22 +396,65 @@ fn user_skill_dirs(skills_dir: &Path) -> Vec<String> {
 // The user's skills
 // ---------------------------------------------------------------------------
 
-/// A folder name as an Agent Skills `name`: lowercase letters, digits,
-/// and single hyphens, at most 64 characters. `None` when nothing is left.
+/// A folder name as an Agent Skills `name`: `a-z`, `0-9` and single
+/// hyphens, at most 64 characters, so `code-review` stays as it is. Accents
+/// go (`Résumé` is `resume`). A name with letters that have no such form,
+/// as in Japanese, ends in a hash of it, so two of them stay apart and each
+/// keeps its name. `None` when it has no letter or digit.
 pub fn skill_slug(folder: &str) -> Option<String> {
     let mut slug = String::new();
-    for ch in folder.chars().flat_map(char::to_lowercase) {
-        if ch.is_alphanumeric() {
-            slug.push(ch);
-        } else if !slug.is_empty() && !slug.ends_with('-') {
-            slug.push('-');
+    let mut lost = false;
+    for ch in folder.nfkd().flat_map(char::to_lowercase) {
+        match ch {
+            'a'..='z' | '0'..='9' => slug.push(ch),
+            'ı' => slug.push('i'),
+            'ł' => slug.push('l'),
+            'ø' => slug.push('o'),
+            'đ' | 'ð' => slug.push('d'),
+            'ß' => slug.push_str("ss"),
+            'æ' => slug.push_str("ae"),
+            'œ' => slug.push_str("oe"),
+            'þ' => slug.push_str("th"),
+            ch if is_combining_mark(ch) => {}
+            ch => {
+                lost |= ch.is_alphanumeric();
+                if !slug.is_empty() && !slug.ends_with('-') {
+                    slug.push('-');
+                }
+            }
         }
     }
-    let mut slug: String = slug.trim_end_matches('-').chars().take(NAME_MAX).collect();
-    while slug.ends_with('-') {
-        slug.pop();
+    let end = match lost {
+        true => {
+            let name: String = folder.trim().nfc().flat_map(char::to_lowercase).collect();
+            let hash = Sha256::digest(name.as_bytes());
+            if slug.is_empty() {
+                slug.push_str("skill");
+            }
+            format!(
+                "-{:02x}{:02x}{:02x}{:02x}",
+                hash[0], hash[1], hash[2], hash[3]
+            )
+        }
+        false => String::new(),
+    };
+    // All of it is ASCII, so a byte is a character.
+    slug.truncate(NAME_MAX - end.len());
+    let slug = slug.trim_end_matches('-');
+    (!slug.is_empty()).then(|| format!("{slug}{end}"))
+}
+
+/// A skill's name as its frontmatter writes it: quoted where YAML could
+/// read a number, a date, or a yes or no in it.
+fn yaml_name(slug: &str) -> String {
+    let word = matches!(
+        slug,
+        "true" | "false" | "yes" | "no" | "on" | "off" | "y" | "n" | "null"
+    );
+    match word || slug.starts_with(|ch: char| ch.is_ascii_digit()) {
+        true => yaml_quoted(slug),
+        false => slug.to_owned(),
     }
-    (!slug.is_empty()).then_some(slug)
 }
 
 /// A note title as a file name that works on Windows: no `<>:"/\|?*` or
@@ -479,7 +524,8 @@ fn description(index: &str, folder: &str) -> String {
 /// `description` frontmatter, and each other note as `<title>.md`.
 pub fn user_skill_files(skill: &UserSkill, slug: &str) -> Vec<(String, String)> {
     let mut main = format!(
-        "---\nname: {slug}\ndescription: {}\n---\n\n",
+        "---\nname: {}\ndescription: {}\n---\n\n",
+        yaml_name(slug),
         yaml_quoted(&description(&skill.index, &skill.folder))
     );
     main.push_str(skill.index.trim_end());
@@ -1365,6 +1411,88 @@ mod tests {
                 .1
                 .contains("The user's Notes skill")
         );
+    }
+
+    #[test]
+    fn a_skills_name_is_plain_ascii_and_its_own() {
+        for (folder, name) in [
+            ("code-review", "code-review"),
+            ("Code Review", "code-review"),
+            ("Résumé", "resume"),
+            // The same letters, each accent a character of its own.
+            ("Re\u{301}sume\u{301}", "resume"),
+            ("İş Planı", "is-plani"),
+            ("Übergröße", "ubergrosse"),
+            ("Łódź", "lodz"),
+            ("🚀 Ship", "ship"),
+        ] {
+            assert_eq!(skill_slug(folder).as_deref(), Some(name), "{folder}");
+        }
+        // No letter of these has an ASCII form: each gets a name that stays
+        // the same, whatever its case, and isn't another's.
+        let names: Vec<String> = ["週報", "週報 v2", "日報 v2", "Обзор кода", "주간 보고"]
+            .iter()
+            .map(|folder| skill_slug(folder).unwrap())
+            .collect();
+        assert!(names[0].starts_with("skill-"), "{names:?}");
+        assert!(names[1].starts_with("v2-"), "{names:?}");
+        assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
+        assert_eq!(skill_slug("обзор КОДА").as_ref(), Some(&names[3]));
+        let long = skill_slug(&format!("{}週", "a-".repeat(60))).unwrap();
+        for name in names.iter().chain([&long]) {
+            assert!(
+                name.len() <= NAME_MAX
+                    && name.split('-').all(|part| !part.is_empty()
+                        && part.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9'))),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_yaml_could_misread_is_quoted() {
+        for (slug, written) in [
+            ("code-review", "name: code-review\n"),
+            ("2026", "name: \"2026\"\n"),
+            ("2026-12-01", "name: \"2026-12-01\"\n"),
+            ("on", "name: \"on\"\n"),
+        ] {
+            let skill = UserSkill {
+                folder: slug.into(),
+                index: "Use it.".into(),
+                notes: vec![],
+            };
+            let main = &user_skill_files(&skill, slug)[0].1;
+            assert!(main.contains(written), "{main}");
+        }
+    }
+
+    #[test]
+    fn a_long_description_and_body_reach_the_apps_whole() {
+        let main = |line: &str, body: &str| {
+            let skill = UserSkill {
+                folder: "code-review".into(),
+                index: format!("{line}\n\n{body}"),
+                notes: vec![],
+            };
+            user_skill_files(&skill, "code-review")[0].1.clone()
+        };
+        let body: String = (1..=600).map(|n| format!("{n}. Step.\n")).collect();
+        for length in [199, 350, 1_024] {
+            let line = "é".repeat(length);
+            let text = main(&line, &body);
+            assert!(
+                text.contains(&format!("description: \"{line}\"\n")),
+                "{length}"
+            );
+            assert!(text.ends_with("600. Step.\n"));
+        }
+        // Over the limit the apps would refuse the skill, so its
+        // description is cut. The body still has the whole line.
+        let line = "é".repeat(1_100);
+        let text = main(&line, "");
+        assert!(text.contains(&format!("description: \"{}\"\n", "é".repeat(1_024))));
+        assert!(text.contains(&line));
     }
 
     /// Every switch on, as most connections are.
