@@ -667,9 +667,9 @@ mod tests {
     use std::sync::{Arc, OnceLock};
 
     use flumen_model::{
-        BoxSide, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasNodeSpec, CanvasShapeSpec, CanvasSpec,
-        Change, Head, LabelAt, Library, LineStyle, Look, ShapeKind, ShapeLabel, Snapshot,
-        Timestamp,
+        BoxSide, CanvasEdgeEndSpec, CanvasEdgeSpec, CanvasNodeSpec, CanvasOps, CanvasShapeSpec,
+        CanvasShapeUpdate, CanvasSpec, Change, Head, LabelAt, Library, LineStyle, Look, ShapeKind,
+        ShapeLabel, Snapshot, Timestamp,
     };
     use gpui::TextSystem;
 
@@ -952,6 +952,63 @@ mod tests {
             )],
         });
         assert_eq!(crossings, vec![]);
+    }
+
+    /// A label is plain text, and a box away from a shape has a bold title.
+    /// A label its moved shape left behind is measured as the label it is.
+    #[test]
+    fn a_moved_shape_keeps_its_labels_size_and_place() {
+        let text = text_system();
+        let measure = |doc: &Document, id: BoxId| measure_box(doc, id, &text);
+        let now = Timestamp::from_millis(2000);
+        for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Diamond] {
+            let (mut lib, created, _) = checked(CanvasSpec {
+                nodes: vec![],
+                shapes: vec![shape_spec(
+                    "ask",
+                    kind,
+                    [0., 0.],
+                    [100., 60.],
+                    "Warm minimum?",
+                )],
+                edges: vec![],
+            });
+            let (shape, label) = created.shape_labels[0];
+            // The label's width, and where it sits on its shape.
+            let placed = |lib: &Library<Vec<Vec<Change>>>| {
+                let doc = lib.shown(created.space_id).unwrap();
+                let node = doc.textbox(label).unwrap();
+                let at = doc.shape(shape).unwrap().at();
+                let [x, y] = node.origin();
+                (node.width(), [x - at[0], y - at[1]])
+            };
+            let before = placed(&lib);
+            for width in [None, Some(40.)] {
+                let ops = CanvasOps {
+                    update_shapes: vec![CanvasShapeUpdate {
+                        id: shape,
+                        x: Some(5000. + width.unwrap_or(0.)),
+                        y: Some(5000.),
+                        width,
+                        height: None,
+                        angle: None,
+                        look: None,
+                        layer: None,
+                        label: None,
+                        title: None,
+                    }],
+                    ..CanvasOps::default()
+                };
+                lib.apply_ai_canvas_ops(created.space_id, "ai", None, ops, &measure, now)
+                    .unwrap();
+                let (wide, [x, y]) = placed(&lib);
+                assert_eq!(wide, before.0, "{kind:?} {width:?}");
+                assert!(
+                    (x - before.1[0]).abs() < 1. && (y - before.1[1]).abs() < 1.,
+                    "{kind:?} {width:?}: {x} {y}, not {before:?}"
+                );
+            }
+        }
     }
 
     #[test]
