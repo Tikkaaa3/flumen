@@ -34,11 +34,10 @@ The Mac version isn't finished, so for now it runs only when you [build it from 
 
 - calendars, both `.ics` feeds and Google Calendar
 - the companion, with its shortcut to capture from another app
-- AI apps, and the `flumen` command
 
 The Mac version shows no buttons or settings for them. Shortcuts take **Command** in place of `Ctrl`, with a few exceptions, and Command+/ lists them all.
 
-Backups work on both systems. The Mac version leaves your calendars, your companion settings and what you share with AI apps as Windows saved them, so they are still there when you go back. It asks before a note moves into a folder shared with AI apps, as on Windows. A backup never holds your Google sign-in, so on another PC you sign in to Google Calendar again.
+Backups work on both systems. The Mac version leaves your calendars and your companion settings as Windows saved them, so they are still there when you go back. The notes you share with AI apps stay shared, but AI apps see them only after you turn that on in Settings. A backup never holds your Google sign-in, so on another PC you sign in to Google Calendar again.
 
 ## First steps
 
@@ -122,16 +121,16 @@ For a single note, open **Export**. Depending on the note, you can choose Markdo
 
 ## AI apps
 
-AI access is off by default, and the Mac version doesn't have it yet. Flumen can give compatible tools on your PC a shared set of notes, preferences and reusable skills. For example, share a route plan with an assistant and ask it to make a packing list while keeping your journal private.
+AI access is off by default. Flumen can give compatible tools on your computer a shared set of notes, preferences and reusable skills. For example, share a route plan with an assistant and ask it to make a packing list while keeping your journal private.
 
 ### Connect and control access
 
 1. Open **Settings → AI apps** and turn on **Let AI apps use Flumen**. If you already share notes, Flumen first says how many AI apps will see and by which tag, and you can cancel.
-2. Choose **Connect** beside a detected app. Flumen detects Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code with Copilot. Choose the `flumen` command for terminal tools or the built-in Model Context Protocol (MCP) server for MCP clients.
+2. Choose **Connect** beside a detected app. Flumen detects Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code with Copilot. Choose the `flumen` command for terminal tools or the built-in Model Context Protocol (MCP) server for MCP clients. On a Mac, move Flumen to Applications first.
 3. Share individual notes with the configured sharing tag or use **Share with AI** on a folder. Folder sharing also applies to new notes added there.
 4. Set **Shared notes** to **Off**, **Read** or **Read and write**. From **Off**, Flumen asks first when this shares notes. Tasks, the focus timer and moving notes to the Trash have separate controls. AI tools cannot permanently delete notes.
 
-The CLI and MCP bridge talk to Flumen through a local Windows named pipe. Flumen opens no network port for this connection. **An AI app may send what it reads to its own service.** Check the app’s settings before sharing sensitive material.
+The CLI and MCP bridge talk to Flumen through a named pipe on Windows and a local socket on a Mac, which only programs running as you can open. Flumen opens no network port for this connection. **An AI app may send what it reads to its own service.** Check the app’s settings before sharing sensitive material.
 
 ### Projects, preferences and skills
 
@@ -143,7 +142,7 @@ Ask a connected app to set up a Flumen workspace. Preview the proposed folders, 
 
 ### Command line
 
-The Windows installer includes the CLI. After enabling access, run each command separately in PowerShell. Use your own shared note path in the final example.
+The Windows installer and the Mac app include the CLI. After enabling access, run each command separately in PowerShell or Terminal. Use your own shared note path in the final example.
 
 ```powershell
 flumen help
@@ -151,6 +150,8 @@ flumen context
 flumen search query="packing list"
 flumen read note="AI/Projects/Dolomites/Index"
 ```
+
+On a Mac the command is inside the app, and Flumen doesn't add it to your `PATH`. Use its whole path in Terminal, such as `/Applications/Flumen.app/Contents/Helpers/flumen help`.
 
 Use `flumen help <tool>` for the available parameters. See the [bundled skill](crates/flumen/skill/flumen/SKILL.md) and its [rulebooks](crates/flumen/skill/flumen/rulebooks/) for the workflows a connected app can use.
 

@@ -61,9 +61,23 @@ export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=symbols
 # notes. See crates/flumen-mcp/src/data_dir.rs.
 export FLUMEN_INSTALLER_BUILD=1
 # A folder of its own, so the build above never replaces target/release.
-cargo build --release --locked -p flumen --bin flumen --target-dir target/mac-build
+# flumen-cli is the flumen command, which AI apps with a terminal run.
+cargo build --release --locked -p flumen -p flumen-cli --bin flumen --bin flumen-cli \
+    --target-dir target/mac-build
 
 # --- The third-party notices ---
+
+# They list what is in the app, so the command may not hold more than that.
+for crate in flumen flumen-cli; do
+    cargo tree --locked -e normal --prefix none --no-dedupe --target aarch64-apple-darwin \
+        -p "$crate" >"target/mac-build/$crate-crates.txt"
+done
+more=$(grep -v '^flumen-cli ' target/mac-build/flumen-cli-crates.txt |
+    grep -v -x -F -f target/mac-build/flumen-crates.txt || true)
+if [ -n "$more" ]; then
+    echo "The notices would leave out crates only the flumen command has: $more" >&2
+    exit 1
+fi
 
 # The same licences are accepted as for Windows, in installer/about.toml.
 notices="$out/THIRD-PARTY-NOTICES.html"
@@ -100,10 +114,13 @@ as_html() { sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' "$1"; }
 
 app="$out/Flumen.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Frameworks" \
+    "$app/Contents/Resources"
 sed "s/>VERSION</>$version</; s/>BUILD</>$build</" installer/mac/Info.plist >"$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 cp target/mac-build/release/flumen "$app/Contents/MacOS/Flumen"
+# Not beside the app's own program: a Mac takes Flumen and flumen for one name.
+cp target/mac-build/release/flumen-cli "$app/Contents/Helpers/flumen"
 cp target/pdfium/lib/libpdfium.dylib "$app/Contents/Frameworks/"
 cp installer/mac/Flumen.icns "$app/Contents/Resources/"
 cp LICENSE-BINARY.txt "$app/Contents/Resources/LICENSE.txt"
@@ -111,6 +128,8 @@ cp "$notices" "$app/Contents/Resources/"
 
 # What is inside goes first: the app's signature covers it.
 codesign --force --sign - --timestamp=none "$app/Contents/Frameworks/libpdfium.dylib"
+codesign --force --sign - --timestamp=none --identifier app.flumennote.flumen.command \
+    "$app/Contents/Helpers/flumen"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
 
@@ -128,8 +147,10 @@ cp LICENSE-BINARY.txt "$stage/Licenses/LICENSE.txt"
 cp "$notices" "$stage/Licenses/"
 
 # Nothing in it may tell whose computer it was built on. PDFium names the
-# folders of the GitHub machine it was built on, which are nobody's.
-homes=$(LC_ALL=C grep -r -a -h -o '/Users/[A-Za-z0-9._-]*' "$stage" | sort -u | grep -v -x '/Users/runner' || true)
+# folders of the GitHub machine it was built on, and what Flumen tells AI apps
+# has /Users/me and /Users/you as examples, which are nobody's.
+homes=$(LC_ALL=C grep -r -a -h -o '/Users/[A-Za-z0-9._-]*' "$stage" | sort -u |
+    grep -v -x -e '/Users/runner' -e '/Users/me' -e '/Users/you' || true)
 if [ -n "$homes" ]; then
     echo "The app names a home folder: $homes" >&2
     exit 1

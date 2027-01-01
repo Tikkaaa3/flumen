@@ -6281,8 +6281,8 @@ msgstr "Un autre Flumen est encore en cours d’exécution, votre sauvegarde n�
 #. folder's name, such as Flumen. "<time>" stands for the date and time added to
 #. the name; you may translate the word inside the angle brackets.
 #: platform/macos/words.rs
-msgid "Your current data is kept on this Mac in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens."
-msgstr "Vos données actuelles sont conservées sur ce Mac, dans un dossier à côté du dossier de données de Flumen, nommé « {folder}-before-restore-<heure> ». Rien n’est supprimé. Flumen se ferme et se rouvre."
+msgid "Your current data is kept on this Mac in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
+msgstr "Vos données actuelles sont conservées sur ce Mac, dans un dossier à côté du dossier de données de Flumen, nommé « {folder}-before-restore-<heure> ». Rien n’est supprimé. Flumen se ferme et se rouvre ; l’accès des apps d’IA à vos notes reste désactivé jusqu’à ce que vous le réactiviez dans Paramètres, Apps d’IA."
 
 #. A message box shown when Flumen can't start because macOS can't start Metal,
 #. which draws its windows. {error} is the reason, in English.
@@ -6307,11 +6307,11 @@ msgstr ""
 msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.sh."
 msgstr "Les PDF ne peuvent pas s’ouvrir car PDFium est absent. {reason} Dans une version compilée depuis les sources, exécutez scripts/fetch-pdfium.sh."
 
-#. On a Mac, a sentence after opening files that name a tag Flumen never takes
-#. from a file. {tag} is that tag's name, such as ai.
-#: platform/macos/words.rs
-msgid "The tag {tag} was left off. If you want it on a note, add it yourself."
-msgstr "L’étiquette {tag} n’a pas été conservée. Si vous la voulez sur une note, ajoutez-la vous-même."
+#. A sentence after opening files whose notes carried the tag that shares notes
+#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
+#: platform/macos/words.rs platform/windows/words.rs
+msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
+msgstr "L’étiquette {tag} n’a pas été conservée ; étiquetez vous-même les notes pour les partager avec les apps d’IA."
 
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
@@ -6405,12 +6405,6 @@ msgstr ""
 #: platform/windows/words.rs
 msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.ps1."
 msgstr "Les PDF ne peuvent pas s’ouvrir car PDFium est absent. {reason} Dans une version compilée depuis les sources, exécutez scripts/fetch-pdfium.ps1."
-
-#. A sentence after opening files whose notes carried the tag that shares notes
-#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
-#: platform/windows/words.rs
-msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
-msgstr "L’étiquette {tag} n’a pas été conservée ; étiquetez vous-même les notes pour les partager avec les apps d’IA."
 
 #. A bar over the page when the person restores a backup while saves are
 #. failing, with Keep trying and Restore and lose changes.

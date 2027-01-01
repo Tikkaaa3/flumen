@@ -6,7 +6,8 @@ publish.workspace = true
 
 # The `flumen` command: every tool for AI apps as a console command, for AI apps
 # with a terminal. The installer puts it at `<install dir>\bin\flumen.exe`;
-# the app itself stays the window program `<install dir>\flumen.exe`.
+# the app itself stays the window program `<install dir>\flumen.exe`. In
+# `Flumen.app` it is `Contents/Helpers/flumen`.
 [[bin]]
 name = "flumen-cli"
 path = "src/main.rs"

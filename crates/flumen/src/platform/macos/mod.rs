@@ -51,6 +51,15 @@ pub use words::{
     pdfium_missing, restore_question, sharing_tag_left_off,
 };
 
+/// The folder of the `flumen` command stays out of the PATH, which on a Mac
+/// is set in the person's own shell files. AI apps get the command's whole
+/// path instead (`mcp::connect::flumen_command`).
+pub mod path_env {
+    pub fn allow(_allowed: bool) {}
+
+    pub fn add_command_folder() {}
+}
+
 /// Whether the floating companion, its tray icon and the global hotkey run
 /// here. A launch on a Mac is one with `--no-companion`.
 pub const HAS_COMPANION: bool = false;
@@ -59,10 +68,8 @@ pub const HAS_COMPANION: bool = false;
 /// what notes from Windows hold of them as it is.
 pub const HAS_CALENDARS: bool = false;
 
-/// Whether AI apps can reach Flumen here. A Mac leaves what notes from
-/// Windows hold for them as it is, and asks or says so when a note gets
-/// shared.
-pub const HAS_AI_APPS: bool = false;
+/// Whether AI apps can reach Flumen here.
+pub const HAS_AI_APPS: bool = true;
 
 /// The red, yellow and green buttons are the system's own, over the left
 /// end of the title row.

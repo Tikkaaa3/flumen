@@ -24,7 +24,8 @@ pub fn restore_question(folder: &str) -> String {
     trf!(
         "Your current data is kept on this Mac in a folder beside Flumen’s \
          data folder, named \"{folder}-before-restore-<time>\". Nothing is \
-         deleted. Flumen closes and reopens.",
+         deleted. Flumen closes and reopens, with AI apps’ access to your \
+         notes off until you turn it on again in Settings, AI apps.",
         folder = folder
     )
 }
@@ -47,11 +48,10 @@ pub fn pdfium_missing(reason: &str) -> String {
     )
 }
 
-/// When an opened file named `tag`. It shares a note with the AI apps
-/// Flumen has on Windows, so a file can't put it on a note here either.
+/// When an opened file named `tag`, which shares a note with AI apps.
 pub fn sharing_tag_left_off(tag: &str) -> String {
     trf!(
-        "The tag {tag} was left off. If you want it on a note, add it yourself.",
+        "The tag {tag} was left off; tag notes yourself to share them with AI apps.",
         tag = tag
     )
 }

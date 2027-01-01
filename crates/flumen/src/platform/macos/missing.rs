@@ -47,14 +47,6 @@ pub fn serve_toast_click() -> i32 {
     1
 }
 
-// AI apps. `HAS_AI_APPS` keeps them off.
-
-pub mod path_env {
-    pub fn allow(_allowed: bool) {}
-
-    pub fn add_command_folder() {}
-}
-
 // The companion: its windows, the monitors they rest on, and the pointer.
 // `HAS_COMPANION` keeps all of it from running.
 

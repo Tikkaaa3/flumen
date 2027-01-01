@@ -6201,8 +6201,8 @@ msgstr "다른 Flumen이 아직 실행 중이어서 백업이 복원되지 않�
 #. folder's name, such as Flumen. "<time>" stands for the date and time added to
 #. the name; you may translate the word inside the angle brackets.
 #: platform/macos/words.rs
-msgid "Your current data is kept on this Mac in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens."
-msgstr "현재 데이터는 이 Mac의 Flumen 데이터 폴더 옆에 “{folder}-before-restore-<시간>”이라는 폴더로 보관됩니다. 아무것도 삭제되지 않습니다. Flumen이 닫혔다가 다시 열립니다."
+msgid "Your current data is kept on this Mac in a folder beside Flumen’s data folder, named \"{folder}-before-restore-<time>\". Nothing is deleted. Flumen closes and reopens, with AI apps’ access to your notes off until you turn it on again in Settings, AI apps."
+msgstr "현재 데이터는 이 Mac의 Flumen 데이터 폴더 옆에 “{folder}-before-restore-<시간>”이라는 폴더로 보관됩니다. 아무것도 삭제되지 않습니다. Flumen이 닫혔다가 다시 열리며, 설정의 AI 앱에서 다시 켤 때까지 AI 앱의 노트 액세스는 꺼집니다."
 
 #. A message box shown when Flumen can't start because macOS can't start Metal,
 #. which draws its windows. {error} is the reason, in English.
@@ -6227,11 +6227,11 @@ msgstr ""
 msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.sh."
 msgstr "PDFium이 없어 PDF를 열 수 없습니다. {reason} 소스에서 빌드한 경우 scripts/fetch-pdfium.sh를 실행하세요."
 
-#. On a Mac, a sentence after opening files that name a tag Flumen never takes
-#. from a file. {tag} is that tag's name, such as ai.
-#: platform/macos/words.rs
-msgid "The tag {tag} was left off. If you want it on a note, add it yourself."
-msgstr "{tag} 태그는 가져오지 않았습니다. 노트에 필요하면 직접 추가하세요."
+#. A sentence after opening files whose notes carried the tag that shares notes
+#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
+#: platform/macos/words.rs platform/windows/words.rs
+msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
+msgstr "{tag} 태그는 가져오지 않았습니다. AI 앱과 공유하려면 노트에 직접 태그를 지정하세요."
 
 #. An item in the menu of Flumen's icon in the Windows notification area: hides
 #. the companion, the small floating bar for quick capture. A verb phrase; keep
@@ -6325,12 +6325,6 @@ msgstr ""
 #: platform/windows/words.rs
 msgid "PDFs can’t open because PDFium is missing. {reason} In a build from source, run scripts/fetch-pdfium.ps1."
 msgstr "PDFium이 없어 PDF를 열 수 없습니다. {reason} 소스에서 빌드한 경우 scripts/fetch-pdfium.ps1을 실행하세요."
-
-#. A sentence after opening files whose notes carried the tag that shares notes
-#. with AI apps: Flumen didn't keep it. {tag} is that tag's name, such as ai.
-#: platform/windows/words.rs
-msgid "The tag {tag} was left off; tag notes yourself to share them with AI apps."
-msgstr "{tag} 태그는 가져오지 않았습니다. AI 앱과 공유하려면 노트에 직접 태그를 지정하세요."
 
 #. A bar over the page when the person restores a backup while saves are
 #. failing, with Keep trying and Restore and lose changes.

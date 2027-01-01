@@ -21,9 +21,11 @@ Only do this for a copy that came straight from the person who makes Flumen.
 
 Good to know
 
-- This is an early version. Calendars, the floating companion and connections
-  to AI apps aren't in the Mac version yet, so Flumen doesn't show them. A
-  backup from Windows keeps what it holds for them.
+- This is an early version. Calendars and the floating companion aren't in the
+  Mac version yet, so Flumen doesn't show them. A backup from Windows keeps what
+  it holds for them.
+- AI apps can read the notes you share, once you turn that on in Settings, AI
+  apps. Flumen has to be in Applications before you connect one.
 - When you set your first reminder, macOS asks at the top right whether Flumen
   may show notifications. Point at the question, click Options, then Allow. A
   click on the question itself counts as a no. Flumen then says so where you set
