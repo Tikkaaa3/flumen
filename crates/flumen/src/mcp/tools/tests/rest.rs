@@ -849,10 +849,6 @@ fn the_pipe_lists_the_tools_and_no_prompts_or_guide() {
 }
 
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "AI apps can't reach Flumen on a Mac yet"
-)]
 fn images_come_in_by_path_get_alt_text_and_are_seen_one_at_a_time() {
     let mut bench = Bench::new();
     let file = bench.host.dir.0.join("shot.png");
@@ -960,9 +956,13 @@ fn images_come_in_by_path_get_alt_text_and_are_seen_one_at_a_time() {
     );
     // A path that holds no image says one thing, whatever is there, and a
     // file that isn't named as an image is never opened.
+    let (missing, settings) = match cfg!(target_os = "macos") {
+        true => ("/no/such/shot.png", "/etc/hosts"),
+        false => (r"C:\no\such\shot.png", r"C:\Windows\win.ini"),
+    };
     let gone = bench.err(
         "create_canvas",
-        json!({ "detail": "full", "canvas": { "nodes": [{ "image": r"C:\no\such\shot.png" }] } }),
+        json!({ "detail": "full", "canvas": { "nodes": [{ "image": missing }] } }),
     );
     assert!(
         gone.starts_with("canvas.nodes[0].image: no PNG, JPEG, GIF, WebP, or BMP image"),
@@ -970,7 +970,7 @@ fn images_come_in_by_path_get_alt_text_and_are_seen_one_at_a_time() {
     );
     let ini = bench.err(
         "edit_canvas",
-        json!({ "detail": "full", "note": "Projects/Flumen/Board", "add_nodes": [{ "image": r"C:\Windows\win.ini" }] }),
+        json!({ "detail": "full", "note": "Projects/Flumen/Board", "add_nodes": [{ "image": settings }] }),
     );
     assert!(
         ini.starts_with("add_nodes[0].image: ") && ini.contains("isn't named as an image"),

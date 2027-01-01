@@ -4533,13 +4533,6 @@ msgstr "डेस्कटॉप IDE"
 msgid "editor"
 msgstr "एडिटर"
 
-#. One way an AI app runs, listed on its row in Settings, AI apps: a desktop
-#. program. Lower case, as it reads inside a list such as "terminal app and
-#. desktop app".
-#: mcp/clients.rs
-msgid "desktop app"
-msgstr "डेस्कटॉप ऐप"
-
 #. One way an AI app runs, listed on its row in Settings, AI apps: an add-on
 #. inside the VS Code editor. "VS Code" is a product name.
 #: mcp/clients.rs
@@ -4551,12 +4544,6 @@ msgstr "VS Code एक्सटेंशन"
 #: mcp/clients.rs
 msgid "IDE extension"
 msgstr "IDE एक्सटेंशन"
-
-#. Shown on an AI app's row in Settings, AI apps, in place of the ways it runs:
-#. Flumen no longer finds the app installed, though it is still connected.
-#: mcp/clients.rs
-msgid "Not found on this PC any more"
-msgstr "अब इस PC पर नहीं मिला"
 
 #. Joins two names into a list, such as "terminal app and desktop app", on an AI
 #. app's row in Settings, AI apps. {first} and {second} are names from the
@@ -4579,12 +4566,6 @@ msgstr "{list} और {last}"
 #: mcp/clients.rs
 msgid "Writes {files}"
 msgstr "इनमें लिखता है: {files}"
-
-#. Shown in Settings, AI apps, after connecting the Claude desktop app. "the
-#. tray" is the Windows notification area; "Chat" is the app's chat tab.
-#: mcp/clients.rs
-msgid "Quit the Claude app from the tray and reopen it to use Flumen in Chat."
-msgstr "Chat में Flumen का उपयोग करने के लिए ट्रे से Claude ऐप बंद करें और उसे फिर से खोलें।"
 
 #. Shown in Settings, AI apps, after connecting an AI app. {app} is its name,
 #. such as Claude Code. A "thread" is a new conversation in that app.
@@ -4877,13 +4858,6 @@ msgstr "{app} कनेक्ट किया गया। {restart}"
 msgid "Disconnected {app}."
 msgstr "{app} डिस्कनेक्ट किया गया।"
 
-#. Shown in Settings, AI apps, after Connect all, when the Claude desktop app
-#. was one of them. {apps} is the app names joined by the list separator, such
-#. as "Claude Code, Codex".
-#: mcp/settings_ui.rs
-msgid "Connected {apps}. Restart those apps (or open a new thread) to use Flumen. Quit the Claude app from the tray and reopen it to use Flumen in Chat."
-msgstr "{apps} कनेक्ट किए गए। Flumen का उपयोग करने के लिए इन ऐप को फिर से शुरू करें (या नया थ्रेड खोलें)। Chat में Flumen का उपयोग करने के लिए ट्रे से Claude ऐप बंद करें और उसे फिर से खोलें।"
-
 #. Shown in Settings, AI apps, after Connect all. {apps} is the app names
 #. joined by the list separator, such as "Claude Code, Codex". A "thread" is a
 #. new conversation in an app.
@@ -4984,12 +4958,6 @@ msgstr "Flumen यह सूची सहेज नहीं सका ({why}); 
 msgid "Let AI apps use Flumen"
 msgstr "AI ऐप को Flumen इस्तेमाल करने दें"
 
-#. The line under the main switch in Settings, AI apps while it is on. "Their
-#. own service" is the AI company each app sends its words to.
-#: mcp/settings_ui.rs
-msgid "AI apps on this PC can reach Flumen. What they read goes to their own service."
-msgstr "इस PC के AI ऐप Flumen तक पहुँच सकते हैं। वे जो पढ़ते हैं, वह उनकी अपनी सेवा को जाता है।"
-
 #. The line under the main switch in Settings, AI apps while it is off. Keep
 #. Claude Code and Cursor as they are: they are app names.
 #: mcp/settings_ui.rs
@@ -5044,12 +5012,6 @@ msgstr "AI ऐप फिर से खोजें"
 #: mcp/settings_ui.rs
 msgid "Apps"
 msgstr "ऐप"
-
-#. The line under the Apps heading in Settings, AI apps. "Connect" is the
-#. button on each app's row.
-#: mcp/settings_ui.rs
-msgid "Found on this PC. Connect adds Flumen to an app and leaves its other settings alone."
-msgstr "इस PC पर मिले। “कनेक्ट करें” किसी ऐप में Flumen जोड़ता है और उसकी बाकी सेटिंग को नहीं छूता।"
 
 #. The line under an AI app's row in Settings, AI apps when Flumen's settings
 #. in that app are from an older Flumen. {detail} is where the app is found,
@@ -5188,17 +5150,110 @@ msgstr "कार्यों की सूची देखें, उन्ह�
 msgid "Read, start, pause or stop a session."
 msgstr "कोई सत्र पढ़ें, शुरू करें, रोकें या समाप्त करें।"
 
-#. Shown in Settings, AI apps when no AI app is installed. Keep the app names
-#. as they are.
-#: mcp/settings_ui.rs
-msgid "No AI apps found on this PC yet. Flumen works with Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code Copilot."
-msgstr "इस PC पर अभी तक कोई AI ऐप नहीं मिला। Flumen इनके साथ काम करता है: Claude Code, Claude ऐप, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf और VS Code Copilot।"
-
 #. Shown in Settings, AI apps while the main switch is off. "Let AI apps use
 #. Flumen" quotes that switch's name.
 #: mcp/settings_ui.rs
 msgid "Turn on Let AI apps use Flumen above so connected apps can reach Flumen."
 msgstr "ऊपर “AI ऐप को Flumen इस्तेमाल करने दें” चालू करें ताकि कनेक्ट किए गए ऐप Flumen तक पहुँच सकें।"
+
+#. The line under the main switch in Settings, AI apps while it is on, on a
+#. Mac. "Their own service" is the AI company each app sends its words to.
+#: mcp/words/macos.rs
+msgid "AI apps on this Mac can reach Flumen. What they read goes to their own service."
+msgstr "इस Mac के AI ऐप Flumen तक पहुँच सकते हैं। वे जो पढ़ते हैं, वह उनकी अपनी सेवा को जाता है।"
+
+#. The line under the Apps heading in Settings, AI apps, on a Mac. "Connect" is
+#. the button on each app's row.
+#: mcp/words/macos.rs
+msgid "Found on this Mac. Connect adds Flumen to an app and leaves its other settings alone."
+msgstr "इस Mac पर मिले। “कनेक्ट करें” किसी ऐप में Flumen जोड़ता है और उसकी बाकी सेटिंग को नहीं छूता।"
+
+#. Shown in Settings, AI apps on a Mac when no AI app is installed. Keep the
+#. app names as they are.
+#: mcp/words/macos.rs
+msgid "No AI apps found on this Mac yet. Flumen works with Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code Copilot."
+msgstr "इस Mac पर अभी तक कोई AI ऐप नहीं मिला। Flumen इनके साथ काम करता है: Claude Code, Claude ऐप, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf और VS Code Copilot।"
+
+#. Shown on an AI app's row in Settings, AI apps on a Mac, in place of the ways
+#. it runs: Flumen no longer finds the app installed, though it is still
+#. connected.
+#: mcp/words/macos.rs
+msgid "Not found on this Mac any more"
+msgstr "अब इस Mac पर नहीं मिला"
+
+#. One way an AI app runs, listed on its row in Settings, AI apps on a Mac: a
+#. program with its own window. Lower case but for the name Mac, as it reads
+#. inside a list such as "terminal app and Mac app".
+#: mcp/words/macos.rs
+msgid "Mac app"
+msgstr "Mac ऐप"
+
+#. Shown in Settings, AI apps on a Mac, after connecting the Claude desktop
+#. app. "Quit" is the command in a Mac app's menu, and ⌘Q its keys; "Chat" is
+#. the app's chat tab.
+#: mcp/words/macos.rs
+msgid "Quit the Claude app (⌘Q) and reopen it to use Flumen in Chat."
+msgstr "Chat में Flumen का उपयोग करने के लिए Claude ऐप बंद करें (⌘Q) और उसे फिर से खोलें।"
+
+#. Shown in Settings, AI apps on a Mac, after Connect all, when the Claude
+#. desktop app was one of them. {apps} is the app names joined by the list
+#. separator, such as "Claude Code, Codex". "Quit" is the command in a Mac
+#. app's menu, and ⌘Q its keys.
+#: mcp/words/macos.rs
+msgid "Connected {apps}. Restart those apps (or open a new thread) to use Flumen. Quit the Claude app (⌘Q) and reopen it to use Flumen in Chat."
+msgstr "{apps} कनेक्ट किए गए। Flumen का उपयोग करने के लिए इन ऐप को फिर से शुरू करें (या नया थ्रेड खोलें)। Chat में Flumen का उपयोग करने के लिए Claude ऐप बंद करें (⌘Q) और उसे फिर से खोलें।"
+
+#. Shown in Settings, AI apps on a Mac, when Connect is pressed in a Flumen
+#. that runs from a disk image or from where a download was opened.
+#. "Applications" is the folder in the Finder: use the name macOS gives it in
+#. your language.
+#: mcp/words/macos.rs
+msgid "AI apps open Flumen from where it is now, and this copy won’t stay there. Move Flumen to the Applications folder, open it from there, then connect again."
+msgstr "AI ऐप Flumen को वहीं से खोलते हैं जहाँ वह अभी है, और यह कॉपी वहाँ नहीं रहेगी। Flumen को “ऐप्लिकेशन” फ़ोल्डर में ले जाएँ, उसे वहाँ से खोलें, फिर दोबारा कनेक्ट करें।"
+
+#. The line under the main switch in Settings, AI apps while it is on. "Their
+#. own service" is the AI company each app sends its words to.
+#: mcp/words/windows.rs
+msgid "AI apps on this PC can reach Flumen. What they read goes to their own service."
+msgstr "इस PC के AI ऐप Flumen तक पहुँच सकते हैं। वे जो पढ़ते हैं, वह उनकी अपनी सेवा को जाता है।"
+
+#. The line under the Apps heading in Settings, AI apps. "Connect" is the
+#. button on each app's row.
+#: mcp/words/windows.rs
+msgid "Found on this PC. Connect adds Flumen to an app and leaves its other settings alone."
+msgstr "इस PC पर मिले। “कनेक्ट करें” किसी ऐप में Flumen जोड़ता है और उसकी बाकी सेटिंग को नहीं छूता।"
+
+#. Shown in Settings, AI apps when no AI app is installed. Keep the app names
+#. as they are.
+#: mcp/words/windows.rs
+msgid "No AI apps found on this PC yet. Flumen works with Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code Copilot."
+msgstr "इस PC पर अभी तक कोई AI ऐप नहीं मिला। Flumen इनके साथ काम करता है: Claude Code, Claude ऐप, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf और VS Code Copilot।"
+
+#. Shown on an AI app's row in Settings, AI apps, in place of the ways it runs:
+#. Flumen no longer finds the app installed, though it is still connected.
+#: mcp/words/windows.rs
+msgid "Not found on this PC any more"
+msgstr "अब इस PC पर नहीं मिला"
+
+#. One way an AI app runs, listed on its row in Settings, AI apps: a desktop
+#. program. Lower case, as it reads inside a list such as "terminal app and
+#. desktop app".
+#: mcp/words/windows.rs
+msgid "desktop app"
+msgstr "डेस्कटॉप ऐप"
+
+#. Shown in Settings, AI apps, after connecting the Claude desktop app. "the
+#. tray" is the Windows notification area; "Chat" is the app's chat tab.
+#: mcp/words/windows.rs
+msgid "Quit the Claude app from the tray and reopen it to use Flumen in Chat."
+msgstr "Chat में Flumen का उपयोग करने के लिए ट्रे से Claude ऐप बंद करें और उसे फिर से खोलें।"
+
+#. Shown in Settings, AI apps, after Connect all, when the Claude desktop app
+#. was one of them. {apps} is the app names joined by the list separator, such
+#. as "Claude Code, Codex".
+#: mcp/words/windows.rs
+msgid "Connected {apps}. Restart those apps (or open a new thread) to use Flumen. Quit the Claude app from the tray and reopen it to use Flumen in Chat."
+msgstr "{apps} कनेक्ट किए गए। Flumen का उपयोग करने के लिए इन ऐप को फिर से शुरू करें (या नया थ्रेड खोलें)। Chat में Flumen का उपयोग करने के लिए ट्रे से Claude ऐप बंद करें और उसे फिर से खोलें।"
 
 #. The text of the move reminder, a Windows notification that comes at a set
 #. interval. {count} is the number of minutes since the last one, such as 45.

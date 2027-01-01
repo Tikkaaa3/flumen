@@ -41,7 +41,7 @@ pub use pipe::PipeServer;
 pub use quit::{ask_session_end, guard_session_end, session_end_answered, set_saves_failing};
 pub use sound::{HAS_VOICES, open_voice_settings, play_wav, speak, voices};
 pub use system::{
-    DOT_FILES_HIDE, apps_with_id, file_identity, idle_ms, name_text, random_token, remote_drive,
+    DOT_FILES_HIDE, apps_with_id, file_identity, idle_ms, name_text, on_own_disks, random_token,
     short_path, stays_put, take_over_details, user_path,
 };
 pub use time::{Instant, local_day, local_time, local_to_timestamp, wall_timer};

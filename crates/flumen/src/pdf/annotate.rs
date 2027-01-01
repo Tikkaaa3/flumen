@@ -1059,11 +1059,15 @@ fn write_swapped_by(
     let mut tries = 0;
     let (temp, mut file) = loop {
         let temp = dir.join(format!(".{name}.flumen-{:016x}.tmp", random()));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
+        let mut new = std::fs::OpenOptions::new();
+        new.write(true).create_new(true);
+        // On a Mac it gets the old one's rights last. Until then it is for
+        // its owner alone, as the old one may be.
+        #[cfg(target_os = "macos")]
+        if path.exists() {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+        }
+        match new.open(&temp) {
             Ok(file) => break (temp, file),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 16 => tries += 1,
             Err(e) => return Err(e),
@@ -1200,6 +1204,33 @@ mod tests {
         write_swapped(&path, b"%PDF-1.4 the new file").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.4 the new file");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_private_pdf_is_private_while_it_is_written_and_a_new_one_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("flumen-pdf-rights-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("paper.pdf");
+        let rights = |info: std::fs::Metadata| info.permissions().mode() & 0o777;
+        let now = || rights(std::fs::metadata(&path).unwrap());
+        let plain = dir.join("plain");
+        std::fs::write(&plain, b"").unwrap();
+        write_swapped(&path, b"new").unwrap();
+        assert_eq!(now(), rights(std::fs::metadata(&plain).unwrap()));
+
+        for kept in [0o600, 0o644] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(kept)).unwrap();
+            write_swapped_by(&path, b"newer", |file, bytes| {
+                assert_eq!(rights(file.metadata()?), 0o600);
+                file.write_all(bytes)
+            })
+            .unwrap();
+            assert_eq!(now(), kept);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

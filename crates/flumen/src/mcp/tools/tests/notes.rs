@@ -1195,10 +1195,6 @@ fn organize_moves_renames_and_tags_several_notes_and_the_trash_takes_them_back()
 }
 
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "AI apps can't reach Flumen on a Mac yet"
-)]
 fn create_page_takes_a_file_a_quick_note_and_the_default_folder() {
     let mut bench = Bench::new();
     // Before setup, with no project and no folder, notes go to AI/.
@@ -1239,21 +1235,27 @@ fn create_page_takes_a_file_a_quick_note_and_the_default_folder() {
     );
     assert_eq!(made["path"], "Projects/Flumen/Meeting notes");
     assert!(markdown(&mut bench, "Projects/Flumen/Meeting notes").contains("- Ship on Friday"));
+    let (settings, missing, picture) = match cfg!(target_os = "macos") {
+        true => ("/etc/hosts", "/no/such/file.md", "/no/such/shot.png"),
+        false => (
+            r"C:\Windows\win.ini",
+            r"C:\no\such\file.md",
+            r"C:\no\such\shot.png",
+        ),
+    };
+    let not_text = format!("file: {settings} isn't named as a text file");
     for (args, starts) in [
         (
             json!({ "file": "notes.md" }),
             "file: give the file's full path",
         ),
-        (
-            json!({ "file": "C:\\Windows\\win.ini" }),
-            "file: C:\\Windows\\win.ini isn't named as a text file",
-        ),
+        (json!({ "file": settings }), not_text.as_str()),
         (
             json!({ "file": "\\\\server\\share\\a.md" }),
             "file: network and device paths aren't allowed",
         ),
         (
-            json!({ "file": "C:\\no\\such\\file.md" }),
+            json!({ "file": missing }),
             "file: no Markdown or text file of up to 2 MB that Flumen can read is at",
         ),
         (
@@ -1266,7 +1268,7 @@ fn create_page_takes_a_file_a_quick_note_and_the_default_folder() {
             "title: it is empty",
         ),
         (
-            json!({ "markdown": "![shot](C:\\no\\such\\shot.png)" }),
+            json!({ "markdown": format!("![shot]({picture})") }),
             "markdown: ",
         ),
     ] {

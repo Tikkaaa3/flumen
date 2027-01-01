@@ -82,8 +82,12 @@ fn runs_as_flumen(exe: &Path, path_dirs: &[PathBuf]) -> bool {
 /// forward slashes (Git Bash reads a backslash as an escape), and the
 /// short 8.3 form when the path holds a space, as PowerShell would need
 /// `& "..."` for a quoted one and Git Bash can't use that. When the volume
-/// has no short names, the path is quoted, which Git Bash and cmd run.
+/// has no short names, the path is quoted, which Git Bash and cmd run. On a
+/// Mac it is one that works in zsh and bash.
 pub fn command_text(exe: &Path) -> String {
+    if cfg!(target_os = "macos") {
+        return super::skill::shell_word(&exe.to_string_lossy());
+    }
     let mut text = exe.to_string_lossy().into_owned();
     if text.contains(' ')
         && let Some(short) = short_path(exe)
@@ -126,7 +130,7 @@ pub fn flumen_command() -> Option<String> {
 pub fn wont_stay() -> Option<String> {
     #[cfg(target_os = "macos")]
     if !std::env::current_exe().is_ok_and(|exe| crate::platform::stays_put(&exe)) {
-        return Some("AI apps open Flumen from where it is now, and this copy won't stay there. Move Flumen to the Applications folder, open it from there, then connect again.".to_owned());
+        return Some(crate::i18n::tr(super::words::WONT_STAY).to_owned());
     }
     None
 }

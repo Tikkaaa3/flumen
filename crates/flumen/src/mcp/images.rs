@@ -1,6 +1,6 @@
 //! Images for the AI apps' tools: what each image in a note is, the
 //! picture itself sized for a model to look at, and images a model adds
-//! from a file on this PC.
+//! from a file on this computer.
 
 use std::collections::BTreeSet;
 use std::io::Cursor;
@@ -15,7 +15,7 @@ use flumen_store::{ImageStore, PutError, read_image_file};
 use serde_json::{Value, json};
 
 use crate::editor::{canvas_image_width, page_image_width, upright_image};
-use crate::platform::remote_drive;
+use crate::mcp::words::{NETWORK_PATH, PICTURE, THIS_COMPUTER};
 
 /// The longest side an image is sent at unless the call asks otherwise:
 /// enough to read a screenshot, and about what vision models take in.
@@ -284,15 +284,11 @@ pub enum Source {
     Stored(ImageHash),
 }
 
-/// Why a network or device path is refused: opening `\\host\share` makes
-/// Windows sign in to that host, which can hand it the user's password
-/// hash.
-pub const NETWORK_PATH: &str =
-    "network and device paths aren't allowed; copy the image to this PC first";
-
 /// What `raw` names: a local file or a stored image, `None` for a web
 /// address (left alone; Flumen doesn't download images), or why it can't be
-/// used: a relative path, a network path, a hash Flumen doesn't have.
+/// used: a relative path, a network path, a hash Flumen doesn't have. A
+/// network or device path is refused as opening `\\host\share` makes Windows
+/// sign in to that host, which can hand it the user's password hash.
 pub fn source_of(raw: &str) -> Result<Option<Source>, String> {
     let raw = raw
         .trim()
@@ -332,7 +328,7 @@ pub fn source_of(raw: &str) -> Result<Option<Source>, String> {
         if local.starts_with(['/', '\\']) {
             return Err(NETWORK_PATH.into());
         }
-        PathBuf::from(local.replace("%20", " "))
+        url_path(local)
     } else if lower.starts_with("data:") {
         return Err(
             "data: images aren't read; save the image to a file and give its full path".into(),
@@ -350,10 +346,37 @@ pub fn source_of(raw: &str) -> Result<Option<Source>, String> {
     }
     match path.is_absolute() {
         true => Ok(Some(Source::File(path))),
-        false => Err(
-            r"the path is relative; give the full path, like C:\Users\you\Pictures\shot.png".into(),
-        ),
+        false => Err(format!(
+            "the path is relative; give the full path, like {PICTURE}"
+        )),
     }
+}
+
+/// The path in a `file:` address, from what follows its three slashes.
+#[cfg(not(target_os = "macos"))]
+fn url_path(local: &str) -> PathBuf {
+    PathBuf::from(local.replace("%20", " "))
+}
+
+/// The path in a `file:` address, from what follows its three slashes. A Mac
+/// writes each byte of a name there as `%` and two digits, unless it is a
+/// plain letter, as `%C3%A9` for an accented e.
+#[cfg(target_os = "macos")]
+fn url_path(local: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let raw = local.as_bytes();
+    let mut path = vec![b'/'];
+    let mut at = 0;
+    while let Some(&byte) = raw.get(at) {
+        let code = raw
+            .get(at + 1..at + 3)
+            .filter(|code| byte == b'%' && code.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|code| std::str::from_utf8(code).ok())
+            .and_then(|code| u8::from_str_radix(code, 16).ok());
+        path.push(code.unwrap_or(byte));
+        at += if code.is_some() { 3 } else { 1 };
+    }
+    PathBuf::from(std::ffi::OsString::from_vec(path))
 }
 
 fn no_such_hash(hex: &str) -> String {
@@ -393,7 +416,7 @@ const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "jfif", "gif", "webp"
 /// which paths exist on the PC.
 fn no_image_at(path: &Path) -> String {
     format!(
-        r"no PNG, JPEG, GIF, WebP, or BMP image of up to 25 MB that Flumen can read is at {}; check the path, or give the full path of an image on this PC, like C:\Users\you\Pictures\shot.png",
+        "no PNG, JPEG, GIF, WebP, or BMP image of up to 25 MB that Flumen can read is at {}; check the path, or give the full path of an image on {THIS_COMPUTER}, like {PICTURE}",
         path.display()
     )
 }
@@ -402,7 +425,9 @@ fn no_image_at(path: &Path) -> String {
 /// and no folder on the way to it (nor the file) is a link that leads to a
 /// network path or such a drive. Checked without following any link, so
 /// nothing here makes Windows sign in to another host.
+#[cfg(not(target_os = "macos"))]
 pub fn stays_local(path: &Path) -> Result<(), String> {
+    use crate::platform::remote_drive;
     use std::path::{Component, Prefix};
     let mut current = path.to_path_buf();
     // A link may lead to another link: follow a few, never round forever.
@@ -451,6 +476,16 @@ pub fn stays_local(path: &Path) -> Result<(), String> {
         }
     }
     Err(NETWORK_PATH.into())
+}
+
+/// Whether `path` stays on this Mac: no folder on the way to it, by itself or
+/// through a link, is on a shared folder of another computer.
+#[cfg(target_os = "macos")]
+pub fn stays_local(path: &Path) -> Result<(), String> {
+    match crate::platform::on_own_disks(path) {
+        true => Ok(()),
+        false => Err(NETWORK_PATH.into()),
+    }
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>, String> {
@@ -628,7 +663,7 @@ pub fn resolve_canvas_images(
         let source = source_of(&raw)
             .map_err(|why| format!("{at} \"{raw}\": {why}"))?
             .ok_or_else(|| {
-                format!("{at} \"{raw}\": give an absolute path to a file on this PC, or the image_hash of an image already in Flumen; Flumen doesn't download images")
+                format!("{at} \"{raw}\": give an absolute path to a file on {THIS_COMPUTER}, or the image_hash of an image already in Flumen; Flumen doesn't download images")
             })?;
         let image = import(store, &source).map_err(|why| format!("{at}: {why}"))?;
         map.insert(
@@ -672,6 +707,22 @@ mod tests {
         assert_eq!(named, ["a1", "a2", "a3", "a4", "a5", "a6"].map(hash));
     }
 
+    /// Which paths those are is `on_own_disks`' to say.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_picture_on_this_mac_is_read() {
+        let dir = std::env::temp_dir().join(format!("flumen-own-picture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.png"), b"x").unwrap();
+        assert_eq!(stays_local(&dir.join("a.png")), Ok(()));
+        std::os::unix::fs::symlink("/dev", dir.join("away")).unwrap();
+        for other in [dir.join("away/a.png"), PathBuf::from("/.vol/1/2.png")] {
+            assert_eq!(read_file(&other), Err(NETWORK_PATH.to_owned()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_link_that_leads_off_this_pc_is_refused() {
@@ -696,19 +747,27 @@ mod tests {
         if std::os::windows::fs::symlink_dir(&dir, &local).is_ok() {
             assert_eq!(stays_local(&local.join("a.png")), Ok(()));
         }
-        assert!(!remote_drive(b'C'));
+        assert!(!crate::platform::remote_drive(b'C'));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "AI apps can't reach Flumen on a Mac yet"
-    )]
     fn image_lines_split_markdown_and_keep_web_images_as_text() {
         let hash = "ab".repeat(32);
+        let (login, address, named) = match cfg!(target_os = "macos") {
+            true => (
+                "/shots/login.png",
+                "file:///My%20Shots/caf%C3%A9%2.png",
+                "/My Shots/caf\u{e9}%2.png",
+            ),
+            false => (
+                r"C:\shots\login.png",
+                "file:///C:/My%20Shots/a.png",
+                "C:/My Shots/a.png",
+            ),
+        };
         let md = format!(
-            "# Shots\n\n![The login](C:\\shots\\login.png)\nBetween\n![web](https://x.test/a.png)\n```\n![in code](C:\\a.png)\n```\n![reuse](flumen-image:{hash})\n"
+            "# Shots\n\n![The login]({login})\nBetween\n![web](https://x.test/a.png)\n```\n![in code](C:\\a.png)\n```\n![reuse](flumen-image:{hash})\n"
         );
         let got = pieces(&md).unwrap();
         assert_eq!(got.len(), 4, "{got:?}");
@@ -723,7 +782,7 @@ mod tests {
             got[1],
             Piece::Image {
                 alt: "The login".into(),
-                source: Source::File(PathBuf::from(r"C:\shots\login.png")),
+                source: Source::File(PathBuf::from(login)),
                 line: 3,
             }
         );
@@ -741,8 +800,8 @@ mod tests {
             }
         );
         assert_eq!(
-            source_of("file:///C:/My%20Shots/a.png"),
-            Ok(Some(Source::File(PathBuf::from("C:/My Shots/a.png"))))
+            source_of(address),
+            Ok(Some(Source::File(PathBuf::from(named))))
         );
         assert_eq!(source_of("https://x.test/a.png"), Ok(None));
     }
@@ -821,10 +880,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "AI apps can't reach Flumen on a Mac yet"
-    )]
     fn a_file_that_cant_be_added_says_the_same_whatever_is_there() {
         let dir = std::env::temp_dir().join(format!("flumen-no-probe-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("folder.png")).unwrap();

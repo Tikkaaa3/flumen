@@ -248,7 +248,7 @@ pub fn export_canvas(canvas_path: &Path, doc: &Document, images: &ImageStore) ->
 /// can't send its text anywhere else. If writing or renaming fails, the
 /// existing file stays untouched and no temporary file is left behind.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_atomic(path, bytes, |_, _| Ok(()))
+    replace_atomic(path, bytes, false, |_, _| Ok(()))
 }
 
 /// [`write_atomic`] for a file of the person's own that Flumen adds a block
@@ -260,18 +260,22 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// that what the system keeps beside a file, such as who may open it. It runs
 /// while the new one is still empty: a config can hold a key, which nobody
 /// may read there who couldn't before. An error from it leaves the file as it
-/// is.
+/// is. On a Mac only its owner may open the new one until then, so `keep`
+/// gives it its rights. A file that wasn't there gets those of any new file.
 pub fn write_atomic_through_link(
     path: &Path,
     bytes: &[u8],
     keep: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    replace_atomic(&link_target(path)?, bytes, keep)
+    let target = link_target(path)?;
+    let replaces = fs::symlink_metadata(&target).is_ok();
+    replace_atomic(&target, bytes, replaces, keep)
 }
 
 fn replace_atomic(
     path: &Path,
     bytes: &[u8],
+    private: bool,
     keep: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     // What a killed write of an earlier version left under the one fixed name,
@@ -279,7 +283,7 @@ fn replace_atomic(
     let _ = fs::remove_file(staged(path));
     remove_stale_staged(path);
     let staged_path = unique_staged(path);
-    let written = fs::File::create(&staged_path)
+    let written = create_staged(&staged_path, private)
         .and_then(|file| {
             keep(path, &staged_path)?;
             fill_synced(file, bytes)
@@ -370,6 +374,24 @@ fn unique_staged(path: &Path) -> PathBuf {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     path.with_file_name(name)
+}
+
+/// A new, empty file at `path`. On a Mac a `private` one is for its owner
+/// alone from the start: a program that opened it before its rights were
+/// taken away could still read what is written later. On Windows a file has
+/// the rights of its folder.
+fn create_staged(path: &Path, private: bool) -> io::Result<fs::File> {
+    #[cfg(target_os = "macos")]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        return fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path);
+    }
+    let _ = private;
+    fs::File::create(path)
 }
 
 /// Writes `bytes` to a new file at `path` and waits until they are on disk.
@@ -928,5 +950,37 @@ mod tests {
         );
         assert_eq!(fs::read(&link).unwrap(), b"replaced");
         assert_eq!(fs::read(&target).unwrap(), b"new");
+    }
+
+    /// An AI app's config can hold keys, and a program that opens the new
+    /// file while it is still empty reads what is written to it later.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_replacement_is_private_until_it_gets_the_old_ones_rights() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let dir = dir.path();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let plain = dir.join("plain");
+        fs::write(&plain, b"").unwrap();
+
+        // With nothing there before, it is a new file like any other.
+        let path = dir.join("config.json");
+        write_atomic_through_link(&path, b"first", |_, _| Ok(())).unwrap();
+        assert_eq!(mode(&path), mode(&plain));
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let keep = |old: &Path, new: &Path| {
+            assert_eq!((mode(old), mode(new)), (0o640, 0o600));
+            fs::set_permissions(new, fs::metadata(old)?.permissions())
+        };
+        write_atomic_through_link(&path, b"second", keep).unwrap();
+        assert_eq!(mode(&path), 0o640);
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+
+        // Flumen's own files get no rights from `keep`, so they aren't held
+        // back either.
+        write_atomic(&path, b"third").unwrap();
+        assert_eq!(mode(&path), mode(&plain));
     }
 }

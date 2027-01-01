@@ -20,6 +20,9 @@ mod shared;
 mod skill;
 mod tools;
 mod validate;
+#[cfg_attr(target_os = "macos", path = "words/macos.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "words/windows.rs")]
+mod words;
 
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -1063,21 +1066,26 @@ mod tag_pass_tests {
     }
 
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "AI apps can't reach Flumen on a Mac yet"
-    )]
     fn a_pass_that_cant_be_recorded_doesnt_run() {
-        // Read-only: the pass would run on every start.
+        // Read-only: the pass would run on every start. On a Mac the folder
+        // decides whether a file in it can be replaced.
         let dir = Dir::new("readonly");
         let (mut lib, note) = before_m31c();
         let file = McpSettings::file_path(dir.path());
         std::fs::write(&file, b"{\"enabled\": false}").unwrap();
-        let mut perms = std::fs::metadata(&file).unwrap().permissions();
+        let locked = match cfg!(target_os = "macos") {
+            true => dir.path(),
+            false => file.as_path(),
+        };
+        let before = std::fs::metadata(locked).unwrap().permissions();
+        let mut perms = before.clone();
         perms.set_readonly(true);
-        std::fs::set_permissions(&file, perms).unwrap();
+        std::fs::set_permissions(locked, perms).unwrap();
         let mut settings = agents();
         let pass = tag_pass(&mut lib, &mut settings, dir.path(), t(4), true, || true);
+        if cfg!(target_os = "macos") {
+            std::fs::set_permissions(locked, before).unwrap();
+        }
         assert_eq!(pass, TagPass::NotRun);
         assert!(!lib.is_ai_note(note, "agents"));
         assert_eq!(

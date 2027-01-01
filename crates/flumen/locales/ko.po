@@ -4511,13 +4511,6 @@ msgstr "데스크톱 IDE"
 msgid "editor"
 msgstr "편집기"
 
-#. One way an AI app runs, listed on its row in Settings, AI apps: a desktop
-#. program. Lower case, as it reads inside a list such as "terminal app and
-#. desktop app".
-#: mcp/clients.rs
-msgid "desktop app"
-msgstr "데스크톱 앱"
-
 #. One way an AI app runs, listed on its row in Settings, AI apps: an add-on
 #. inside the VS Code editor. "VS Code" is a product name.
 #: mcp/clients.rs
@@ -4529,12 +4522,6 @@ msgstr "VS Code 확장"
 #: mcp/clients.rs
 msgid "IDE extension"
 msgstr "IDE 확장"
-
-#. Shown on an AI app's row in Settings, AI apps, in place of the ways it runs:
-#. Flumen no longer finds the app installed, though it is still connected.
-#: mcp/clients.rs
-msgid "Not found on this PC any more"
-msgstr "이 PC에서 더 이상 찾을 수 없음"
 
 #. Joins two names into a list, such as "terminal app and desktop app", on an AI
 #. app's row in Settings, AI apps. {first} and {second} are names from the
@@ -4557,12 +4544,6 @@ msgstr "{list} 및 {last}"
 #: mcp/clients.rs
 msgid "Writes {files}"
 msgstr "변경할 파일: {files}"
-
-#. Shown in Settings, AI apps, after connecting the Claude desktop app. "the
-#. tray" is the Windows notification area; "Chat" is the app's chat tab.
-#: mcp/clients.rs
-msgid "Quit the Claude app from the tray and reopen it to use Flumen in Chat."
-msgstr "Chat에서 Flumen을 사용하려면 트레이에서 Claude 앱을 종료한 후 다시 여세요."
 
 #. Shown in Settings, AI apps, after connecting an AI app. {app} is its name,
 #. such as Claude Code. A "thread" is a new conversation in that app.
@@ -4853,13 +4834,6 @@ msgstr "{app}을(를) 연결했습니다. {restart}"
 msgid "Disconnected {app}."
 msgstr "{app}의 연결을 해제했습니다."
 
-#. Shown in Settings, AI apps, after Connect all, when the Claude desktop app
-#. was one of them. {apps} is the app names joined by the list separator, such
-#. as "Claude Code, Codex".
-#: mcp/settings_ui.rs
-msgid "Connected {apps}. Restart those apps (or open a new thread) to use Flumen. Quit the Claude app from the tray and reopen it to use Flumen in Chat."
-msgstr "{apps}을(를) 연결했습니다. Flumen을 사용하려면 해당 앱을 다시 시작하세요(또는 새 스레드를 여세요). Chat에서 Flumen을 사용하려면 트레이에서 Claude 앱을 종료한 후 다시 여세요."
-
 #. Shown in Settings, AI apps, after Connect all. {apps} is the app names
 #. joined by the list separator, such as "Claude Code, Codex". A "thread" is a
 #. new conversation in an app.
@@ -4959,12 +4933,6 @@ msgstr "Flumen이 이 목록을 저장할 수 없습니다({why}). 목록은 Flu
 msgid "Let AI apps use Flumen"
 msgstr "AI 앱이 Flumen을 사용하도록 허용"
 
-#. The line under the main switch in Settings, AI apps while it is on. "Their
-#. own service" is the AI company each app sends its words to.
-#: mcp/settings_ui.rs
-msgid "AI apps on this PC can reach Flumen. What they read goes to their own service."
-msgstr "이 PC의 AI 앱이 Flumen에 액세스할 수 있습니다. 앱이 읽은 내용은 해당 앱의 서비스로 전송됩니다."
-
 #. The line under the main switch in Settings, AI apps while it is off. Keep
 #. Claude Code and Cursor as they are: they are app names.
 #: mcp/settings_ui.rs
@@ -5019,12 +4987,6 @@ msgstr "AI 앱 다시 찾기"
 #: mcp/settings_ui.rs
 msgid "Apps"
 msgstr "앱"
-
-#. The line under the Apps heading in Settings, AI apps. "Connect" is the
-#. button on each app's row.
-#: mcp/settings_ui.rs
-msgid "Found on this PC. Connect adds Flumen to an app and leaves its other settings alone."
-msgstr "이 PC에서 찾았습니다. “연결”은 앱에 Flumen을 추가하며 앱의 다른 설정은 그대로 둡니다."
 
 #. The line under an AI app's row in Settings, AI apps when Flumen's settings
 #. in that app are from an older Flumen. {detail} is where the app is found,
@@ -5163,17 +5125,110 @@ msgstr "작업 목록 보기, 만들기, 업데이트."
 msgid "Read, start, pause or stop a session."
 msgstr "세션 읽기, 시작, 일시 중지, 중지."
 
-#. Shown in Settings, AI apps when no AI app is installed. Keep the app names
-#. as they are.
-#: mcp/settings_ui.rs
-msgid "No AI apps found on this PC yet. Flumen works with Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code Copilot."
-msgstr "이 PC에서 아직 AI 앱을 찾지 못했습니다. Flumen은 Claude Code, Claude 앱, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code Copilot에서 작동합니다."
-
 #. Shown in Settings, AI apps while the main switch is off. "Let AI apps use
 #. Flumen" quotes that switch's name.
 #: mcp/settings_ui.rs
 msgid "Turn on Let AI apps use Flumen above so connected apps can reach Flumen."
 msgstr "연결된 앱이 Flumen에 액세스할 수 있도록 위의 “AI 앱이 Flumen을 사용하도록 허용”을 켜세요."
+
+#. The line under the main switch in Settings, AI apps while it is on, on a
+#. Mac. "Their own service" is the AI company each app sends its words to.
+#: mcp/words/macos.rs
+msgid "AI apps on this Mac can reach Flumen. What they read goes to their own service."
+msgstr "이 Mac의 AI 앱이 Flumen에 액세스할 수 있습니다. 앱이 읽은 내용은 해당 앱의 서비스로 전송됩니다."
+
+#. The line under the Apps heading in Settings, AI apps, on a Mac. "Connect" is
+#. the button on each app's row.
+#: mcp/words/macos.rs
+msgid "Found on this Mac. Connect adds Flumen to an app and leaves its other settings alone."
+msgstr "이 Mac에서 찾았습니다. “연결”은 앱에 Flumen을 추가하며 앱의 다른 설정은 그대로 둡니다."
+
+#. Shown in Settings, AI apps on a Mac when no AI app is installed. Keep the
+#. app names as they are.
+#: mcp/words/macos.rs
+msgid "No AI apps found on this Mac yet. Flumen works with Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code Copilot."
+msgstr "이 Mac에서 아직 AI 앱을 찾지 못했습니다. Flumen은 Claude Code, Claude 앱, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code Copilot에서 작동합니다."
+
+#. Shown on an AI app's row in Settings, AI apps on a Mac, in place of the ways
+#. it runs: Flumen no longer finds the app installed, though it is still
+#. connected.
+#: mcp/words/macos.rs
+msgid "Not found on this Mac any more"
+msgstr "이 Mac에서 더 이상 찾을 수 없음"
+
+#. One way an AI app runs, listed on its row in Settings, AI apps on a Mac: a
+#. program with its own window. Lower case but for the name Mac, as it reads
+#. inside a list such as "terminal app and Mac app".
+#: mcp/words/macos.rs
+msgid "Mac app"
+msgstr "Mac 앱"
+
+#. Shown in Settings, AI apps on a Mac, after connecting the Claude desktop
+#. app. "Quit" is the command in a Mac app's menu, and ⌘Q its keys; "Chat" is
+#. the app's chat tab.
+#: mcp/words/macos.rs
+msgid "Quit the Claude app (⌘Q) and reopen it to use Flumen in Chat."
+msgstr "Chat에서 Flumen을 사용하려면 Claude 앱을 종료(⌘Q)한 후 다시 여세요."
+
+#. Shown in Settings, AI apps on a Mac, after Connect all, when the Claude
+#. desktop app was one of them. {apps} is the app names joined by the list
+#. separator, such as "Claude Code, Codex". "Quit" is the command in a Mac
+#. app's menu, and ⌘Q its keys.
+#: mcp/words/macos.rs
+msgid "Connected {apps}. Restart those apps (or open a new thread) to use Flumen. Quit the Claude app (⌘Q) and reopen it to use Flumen in Chat."
+msgstr "{apps}을(를) 연결했습니다. Flumen을 사용하려면 해당 앱을 다시 시작하세요(또는 새 스레드를 여세요). Chat에서 Flumen을 사용하려면 Claude 앱을 종료(⌘Q)한 후 다시 여세요."
+
+#. Shown in Settings, AI apps on a Mac, when Connect is pressed in a Flumen
+#. that runs from a disk image or from where a download was opened.
+#. "Applications" is the folder in the Finder: use the name macOS gives it in
+#. your language.
+#: mcp/words/macos.rs
+msgid "AI apps open Flumen from where it is now, and this copy won’t stay there. Move Flumen to the Applications folder, open it from there, then connect again."
+msgstr "AI 앱은 Flumen을 지금 있는 위치에서 여는데, 이 사본은 그 위치에 계속 남아 있지 않습니다. Flumen을 “응용 프로그램” 폴더로 옮기고 거기에서 연 다음 다시 연결하세요."
+
+#. The line under the main switch in Settings, AI apps while it is on. "Their
+#. own service" is the AI company each app sends its words to.
+#: mcp/words/windows.rs
+msgid "AI apps on this PC can reach Flumen. What they read goes to their own service."
+msgstr "이 PC의 AI 앱이 Flumen에 액세스할 수 있습니다. 앱이 읽은 내용은 해당 앱의 서비스로 전송됩니다."
+
+#. The line under the Apps heading in Settings, AI apps. "Connect" is the
+#. button on each app's row.
+#: mcp/words/windows.rs
+msgid "Found on this PC. Connect adds Flumen to an app and leaves its other settings alone."
+msgstr "이 PC에서 찾았습니다. “연결”은 앱에 Flumen을 추가하며 앱의 다른 설정은 그대로 둡니다."
+
+#. Shown in Settings, AI apps when no AI app is installed. Keep the app names
+#. as they are.
+#: mcp/words/windows.rs
+msgid "No AI apps found on this PC yet. Flumen works with Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code Copilot."
+msgstr "이 PC에서 아직 AI 앱을 찾지 못했습니다. Flumen은 Claude Code, Claude 앱, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf, VS Code Copilot에서 작동합니다."
+
+#. Shown on an AI app's row in Settings, AI apps, in place of the ways it runs:
+#. Flumen no longer finds the app installed, though it is still connected.
+#: mcp/words/windows.rs
+msgid "Not found on this PC any more"
+msgstr "이 PC에서 더 이상 찾을 수 없음"
+
+#. One way an AI app runs, listed on its row in Settings, AI apps: a desktop
+#. program. Lower case, as it reads inside a list such as "terminal app and
+#. desktop app".
+#: mcp/words/windows.rs
+msgid "desktop app"
+msgstr "데스크톱 앱"
+
+#. Shown in Settings, AI apps, after connecting the Claude desktop app. "the
+#. tray" is the Windows notification area; "Chat" is the app's chat tab.
+#: mcp/words/windows.rs
+msgid "Quit the Claude app from the tray and reopen it to use Flumen in Chat."
+msgstr "Chat에서 Flumen을 사용하려면 트레이에서 Claude 앱을 종료한 후 다시 여세요."
+
+#. Shown in Settings, AI apps, after Connect all, when the Claude desktop app
+#. was one of them. {apps} is the app names joined by the list separator, such
+#. as "Claude Code, Codex".
+#: mcp/words/windows.rs
+msgid "Connected {apps}. Restart those apps (or open a new thread) to use Flumen. Quit the Claude app from the tray and reopen it to use Flumen in Chat."
+msgstr "{apps}을(를) 연결했습니다. Flumen을 사용하려면 해당 앱을 다시 시작하세요(또는 새 스레드를 여세요). Chat에서 Flumen을 사용하려면 트레이에서 Claude 앱을 종료한 후 다시 여세요."
 
 #. The text of the move reminder, a Windows notification that comes at a set
 #. interval. {count} is the number of minutes since the last one, such as 45.

@@ -35,6 +35,38 @@ pub enum SkillVia {
     Mcp,
 }
 
+/// What the templates say of Windows, each with what the skill says in its
+/// place on a Mac. `\\` is how a quoted value in a mark writes one `\`.
+const ON_A_MAC: [(&str, &str); 12] = [
+    (r"C:\\Users\\me\\Documents\\", "/Users/me/Documents/"),
+    (r"C:\\Users\\me\\Pictures\\", "/Users/me/Pictures/"),
+    (r"C:\Users\me\Pictures\", "/Users/me/Pictures/"),
+    (r"C:\Users\me\Workspace\", "/Users/me/Workspace/"),
+    ("on this PC", "on this Mac"),
+    (" in bash, `''` in PowerShell.", "."),
+    (
+        " In PowerShell 5.1, all JSON and text with a `\"` go in a file.",
+        "",
+    ),
+    (
+        "another backslash (a path, code)",
+        "another backslash (code)",
+    ),
+    ("PowerShell", "zsh"),
+    ("across PCs", "across computers"),
+    ("on two PCs", "on two computers"),
+    ("a notes app for Windows", "a notes app"),
+];
+
+/// `text` of a template in a Mac's words.
+fn for_a_mac(text: &str) -> String {
+    ON_A_MAC
+        .iter()
+        .fold(text.to_owned(), |text, (windows, mac)| {
+            text.replace(windows, mac)
+        })
+}
+
 /// What one connection can use, which decides how the skill reads for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillFlavor {
@@ -297,7 +329,10 @@ pub fn rendered_skill_files(flavor: &SkillFlavor) -> Vec<(&'static str, String)>
             Needs::TasksOrTimer => flavor.tasks || flavor.timer,
         })
         .map(|&(path, text, _)| {
-            let mut out = render_skill(text, flavor);
+            let mut out = match cfg!(target_os = "macos") {
+                true => render_skill(&for_a_mac(text), flavor),
+                false => render_skill(text, flavor),
+            };
             if path == "SKILL.md"
                 && flavor.via == SkillVia::Command
                 && let Some(note) = powershell_note(&flavor.command)
@@ -660,10 +695,31 @@ fn command_string(text: &str) -> String {
     }
 }
 
+/// `path` as one word for zsh and bash, a Mac's shells: as it is when plain,
+/// else in double quotes, with what those shells read inside them escaped.
+pub fn shell_word(path: &str) -> String {
+    if is_plain_word(path) {
+        return path.to_owned();
+    }
+    let mut out = String::from('"');
+    for c in path.chars() {
+        if matches!(c, '"' | '\\' | '$' | '`') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
+}
+
 /// The command to run. A path is written with `/`, which bash and
 /// PowerShell both take (bash would eat a bare `\`), and quoted only when
 /// it holds a space.
 fn command_word(command: &str) -> String {
+    // `shell_word` quoted it.
+    if cfg!(target_os = "macos") && command.starts_with('"') {
+        return command.to_owned();
+    }
     // A path that comes quoted already is quoted once.
     let command = command.trim().trim_matches('"');
     // A short 8.3 path's `~` sits mid-word, where no shell expands it.
@@ -676,8 +732,12 @@ fn command_word(command: &str) -> String {
 
 /// What a command that must be quoted needs said: PowerShell runs a quoted
 /// path only after `& `, which bash and cmd don't take, so the skill says
-/// it rather than writing it into every call. `None` for a plain command.
+/// it rather than writing it into every call. `None` for a plain command,
+/// and on a Mac, whose shells take it in quotes.
 pub fn powershell_note(command: &str) -> Option<String> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
     let word = command_word(command);
     word.starts_with('"').then(|| {
         format!("The command's path holds a space, so it is in quotes. In PowerShell, put `& ` before it, as in `& {word} help`.")
@@ -1265,6 +1325,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_quoted_command_is_quoted_once_and_powershell_is_told_about_it() {
         assert_eq!(command_word("flumen"), "flumen");
@@ -1297,6 +1358,104 @@ mod tests {
                 .1
                 .contains("PowerShell, put")
         );
+    }
+
+    /// Runs on both systems, as a template is mostly changed on Windows.
+    #[test]
+    fn on_a_mac_the_skill_names_no_windows() {
+        let mut all: String = skill_files().iter().map(|(_, text)| *text).collect();
+        for (windows, mac) in ON_A_MAC {
+            assert!(all.contains(windows), "no file says {windows:?} any more");
+            all = all.replace(windows, mac);
+        }
+        for (path, text) in skill_files() {
+            let text = for_a_mac(text);
+            for word in ["Windows", "PowerShell", "PC", "C:", "Ctrl", "tray"] {
+                let line = text.lines().find(|line| line.contains(word));
+                assert_eq!(line, None, "{path} says {word}");
+            }
+            for flavor in every_flavor() {
+                let out = render_skill(&text, &flavor);
+                assert!(!out.contains("{{t:") && !out.contains("{{call:"), "{path}");
+            }
+        }
+        // An app is given the one for the system it runs on.
+        let given = &rendered_skill_files(&flavor(SkillVia::Command))[0].1;
+        assert_eq!(given.contains("PowerShell"), !cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn a_path_is_one_word_for_a_mac_s_shells() {
+        assert_eq!(shell_word("/Applications/F.app/f"), "/Applications/F.app/f");
+        assert_eq!(shell_word("/My Apps/f"), r#""/My Apps/f""#);
+        assert_eq!(shell_word(r#"/a$b`c"d\e"#), r#""/a\$b\`c\"d\\e""#);
+    }
+
+    /// Every call the skill shows, run by the shells an AI app has on a Mac:
+    /// the command is found, and gets each value as it was meant.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn every_call_reaches_the_command_whole_from_a_mac_s_shells() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("flumen-shells-{}", std::process::id()));
+        let dir = root.join("My $HOME `x` \"Apps\"");
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("flumen");
+        std::fs::write(&program, "#!/bin/sh\nprintf '%s\\0' \"$@\" '=='\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let flavor = SkillFlavor {
+            command: shell_word(&program.to_string_lossy()),
+            ..flavor(SkillVia::Command)
+        };
+        let command = command_word(&flavor.command);
+
+        let mut script = Vec::new();
+        let mut meant = Vec::new();
+        for (_, text) in skill_files() {
+            let text = for_a_mac(&text.replace("\r\n", "\n"));
+            for line in kept_lines(&text, &flavor) {
+                for piece in pieces(line).unwrap() {
+                    let Piece::Mark(mark @ Mark::Call(..)) = piece else {
+                        continue;
+                    };
+                    script.push(mark.render(&flavor));
+                    let Mark::Call(name, args) = mark else {
+                        unreachable!()
+                    };
+                    meant.push(name.to_owned());
+                    meant.extend(args.iter().map(|(key, value)| {
+                        let value = match value {
+                            Arg::Str(text) => text.clone(),
+                            Arg::Literal(raw) => raw.clone(),
+                            Arg::Json(raw) => match command_value(value) {
+                                quoted if quoted.starts_with('\'') => raw.clone(),
+                                list => list.trim_matches('"').to_owned(),
+                            },
+                        };
+                        format!("{key}={value}")
+                    }));
+                    meant.push("==".to_owned());
+                }
+            }
+        }
+        assert!(script.len() > 40, "{} calls", script.len());
+        // What SKILL.md says of line breaks and of an apostrophe.
+        script.push(format!(r"{command} note text='## It'\''s\n- [ ] $5'"));
+        meant.extend(["note", r"text=## It's\n- [ ] $5", "=="].map(str::to_owned));
+
+        for (shell, args) in [("/bin/zsh", vec!["-f", "-c"]), ("/bin/bash", vec!["-c"])] {
+            let out = std::process::Command::new(shell)
+                .args(args)
+                .arg(script.join("\n"))
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{shell}");
+            let got = String::from_utf8(out.stdout).unwrap();
+            let got: Vec<&str> = got.split_terminator('\0').collect();
+            assert_eq!(got, meant, "{shell}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

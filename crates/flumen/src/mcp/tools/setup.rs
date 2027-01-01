@@ -16,6 +16,7 @@ use flumen_model::{
 use serde_json::{Value, json};
 
 use super::{Call, Host, Reply, day_text, keep_after, keep_before, load_visible, text};
+use crate::mcp::words::PREFERENCE;
 use crate::shell::AppLibrary;
 
 /// The setup version the home's `Index` names on its last line. Version 1
@@ -183,7 +184,8 @@ impl Here {
 
 /// The folder the app works in, when it is a local folder that isn't the
 /// home folder itself. A network path is never touched: opening one makes
-/// Windows sign in to its host.
+/// Windows sign in to its host. On a Mac that is a folder on another
+/// computer, whatever its path looks like.
 fn repo_dir(call: &Call, home: Option<&Path>) -> Option<PathBuf> {
     let raw = call.client.cwd.as_deref()?.trim().trim_matches('"');
     let path = PathBuf::from(raw);
@@ -208,7 +210,14 @@ fn repo_dir(call: &Call, home: Option<&Path>) -> Option<PathBuf> {
     if home.is_some_and(|home| same(home, &path) || path_within(home, &path)) {
         return None;
     }
-    if system_folder(&path) || !has_repo_marker(&path) {
+    if system_folder(&path) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    if !crate::platform::on_own_disks(&path) {
+        return None;
+    }
+    if !has_repo_marker(&path) {
         return None;
     }
     Some(path)
@@ -275,7 +284,7 @@ fn has_repo_marker(dir: &Path) -> bool {
 }
 
 /// A folder of the system rather than the user's: a drive's top, Windows
-/// and what it holds, Program Files, ProgramData, and the like.
+/// and what it holds, Program Files, ProgramData, and the like, or a Mac's.
 fn system_folder(path: &Path) -> bool {
     let text = path
         .to_string_lossy()
@@ -326,7 +335,37 @@ fn system_folder(path: &Path) -> bool {
         "\\library",
         "\\home",
     ];
-    UNIX.contains(&rest.as_str())
+    if UNIX.contains(&rest.as_str()) {
+        return true;
+    }
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    // On a Mac with all they hold, Homebrew's own repos too.
+    const MAC: [&str; 7] = [
+        "\\system",
+        "\\library",
+        "\\applications",
+        "\\dev",
+        "\\private\\etc",
+        "\\opt\\homebrew",
+        "\\usr\\local\\homebrew",
+    ];
+    // And by themselves. Each folder in `/Volumes` is a drive's top.
+    const TOPS: [&str; 6] = [
+        "\\volumes",
+        "\\private",
+        "\\private\\var",
+        "\\private\\tmp",
+        "\\tmp",
+        "\\users\\shared",
+    ];
+    let drive = rest.strip_prefix("\\volumes\\");
+    TOPS.contains(&rest.as_str())
+        || drive.is_some_and(|inner| !inner.contains('\\'))
+        || MAC
+            .iter()
+            .any(|top| rest == *top || rest.starts_with(&format!("{top}\\")))
 }
 
 /// Whether `path` and every folder above it are plain files and folders:
@@ -999,11 +1038,15 @@ struct Answers {
     labels: Vec<String>,
 }
 
-const ANSWERS_HELP: &str = "give only what the user changed, like {\"language\": \"German\", \"date\": \"27.11.2026\", \"project\": \"Orbit\", \"picks\": [{\"text\": \"Use PowerShell, not bash.\", \"to\": \"always\", \"from\": \".claude/CLAUDE.md\"}]}; {} takes the defaults";
+fn answers_help() -> String {
+    format!(
+        "give only what the user changed, like {{\"language\": \"German\", \"date\": \"27.11.2026\", \"project\": \"Orbit\", \"picks\": [{{\"text\": \"{PREFERENCE}\", \"to\": \"always\", \"from\": \".claude/CLAUDE.md\"}}]}}; {{}} takes the defaults"
+    )
+}
 
 fn parse_answers(raw: &Value) -> Result<Answers, String> {
     let Some(fields) = raw.as_object() else {
-        return Err(format!("answers: {ANSWERS_HELP}"));
+        return Err(format!("answers: {}", answers_help()));
     };
     let mut answers = Answers::default();
     for (key, value) in fields {
@@ -1052,12 +1095,14 @@ fn parse_answers(raw: &Value) -> Result<Answers, String> {
             }
             _ if key.contains('.') => {
                 return Err(format!(
-                    "answers: {key:?} is a line of the old rounds; setup asks once now, so {ANSWERS_HELP}"
+                    "answers: {key:?} is a line of the old rounds; setup asks once now, so {}",
+                    answers_help()
                 ));
             }
             _ => {
                 return Err(format!(
-                    "answers: {key:?} isn't an answer; setup takes language, date, project, picks, and about; {ANSWERS_HELP}"
+                    "answers: {key:?} isn't an answer; setup takes language, date, project, picks, and about; {}",
+                    answers_help()
                 ));
             }
         }
@@ -1089,7 +1134,9 @@ fn one_line_answer(field: &str, value: &Value) -> Result<String, String> {
 }
 
 fn parse_picks(value: &Value) -> Result<Vec<Pick>, String> {
-    let example = "like [{\"text\": \"Use PowerShell, not bash.\", \"to\": \"always\", \"from\": \".claude/CLAUDE.md\"}]";
+    let example = format!(
+        "like [{{\"text\": \"{PREFERENCE}\", \"to\": \"always\", \"from\": \".claude/CLAUDE.md\"}}]"
+    );
     let Some(items) = value.as_array() else {
         return Err(format!("answers.picks: give a list, {example}"));
     };
@@ -1979,4 +2026,42 @@ fn page_in(
         })
         .min_by_key(|note| (note.created_at(), note.id()))
         .map(|note| note.id())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests {
+    use super::*;
+
+    #[test]
+    fn a_mac_s_own_folders_are_no_repo() {
+        for system in [
+            "/",
+            "/Users",
+            "/Users/Shared",
+            "/System/Library",
+            "/Library/Developer",
+            "/Applications/Flumen.app/Contents/MacOS",
+            "/opt/homebrew",
+            "/opt/homebrew/Library/Taps/x",
+            "/usr/local/Homebrew",
+            "/private/etc",
+            "/private/tmp",
+            "/tmp",
+            "/Volumes",
+            "/Volumes/Stick/",
+        ] {
+            assert!(system_folder(Path::new(system)), "{system}");
+        }
+        for repo in [
+            "/Users/me/Orbit",
+            "/Users/Shared/Orbit",
+            "/Volumes/Stick/Orbit",
+            "/private/tmp/Orbit",
+            "/opt/homebrewed",
+            "/Users/me/Library/Orbit",
+            "/Users/me/Applications/Orbit",
+        ] {
+            assert!(!system_folder(Path::new(repo)), "{repo}");
+        }
+    }
 }

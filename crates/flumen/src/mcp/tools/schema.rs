@@ -8,6 +8,7 @@
 use serde_json::{Value, json};
 
 use crate::mcp::settings::McpSettings;
+use crate::mcp::words::THIS_COMPUTER;
 
 // Annotations give only what differs from the MCP defaults (readOnlyHint
 // false, destructiveHint true, idempotentHint false), so a client asks
@@ -68,7 +69,7 @@ fn node_schema() -> Value {
         "properties": {
             "id": { "type": "string", "description": "A key naming it in each call" },
             "text": { "type": "string", "description": "Markdown" },
-            "image": { "type": "string", "description": "Makes an image box: an image file's full path on this PC, or an image hash" },
+            "image": { "type": "string", "description": format!("Makes an image box: an image file's full path on {THIS_COMPUTER}, or an image hash") },
             "alt": { "type": "string" },
             "type": { "type": "string", "enum": ["text", "file"] },
             "x": { "type": "number" },
@@ -1202,7 +1203,10 @@ mod tests {
     fn the_command_help_fixture_is_the_full_tool_list() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../flumen-cli/tests/tools-full.json");
-        let now = json!({ "tools": full_tool_definitions(&all_on()) });
+        // The file is in Windows' words. A Mac's list only names the computer
+        // differently.
+        let now = json!({ "tools": full_tool_definitions(&all_on()) }).to_string();
+        let now: Value = serde_json::from_str(&now.replace(THIS_COMPUTER, "this PC")).unwrap();
         if std::env::var_os("FLUMEN_BLESS").is_some() {
             std::fs::write(&path, serde_json::to_string_pretty(&now).unwrap() + "\n").unwrap();
         }

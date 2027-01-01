@@ -13,6 +13,7 @@ use super::{
     Call, Host, Reply, keep_after, keep_before, require_trash, require_write, resolve_note,
     shown_tags, str_arg, tag_names, tags_normalized, text,
 };
+use crate::mcp::words::THIS_COMPUTER;
 use crate::shell::AppLibrary;
 
 /// The notes the call's `key` names, each resolved among `active` or
@@ -177,7 +178,7 @@ pub(super) async fn organize<H: Host>(host: &mut H, call: &Call, args: &Value) -
                 .map_err(|why| unchanged(format!("cover: {why}")))?
                 .ok_or_else(|| {
                     unchanged(format!(
-                        "cover: {raw:?} is a web address; Flumen doesn't download pictures, so give the full path of an image file on this PC"
+                        "cover: {raw:?} is a web address; Flumen doesn't download pictures, so give the full path of an image file on {THIS_COMPUTER}"
                     ))
                 })?;
             let store = host

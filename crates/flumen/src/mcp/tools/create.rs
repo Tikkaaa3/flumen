@@ -24,7 +24,8 @@ use crate::mcp::canvas_json::{
     edge_summary, image_alt, layout_lists, node_name, node_summary, parse_canvas_spec,
     shape_summary,
 };
-use crate::mcp::images::{self as note_images, NETWORK_PATH, Piece};
+use crate::mcp::images::{self as note_images, Piece};
+use crate::mcp::words::{NETWORK_PATH, TEXT_FILE};
 use crate::shell::AppLibrary;
 
 /// How many headings a new page's reply lists with `detail: "full"`.
@@ -567,7 +568,8 @@ pub(super) fn note_error(err: AiNoteError, field: &str) -> String {
 /// The local `.md`, `.markdown`, or `.txt` file `raw` names. Refused
 /// before anything touches the disk: a relative path, a network or device
 /// path (opening `\\host\share` makes Windows sign in to that host), a
-/// name that isn't a text file's, and a device name such as `CON.txt`.
+/// name that isn't a text file's, and a device name such as `CON.txt`, which
+/// is a name like any other on a Mac.
 pub(super) fn text_file(raw: &str) -> Result<PathBuf, String> {
     let raw = raw.trim().trim_matches('"');
     let two: String = raw.chars().take(2).collect();
@@ -581,7 +583,7 @@ pub(super) fn text_file(raw: &str) -> Result<PathBuf, String> {
         return Err(format!("file: {NETWORK_PATH}").replace("the image", "the file"));
     }
     if !path.is_absolute() {
-        return Err(r"file: give the file's full path, like C:\Users\you\Documents\plan.md".into());
+        return Err(format!("file: give the file's full path, like {TEXT_FILE}"));
     }
     let named_as_text = path
         .extension()
@@ -605,7 +607,8 @@ pub(super) fn text_file(raw: &str) -> Result<PathBuf, String> {
         });
     // A colon after the drive's names a hidden stream of a file.
     let stream = raw.get(2..).is_some_and(|rest| rest.contains(':'));
-    if !named_as_text || device || stream {
+    let other_on_windows = (device || stream) && !cfg!(target_os = "macos");
+    if !named_as_text || other_on_windows {
         return Err(format!(
             "file: {} isn't named as a text file; Flumen reads only files ending in .md, .markdown, or .txt",
             path.display()
@@ -976,11 +979,35 @@ pub(super) async fn create_canvas<H: Host>(host: &mut H, call: &Call, args: &Val
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "AI apps can't reach Flumen on a Mac yet"
-    )]
+    fn a_text_file_on_a_mac_is_refused_by_its_path_before_it_is_touched() {
+        let err = |raw: &str| text_file(raw).unwrap_err();
+        for plain in [
+            "/Users/me/Documents/plan.md",
+            "/Volumes/Stick/Read me.TXT",
+            // Names like any other here, which Windows would refuse.
+            "/Users/me/CON.txt",
+            "/Users/me/plan: two.md",
+        ] {
+            assert_eq!(text_file(plain), Ok(PathBuf::from(plain)));
+        }
+        for other in ["plan.md", "../plan.md", "~/plan.md", r"C:\notes\plan.md"] {
+            assert!(
+                err(other).contains("full path, like /Users/you/"),
+                "{other}"
+            );
+        }
+        for network in ["//server/share/plan.md", r"\\server\share\plan.md"] {
+            assert!(err(network).contains("copy the file to this Mac"));
+        }
+        for other in ["/etc/hosts", "/Users/me/.ssh/id_rsa", "/x/secrets.md.sh"] {
+            assert!(err(other).contains("isn't named as a text file"), "{other}");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
     fn a_text_file_is_refused_by_its_path_before_it_is_touched() {
         let err = |raw: &str| text_file(raw).unwrap_err();
         assert!(text_file(r"C:\Users\me\Documents\plan.md").is_ok());
@@ -1027,10 +1054,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "AI apps can't reach Flumen on a Mac yet"
-    )]
     fn a_text_file_that_cant_be_read_gets_one_message() {
         let dir = std::env::temp_dir().join(format!("flumen-tools-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

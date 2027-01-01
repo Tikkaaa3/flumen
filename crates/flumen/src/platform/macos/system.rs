@@ -2,9 +2,9 @@
 //! a path names, what the system keeps beside a file, the user's `PATH`,
 //! where an app is, random bytes, and how long nobody has used the Mac.
 
-use std::ffi::{CString, OsStr};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::NSString;
@@ -22,8 +22,9 @@ pub fn file_identity(path: &Path) -> Option<(u64, u64)> {
 
 /// Gives `new`, about to replace the file at `old`, what a Mac keeps beside a
 /// file's bytes, as other apps do when they save: who may open it, the tags
-/// from Finder, and when it was made. Fails when `old` may not be written.
-/// With no file at `old` it does nothing.
+/// from Finder, and when it was made. Fails when `old` may not be written, and
+/// when who may open it can't be passed on. With no file at `old` it does
+/// nothing.
 pub fn take_over_details(old: &Path, new: &Path) -> std::io::Result<()> {
     use std::os::darwin::fs::FileTimesExt;
     let Ok(info) = std::fs::metadata(old) else {
@@ -45,12 +46,17 @@ pub fn take_over_details(old: &Path, new: &Path) -> std::io::Result<()> {
             libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
         );
     }
-    if let Ok(made) = info.created() {
-        let file = std::fs::File::options().write(true).open(new)?;
+    if let Ok(made) = info.created()
+        && let Ok(file) = std::fs::File::options().write(true).open(new)
+    {
         let _ = file.set_times(std::fs::FileTimes::new().set_created(made));
     }
-    let _ = std::fs::set_permissions(new, info.permissions());
-    Ok(())
+    // A disk that keeps no rights gives both files the same ones, and may
+    // refuse to change them.
+    match std::fs::metadata(new)?.permissions() == info.permissions() {
+        true => Ok(()),
+        false => std::fs::set_permissions(new, info.permissions()),
+    }
 }
 
 /// A file's name as text, with `\u{e9}` as one character. A Mac can hand it
@@ -67,11 +73,6 @@ pub const DOT_FILES_HIDE: bool = true;
 /// Only Windows keeps a second, short name of a file.
 pub fn short_path(_path: &Path) -> Option<String> {
     None
-}
-
-/// Only Windows has drive letters.
-pub fn remote_drive(_letter: u8) -> bool {
-    false
 }
 
 /// The folders of this process's `PATH`.
@@ -106,12 +107,90 @@ pub fn stays_put(path: &Path) -> bool {
     if path.iter().any(|part| part == "AppTranslocation") {
         return false;
     }
+    volume_of(&name).is_some_and(|volume| volume.f_flags & libc::MNT_RDONLY as u32 == 0)
+}
+
+/// The volume the file or folder at `path` is on, by its last link.
+fn volume_of(path: &CStr) -> Option<libc::statfs> {
     // SAFETY: the name ends in a NUL, and the call fills in the rest.
     unsafe {
         let mut volume: libc::statfs = std::mem::zeroed();
-        libc::statfs(name.as_ptr(), &mut volume) == 0
-            && volume.f_flags & libc::MNT_RDONLY as u32 == 0
+        (libc::statfs(path.as_ptr(), &mut volume) == 0).then_some(volume)
     }
+}
+
+/// Whether the full path `path` stays on this Mac's own disks: each folder on
+/// the way to it is on one, and so is where each link there leads. Every link
+/// is read and none is followed, and a folder is looked into only once it is
+/// known to be on such a disk, since a name in a folder of shared folders can
+/// make macOS ask another computer for it.
+///
+/// What isn't there counts as staying: to open it fails, whatever it is.
+pub fn on_own_disks(path: &Path) -> bool {
+    /// As many as Windows' rule follows.
+    const LINKS: usize = 8;
+    let parts = |path: &Path| -> Vec<OsString> {
+        let names = path.components().filter_map(|part| match part {
+            Component::Normal(name) => Some(name.to_owned()),
+            Component::ParentDir => Some("..".into()),
+            _ => None,
+        });
+        let mut names: Vec<OsString> = names.collect();
+        names.reverse();
+        names
+    };
+    if !path.is_absolute() {
+        return false;
+    }
+    let (mut at, mut left, mut links) = (PathBuf::from("/"), parts(path), 0);
+    while let Some(name) = left.pop() {
+        if name == ".." {
+            // `at` holds no link, so its parent is the one in its name.
+            at.pop();
+            continue;
+        }
+        // `/.vol`, `/.resolve` and the like reach a file by its number, or
+        // by a path that isn't walked here.
+        if at.parent().is_none() && name.as_bytes().starts_with(b".") {
+            return false;
+        }
+        at.push(&name);
+        let Ok(info) = std::fs::symlink_metadata(&at) else {
+            return true;
+        };
+        if info.file_type().is_symlink() {
+            links += 1;
+            let Ok(target) = std::fs::read_link(&at) else {
+                return false;
+            };
+            if links > LINKS {
+                return false;
+            }
+            at.pop();
+            if target.is_absolute() {
+                at = PathBuf::from("/");
+            }
+            left.extend(parts(&target));
+            continue;
+        }
+        if !own_disk(&at) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the file or folder at `path` is on a disk of this Mac, and isn't
+/// a device.
+fn own_disk(path: &Path) -> bool {
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    volume_of(&name).is_some_and(|volume| {
+        // SAFETY: the system ends the name of the kind with a NUL.
+        let kind = unsafe { CStr::from_ptr(volume.f_fstypename.as_ptr()) };
+        volume.f_flags & libc::MNT_LOCAL as u32 != 0 && kind != c"devfs"
+    })
 }
 
 /// A new random token: 32 random bytes from the system's generator, as hex.
@@ -170,6 +249,21 @@ mod tests {
         assert_eq!(mode & 0o777, 0o640);
         assert_eq!(std::fs::read(&new).unwrap(), b"b", "the bytes stay");
 
+        // Rights that can't be passed on, here to a locked file, are an
+        // error when the two differ, and nothing to do when they don't.
+        let locked = |path: &Path, flag: &str| {
+            let done = std::process::Command::new("/usr/bin/chflags")
+                .arg(flag)
+                .arg(path)
+                .status();
+            assert!(done.unwrap().success());
+        };
+        locked(&new, "uchg");
+        take_over_details(&old, &new).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o600)).unwrap();
+        take_over_details(&old, &new).unwrap_err();
+        locked(&new, "nouchg");
+
         std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o440)).unwrap();
         assert!(take_over_details(&old, &new).is_err(), "it is read-only");
         assert!(take_over_details(&dir.join("none"), &new).is_ok());
@@ -198,6 +292,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         // The system's own volume can't be written to.
         assert!(!stays_put(Path::new("/System/Library/CoreServices")));
+    }
+
+    #[test]
+    fn a_path_on_this_macs_disks_stays_there_and_others_dont() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("flumen-own-disks-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/b/note.md"), "x").unwrap();
+        // The temporary folder is itself reached by a link, `/var`.
+        for own in ["a/b/note.md", "a/b/../b/note.md", "a/none/note.md", "none"] {
+            assert!(on_own_disks(&root.join(own)), "{own}");
+        }
+        for own in ["/", "/..", "/Users", "/System/Library/CoreServices", "/tmp"] {
+            assert!(on_own_disks(Path::new(own)), "{own}");
+        }
+
+        // Devices, a folder macOS fills with other computers' shared
+        // folders, and the ways to a file that name no folder.
+        for other in [
+            "note.md",
+            "/dev",
+            "/dev/fd/0",
+            "/System/Volumes/Data/home/someone/note.md",
+            "/.vol/1/2",
+            "/.resolve/2/private/etc/hosts",
+            "/Users/../.nofollow/private/etc/hosts",
+        ] {
+            assert!(!on_own_disks(Path::new(other)), "{other}");
+        }
+
+        // A link is judged by where it leads, by way of others too.
+        let link = |name: &str, to: &str| symlink(to, root.join(name)).unwrap();
+        link("near", "a/b");
+        link("a/up", "../near");
+        link("out", "/dev");
+        link("a/out", "../out");
+        link("numbers", "/.vol");
+        link("round", "round");
+        assert!(on_own_disks(&root.join("near/note.md")));
+        assert!(on_own_disks(&root.join("a/up/note.md")));
+        assert!(on_own_disks(&root.join("near/../up/note.md")));
+        for other in ["out/null", "a/out/null", "numbers/1/2", "round"] {
+            assert!(!on_own_disks(&root.join(other)), "{other}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

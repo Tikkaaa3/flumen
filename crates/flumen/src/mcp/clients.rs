@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use super::McpCommand;
 use super::json_text;
 use super::settings::{McpSettings, WayIn};
+use super::words;
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -159,7 +160,7 @@ impl Surface {
             (Surface::Desktop, ClientKind::ClaudeDesktop) => tr("Chat tab"),
             (Surface::Desktop, ClientKind::Antigravity) => tr("desktop IDE"),
             (Surface::Desktop, ClientKind::Cursor | ClientKind::Windsurf) => tr("editor"),
-            (Surface::Desktop, _) => tr("desktop app"),
+            (Surface::Desktop, _) => tr(words::DESKTOP_APP),
             (Surface::Ide, ClientKind::Copilot) => tr("VS Code extension"),
             (Surface::Ide, _) => tr("IDE extension"),
             (Surface::T3, _) => "T3 Code",
@@ -275,7 +276,7 @@ impl DetectedClient {
     pub fn detail(&self) -> String {
         if self.surfaces.is_empty() {
             // Still connected, so Disconnect can take Flumen's files out.
-            return tr("Not found on this PC any more").to_owned();
+            return tr(words::APP_GONE).to_owned();
         }
         let names: Vec<&str> = self.surfaces.iter().map(|s| s.name(self.kind)).collect();
         let joined = match names.as_slice() {
@@ -338,10 +339,7 @@ impl DetectedClient {
     /// What to do after connecting so the app loads Flumen.
     pub fn restart_hint(&self) -> String {
         match self.kind {
-            ClientKind::ClaudeDesktop => {
-                tr("Quit the Claude app from the tray and reopen it to use Flumen in Chat.")
-                    .to_owned()
-            }
+            ClientKind::ClaudeDesktop => tr(words::RESTART_CLAUDE).to_owned(),
             kind => trf!(
                 "Restart {app} (or open a new thread) to use Flumen.",
                 app = kind.name()

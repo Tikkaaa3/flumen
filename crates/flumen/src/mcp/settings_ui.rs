@@ -18,7 +18,7 @@ use gpui::{
 
 use super::clients::{ClientKind, ClientStatus, DetectedClient, detect_clients, wanted_way};
 use super::settings::{ConnectionSettings, WayIn};
-use super::{AskLevel, McpBridge, NotesAccess, mcp_command};
+use super::{AskLevel, McpBridge, NotesAccess, mcp_command, words};
 use crate::keys;
 use crate::replay::probe;
 use crate::settings::{
@@ -434,17 +434,22 @@ impl LocalAiSettings {
     /// Switches `kind` to `way`; a connected app is set up again, and the
     /// other way's files are removed.
     fn set_way(&mut self, kind: ClientKind, way: WayIn, cx: &mut Context<Self>) {
-        self.edit_connection(
-            kind,
-            |c| c.way = (way != kind.default_way()).then_some(way),
-            cx,
-        );
         let connected = self
             .mcp
             .read(cx)
             .settings()
             .connected
             .contains_key(kind.key());
+        // Said before anything is saved, or Settings would show a way in
+        // that the app's files don't have.
+        if connected && let Some(why) = super::connect::wont_stay() {
+            return self.say_not_connected(why, cx);
+        }
+        self.edit_connection(
+            kind,
+            |c| c.way = (way != kind.default_way()).then_some(way),
+            cx,
+        );
         if connected {
             let done = self
                 .mcp
@@ -519,10 +524,7 @@ impl LocalAiSettings {
         self.client_notice = (!names.is_empty()).then(|| {
             let apps = names.join(trc("list separator", ", "));
             match chat {
-                true => trf!(
-                    "Connected {apps}. Restart those apps (or open a new thread) to use Flumen. Quit the Claude app from the tray and reopen it to use Flumen in Chat.",
-                    apps = apps
-                ),
+                true => words::connected_with_claude(&apps),
                 false => trf!(
                     "Connected {apps}. Restart those apps (or open a new thread) to use Flumen.",
                     apps = apps
@@ -887,9 +889,7 @@ impl Render for LocalAiSettings {
         .on_click(cx.listener(|this, _, _, cx| this.toggle_enabled(cx)));
 
         let master_detail = match enabled {
-            true => {
-                tr("AI apps on this PC can reach Flumen. What they read goes to their own service.")
-            }
+            true => tr(words::REACHABLE),
             false => tr(
                 "Apps such as Claude Code or Cursor can read and write the notes you share. Off until you turn it on.",
             ),
@@ -1127,10 +1127,7 @@ impl Render for LocalAiSettings {
                     .flex_1()
                     .min_w_0()
                     .child(group_heading(tr("Apps"), &theme))
-                    .child(detail_text(
-                        tr("Found on this PC. Connect adds Flumen to an app and leaves its other settings alone."),
-                        &theme,
-                    )),
+                    .child(detail_text(tr(words::APPS_FOUND), &theme)),
             )
             .child(header_actions);
 
@@ -1446,7 +1443,7 @@ impl Render for LocalAiSettings {
                     .py(px(12.))
                     .text_size(px(12.))
                     .text_color(theme.ink_3)
-                    .child(tr("No AI apps found on this PC yet. Flumen works with Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code Copilot.")),
+                    .child(tr(words::NO_APPS)),
             );
         } else {
             container = container.child(group_box(client_rows, &theme).mt(px(8.)));

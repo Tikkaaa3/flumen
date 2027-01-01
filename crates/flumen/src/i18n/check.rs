@@ -878,7 +878,7 @@ fn is_windows_only(file: &str) -> bool {
         "float/",
         "calendars/",
         "calendars.rs",
-        "mcp/",
+        "mcp/words/windows.rs",
     ]
     .iter()
     .any(|part| file.starts_with(part))

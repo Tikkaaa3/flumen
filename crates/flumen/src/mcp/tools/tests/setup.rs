@@ -712,10 +712,6 @@ fn a_network_working_folder_is_never_read() {
 }
 
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "AI apps can't reach Flumen on a Mac yet"
-)]
 fn the_filters_leave_out_what_isnt_a_preference() {
     let text = "---\ntitle: x y z\n---\n# Heading line here\n\n1. Use Rust 2024 for new crates.\n2) Prefer short functions over long ones.\n- [ ] Ticked box that is a step.\n\nIntro that leads into a list:\n- Write the README first, then code.\n\n<!-- a comment\nspanning lines -->\n~~~\nfenced code line here\n~~~\n> Quoted line kept as text.\n";
     assert_eq!(
@@ -748,9 +744,14 @@ fn the_filters_leave_out_what_isnt_a_preference() {
         assert!(!secret_or_address(fine), "{fine}");
     }
     // Only the files the rulebook lists are read, from home and the repo.
+    // A Mac's temporary folder is reached by a link, which isn't followed.
     let dir = TempDir::new();
-    let home = dir.0.join("home");
-    let repo: PathBuf = dir.0.join("Orbit");
+    let top = match cfg!(target_os = "macos") {
+        true => dir.0.canonicalize().unwrap(),
+        false => dir.0.clone(),
+    };
+    let home = top.join("home");
+    let repo: PathBuf = top.join("Orbit");
     write(
         &home.join(".codex").join("AGENTS.md"),
         "- Commit messages say why, not what.\n",
@@ -988,13 +989,20 @@ fn only_a_repo_folder_is_a_repo() {
     let plain = bench.host.dir.0.join("Downloads");
     std::fs::create_dir_all(&plain).unwrap();
     write(&plain.join("AGENTS.md"), "- Never read this line here.\n");
+    let mut nowhere: Vec<String> = Vec::new();
+    if cfg!(target_os = "macos") {
+        nowhere.extend(["/", "/Users", "/Applications", "/opt/homebrew"].map(str::to_owned));
+    }
     for cwd in [
         "C:\\Windows\\System32".to_owned(),
         "C:\\".to_owned(),
         "C:\\Users".to_owned(),
         "C:\\Program Files\\Git".to_owned(),
         plain.to_string_lossy().into_owned(),
-    ] {
+    ]
+    .into_iter()
+    .chain(nowhere)
+    {
         bench.client = json!({ "app": "claude", "via": "command", "cwd": cwd });
         let out = bench.ok("setup", json!({}));
         assert!(!out["message"].as_str().unwrap().contains(no_repo), "{cwd}");

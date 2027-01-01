@@ -284,7 +284,7 @@ mod tests {
             ),
             (
                 ClientKind::Codex,
-                "Terminal app, desktop app, and T3 Code",
+                "Terminal app, Mac app, and T3 Code",
                 WayIn::Mcp,
                 "Writes ~/.agents/skills/flumen, ~/.codex/config.toml",
             ),
@@ -302,7 +302,7 @@ mod tests {
             ),
             (
                 ClientKind::OpenCode,
-                "Desktop app and T3 Code",
+                "Mac app and T3 Code",
                 WayIn::Command,
                 "Writes ~/.config/opencode/skills/flumen, ~/.config/opencode/AGENTS.md",
             ),
