@@ -10,13 +10,18 @@
 
 use crate::i18n::{tr, trc};
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
 use super::McpCommand;
 use super::json_text;
 use super::settings::{McpSettings, WayIn};
+
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac::surfaces;
 
 /// What an AI app's config holds for Flumen: the program and its arguments.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -99,9 +104,18 @@ impl ClientKind {
         }
     }
 
-    /// The way in an app gets unless Settings picks the other.
+    /// The way in an app gets unless Settings picks the other. On a Mac
+    /// these three run commands in a sandbox from the start, which keeps the
+    /// command from Flumen. What they start for MCP runs outside it.
     pub fn default_way(self) -> WayIn {
-        self.ways()[0]
+        match self {
+            ClientKind::Codex | ClientKind::Cursor | ClientKind::Antigravity
+                if cfg!(target_os = "macos") =>
+            {
+                WayIn::Mcp
+            }
+            _ => self.ways()[0],
+        }
     }
 
     fn format(self) -> ConfigFormat {
@@ -289,7 +303,7 @@ impl DetectedClient {
     /// `path` with the home folder shortened to `~`.
     pub fn short(&self, path: &Path) -> String {
         match self.home.as_ref().and_then(|h| path.strip_prefix(h).ok()) {
-            Some(rest) => format!("~\\{}", rest.display()),
+            Some(rest) => format!("~{MAIN_SEPARATOR}{}", rest.display()),
             None => path.display().to_string(),
         }
     }
@@ -299,7 +313,7 @@ impl DetectedClient {
         let mut shown: Vec<String> = Vec::new();
         if let Some(dir) = &self.files.skills_dir {
             shown.push(format!(
-                "{}\\{}",
+                "{}{MAIN_SEPARATOR}{}",
                 self.short(dir),
                 super::publish::FLUMEN_SKILL
             ));
@@ -339,9 +353,14 @@ impl DetectedClient {
 #[derive(Clone, Debug)]
 pub struct EnvDirs {
     home: Option<PathBuf>,
+    /// `~/Library/Application Support` on a Mac.
     appdata: Option<PathBuf>,
+    /// A Mac has none.
     local_appdata: Option<PathBuf>,
     path_dirs: Vec<PathBuf>,
+    /// The AI apps macOS knows of: each one's id, and where it is.
+    #[cfg(target_os = "macos")]
+    apps: Vec<(&'static str, PathBuf)>,
 }
 
 impl EnvDirs {
@@ -350,6 +369,7 @@ impl EnvDirs {
         self.home.as_deref()
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub fn from_system() -> EnvDirs {
         let home = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
@@ -376,11 +396,37 @@ impl EnvDirs {
             appdata: Some(root.join("appdata")),
             local_appdata: Some(root.join("local")),
             path_dirs: vec![root.join("bin")],
+            #[cfg(target_os = "macos")]
+            apps: Vec::new(),
         }
+    }
+
+    /// Installs `kinds` as their own installers do, for a test.
+    #[cfg(test)]
+    #[cfg(not(target_os = "macos"))]
+    pub fn with(self, kinds: &[ClientKind]) -> EnvDirs {
+        for kind in kinds {
+            let program = match kind {
+                ClientKind::ClaudeCode => self.home_join(&[".local", "bin", "claude.exe"]),
+                ClientKind::ClaudeDesktop => self.local_join(&["AnthropicClaude", "claude.exe"]),
+                ClientKind::Codex => Some(self.path_dirs[0].join("codex.cmd")),
+                ClientKind::GeminiCli => Some(self.path_dirs[0].join("gemini.cmd")),
+                ClientKind::Antigravity => {
+                    self.local_join(&["Programs", "antigravity", "Antigravity.exe"])
+                }
+                ClientKind::Windsurf => self.local_join(&["Programs", "Windsurf", "Windsurf.exe"]),
+                _ => unreachable!("no test needs it"),
+            }
+            .unwrap();
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(program, "").unwrap();
+        }
+        self
     }
 
     /// Whether `name` runs from `PATH`, as an `.exe` or an npm-style
     /// `.cmd` or `.ps1` shim.
+    #[cfg(not(target_os = "macos"))]
     fn on_path(&self, name: &str) -> bool {
         self.path_dirs.iter().any(|dir| {
             ["exe", "cmd", "ps1"]
@@ -452,6 +498,7 @@ impl EnvDirs {
         )
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn is_file(path: Option<PathBuf>) -> bool {
         path.is_some_and(|p| p.is_file())
     }
@@ -460,12 +507,26 @@ impl EnvDirs {
         path.is_some_and(|p| p.is_dir())
     }
 
+    /// Whether GitHub Copilot is in VS Code.
+    fn has_copilot(&self) -> bool {
+        self.has_extension_in(&[".vscode", ".vscode-insiders"], "github.copilot")
+    }
+
+    /// Whether Devin for Desktop is installed, as Windsurf is called now.
+    #[cfg(not(target_os = "macos"))]
+    fn has_devin_app(&self) -> bool {
+        EnvDirs::is_file(self.local_join(&["Programs", "Devin", "Devin.exe"]))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn has_t3_app(&self) -> bool {
+        EnvDirs::is_dir(self.local_join(&["Programs", "t3code"]))
+    }
+
     /// Whether T3 Code is installed and runs `provider`: its settings don't
     /// turn that provider off.
     fn t3_runs(&self, provider: &str) -> bool {
-        let installed = EnvDirs::is_dir(self.local_join(&["Programs", "t3code"]))
-            || self.on_path("t3code")
-            || self.on_path("t3");
+        let installed = self.has_t3_app() || self.on_path("t3code") || self.on_path("t3");
         if !installed || !EnvDirs::is_dir(self.home_join(&[".t3", "userdata"])) {
             return false;
         }
@@ -483,7 +544,8 @@ impl EnvDirs {
     }
 }
 
-/// Where the Claude desktop app is installed, if it is.
+/// Whether the Claude desktop app is installed.
+#[cfg(not(target_os = "macos"))]
 fn claude_desktop_installed(dirs: &EnvDirs) -> bool {
     !EnvDirs::dirs_starting(dirs.local_join(&["Packages"]), "Claude_").is_empty()
         || EnvDirs::is_dir(dirs.local_join(&["AnthropicClaude"]))
@@ -492,7 +554,8 @@ fn claude_desktop_installed(dirs: &EnvDirs) -> bool {
 
 /// The config file the Claude desktop app's Chat tab reads: the first that
 /// exists of the current Store app's, an older Store app's, and the
-/// classic installer's; else where the installed app would keep it.
+/// classic installer's; else where the installed app would keep it. A Mac
+/// has only the last one's place.
 fn claude_desktop_config(dirs: &EnvDirs) -> Option<PathBuf> {
     const FILE: &str = "claude_desktop_config.json";
     let data_dirs = EnvDirs::dirs_starting(dirs.local_join(&["Claude-Data"]), "claude_");
@@ -530,9 +593,10 @@ pub fn detect_clients_in(
 ) -> Vec<DetectedClient> {
     let mut found = Vec::new();
     for kind in ClientKind::ALL {
-        let Some((mut surfaces, files)) = probe_client(kind, dirs) else {
+        let Some(files) = files_of(kind, dirs) else {
             continue;
         };
+        let mut surfaces = surfaces(kind, dirs);
         // An app shows only when one of its own programs is installed: a
         // config folder left behind, or T3 Code alone, isn't one. One that
         // is connected still shows, so Settings can disconnect it.
@@ -632,24 +696,71 @@ fn status_of(
     }
 }
 
-/// The programs of `kind` installed here, apart from T3 Code, and the files
-/// Connect writes for it.
-fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFiles)> {
-    let mut surfaces = Vec::new();
-    let mut found = |surface: Surface, yes: bool| {
-        if yes {
-            surfaces.push(surface);
-        }
-    };
-    let home = |parts: &[&str]| dirs.home_join(parts);
-    let files = match kind {
-        ClientKind::ClaudeCode => {
-            found(
+/// The programs of `kind` installed here, apart from T3 Code, in the order
+/// its description names them.
+#[cfg(not(target_os = "macos"))]
+fn surfaces(kind: ClientKind, dirs: &EnvDirs) -> Vec<Surface> {
+    let program = |parts: &[&str]| EnvDirs::is_file(dirs.local_join(parts));
+    let found = match kind {
+        ClientKind::ClaudeCode => vec![
+            (
                 Surface::Cli,
-                EnvDirs::is_file(home(&[".local", "bin", "claude.exe"])) || dirs.on_path("claude"),
-            );
-            found(Surface::Desktop, claude_desktop_installed(dirs));
-            found(Surface::Ide, dirs.has_extension("anthropic.claude-code"));
+                EnvDirs::is_file(dirs.home_join(&[".local", "bin", "claude.exe"]))
+                    || dirs.on_path("claude"),
+            ),
+            (Surface::Desktop, claude_desktop_installed(dirs)),
+            (Surface::Ide, dirs.has_extension("anthropic.claude-code")),
+        ],
+        ClientKind::ClaudeDesktop => vec![(Surface::Desktop, claude_desktop_installed(dirs))],
+        ClientKind::Codex => vec![
+            (
+                Surface::Cli,
+                program(&["Programs", "OpenAI", "Codex", "bin", "codex.exe"])
+                    || dirs.on_path("codex"),
+            ),
+            (
+                Surface::Desktop,
+                !EnvDirs::dirs_starting(dirs.local_join(&["Packages"]), "OpenAI.Codex_").is_empty(),
+            ),
+            (Surface::Ide, dirs.has_extension("openai.chatgpt")),
+        ],
+        ClientKind::Antigravity => vec![
+            (
+                Surface::Desktop,
+                program(&["Programs", "antigravity", "Antigravity.exe"]),
+            ),
+            (
+                Surface::Cli,
+                program(&["agy", "bin", "agy.exe"]) || dirs.on_path("agy"),
+            ),
+        ],
+        ClientKind::GeminiCli => vec![(Surface::Cli, dirs.on_path("gemini"))],
+        ClientKind::OpenCode => vec![(Surface::Cli, dirs.on_path("opencode"))],
+        ClientKind::Pi => vec![(Surface::Cli, dirs.on_path("pi"))],
+        ClientKind::Cursor => vec![(
+            Surface::Desktop,
+            program(&["Programs", "cursor", "Cursor.exe"]) || dirs.on_path("cursor"),
+        )],
+        ClientKind::Windsurf => vec![(
+            Surface::Desktop,
+            program(&["Programs", "Windsurf", "Windsurf.exe"])
+                || dirs.has_devin_app()
+                || dirs.on_path("windsurf")
+                || dirs.on_path("devin"),
+        )],
+        ClientKind::Copilot => vec![(Surface::Ide, dirs.has_copilot())],
+    };
+    found
+        .into_iter()
+        .filter_map(|(surface, yes)| yes.then_some(surface))
+        .collect()
+}
+
+/// The files Connect writes for `kind`, whether or not it is installed.
+fn files_of(kind: ClientKind, dirs: &EnvDirs) -> Option<AppFiles> {
+    let home = |parts: &[&str]| dirs.home_join(parts);
+    Some(match kind {
+        ClientKind::ClaudeCode => {
             // The CLI, the IDE extension, T3 Code, and the desktop app's
             // Code tab read Claude Code's files.
             AppFiles {
@@ -662,7 +773,6 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
             }
         }
         ClientKind::ClaudeDesktop => {
-            found(Surface::Desktop, claude_desktop_installed(dirs));
             // The Chat tab has no skills folder of its own: it gets the
             // skill over MCP.
             AppFiles {
@@ -673,40 +783,14 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 other_layout: None,
             }
         }
-        ClientKind::Codex => {
-            found(
-                Surface::Cli,
-                EnvDirs::is_file(dirs.local_join(&[
-                    "Programs",
-                    "OpenAI",
-                    "Codex",
-                    "bin",
-                    "codex.exe",
-                ])) || dirs.on_path("codex"),
-            );
-            found(
-                Surface::Desktop,
-                !EnvDirs::dirs_starting(dirs.local_join(&["Packages"]), "OpenAI.Codex_").is_empty(),
-            );
-            found(Surface::Ide, dirs.has_extension("openai.chatgpt"));
-            AppFiles {
-                mcp_configs: vec![home(&[".codex", "config.toml"])?],
-                skills_dir: home(&[".agents", "skills"]),
-                instructions: home(&[".codex", "AGENTS.md"]).map(Instructions::Block),
-                code_env: None,
-                other_layout: None,
-            }
-        }
+        ClientKind::Codex => AppFiles {
+            mcp_configs: vec![home(&[".codex", "config.toml"])?],
+            skills_dir: home(&[".agents", "skills"]),
+            instructions: home(&[".codex", "AGENTS.md"]).map(Instructions::Block),
+            code_env: None,
+            other_layout: None,
+        },
         ClientKind::Antigravity => {
-            found(
-                Surface::Desktop,
-                EnvDirs::is_file(dirs.local_join(&["Programs", "antigravity", "Antigravity.exe"])),
-            );
-            found(
-                Surface::Cli,
-                EnvDirs::is_file(dirs.local_join(&["agy", "bin", "agy.exe"]))
-                    || dirs.on_path("agy"),
-            );
             let mut mcp = vec![home(&[".gemini", "config", "mcp_config.json"])?];
             // T3 Code keeps its Antigravity provider's config apart, under
             // `~/.t3/userdata/providers/antigravity/<hash>/config/`.
@@ -726,28 +810,21 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 other_layout: None,
             }
         }
-        ClientKind::GeminiCli => {
-            found(Surface::Cli, dirs.on_path("gemini"));
-            AppFiles {
-                mcp_configs: vec![home(&[".gemini", "settings.json"])?],
-                skills_dir: home(&[".gemini", "skills"]),
-                instructions: home(&[".gemini", "GEMINI.md"]).map(Instructions::Block),
-                code_env: None,
-                other_layout: None,
-            }
-        }
-        ClientKind::OpenCode => {
-            found(Surface::Cli, dirs.on_path("opencode"));
-            AppFiles {
-                mcp_configs: vec![home(&[".config", "opencode", "opencode.json"])?],
-                skills_dir: home(&[".config", "opencode", "skills"]),
-                instructions: home(&[".config", "opencode", "AGENTS.md"]).map(Instructions::Block),
-                code_env: None,
-                other_layout: None,
-            }
-        }
+        ClientKind::GeminiCli => AppFiles {
+            mcp_configs: vec![home(&[".gemini", "settings.json"])?],
+            skills_dir: home(&[".gemini", "skills"]),
+            instructions: home(&[".gemini", "GEMINI.md"]).map(Instructions::Block),
+            code_env: None,
+            other_layout: None,
+        },
+        ClientKind::OpenCode => AppFiles {
+            mcp_configs: vec![home(&[".config", "opencode", "opencode.json"])?],
+            skills_dir: home(&[".config", "opencode", "skills"]),
+            instructions: home(&[".config", "opencode", "AGENTS.md"]).map(Instructions::Block),
+            code_env: None,
+            other_layout: None,
+        },
         ClientKind::Pi => {
-            found(Surface::Cli, dirs.on_path("pi"));
             // Pi has no MCP of its own; this is the file an MCP extension
             // read, which Connect once wrote and now only removes.
             AppFiles {
@@ -759,11 +836,6 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
             }
         }
         ClientKind::Cursor => {
-            found(
-                Surface::Desktop,
-                EnvDirs::is_file(dirs.local_join(&["Programs", "cursor", "Cursor.exe"]))
-                    || dirs.on_path("cursor"),
-            );
             // Cursor's user rules live in its settings, not in a file.
             AppFiles {
                 mcp_configs: vec![home(&[".cursor", "mcp.json"])?],
@@ -778,16 +850,9 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
             // under `~/.config/devin` and `~/.devin`, and still reads the
             // MCP config under `~/.codeium/windsurf` (docs.devin.ai,
             // 2026-11-29). Its layout wins once it is there.
-            let devin = EnvDirs::is_file(dirs.local_join(&["Programs", "Devin", "Devin.exe"]))
+            let devin = dirs.has_devin_app()
                 || EnvDirs::is_dir(home(&[".config", "devin"]))
                 || EnvDirs::is_dir(home(&[".devin"]));
-            found(
-                Surface::Desktop,
-                EnvDirs::is_file(dirs.local_join(&["Programs", "Windsurf", "Windsurf.exe"]))
-                    || EnvDirs::is_file(dirs.local_join(&["Programs", "Devin", "Devin.exe"]))
-                    || dirs.on_path("windsurf")
-                    || dirs.on_path("devin"),
-            );
             let devin_layout = (
                 home(&[".config", "devin", "skills"]),
                 home(&[".devin", "global_rules.md"]),
@@ -810,22 +875,15 @@ fn probe_client(kind: ClientKind, dirs: &EnvDirs) -> Option<(Vec<Surface>, AppFi
                 other_layout: Some((old_skills, old_rules.map(Instructions::Block))),
             }
         }
-        ClientKind::Copilot => {
-            found(
-                Surface::Ide,
-                dirs.has_extension_in(&[".vscode", ".vscode-insiders"], "github.copilot"),
-            );
-            AppFiles {
-                mcp_configs: vec![dirs.appdata_join(&["Code", "User", "mcp.json"])?],
-                skills_dir: home(&[".copilot", "skills"]),
-                instructions: home(&[".copilot", "instructions", "flumen.instructions.md"])
-                    .map(Instructions::OwnFile),
-                code_env: None,
-                other_layout: None,
-            }
-        }
-    };
-    Some((surfaces, files))
+        ClientKind::Copilot => AppFiles {
+            mcp_configs: vec![dirs.appdata_join(&["Code", "User", "mcp.json"])?],
+            skills_dir: home(&[".copilot", "skills"]),
+            instructions: home(&[".copilot", "instructions", "flumen.instructions.md"])
+                .map(Instructions::OwnFile),
+            code_env: None,
+            other_layout: None,
+        },
+    })
 }
 
 /// Merges Flumen's `flumen.exe --mcp --app <key>` entry into every MCP
@@ -864,7 +922,7 @@ pub fn remove_mcp_entries(client: &DetectedClient) -> Result<(), String> {
 /// from before that. Another server the user named `focus` is theirs.
 fn is_legacy_entry(found: &Entry) -> bool {
     let command = normalize_path_str(&found.command);
-    let name = command.rsplit('\\').next().unwrap_or(&command);
+    let name = command.rsplit(['\\', '/']).next().unwrap_or(&command);
     name.eq_ignore_ascii_case("focus.exe") || name.eq_ignore_ascii_case("focus-mcp.exe")
 }
 
@@ -979,6 +1037,11 @@ fn same_command_path(a: &str, b: &str) -> bool {
 }
 
 fn normalize_path_str(raw: &str) -> String {
+    // On a Mac a backslash is a letter like any other, and one path is
+    // written one way.
+    if cfg!(target_os = "macos") {
+        return raw.trim().to_owned();
+    }
     let trimmed = raw.trim().trim_matches('"');
     let without_verbatim = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
     let unified = without_verbatim.replace('/', "\\");
@@ -1791,7 +1854,8 @@ fn write_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
             )
         })?;
     }
-    flumen_store::write_atomic_through_link(&target, bytes).map_err(|e| {
+    let keep = crate::platform::take_over_details;
+    flumen_store::write_atomic_through_link(&target, bytes, keep).map_err(|e| {
         trf!(
             "Couldn’t save {file}: {error}",
             file = file_label(path),
@@ -1811,6 +1875,7 @@ fn file_label(path: &Path) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_os = "macos"))]
     fn flumen_cmd(exe: &str) -> McpCommand {
         McpCommand {
             exe: PathBuf::from(exe),
@@ -2417,11 +2482,8 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "AI apps can't reach Flumen on a Mac yet"
-    )]
     fn path_comparison_handles_slashes_and_case() {
         let a = r"C:\Users\Someone\AppData\Local\Programs\Flumen\flumen.exe";
         let b = "c:/users/someone/appdata/local/programs/flumen/flumen.exe";
@@ -2471,19 +2533,11 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
-    fn dirs_in(root: &Path) -> EnvDirs {
-        EnvDirs {
-            home: Some(root.join("home")),
-            appdata: Some(root.join("appdata")),
-            local_appdata: Some(root.join("local")),
-            path_dirs: vec![root.join("bin")],
-        }
-    }
-
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn claude_desktop_config_is_found_where_each_install_keeps_it() {
         let root = temp_root("claude-desktop");
-        let dirs = dirs_in(&root);
+        let dirs = EnvDirs::for_test(&root);
         assert!(!claude_desktop_installed(&dirs));
         // The classic installer keeps it in `%APPDATA%\Claude`.
         std::fs::create_dir_all(root.join("local").join("AnthropicClaude")).unwrap();
@@ -2572,11 +2626,8 @@ mod tests {
         assert!(merge_json_str(ConfigFormat::VsCodeJson, "[1]", &entry("f")).is_err());
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "AI apps can't reach Flumen on a Mac yet"
-    )]
     fn every_app_is_found_with_its_own_files() {
         let root = temp_root("detect");
         let home = root.join("home");
@@ -2604,7 +2655,7 @@ mod tests {
         // Cursor: only a folder left behind, so it doesn't show.
         std::fs::create_dir_all(home.join(".cursor")).unwrap();
         let command = flumen_cmd(&root.join("flumen.exe").to_string_lossy());
-        let dirs = dirs_in(&root);
+        let dirs = EnvDirs::for_test(&root);
         let found = detect_clients_in(&dirs, &command, &McpSettings::default());
         let kinds: Vec<ClientKind> = found.iter().map(|c| c.kind).collect();
         assert_eq!(

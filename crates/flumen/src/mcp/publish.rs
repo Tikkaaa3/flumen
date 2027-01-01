@@ -1707,19 +1707,13 @@ mod tests {
         fn new(name: &str) -> Rig {
             let root = scratch(name);
             let home = root.join("home");
-            touch(&home.join(".local").join("bin").join("claude.exe"), "");
-            touch(&root.join("bin").join("codex.cmd"), "");
-            touch(&root.join("bin").join("gemini.cmd"), "");
-            touch(
-                &root
-                    .join("local")
-                    .join("Programs")
-                    .join("antigravity")
-                    .join("Antigravity.exe"),
-                "",
-            );
-            std::fs::create_dir_all(root.join("local").join("AnthropicClaude")).unwrap();
-            let dirs = EnvDirs::for_test(&root);
+            let dirs = EnvDirs::for_test(&root).with(&[
+                ClientKind::ClaudeCode,
+                ClientKind::ClaudeDesktop,
+                ClientKind::Codex,
+                ClientKind::Antigravity,
+                ClientKind::GeminiCli,
+            ]);
             let mcp = McpCommand {
                 exe: root.join("flumen.exe"),
                 args: vec!["--mcp".into()],
@@ -2250,15 +2244,8 @@ mod tests {
 
     #[test]
     fn a_switch_to_devin_takes_out_what_connect_wrote_for_windsurf() {
-        let rig = Rig::new("devin");
-        touch(
-            &rig.root
-                .join("local")
-                .join("Programs")
-                .join("Windsurf")
-                .join("Windsurf.exe"),
-            "",
-        );
+        let mut rig = Rig::new("devin");
+        rig.dirs = rig.dirs.with(&[ClientKind::Windsurf]);
         let way = ClientKind::Windsurf.default_way();
         let mut settings = settings_with(&[(ClientKind::Windsurf, way)]);
         let windsurf = rig.home.join(".codeium").join("windsurf");

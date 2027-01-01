@@ -446,8 +446,12 @@ impl LocalAiSettings {
             .connected
             .contains_key(kind.key());
         if connected {
-            self.mcp
+            let done = self
+                .mcp
                 .update(cx, |bridge, cx| bridge.connect_app(kind, way, cx));
+            if let Err(why) = done {
+                self.client_error = Some(why);
+            }
         }
         self.redetect(cx);
         cx.notify();
@@ -458,14 +462,24 @@ impl LocalAiSettings {
             return;
         };
         let way = self.way_for(kind, cx);
-        self.mcp
+        let done = self
+            .mcp
             .update(cx, |bridge, cx| bridge.connect_app(kind, way, cx));
+        if let Err(why) = done {
+            return self.say_not_connected(why, cx);
+        }
         self.client_error = None;
         self.client_notice = Some(trf!(
             "Connected {app}. {restart}",
             app = kind.name(),
             restart = client.restart_hint()
         ));
+        cx.notify();
+    }
+
+    fn say_not_connected(&mut self, why: String, cx: &mut Context<Self>) {
+        self.client_notice = None;
+        self.client_error = Some(why);
         cx.notify();
     }
 
@@ -492,8 +506,12 @@ impl LocalAiSettings {
             .collect();
         for kind in &targets {
             let way = self.way_for(*kind, cx);
-            self.mcp
+            let done = self
+                .mcp
                 .update(cx, |bridge, cx| bridge.connect_app(*kind, way, cx));
+            if let Err(why) = done {
+                return self.say_not_connected(why, cx);
+            }
         }
         let names: Vec<&str> = targets.iter().map(|k| k.name()).collect();
         let chat = targets.contains(&ClientKind::ClaudeDesktop);

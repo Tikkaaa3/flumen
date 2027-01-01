@@ -1,11 +1,16 @@
 //! What the rest of the app asks macOS for that needs no window: which file
 //! a path names, what the system keeps beside a file, the user's `PATH`,
-//! random bytes, and how long nobody has used the Mac.
+//! where an app is, random bytes, and how long nobody has used the Mac.
 
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::NSString;
 use unicode_normalization::UnicodeNormalization;
+
+use super::dialogs::path_of;
 
 /// The device and inode of the file at `path`, which every name of one file
 /// shares. `None` when it can't be read.
@@ -21,11 +26,10 @@ pub fn file_identity(path: &Path) -> Option<(u64, u64)> {
 /// With no file at `old` it does nothing.
 pub fn take_over_details(old: &Path, new: &Path) -> std::io::Result<()> {
     use std::os::darwin::fs::FileTimesExt;
-    use std::os::unix::ffi::OsStrExt;
     let Ok(info) = std::fs::metadata(old) else {
         return Ok(());
     };
-    let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+    let name = |path: &Path| CString::new(path.as_os_str().as_bytes());
     let (from, to) = (name(old)?, name(new)?);
     // SAFETY: both names end in a NUL and live through the calls.
     unsafe {
@@ -75,6 +79,39 @@ pub fn user_path() -> Vec<PathBuf> {
     std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default()
+}
+
+/// The apps on this Mac with the id `id`, wherever they are and whatever
+/// they are called, the one macOS would open first. One in the Trash isn't
+/// installed any more, though macOS still knows it.
+pub fn apps_with_id(id: &str) -> Vec<PathBuf> {
+    objc2::rc::autoreleasepool(|_| {
+        NSWorkspace::sharedWorkspace()
+            .URLsForApplicationsWithBundleIdentifier(&NSString::from_str(id))
+            .iter()
+            .filter_map(|url| path_of(&url))
+            .filter(|app| !app.iter().any(|part| part == ".Trash"))
+            .collect()
+    })
+}
+
+/// Whether the program at `path` is where it will still be later. It isn't
+/// once it has moved, or while it runs from a disk image, or from the
+/// read-only place macOS opens a downloaded app in until it is moved.
+pub fn stays_put(path: &Path) -> bool {
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // What macOS calls that place.
+    if path.iter().any(|part| part == "AppTranslocation") {
+        return false;
+    }
+    // SAFETY: the name ends in a NUL, and the call fills in the rest.
+    unsafe {
+        let mut volume: libc::statfs = std::mem::zeroed();
+        libc::statfs(name.as_ptr(), &mut volume) == 0
+            && volume.f_flags & libc::MNT_RDONLY as u32 == 0
+    }
 }
 
 /// A new random token: 32 random bytes from the system's generator, as hex.
@@ -137,6 +174,30 @@ mod tests {
         assert!(take_over_details(&old, &new).is_err(), "it is read-only");
         assert!(take_over_details(&dir.join("none"), &new).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_app_is_found_by_its_id() {
+        let finder = apps_with_id("com.apple.finder");
+        assert!(
+            finder.contains(&PathBuf::from("/System/Library/CoreServices/Finder.app")),
+            "{finder:?}"
+        );
+        assert!(apps_with_id("app.flumennote.no-such-app").is_empty());
+    }
+
+    #[test]
+    fn a_program_stays_put_unless_it_is_gone_or_on_a_read_only_volume() {
+        let own = std::env::current_exe().unwrap();
+        assert!(stays_put(&own));
+        assert!(!stays_put(&own.join("moved")));
+        let root = std::env::temp_dir().join(format!("flumen-stays-{}", std::process::id()));
+        let opened = root.join("AppTranslocation/0A1B/d/Flumen.app");
+        std::fs::create_dir_all(&opened).unwrap();
+        assert!(stays_put(&root) && !stays_put(&opened));
+        let _ = std::fs::remove_dir_all(&root);
+        // The system's own volume can't be written to.
+        assert!(!stays_put(Path::new("/System/Library/CoreServices")));
     }
 
     #[test]

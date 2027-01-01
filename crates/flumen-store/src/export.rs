@@ -248,24 +248,43 @@ pub fn export_canvas(canvas_path: &Path, doc: &Document, images: &ImageStore) ->
 /// can't send its text anywhere else. If writing or renaming fails, the
 /// existing file stays untouched and no temporary file is left behind.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_atomic(path, bytes)
+    replace_atomic(path, bytes, |_, _| Ok(()))
 }
 
 /// [`write_atomic`] for a file of the person's own that Flumen adds a block
 /// to, as an AI app's config or instructions file: when `path` is a symbolic
 /// link, as a dotfiles folder makes, the file it points to is replaced and
 /// the link stays.
-pub fn write_atomic_through_link(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_atomic(&link_target(path)?, bytes)
+///
+/// `keep` gets the file that is there and the one that replaces it, to give
+/// that what the system keeps beside a file, such as who may open it. It runs
+/// while the new one is still empty: a config can hold a key, which nobody
+/// may read there who couldn't before. An error from it leaves the file as it
+/// is.
+pub fn write_atomic_through_link(
+    path: &Path,
+    bytes: &[u8],
+    keep: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    replace_atomic(&link_target(path)?, bytes, keep)
 }
 
-fn replace_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn replace_atomic(
+    path: &Path,
+    bytes: &[u8],
+    keep: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     // What a killed write of an earlier version left under the one fixed name,
     // and what a killed write of this one left under its own.
     let _ = fs::remove_file(staged(path));
     remove_stale_staged(path);
     let staged_path = unique_staged(path);
-    let written = write_synced(&staged_path, bytes).and_then(|()| fs::rename(&staged_path, path));
+    let written = fs::File::create(&staged_path)
+        .and_then(|file| {
+            keep(path, &staged_path)?;
+            fill_synced(file, bytes)
+        })
+        .and_then(|()| fs::rename(&staged_path, path));
     if written.is_err() {
         let _ = fs::remove_file(&staged_path);
     }
@@ -355,7 +374,11 @@ fn unique_staged(path: &Path) -> PathBuf {
 
 /// Writes `bytes` to a new file at `path` and waits until they are on disk.
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = fs::File::create(path)?;
+    fill_synced(fs::File::create(path)?, bytes)
+}
+
+/// [`write_synced`] for a file that is open already, and still empty.
+fn fill_synced(mut file: fs::File, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     sync_file(&file)
 }
@@ -873,7 +896,12 @@ mod tests {
             return;
         }
 
-        write_atomic_through_link(&link, b"new").unwrap();
+        let keep = |old: &Path, new: &Path| {
+            assert_eq!(fs::read(old).unwrap(), b"old");
+            assert_eq!(fs::read(new).unwrap(), b"", "nothing is in it yet");
+            Ok(())
+        };
+        write_atomic_through_link(&link, b"new", keep).unwrap();
 
         assert!(
             fs::symlink_metadata(&link)
@@ -881,6 +909,12 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(names(&real), ["config.json"]);
+
+        // A file that can't pass on what it has stays, with nothing beside it.
+        let keep = |_: &Path, _: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        write_atomic_through_link(&link, b"newer", keep).unwrap_err();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert_eq!(names(&real), ["config.json"]);
 

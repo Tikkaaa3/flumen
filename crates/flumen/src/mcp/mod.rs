@@ -292,6 +292,16 @@ impl McpBridge {
             settings.connected_exe = this_exe();
             let _ = settings.save(&data_dir);
         }
+        // The publish below then gives the apps the new path.
+        #[cfg(target_os = "macos")]
+        if start_server
+            && McpSettings::safe_to_save_loaded(&data_dir)
+            && let Ok(exe) = std::env::current_exe()
+            && connect::took_its_place(&settings, clients::EnvDirs::from_system().home(), &exe)
+        {
+            settings.connected_exe = this_exe();
+            let _ = settings.save(&data_dir);
+        }
         tag_shared_notes_once(&library, &store, &mut settings, &data_dir, cx);
         let memory = Arc::new(tools::ModelMemory::in_folder(&data_dir));
         forget_held_file(&data_dir);
@@ -696,13 +706,16 @@ impl McpBridge {
 
     /// Connects `kind` with `way`: Flumen remembers it and writes its files.
     /// An app on the command also gets the command's folder on the user's
-    /// PATH, in the installed Flumen.
+    /// PATH, in the installed Flumen. An error says why it changed nothing.
     pub fn connect_app(
         &mut self,
         kind: clients::ClientKind,
         way: settings::WayIn,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
+        if let Some(why) = connect::wont_stay() {
+            return Err(why);
+        }
         let mut next = self.settings.clone();
         let home = clients::EnvDirs::from_system()
             .home()
@@ -721,6 +734,7 @@ impl McpBridge {
         self.report = publish::Report::default();
         self.update_settings(next, cx);
         self.republish(true, Duration::ZERO, cx);
+        Ok(())
     }
 
     /// Disconnects the apps in `kinds`: everything Flumen wrote for each is

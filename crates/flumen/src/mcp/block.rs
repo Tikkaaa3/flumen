@@ -276,7 +276,8 @@ fn save(path: &Path, text: &str) -> Result<(), BlockError> {
         std::fs::create_dir_all(parent)
             .map_err(|e| BlockError::Io(format!("Couldn't create {}: {e}", parent.display())))?;
     }
-    flumen_store::write_atomic_through_link(path, text.as_bytes())
+    let keep = crate::platform::take_over_details;
+    flumen_store::write_atomic_through_link(path, text.as_bytes(), keep)
         .map_err(|e| BlockError::Io(format!("Couldn't save {}: {e}", label(path))))
 }
 

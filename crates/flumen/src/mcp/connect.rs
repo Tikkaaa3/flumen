@@ -33,13 +33,20 @@ const SKILL_NOTES_MAX: usize = 100;
 // ---------------------------------------------------------------------------
 
 /// The `flumen` command beside this Flumen: `bin\flumen.exe` once installed,
-/// `flumen-cli.exe` beside the app in a dev build.
+/// `flumen-cli.exe` beside the app in a dev build. In `Flumen.app` it has a
+/// folder of its own, since a Mac takes `flumen` and `Flumen` for one name.
 pub fn command_exe(app_exe: &Path) -> Option<PathBuf> {
     let dir = app_exe.parent()?;
-    [
-        dir.join("bin").join("flumen.exe"),
-        dir.join("flumen-cli.exe"),
-    ]
+    match cfg!(target_os = "macos") {
+        true => [
+            dir.with_file_name("Helpers").join("flumen"),
+            dir.join("flumen-cli"),
+        ],
+        false => [
+            dir.join("bin").join("flumen.exe"),
+            dir.join("flumen-cli.exe"),
+        ],
+    }
     .into_iter()
     .find(|path| path.is_file())
 }
@@ -95,10 +102,15 @@ pub fn command_text(exe: &Path) -> String {
 
 /// The `flumen` command as an app should run it: `flumen` when that runs
 /// this Flumen's command from `PATH`, else its full path. `None` when this
-/// Flumen has no command beside it.
+/// Flumen has no command beside it. On a Mac always the full path: an app
+/// opened from Finder has another `PATH` than a terminal, and one an AI app
+/// starts has that app's, so what is on it says nothing of the next start.
 pub fn flumen_command() -> Option<String> {
     let app = std::env::current_exe().ok()?;
     let exe = command_exe(&app)?;
+    if cfg!(target_os = "macos") {
+        return Some(command_text(&exe));
+    }
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
@@ -107,6 +119,34 @@ pub fn flumen_command() -> Option<String> {
         true => "flumen".to_owned(),
         false => command_text(&exe),
     })
+}
+
+/// Why no AI app can be given this Flumen's path, if none can: it would run
+/// nothing once Flumen is gone from there.
+pub fn wont_stay() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if !std::env::current_exe().is_ok_and(|exe| crate::platform::stays_put(&exe)) {
+        return Some("AI apps open Flumen from where it is now, and this copy won't stay there. Move Flumen to the Applications folder, open it from there, then connect again.".to_owned());
+    }
+    None
+}
+
+/// Whether this Flumen is the one the apps were connected from, moved to
+/// another folder or replaced by a newer one there: the one they run is
+/// gone. While that one is still there this is a second copy, and the person
+/// picks between them with **Update**. Only on a Mac, where an app is moved
+/// by dragging it. Windows has an installer, which keeps the folder.
+#[cfg(target_os = "macos")]
+pub fn took_its_place(settings: &McpSettings, home: Option<&Path>, exe: &Path) -> bool {
+    let gone = |path: &str| {
+        std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    settings.connected_exe.as_deref().is_some_and(gone)
+        && super::publish::home_matches(settings, home)
+        // A build that isn't packed is somebody's work in progress.
+        && exe.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"))
+        && crate::platform::stays_put(exe)
 }
 
 // ---------------------------------------------------------------------------
@@ -492,6 +532,73 @@ pub fn instructions_result(lib: &AppLibrary, req: &Value, settings: &McpSettings
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_moved_or_replaced_app_takes_over_and_a_second_copy_does_not() {
+        let root =
+            std::env::temp_dir().join(format!("flumen-took-its-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let program = |app: &str| {
+            let program = root.join(app).join("Contents/MacOS/Flumen");
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(&program, "").unwrap();
+            program
+        };
+        let old = program("Downloads/Flumen.app");
+        let here = program("Applications/Flumen.app");
+        let home = root.join("home");
+        let mut settings = McpSettings {
+            connected_exe: Some(old.to_string_lossy().into_owned()),
+            connected_home: Some(home.to_string_lossy().into_owned()),
+            ..McpSettings::default()
+        };
+        let takes = |settings: &McpSettings, exe: &Path| took_its_place(settings, Some(&home), exe);
+
+        assert!(!takes(&settings, &here), "the one they run is still there");
+        std::fs::remove_dir_all(root.join("Downloads")).unwrap();
+        assert!(takes(&settings, &here));
+        // Nothing of this Mac's was set up under another home folder, as in a
+        // data folder that came from Windows.
+        assert!(!took_its_place(&settings, Some(&root), &here));
+        let loose = root.join("target/debug/flumen");
+        std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
+        std::fs::write(&loose, "").unwrap();
+        assert!(!takes(&settings, &loose), "a build that isn't packed");
+        assert!(!takes(&settings, &old), "this one is gone too");
+        settings.connected_exe = None;
+        assert!(!takes(&settings, &here), "no app was ever connected");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_command_is_found_in_the_app_and_beside_a_build() {
+        let root = std::env::temp_dir().join(format!("flumen command {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("Flumen.app/Contents/MacOS/Flumen");
+        assert_eq!(command_exe(&app), None);
+        for (app, command) in [
+            (app, root.join("Flumen.app/Contents/Helpers/flumen")),
+            (
+                root.join("debug/flumen"),
+                root.join("debug").join("flumen-cli"),
+            ),
+        ] {
+            std::fs::create_dir_all(command.parent().unwrap()).unwrap();
+            std::fs::write(&command, "").unwrap();
+            assert_eq!(command_exe(&app).as_ref(), Some(&command));
+            assert_eq!(command_text(&command), format!("\"{}\"", command.display()));
+        }
+        assert_eq!(
+            command_text(Path::new(
+                "/Applications/Flumen.app/Contents/Helpers/flumen"
+            )),
+            "/Applications/Flumen.app/Contents/Helpers/flumen"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_command_path_runs_in_powershell_git_bash_and_cmd() {
         let root = std::env::temp_dir().join(format!(
