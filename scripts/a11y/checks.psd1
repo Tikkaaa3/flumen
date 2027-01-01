@@ -272,6 +272,10 @@
             Has = 'Window "Share 1 note with AI apps? #ai is the tag*"', 'Button "Turn on and share"', 'Button "Let AI apps use Flumen" off'
             Focus = 'Button "Cancel"' }
         @{ Name = 'AI apps, still off after Escape'; Keys = @('escape'); Quick = $true; Focus = 'Button "Let AI apps use Flumen" off' }
+        @{ Name = 'Shared notes, from Off'; Keys = @('enter', 'wait:settings-mcp-on-ask', 'tab', 'enter', 'pause:900', 'tab', 'enter', 'wait:settings-mcp-notes-off', 'tab', 'enter', 'pause:300', 'enter', 'wait:settings-mcp-notes-read', 'tab*2', 'enter', 'wait:settings-mcp-on-ask')
+            Has = 'Window "Share 1 note with AI apps? #ai is the tag*"', 'Button "Turn on and share"', 'Button "Shared notes, Off" collapsed'
+            Focus = 'Button "Cancel"' }
+        @{ Name = 'Shared notes, still Off after Escape'; Keys = @('escape'); Quick = $true; Focus = 'Button "Shared notes, Off" collapsed' }
     ) }
     # A note's page: its details, its History, its cover's place, and Vim's
     # mode, which the page says as it changes.

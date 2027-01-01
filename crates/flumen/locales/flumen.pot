@@ -4820,7 +4820,8 @@ msgid "How the app reaches Flumen"
 msgstr ""
 
 #. A button in the question "Share {count} notes with AI apps?" in Settings, AI
-#. apps: turns AI apps on, so they see those notes. Keep it short.
+#. apps: turns AI apps on, or "Shared notes" on, so they see those notes. Keep
+#. it short.
 #: mcp/settings_ui.rs
 msgid "Turn on and share"
 msgstr ""

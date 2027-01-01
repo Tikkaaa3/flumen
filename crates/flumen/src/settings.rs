@@ -728,8 +728,9 @@ impl SettingsPage {
             let library = library.clone();
             cx.new(|cx| CalendarSettings::new(calendars, library, window, cx))
         });
-        let local_ai =
-            crate::mcp::get(cx).map(|mcp| cx.new(|cx| LocalAiSettings::new(mcp, window, cx)));
+        let scroll = gpui::ScrollHandle::new();
+        let local_ai = crate::mcp::get(cx)
+            .map(|mcp| cx.new(|cx| LocalAiSettings::new(mcp, scroll.clone(), window, cx)));
         let mut page = SettingsPage {
             library,
             float,
@@ -744,7 +745,7 @@ impl SettingsPage {
             confirm_keys: cx.focus_handle(),
             confirming: false,
             storage: Storage::measure(cx),
-            scroll: gpui::ScrollHandle::new(),
+            scroll,
             scroll_bar: Default::default(),
             language_menu: None,
             voice_menu: None,
@@ -2230,6 +2231,37 @@ pub(crate) fn question_card(
         )
 }
 
+/// Scrolls the page so the card it is put in shows whole, as far as it fits.
+/// For the frame the card opens in.
+pub(crate) fn bring_into_view(scroll: &gpui::ScrollHandle) -> impl IntoElement {
+    let scroll = scroll.clone();
+    gpui::canvas(
+        move |card, window, cx| {
+            window.defer(cx, move |window, _| {
+                let view = scroll.bounds();
+                let by = scroll_by(
+                    [view.top(), view.bottom()],
+                    [card.top(), card.bottom() + px(16.)],
+                );
+                if by != px(0.) {
+                    let at = scroll.offset();
+                    scroll.set_offset(gpui::point(at.x, at.y - by));
+                    window.refresh();
+                }
+            })
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// How far down a page goes to show `item` in its `view`, each a top and a
+/// bottom: not at all when it shows already, and never past the item's top.
+fn scroll_by(view: [gpui::Pixels; 2], item: [gpui::Pixels; 2]) -> gpui::Pixels {
+    (item[1] - view[1]).max(px(0.)).min(item[0] - view[0])
+}
+
 /// What a yes to a `question_card` does.
 pub(crate) fn question_text(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
     div()
@@ -2681,6 +2713,27 @@ mod tests {
         match heard(key) {
             Heard::Hotkey(hotkey) => hotkey.to_string(),
             other => panic!("{key} was heard as {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_page_scrolls_just_far_enough_to_show_a_card() {
+        for (card, by) in [
+            ([120., 180.], 0.),
+            ([100., 200.], 0.),
+            // Cut off below, and all below.
+            ([150., 230.], 30.),
+            ([250., 300.], 100.),
+            // Taller than the page: its top stays in view.
+            ([150., 400.], 50.),
+            // Above.
+            ([40., 90.], -60.),
+        ] {
+            assert_eq!(
+                scroll_by([px(100.), px(200.)], card.map(px)),
+                px(by),
+                "{card:?}"
+            );
         }
     }
 

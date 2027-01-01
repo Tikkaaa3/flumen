@@ -129,7 +129,7 @@ AI access is off by default, and the Mac version doesn't have it yet. Flumen can
 1. Open **Settings → AI apps** and turn on **Let AI apps use Flumen**. If you already share notes, Flumen first says how many AI apps will see and by which tag, and you can cancel.
 2. Choose **Connect** beside a detected app. Flumen detects Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode, Pi, Cursor, Windsurf and VS Code with Copilot. Choose the `flumen` command for terminal tools or the built-in Model Context Protocol (MCP) server for MCP clients.
 3. Share individual notes with the configured sharing tag or use **Share with AI** on a folder. Folder sharing also applies to new notes added there.
-4. Set **Shared notes** to **Off**, **Read** or **Read and write**. Tasks, the focus timer and moving notes to the Trash have separate controls. AI tools cannot permanently delete notes.
+4. Set **Shared notes** to **Off**, **Read** or **Read and write**. From **Off**, Flumen asks first when this shares notes. Tasks, the focus timer and moving notes to the Trash have separate controls. AI tools cannot permanently delete notes.
 
 The CLI and MCP bridge talk to Flumen through a local Windows named pipe. Flumen opens no network port for this connection. **An AI app may send what it reads to its own service.** Check the app’s settings before sharing sensitive material.
 

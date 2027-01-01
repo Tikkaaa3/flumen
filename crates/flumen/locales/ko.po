@@ -4808,7 +4808,8 @@ msgid "How the app reaches Flumen"
 msgstr "앱이 Flumen에 연결하는 방식"
 
 #. A button in the question "Share {count} notes with AI apps?" in Settings, AI
-#. apps: turns AI apps on, so they see those notes. Keep it short.
+#. apps: turns AI apps on, or "Shared notes" on, so they see those notes. Keep
+#. it short.
 #: mcp/settings_ui.rs
 msgid "Turn on and share"
 msgstr "켜기 및 공유"

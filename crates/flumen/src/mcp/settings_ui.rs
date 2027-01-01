@@ -1,10 +1,10 @@
 //! The **AI apps** section of Settings.
 //!
-//! Off by default, and turning it on asks first when notes carry the sharing
-//! tag already. Lets the user opt in, share the notes with the sharing
-//! tag (default `#ai`) to read, or to read and write (never permanent
-//! delete), let AI apps move those notes to the Trash (off by default),
-//! say when a change to the apps' own instructions asks first, toggle the
+//! Off by default. Turning it on, or **Shared notes** on from Off, asks first
+//! when notes carry the sharing tag already. Lets the user opt in, share the
+//! notes with the sharing tag (default `#ai`) to read, or to read and write
+//! (never permanent delete), let AI apps move those notes to the Trash (off by
+//! default), say when a change to the apps' own instructions asks first, toggle the
 //! Tasks and Focus timer tools, and connect the AI apps found on this PC
 //! (Claude Code, the Claude app, Codex, Antigravity, Gemini CLI, OpenCode,
 //! Pi, Cursor, Windsurf, VS Code Copilot) with one click. An app that can
@@ -14,8 +14,8 @@ use crate::i18n::{tr, trc, tx};
 use flumen_model::{AiScope, parse_allowlist_tag};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, MouseButton,
-    MouseDownEvent, Pixels, Point, Role, SharedString, Subscription, Toggled, Window, div,
-    prelude::*, px,
+    MouseDownEvent, Pixels, Point, Role, ScrollHandle, SharedString, Subscription, Toggled, Window,
+    div, prelude::*, px,
 };
 
 use super::clients::{ClientKind, ClientStatus, DetectedClient, detect_clients, wanted_way};
@@ -24,8 +24,9 @@ use super::{AskLevel, McpBridge, NotesAccess, mcp_command, words};
 use crate::keys;
 use crate::replay::probe;
 use crate::settings::{
-    button, button_frame, detail_text, detail_tip, dropdown, group_box, group_heading, group_rule,
-    nested, primary_button, question_answers, question_card, question_text, setting_row,
+    bring_into_view, button, button_frame, detail_text, detail_tip, dropdown, group_box,
+    group_heading, group_rule, nested, primary_button, question_answers, question_card,
+    question_text, setting_row,
 };
 use crate::spaces::SpacesPage;
 use crate::text_field::{Submitted, TextField};
@@ -37,6 +38,28 @@ enum Choice {
     Notes,
     Ask,
     Way(ClientKind),
+}
+
+/// What waits for a yes, since it shares notes that carry the sharing tag
+/// already.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Asked {
+    /// AI apps on.
+    TurnOn,
+    /// **Shared notes** from Off to this.
+    Notes(NotesAccess),
+}
+
+impl Asked {
+    /// `settings` after the yes.
+    fn done(self, settings: &McpSettings) -> McpSettings {
+        let mut next = settings.clone();
+        match self {
+            Asked::TurnOn => next.enabled = true,
+            Asked::Notes(access) => next.notes_access = access,
+        }
+        next
+    }
 }
 
 /// The menu rows' ids and probes, one for each option.
@@ -72,11 +95,15 @@ pub struct LocalAiSettings {
     choice_menu: Option<(Choice, Point<Pixels>)>,
     /// What the AI folder row's **Move** did, for its Undo.
     home_moved: Option<flumen_model::HomeMove>,
-    /// Whether turning AI apps on waits for a yes, since it shares notes
-    /// that carry the sharing tag already.
-    asks_on: bool,
-    /// The keys of the main switch, which the question gives them back to.
+    /// The question that shows, if one does.
+    asks: Option<Asked>,
+    /// Whether the question just opened, so the page scrolls to it.
+    brings_question: bool,
+    page_scroll: ScrollHandle,
+    /// The keys of the main switch and of **Shared notes**: the question
+    /// gives them back to the one it came from.
     switch_keys: FocusHandle,
+    notes_keys: FocusHandle,
     /// The keys of the question's **Cancel**, which gets them first, so a
     /// stray `Enter` shares nothing.
     cancel_keys: FocusHandle,
@@ -86,6 +113,7 @@ pub struct LocalAiSettings {
 impl LocalAiSettings {
     pub fn new(
         mcp: Entity<McpBridge>,
+        page_scroll: ScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> LocalAiSettings {
@@ -121,8 +149,11 @@ impl LocalAiSettings {
             all_changes: false,
             choice_menu: None,
             home_moved: None,
-            asks_on: false,
+            asks: None,
+            brings_question: false,
+            page_scroll,
             switch_keys: cx.focus_handle().tab_stop(true),
+            notes_keys: cx.focus_handle().tab_stop(true),
             cancel_keys: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         }
@@ -225,8 +256,8 @@ impl LocalAiSettings {
                 .into_iter()
                 .zip(NOTES_ROWS)
                 .map(|(each, id)| {
-                    MenuRow::new(id, each.label(), move |this: &mut Self, _, cx| {
-                        this.set_notes_access(each, cx)
+                    MenuRow::new(id, each.label(), move |this: &mut Self, window, cx| {
+                        this.pick_notes_access(each, window, cx)
                     })
                     .checked(each == settings.notes_access)
                 })
@@ -294,79 +325,106 @@ impl LocalAiSettings {
     /// The main switch's press. Turning AI apps on asks first when it
     /// shares notes, and a second press takes the question back.
     fn press_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cancel_question(window, cx) {
-            return;
-        }
-        let bridge = self.mcp.read(cx);
-        let (on, shares) = (bridge.settings().enabled, self.shares_when_on(cx));
-        if on || shares == 0 {
-            self.toggle_enabled(cx);
-            return;
-        }
-        self.asks_on = true;
-        window.focus(&self.cancel_keys, cx);
-        cx.notify();
-    }
-
-    fn shares_when_on(&self, cx: &App) -> usize {
-        let bridge = self.mcp.read(cx);
-        shares_when_on(bridge.library().read(cx), bridge.settings())
-    }
-
-    /// The question's yes: turns AI apps on.
-    fn share_and_turn_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cancel_question(window, cx) && !self.mcp.read(cx).settings().enabled {
-            self.toggle_enabled(cx);
-        }
-    }
-
-    /// Closes the question, AI apps still off, with the keys back on the
-    /// switch. Whether it was open.
-    pub fn cancel_question(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let asked = self.asks_on;
-        if asked {
+        if self.asks == Some(Asked::TurnOn) {
+            self.cancel_question(window, cx);
+        } else if self.mcp.read(cx).settings().enabled || !self.ask(Asked::TurnOn, window, cx) {
             self.drop_question(cx);
-            window.focus(&self.switch_keys, cx);
+            self.toggle_enabled(cx);
         }
-        asked
+    }
+
+    /// A pick of **Shared notes**, which asks first when it takes them from
+    /// Off and shares notes.
+    fn pick_notes_access(
+        &mut self,
+        access: NotesAccess,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ask(Asked::Notes(access), window, cx) {
+            self.drop_question(cx);
+            self.set_notes_access(access, cx);
+        }
+    }
+
+    /// Asks before `asked` shares notes, with the keys on **Cancel**.
+    /// Whether it had to.
+    fn ask(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let asks = self.shares_on_yes(asked, cx) > 0;
+        if asks {
+            self.asks = Some(asked);
+            self.brings_question = true;
+            window.focus(&self.cancel_keys, cx);
+            cx.notify();
+        }
+        asks
+    }
+
+    fn shares_on_yes(&self, asked: Asked, cx: &App) -> usize {
+        let bridge = self.mcp.read(cx);
+        shares_on_yes(bridge.library().read(cx), bridge.settings(), asked)
+    }
+
+    /// The question's yes: does what it asked about.
+    fn say_yes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = self.asks;
+        self.cancel_question(window, cx);
+        match asked {
+            Some(Asked::TurnOn) if !self.mcp.read(cx).settings().enabled => self.toggle_enabled(cx),
+            Some(Asked::Notes(access)) => self.set_notes_access(access, cx),
+            _ => {}
+        }
+    }
+
+    /// Closes the question with nothing changed and the keys back on what
+    /// it came from. Whether it was open.
+    pub fn cancel_question(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let keys = match self.asks {
+            None => return false,
+            Some(Asked::TurnOn) => &self.switch_keys,
+            Some(Asked::Notes(_)) => &self.notes_keys,
+        };
+        window.focus(keys, cx);
+        self.drop_question(cx);
+        true
     }
 
     /// Closes the question and leaves the keys where they are.
     pub fn drop_question(&mut self, cx: &mut Context<Self>) {
-        self.asks_on = false;
+        self.asks = None;
         cx.notify();
     }
 
-    /// The question, while turning AI apps on waits for its answer. It goes
-    /// when the last note it asks about is no longer shared.
-    fn question(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.asks_on {
-            return None;
-        }
-        let shares = self.shares_when_on(cx);
-        self.asks_on = shares > 0;
-        if !self.asks_on {
+    /// The question, while something waits for its answer. It goes when the
+    /// last note it asks about is no longer shared.
+    fn question(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<(Asked, AnyElement)> {
+        let asked = self.asks?;
+        let shares = self.shares_on_yes(asked, cx);
+        if shares == 0 {
+            self.asks = None;
             return None;
         }
         let tag = self.mcp.read(cx).settings().allowlist_tag.clone();
         let (title, text) = SpacesPage::share_question(&tag, shares);
+        let opened = std::mem::take(&mut self.brings_question);
         let cancel = button("settings-mcp-on-cancel", tr("Cancel"), theme)
             .track_focus(&self.cancel_keys)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.cancel_question(window, cx);
             }));
         let yes = primary_button("settings-mcp-on-yes", tr("Turn on and share"), theme)
-            .on_click(cx.listener(|this, _, window, cx| this.share_and_turn_on(window, cx)));
-        Some(
-            question_card("settings-mcp-on-ask", title.clone(), theme)
-                // A screen reader hears how many, and by which tag.
-                .aria_label(format!("{title} {text}"))
-                .mt(px(10.))
-                .child(probe("settings-mcp-on-ask", 0))
-                .child(question_text(text, theme))
-                .child(question_answers(cancel, yes))
-                .into_any_element(),
-        )
+            .on_click(cx.listener(|this, _, window, cx| this.say_yes(window, cx)));
+        let card = question_card("settings-mcp-on-ask", title.clone(), theme)
+            // A screen reader hears how many, and by which tag.
+            .aria_label(format!("{title} {text}"))
+            .mt(px(10.))
+            .child(probe("settings-mcp-on-ask", 0))
+            .when(opened, |card| {
+                card.child(bring_into_view(&self.page_scroll))
+            })
+            .child(question_text(text, theme))
+            .child(question_answers(cancel, yes));
+        Some((asked, card.into_any_element()))
     }
 
     /// Turning AI apps on lets connected apps reach Flumen and offers to
@@ -715,6 +773,23 @@ fn shares_when_on<P: flumen_model::Persist>(
     library.ai_visible_notes(&scope).len() + trashed
 }
 
+/// How many notes a yes to `asked` lets AI apps see: none when they see the
+/// shared notes now, or still see none after it.
+fn shares_on_yes<P: flumen_model::Persist>(
+    library: &flumen_model::Library<P>,
+    settings: &McpSettings,
+    asked: Asked,
+) -> usize {
+    let next = asked.done(settings);
+    match (
+        settings.enabled && settings.notes_access.can_read(),
+        next.enabled,
+    ) {
+        (false, true) => shares_when_on(library, &next),
+        _ => 0,
+    }
+}
+
 /// What saving `typed` as the AI tag would share besides what is shared
 /// now: the notes that carry a tag of that name already, as the AI tag
 /// moves onto it. `None` when there are none.
@@ -1026,6 +1101,7 @@ impl Render for LocalAiSettings {
             &theme,
         )
         .aria_expanded(notes_open)
+        .track_focus(&self.notes_keys)
         .child(probe("settings-mcp-notes", 0))
         .when(enabled, |el| {
             el.on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
@@ -1450,7 +1526,13 @@ impl Render for LocalAiSettings {
                 &theme,
             ));
 
-        container = container.children(self.question(&theme, cx));
+        // The question shows under what it came from.
+        let (ask_on, ask_notes) = match self.question(&theme, cx) {
+            Some((Asked::TurnOn, card)) => (Some(card), None),
+            Some((Asked::Notes(_), card)) => (None, Some(card)),
+            None => (None, None),
+        };
+        container = container.children(ask_on);
 
         if let Some(err) = error {
             container = container.child(message(err, true, &theme));
@@ -1459,8 +1541,9 @@ impl Render for LocalAiSettings {
         let home_row = self.home_row(enabled, &theme, cx);
         container = container
             .child(group_rule(&theme))
-            .child(group_heading(tr("Notes"), &theme))
-            .child(group_box(home_row.into_iter().chain([row(
+            .child(group_heading(tr("Notes"), &theme));
+        let to_shared_notes = home_row.iter().len() + 1;
+        let mut notes_rows: Vec<AnyElement> = home_row.into_iter().chain([row(
                 tr("Shared notes"),
                 detail_text(
                     trf!(
@@ -1501,7 +1584,18 @@ impl Render for LocalAiSettings {
                 .into_any_element(),
                 tag_control,
                 !enabled,
-            )]), &theme));
+            )]).collect();
+        // The question parts the box right under Shared notes.
+        container = match ask_notes {
+            None => container.child(group_box(notes_rows, &theme)),
+            Some(card) => {
+                let rest = notes_rows.split_off(to_shared_notes);
+                container
+                    .child(group_box(notes_rows, &theme))
+                    .child(card)
+                    .child(group_box(rest, &theme).mt(px(10.)))
+            }
+        };
 
         if let Some(msg) = self.tag_error {
             container = container.child(message(msg, true, &theme));
@@ -1611,7 +1705,7 @@ mod sharing_tests {
         Change, Layout, Library, Page, Snapshot, SpaceId, TagId, TagName, Timestamp, UiState,
     };
 
-    use super::{McpSettings, NotesAccess, joining_line, shares_when_on};
+    use super::{Asked, McpSettings, NotesAccess, joining_line, shares_on_yes, shares_when_on};
 
     type Lib = Library<Vec<Vec<Change>>>;
 
@@ -1708,6 +1802,85 @@ mod sharing_tests {
                 ..McpSettings::default()
             };
             assert_eq!(shares_when_on(&lib, &settings), shares, "{notes_access:?}");
+        }
+    }
+
+    #[test]
+    fn shared_notes_ask_only_from_off_and_while_ai_apps_are_on() {
+        use NotesAccess::{Off, ReadOnly, ReadWrite};
+        let mut lib = open();
+        let settings = |enabled, notes_access| McpSettings {
+            enabled,
+            notes_access,
+            ..McpSettings::default()
+        };
+        let asks = |lib: &Lib, enabled, from, to| {
+            shares_on_yes(lib, &settings(enabled, from), Asked::Notes(to))
+        };
+        note(&mut lib);
+        assert_eq!(asks(&lib, true, Off, ReadOnly), 0, "no note is shared yet");
+        for _ in 0..2 {
+            let id = note(&mut lib);
+            tag(&mut lib, id, "ai");
+        }
+        for from in NotesAccess::ALL {
+            for to in NotesAccess::ALL {
+                let shares = match (from, to) {
+                    (Off, ReadOnly | ReadWrite) => 2,
+                    _ => 0,
+                };
+                assert_eq!(asks(&lib, true, from, to), shares, "{from:?} to {to:?}");
+                // AI apps see nothing yet; turning them on asks then.
+                assert_eq!(asks(&lib, false, from, to), 0, "off, {from:?} to {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn shared_notes_to_read_and_write_count_the_trash_ai_apps_may_use() {
+        let mut lib = open();
+        for trashed in [false, true] {
+            let id = note(&mut lib);
+            tag(&mut lib, id, "ai");
+            if trashed {
+                lib.trash_space(id, t(5));
+            }
+        }
+        let settings = McpSettings {
+            enabled: true,
+            notes_access: NotesAccess::Off,
+            allow_trash: true,
+            ..McpSettings::default()
+        };
+        for (to, shares) in [(NotesAccess::ReadOnly, 1), (NotesAccess::ReadWrite, 2)] {
+            assert_eq!(
+                shares_on_yes(&lib, &settings, Asked::Notes(to)),
+                shares,
+                "{to:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn turning_ai_apps_on_asks_only_while_they_are_off() {
+        let mut lib = open();
+        let id = note(&mut lib);
+        tag(&mut lib, id, "ai");
+        for (enabled, notes_access, shares) in [
+            (false, NotesAccess::ReadOnly, 1),
+            (false, NotesAccess::Off, 0),
+            (true, NotesAccess::ReadOnly, 0),
+        ] {
+            let settings = McpSettings {
+                enabled,
+                notes_access,
+                ..McpSettings::default()
+            };
+            assert_eq!(
+                shares_on_yes(&lib, &settings, Asked::TurnOn),
+                shares,
+                "{enabled} {notes_access:?}"
+            );
         }
     }
 

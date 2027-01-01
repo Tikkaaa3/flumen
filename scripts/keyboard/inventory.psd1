@@ -685,6 +685,13 @@
                 @{ Page = 'Settings'; Action = 'Turn AI apps on and share it'; Pointer = 'settings-mcp-on-yes'
                     Keys = 'tab', 'enter', 'pause:900'
                     Dump = '^mcp.json .*"enabled": true' }
+                # Shared notes asks the same from Off. It asks again after
+                # Cancel and after Escape, so it was still Off.
+                @{ Page = 'Settings'; Action = 'Keep shared notes Off'; Pointer = 'settings-mcp-on-cancel'
+                    Keys = 'tab', 'enter', 'tab', 'enter', 'pause:300', 'enter', 'tab*2', 'enter', 'wait:settings-mcp-on-cancel', 'enter', 'pause:300', 'enter', 'tab*3', 'enter', 'wait:settings-mcp-on-ask', 'escape', 'pause:300', 'enter', 'tab*3', 'enter', 'wait:settings-mcp-on-ask' }
+                @{ Page = 'Settings'; Action = 'Take shared notes from Off to Read and write'; Pointer = 'settings-mcp-on-yes'
+                    Keys = 'tab', 'enter', 'pause:300'
+                    Dump = '^mcp.json .*"notes_access": "read_write"' }
             )
         }
         # The Trash. A note moved there or back leaves the keys on the bar,
