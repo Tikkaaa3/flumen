@@ -84,10 +84,10 @@ ChangesEnvironment=yes
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#SourcePath}..\target\release\flumen.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcePath}..\target\release\flumen.exe"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: WaitWhileHeld(ExpandConstant('{app}'))
 ; The flumen command, a console program, in its own folder so only it goes on PATH.
 ; The app beside it stays a window program.
-Source: "{#SourcePath}..\target\release\flumen-cli.exe"; DestDir: "{app}\bin"; DestName: "flumen.exe"; Flags: ignoreversion
+Source: "{#SourcePath}..\target\release\flumen-cli.exe"; DestDir: "{app}\bin"; DestName: "flumen.exe"; Flags: ignoreversion; BeforeInstall: WaitWhileHeld(ExpandConstant('{app}'))
 ; The pinned PDFium that scripts\fetch-pdfium.ps1 fetched, and its licence notices.
 Source: "{#SourcePath}..\target\pdfium\bin\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcePath}notices\pdfium\*"; DestDir: "{app}\notices\pdfium"; Flags: ignoreversion
@@ -160,10 +160,15 @@ function RmStartSession(out Session: Cardinal; Flags: Cardinal; Key: String): Ca
 function RmRegisterResources(Session: Cardinal; FileCount: Cardinal; var FileNames: String;
   AppCount: Cardinal; Apps: Cardinal; ServiceCount: Cardinal; Services: Cardinal): Cardinal;
   external 'RmRegisterResources@rstrtmgr.dll stdcall';
+function RmGetList(Session: Cardinal; out Needed: Cardinal; var Count: Cardinal; Apps: Cardinal;
+  out Reasons: Cardinal): Cardinal;
+  external 'RmGetList@rstrtmgr.dll stdcall';
 function RmShutdown(Session: Cardinal; Flags: Cardinal; Callback: Cardinal): Cardinal;
   external 'RmShutdown@rstrtmgr.dll stdcall';
 function RmEndSession(Session: Cardinal): Cardinal;
   external 'RmEndSession@rstrtmgr.dll stdcall';
+function GetTickCount(): Cardinal;
+  external 'GetTickCount@kernel32.dll stdcall';
 
 // Restart Manager failed once, within 70 ms, right after an upgrade wrote a
 // new exe, and never again in 39 tries, so a short retry rides out whatever
@@ -175,39 +180,99 @@ begin
     Log(Format('Restart Manager failed: %s returned %d', [Call, Code]));
 end;
 
-// Asks the programs of the install in Dir to quit: the app, and the command in
-// its bin folder, under Flumen's names and an installed Focus's (focus.exe, its
-// command, and the focus-mcp.exe bridge of older versions). A command still
-// running holds its file; it keeps nothing, so ending it loses nothing.
-function TryCloseIn(Dir: String): Boolean;
+// Names to Session the programs of the install in Dir: the app, and the command
+// in its bin folder, under Flumen's names and an installed Focus's (focus.exe,
+// its command, and the focus-mcp.exe bridge of older versions). Found says how
+// many are there.
+function RegisterPrograms(Session: Cardinal; Dir: String; out Found: Integer): Boolean;
 var
-  Session, Code: Cardinal;
   Names: TArrayOfString;
   Exe: String;
-  I, Found: Integer;
+  I: Integer;
 begin
   Result := False;
+  Found := 0;
   SetArrayLength(Names, 5);
   Names[0] := 'flumen.exe';
   Names[1] := 'bin\flumen.exe';
   Names[2] := 'focus.exe';
   Names[3] := 'bin\focus.exe';
   Names[4] := 'focus-mcp.exe';
-  Code := RmStartSession(Session, 0, StringOfChar(' ', 64));
-  if RmFailed('RmStartSession', Code) then
+  for I := 0 to GetArrayLength(Names) - 1 do
+  begin
+    Exe := AddBackslash(Dir) + Names[I];
+    if FileExists(Exe) then
+    begin
+      if RmFailed('RmRegisterResources(' + Names[I] + ')', RmRegisterResources(Session, 1, Exe, 0, 0, 0, 0)) then
+        Exit;
+      Found := Found + 1;
+    end;
+  end;
+  Result := True;
+end;
+
+// Whether a program that setup may not close has one of Dir's programs open. A
+// service of Windows does for some seconds after a new exe first runs, to inspect
+// it, and while it does no exe can be replaced and Restart Manager closes nothing.
+function IsHeldIn(Dir: String): Boolean;
+var
+  Session, Needed, Count, Reasons: Cardinal;
+  Found: Integer;
+begin
+  Result := False;
+  if RmFailed('RmStartSession', RmStartSession(Session, 0, StringOfChar(' ', 64))) then
     Exit;
   try
-    Found := 0;
-    for I := 0 to GetArrayLength(Names) - 1 do
+    if RegisterPrograms(Session, Dir, Found) and (Found > 0) then
     begin
-      Exe := AddBackslash(Dir) + Names[I];
-      if FileExists(Exe) then
-      begin
-        if RmFailed('RmRegisterResources(' + Names[I] + ')', RmRegisterResources(Session, 1, Exe, 0, 0, 0, 0)) then
-          Exit;
-        Found := Found + 1;
-      end;
+      // With no room for the list it only says how long it is, and the reasons.
+      Count := 0;
+      Reasons := 0;
+      RmGetList(Session, Needed, Count, 0, Reasons);
+      // RmRebootReasonPermissionDenied
+      Result := (Reasons and 1) <> 0;
     end;
+  finally
+    RmEndSession(Session);
+  end;
+end;
+
+// Waits until no such program has Dir's programs open, 30 seconds at most in one
+// run of setup or uninstall. After that it goes on as if it hadn't waited.
+var
+  HeldFor: Integer;
+
+procedure WaitWhileHeld(Dir: String);
+var
+  Before: Integer;
+  Start: Cardinal;
+begin
+  Before := HeldFor;
+  Start := GetTickCount;
+  while (HeldFor < 30000) and IsHeldIn(Dir) do
+  begin
+    if HeldFor = Before then
+      Log('A program that setup can''t close has Flumen''s file open. Waiting for it.');
+    Sleep(250);
+    HeldFor := Before + Integer(GetTickCount - Start);
+  end;
+  if HeldFor > Before then
+    Log(Format('Waited %d ms for the file.', [HeldFor - Before]));
+end;
+
+// Asks the programs of the install in Dir to quit. A command still running holds
+// its file; it keeps nothing, so ending it loses nothing.
+function TryCloseIn(Dir: String): Boolean;
+var
+  Session: Cardinal;
+  Found: Integer;
+begin
+  Result := False;
+  if RmFailed('RmStartSession', RmStartSession(Session, 0, StringOfChar(' ', 64))) then
+    Exit;
+  try
+    if not RegisterPrograms(Session, Dir, Found) then
+      Exit;
     if Found = 0 then
       Result := True
     else
@@ -221,6 +286,7 @@ function CloseIn(Dir: String): Boolean;
 var
   Attempt: Integer;
 begin
+  WaitWhileHeld(Dir);
   Result := TryCloseIn(Dir);
   for Attempt := 2 to 3 do
     if not Result then
@@ -383,16 +449,19 @@ begin
   Result := True;
 end;
 
-// Before any file is copied: closes the earlier install's running app, then runs
-// its uninstaller silently and waits for it to finish. Its first process hands the
-// work to a copy of itself in a temporary folder, which deletes the uninstaller's
-// own file last, so setup waits for that file to go.
+// Before any file is copied, and before setup looks for programs to close: waits
+// for a program it can't close to let go of Flumen's file. Then, for an install in
+// another folder, closes its running app, runs its uninstaller silently and waits
+// for it to finish. Its first process hands the work to a copy of itself in a
+// temporary folder, which deletes the uninstaller's own file last, so setup waits
+// for that file to go.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Dir, Uninstaller: String;
   Code, Waited: Integer;
 begin
   Result := '';
+  WaitWhileHeld(ExpandConstant('{app}'));
   if not EarlierInstallElsewhere(Dir, Uninstaller) then
     Exit;
   Log('Removing the earlier install in ' + Dir);
