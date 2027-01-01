@@ -81,6 +81,16 @@
 	<key>NSNetworkVolumesUsageDescription</key>
 	<string>Flumen opens the PDFs and files your notes use, and saves your files and backups.</string>
 
+	<!-- macOS lets an app read no http:// link unless it says so here, and a
+	     calendar can have one, as on Windows. Flumen still takes no HTTPS
+	     older than TLS 1.2 and follows no redirect from https to http
+	     (crates/flumen-calendar/src/platform/macos/http.rs). -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+
 	<!-- The files Finder offers Flumen for under Open With: the kinds it is
 	     offered for on Windows (installer/flumen.iss). "Alternate" keeps it
 	     from becoming the app a double-click opens them with.

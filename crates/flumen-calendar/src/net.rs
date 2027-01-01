@@ -1,6 +1,7 @@
-//! Every network call Flumen makes: HTTP and HTTPS through WinHTTP, which
-//! takes Windows' proxy and certificate settings, with timeouts on every
-//! step. It blocks, so only the calendar thread calls it.
+//! Every network call Flumen makes: HTTP and HTTPS through WinHTTP, and
+//! through `NSURLSession` on a Mac. Both take the system's proxy and
+//! certificate settings, with timeouts on every step. It blocks, so only the
+//! calendar thread calls it.
 
 pub use crate::platform::WinHttp;
 
@@ -178,10 +179,6 @@ impl Url {
 }
 
 /// The most a response may hold: a feed or a page of events is far less.
-#[cfg_attr(
-    target_os = "macos",
-    expect(dead_code, reason = "a Mac doesn't read responses yet")
-)]
 pub(crate) const MOST_BYTES: usize = 32 * 1024 * 1024;
 
 #[cfg(test)]

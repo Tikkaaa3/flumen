@@ -411,7 +411,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "calendars don't work on a Mac yet")]
     fn a_link_that_isnt_a_calendar_or_cant_be_reached_is_refused() {
         let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = closed.local_addr().unwrap().port();

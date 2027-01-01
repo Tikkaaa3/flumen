@@ -1,28 +1,13 @@
-//! The Mac side of the calendars. They can't go online or keep a sign-in
-//! on a Mac yet, and say so. Random bytes and the browser work.
+//! Every macOS call the calendars make. Google's sign-in can't be kept on a
+//! Mac yet, and says so.
 
 use std::io::Read;
-use std::time::Duration;
 
-use crate::net::{Http, NetError, Request, Response};
+mod http;
 
-const NOT_YET: &str = "Flumen can\u{2019}t connect calendars on a Mac yet.";
+pub use http::WinHttp;
 
-/// The way to the internet, which never opens on a Mac. The name is the one
-/// the shared code uses for it.
-pub struct WinHttp(());
-
-impl WinHttp {
-    pub fn new(_timeout: Duration) -> Result<WinHttp, NetError> {
-        Err(NetError(NOT_YET.into()))
-    }
-}
-
-impl Http for WinHttp {
-    fn send(&self, _request: &Request) -> Result<Response, NetError> {
-        Err(NetError(NOT_YET.into()))
-    }
-}
+const NOT_YET: &str = "Flumen can\u{2019}t connect Google Calendar on a Mac yet.";
 
 /// Bytes from the system's own random number generator.
 pub fn random_bytes(n: usize) -> Vec<u8> {
