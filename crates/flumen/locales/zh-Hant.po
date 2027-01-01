@@ -71,6 +71,18 @@ msgstr "Flumen 會在任務旁顯示你的 Google 活動，並將有日期的任
 msgid "Privacy policy"
 msgstr "隱私權政策"
 
+#. Under "Google account" in Settings on a Mac, after "Not signed in": Google's
+#. calendars are still in Flumen, but hidden until the person signs in.
+#: calendars/settings.rs
+msgid "Your Google calendars are kept and come back after you sign in. Until then, tasks don’t sync with Google."
+msgstr "你的 Google 日曆已保留，登入後會重新顯示。在此之前，任務不會與 Google 同步。"
+
+#. Button under "Google account" in Settings: disconnects the Google account.
+#. Imperative.
+#: calendars/settings.rs
+msgid "Sign out"
+msgstr "登出"
+
 #. Shown in Settings' Calendars section when this copy of Flumen was built
 #. without the Google sign-in.
 #: calendars/settings.rs
@@ -94,6 +106,12 @@ msgstr "取消"
 #: calendars/settings.rs
 msgid "Not signed in"
 msgstr "未登入"
+
+#. Button under "Google account" in Settings, shown when Google has ended the
+#. sign-in, or when a Mac has Google's calendars but no sign-in. Imperative.
+#: calendars/settings.rs
+msgid "Sign in again"
+msgstr "重新登入"
 
 #. Button under "Google account" in Settings: opens Google's sign-in page in
 #. the browser. Imperative.
@@ -125,23 +143,11 @@ msgstr "正在同步…"
 msgid "Synced at {time}"
 msgstr "{time} 已同步"
 
-#. Button under "Google account" in Settings, shown when Google has ended the
-#. sign-in. Imperative.
-#: calendars/settings.rs
-msgid "Sign in again"
-msgstr "重新登入"
-
 #. Button under "Google account" in Settings: exchanges tasks and events with
 #. Google Calendar now. Imperative.
 #: calendars/settings.rs
 msgid "Sync now"
 msgstr "立即同步"
-
-#. Button under "Google account" in Settings: disconnects the Google account.
-#. Imperative.
-#: calendars/settings.rs
-msgid "Sign out"
-msgstr "登出"
 
 #. Explanation under "Google account" in Settings. {name} is the name of a
 #. Google calendar, such as "Flumen" or "Work".

@@ -73,6 +73,18 @@ msgstr "Flumen показує події Google поруч із завдання
 msgid "Privacy policy"
 msgstr "Політика конфіденційності"
 
+#. Under "Google account" in Settings on a Mac, after "Not signed in": Google's
+#. calendars are still in Flumen, but hidden until the person signs in.
+#: calendars/settings.rs
+msgid "Your Google calendars are kept and come back after you sign in. Until then, tasks don’t sync with Google."
+msgstr "Ваші календарі Google збережено, і вони знову з’являться після входу. До того часу завдання не синхронізуються з Google."
+
+#. Button under "Google account" in Settings: disconnects the Google account.
+#. Imperative.
+#: calendars/settings.rs
+msgid "Sign out"
+msgstr "Вийти"
+
 #. Shown in Settings' Calendars section when this copy of Flumen was built
 #. without the Google sign-in.
 #: calendars/settings.rs
@@ -96,6 +108,12 @@ msgstr "Скасувати"
 #: calendars/settings.rs
 msgid "Not signed in"
 msgstr "Вхід не виконано"
+
+#. Button under "Google account" in Settings, shown when Google has ended the
+#. sign-in, or when a Mac has Google's calendars but no sign-in. Imperative.
+#: calendars/settings.rs
+msgid "Sign in again"
+msgstr "Увійти знову"
 
 #. Button under "Google account" in Settings: opens Google's sign-in page in
 #. the browser. Imperative.
@@ -127,23 +145,11 @@ msgstr "Синхронізація…"
 msgid "Synced at {time}"
 msgstr "Синхронізовано о {time}"
 
-#. Button under "Google account" in Settings, shown when Google has ended the
-#. sign-in. Imperative.
-#: calendars/settings.rs
-msgid "Sign in again"
-msgstr "Увійти знову"
-
 #. Button under "Google account" in Settings: exchanges tasks and events with
 #. Google Calendar now. Imperative.
 #: calendars/settings.rs
 msgid "Sync now"
 msgstr "Синхронізувати зараз"
-
-#. Button under "Google account" in Settings: disconnects the Google account.
-#. Imperative.
-#: calendars/settings.rs
-msgid "Sign out"
-msgstr "Вийти"
 
 #. Explanation under "Google account" in Settings. {name} is the name of a
 #. Google calendar, such as "Flumen" or "Work".

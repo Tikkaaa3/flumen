@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use flumen_model::{CalendarId, CalendarRead};
+use flumen_model::{CalendarId, CalendarRead, Library, Persist};
 
 use crate::google::oauth::{SignIn, SignInError, open_browser};
 use crate::google::sync::{SyncInput, SyncOutcome, sync};
@@ -243,6 +243,22 @@ impl Worker {
             let _ = send.send_blocking(Done::SignedIn(result));
         });
     }
+}
+
+/// Whether Google's calendars and the links between tasks and events stay
+/// when Flumen starts with no sign-in. On a Mac every new build starts that
+/// way, because the Keychain gives a sign-in only to the build that saved it,
+/// so only signing out removes them there.
+pub const KEEPS_GOOGLE_SIGNED_OUT: bool = cfg!(target_os = "macos");
+
+/// A start with no sign-in for the data folder: what came from Google leaves
+/// the library unless it `keeps` it. Says whether the library changed.
+pub fn start_signed_out<P: Persist>(library: &mut Library<P>, keeps: bool) -> bool {
+    let clears = !keeps && library.has_google();
+    if clears {
+        library.sign_out_google();
+    }
+    clears
 }
 
 /// Reads an `.ics` link. A body that isn't a calendar is refused, so a

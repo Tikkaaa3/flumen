@@ -73,6 +73,18 @@ msgstr "Flumen muestra tus eventos de Google junto a tus tareas y añade las tar
 msgid "Privacy policy"
 msgstr "Política de privacidad"
 
+#. Under "Google account" in Settings on a Mac, after "Not signed in": Google's
+#. calendars are still in Flumen, but hidden until the person signs in.
+#: calendars/settings.rs
+msgid "Your Google calendars are kept and come back after you sign in. Until then, tasks don’t sync with Google."
+msgstr "Tus calendarios de Google se conservan y volverán a aparecer cuando inicies sesión. Hasta entonces, las tareas no se sincronizan con Google."
+
+#. Button under "Google account" in Settings: disconnects the Google account.
+#. Imperative.
+#: calendars/settings.rs
+msgid "Sign out"
+msgstr "Cerrar sesión"
+
 #. Shown in Settings' Calendars section when this copy of Flumen was built
 #. without the Google sign-in.
 #: calendars/settings.rs
@@ -96,6 +108,12 @@ msgstr "Cancelar"
 #: calendars/settings.rs
 msgid "Not signed in"
 msgstr "No has iniciado sesión"
+
+#. Button under "Google account" in Settings, shown when Google has ended the
+#. sign-in, or when a Mac has Google's calendars but no sign-in. Imperative.
+#: calendars/settings.rs
+msgid "Sign in again"
+msgstr "Volver a iniciar sesión"
 
 #. Button under "Google account" in Settings: opens Google's sign-in page in
 #. the browser. Imperative.
@@ -127,23 +145,11 @@ msgstr "Sincronizando…"
 msgid "Synced at {time}"
 msgstr "Sincronizado a las {time}"
 
-#. Button under "Google account" in Settings, shown when Google has ended the
-#. sign-in. Imperative.
-#: calendars/settings.rs
-msgid "Sign in again"
-msgstr "Volver a iniciar sesión"
-
 #. Button under "Google account" in Settings: exchanges tasks and events with
 #. Google Calendar now. Imperative.
 #: calendars/settings.rs
 msgid "Sync now"
 msgstr "Sincronizar ahora"
-
-#. Button under "Google account" in Settings: disconnects the Google account.
-#. Imperative.
-#: calendars/settings.rs
-msgid "Sign out"
-msgstr "Cerrar sesión"
 
 #. Explanation under "Google account" in Settings. {name} is the name of a
 #. Google calendar, such as "Flumen" or "Work".

@@ -133,6 +133,11 @@ impl<P: Persist> Library<P> {
         self.calendars.google.as_ref()
     }
 
+    /// Whether anything of a Google account is kept here.
+    pub fn has_google(&self) -> bool {
+        self.calendars.google.is_some() || self.calendars.all.values().any(|c| c.is_google())
+    }
+
     /// Subscribes to an `.ics` link, shown. The same link twice is the one
     /// calendar. It is named after its site until a read gives its name.
     pub fn subscribe_ics(&mut self, text: &str, now: Timestamp) -> Result<CalendarId, IcsRefused> {

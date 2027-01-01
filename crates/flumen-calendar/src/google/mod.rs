@@ -8,6 +8,8 @@ pub mod sync;
 #[cfg(test)]
 pub(crate) mod fake;
 #[cfg(test)]
+mod restored_tests;
+#[cfg(test)]
 mod sync_tests;
 
 use std::time::{Duration, Instant};

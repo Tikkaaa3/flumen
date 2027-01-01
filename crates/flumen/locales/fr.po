@@ -73,6 +73,18 @@ msgstr "Flumen affiche vos événements Google à côté de vos tâches et ajout
 msgid "Privacy policy"
 msgstr "Politique de confidentialité"
 
+#. Under "Google account" in Settings on a Mac, after "Not signed in": Google's
+#. calendars are still in Flumen, but hidden until the person signs in.
+#: calendars/settings.rs
+msgid "Your Google calendars are kept and come back after you sign in. Until then, tasks don’t sync with Google."
+msgstr "Vos calendriers Google sont conservés et réapparaîtront après la connexion. D’ici là, les tâches ne sont pas synchronisées avec Google."
+
+#. Button under "Google account" in Settings: disconnects the Google account.
+#. Imperative.
+#: calendars/settings.rs
+msgid "Sign out"
+msgstr "Se déconnecter"
+
 #. Shown in Settings' Calendars section when this copy of Flumen was built
 #. without the Google sign-in.
 #: calendars/settings.rs
@@ -96,6 +108,12 @@ msgstr "Annuler"
 #: calendars/settings.rs
 msgid "Not signed in"
 msgstr "Non connecté"
+
+#. Button under "Google account" in Settings, shown when Google has ended the
+#. sign-in, or when a Mac has Google's calendars but no sign-in. Imperative.
+#: calendars/settings.rs
+msgid "Sign in again"
+msgstr "Se reconnecter"
 
 #. Button under "Google account" in Settings: opens Google's sign-in page in
 #. the browser. Imperative.
@@ -127,23 +145,11 @@ msgstr "Synchronisation…"
 msgid "Synced at {time}"
 msgstr "Synchronisé à {time}"
 
-#. Button under "Google account" in Settings, shown when Google has ended the
-#. sign-in. Imperative.
-#: calendars/settings.rs
-msgid "Sign in again"
-msgstr "Se reconnecter"
-
 #. Button under "Google account" in Settings: exchanges tasks and events with
 #. Google Calendar now. Imperative.
 #: calendars/settings.rs
 msgid "Sync now"
 msgstr "Synchroniser maintenant"
-
-#. Button under "Google account" in Settings: disconnects the Google account.
-#. Imperative.
-#: calendars/settings.rs
-msgid "Sign out"
-msgstr "Se déconnecter"
 
 #. Explanation under "Google account" in Settings. {name} is the name of a
 #. Google calendar, such as "Flumen" or "Work".

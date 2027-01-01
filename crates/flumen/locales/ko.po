@@ -71,6 +71,18 @@ msgstr "Flumen은 Google 일정을 작업 옆에 표시하고 날짜가 있는 �
 msgid "Privacy policy"
 msgstr "개인정보처리방침"
 
+#. Under "Google account" in Settings on a Mac, after "Not signed in": Google's
+#. calendars are still in Flumen, but hidden until the person signs in.
+#: calendars/settings.rs
+msgid "Your Google calendars are kept and come back after you sign in. Until then, tasks don’t sync with Google."
+msgstr "Google 캘린더는 그대로 보관되며 로그인하면 다시 표시됩니다. 그때까지 작업은 Google과 동기화되지 않습니다."
+
+#. Button under "Google account" in Settings: disconnects the Google account.
+#. Imperative.
+#: calendars/settings.rs
+msgid "Sign out"
+msgstr "로그아웃"
+
 #. Shown in Settings' Calendars section when this copy of Flumen was built
 #. without the Google sign-in.
 #: calendars/settings.rs
@@ -94,6 +106,12 @@ msgstr "취소"
 #: calendars/settings.rs
 msgid "Not signed in"
 msgstr "로그인되지 않음"
+
+#. Button under "Google account" in Settings, shown when Google has ended the
+#. sign-in, or when a Mac has Google's calendars but no sign-in. Imperative.
+#: calendars/settings.rs
+msgid "Sign in again"
+msgstr "다시 로그인"
 
 #. Button under "Google account" in Settings: opens Google's sign-in page in
 #. the browser. Imperative.
@@ -125,23 +143,11 @@ msgstr "동기화 중…"
 msgid "Synced at {time}"
 msgstr "{time}에 동기화됨"
 
-#. Button under "Google account" in Settings, shown when Google has ended the
-#. sign-in. Imperative.
-#: calendars/settings.rs
-msgid "Sign in again"
-msgstr "다시 로그인"
-
 #. Button under "Google account" in Settings: exchanges tasks and events with
 #. Google Calendar now. Imperative.
 #: calendars/settings.rs
 msgid "Sync now"
 msgstr "지금 동기화"
-
-#. Button under "Google account" in Settings: disconnects the Google account.
-#. Imperative.
-#: calendars/settings.rs
-msgid "Sign out"
-msgstr "로그아웃"
 
 #. Explanation under "Google account" in Settings. {name} is the name of a
 #. Google calendar, such as "Flumen" or "Work".

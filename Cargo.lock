@@ -1607,11 +1607,13 @@ dependencies = [
  "async-channel",
  "block2 0.6.2",
  "flumen-model",
+ "flumen-store",
  "jiff",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "serde_json",
  "sha2",
+ "tempfile",
  "windows 0.62.2",
 ]
 

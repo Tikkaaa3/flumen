@@ -293,14 +293,30 @@ impl Render for CalendarSettings {
                     .into_any_element(),
             );
         }
+        // A Mac without a sign-in keeps what came from Google, out of sight.
+        let kept = !google.signed_in && library.has_google();
+        let kept_note = || {
+            note(
+                tr("Your Google calendars are kept and come back after you sign in. Until then, tasks don\u{2019}t sync with Google.").into(),
+                None,
+                &theme,
+            )
+        };
+        let sign_out = || {
+            button("google-sign-out", tr("Sign out"), &theme).on_click(
+                cx.listener(|this, _, _, cx| this.calendars.update(cx, |c, cx| c.sign_out(cx))),
+            )
+        };
         if !can {
+            let mut detail = vec![note(
+                tr("Google sign-in isn\u{2019}t part of this build.").into(),
+                None,
+                &theme,
+            )];
+            detail.extend(kept.then(kept_note));
             rows.push(account(
-                vec![note(
-                    tr("Google sign-in isn\u{2019}t part of this build.").into(),
-                    None,
-                    &theme,
-                )],
-                div().into_any_element(),
+                detail,
+                div().children(kept.then(sign_out)).into_any_element(),
             ));
         } else if google.signing_in {
             rows.push(account(
@@ -321,14 +337,29 @@ impl Render for CalendarSettings {
             if let Some(problem) = &google.sign_in_problem {
                 detail = vec![note(problem.clone(), Some("google-problem"), &theme)];
             }
+            detail.extend(kept.then(kept_note));
+            let sign_in = if kept {
+                tr("Sign in again")
+            } else {
+                tr("Sign in")
+            };
+            let sign_in = button("google-sign-in", sign_in, &theme)
+                .cursor_pointer()
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.calendars.update(cx, |c, cx| c.sign_in(cx))),
+                );
             rows.push(account(
                 detail,
-                button("google-sign-in", tr("Sign in"), &theme)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.calendars.update(cx, |c, cx| c.sign_in(cx))
-                    }))
-                    .into_any_element(),
+                match kept {
+                    true => div()
+                        .flex()
+                        .flex_none()
+                        .gap(px(6.))
+                        .child(sign_in)
+                        .child(sign_out())
+                        .into_any_element(),
+                    false => sign_in.into_any_element(),
+                },
             ));
         } else {
             let email = library
@@ -374,9 +405,7 @@ impl Render for CalendarSettings {
                             this.calendars.update(cx, |c, cx| c.sync_now(cx))
                         }))
                 })
-                .child(button("google-sign-out", tr("Sign out"), &theme).on_click(
-                    cx.listener(|this, _, _, cx| this.calendars.update(cx, |c, cx| c.sign_out(cx))),
-                ));
+                .child(sign_out());
             rows.push(account(detail, actions.into_any_element()));
             let task_name = library.task_calendar().map(|c| c.name.clone());
             let shown: Vec<_> = library
@@ -422,7 +451,7 @@ impl Render for CalendarSettings {
             }
         }
         report.push(format!(
-            "google signed-in={} signing-in={} syncing={} problem={:?}",
+            "google signed-in={} signing-in={} syncing={} problem={:?} kept={kept}",
             google.signed_in, google.signing_in, google.syncing, google.problem
         ));
         let refused = self

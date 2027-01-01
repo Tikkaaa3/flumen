@@ -72,6 +72,18 @@ msgstr "Flumen toont je Google-afspraken naast je taken en zet taken met een dat
 msgid "Privacy policy"
 msgstr "Privacybeleid"
 
+#. Under "Google account" in Settings on a Mac, after "Not signed in": Google's
+#. calendars are still in Flumen, but hidden until the person signs in.
+#: calendars/settings.rs
+msgid "Your Google calendars are kept and come back after you sign in. Until then, tasks don’t sync with Google."
+msgstr "Je Google-agenda’s blijven bewaard en komen terug zodra je inlogt. Tot die tijd worden taken niet met Google gesynchroniseerd."
+
+#. Button under "Google account" in Settings: disconnects the Google account.
+#. Imperative.
+#: calendars/settings.rs
+msgid "Sign out"
+msgstr "Uitloggen"
+
 #. Shown in Settings' Calendars section when this copy of Flumen was built
 #. without the Google sign-in.
 #: calendars/settings.rs
@@ -95,6 +107,12 @@ msgstr "Annuleren"
 #: calendars/settings.rs
 msgid "Not signed in"
 msgstr "Niet ingelogd"
+
+#. Button under "Google account" in Settings, shown when Google has ended the
+#. sign-in, or when a Mac has Google's calendars but no sign-in. Imperative.
+#: calendars/settings.rs
+msgid "Sign in again"
+msgstr "Opnieuw inloggen"
 
 #. Button under "Google account" in Settings: opens Google's sign-in page in
 #. the browser. Imperative.
@@ -126,23 +144,11 @@ msgstr "Synchroniseren…"
 msgid "Synced at {time}"
 msgstr "Gesynchroniseerd om {time}"
 
-#. Button under "Google account" in Settings, shown when Google has ended the
-#. sign-in. Imperative.
-#: calendars/settings.rs
-msgid "Sign in again"
-msgstr "Opnieuw inloggen"
-
 #. Button under "Google account" in Settings: exchanges tasks and events with
 #. Google Calendar now. Imperative.
 #: calendars/settings.rs
 msgid "Sync now"
 msgstr "Nu synchroniseren"
-
-#. Button under "Google account" in Settings: disconnects the Google account.
-#. Imperative.
-#: calendars/settings.rs
-msgid "Sign out"
-msgstr "Uitloggen"
 
 #. Explanation under "Google account" in Settings. {name} is the name of a
 #. Google calendar, such as "Flumen" or "Work".

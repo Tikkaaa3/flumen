@@ -71,6 +71,18 @@ msgstr "Flumen hiển thị sự kiện Google bên cạnh công việc của b�
 msgid "Privacy policy"
 msgstr "Chính sách quyền riêng tư"
 
+#. Under "Google account" in Settings on a Mac, after "Not signed in": Google's
+#. calendars are still in Flumen, but hidden until the person signs in.
+#: calendars/settings.rs
+msgid "Your Google calendars are kept and come back after you sign in. Until then, tasks don’t sync with Google."
+msgstr "Các lịch Google của bạn vẫn được giữ lại và sẽ hiện lại sau khi bạn đăng nhập. Cho đến lúc đó, công việc không đồng bộ với Google."
+
+#. Button under "Google account" in Settings: disconnects the Google account.
+#. Imperative.
+#: calendars/settings.rs
+msgid "Sign out"
+msgstr "Đăng xuất"
+
 #. Shown in Settings' Calendars section when this copy of Flumen was built
 #. without the Google sign-in.
 #: calendars/settings.rs
@@ -94,6 +106,12 @@ msgstr "Hủy"
 #: calendars/settings.rs
 msgid "Not signed in"
 msgstr "Chưa đăng nhập"
+
+#. Button under "Google account" in Settings, shown when Google has ended the
+#. sign-in, or when a Mac has Google's calendars but no sign-in. Imperative.
+#: calendars/settings.rs
+msgid "Sign in again"
+msgstr "Đăng nhập lại"
 
 #. Button under "Google account" in Settings: opens Google's sign-in page in
 #. the browser. Imperative.
@@ -125,23 +143,11 @@ msgstr "Đang đồng bộ…"
 msgid "Synced at {time}"
 msgstr "Đã đồng bộ lúc {time}"
 
-#. Button under "Google account" in Settings, shown when Google has ended the
-#. sign-in. Imperative.
-#: calendars/settings.rs
-msgid "Sign in again"
-msgstr "Đăng nhập lại"
-
 #. Button under "Google account" in Settings: exchanges tasks and events with
 #. Google Calendar now. Imperative.
 #: calendars/settings.rs
 msgid "Sync now"
 msgstr "Đồng bộ ngay"
-
-#. Button under "Google account" in Settings: disconnects the Google account.
-#. Imperative.
-#: calendars/settings.rs
-msgid "Sign out"
-msgstr "Đăng xuất"
 
 #. Explanation under "Google account" in Settings. {name} is the name of a
 #. Google calendar, such as "Flumen" or "Work".

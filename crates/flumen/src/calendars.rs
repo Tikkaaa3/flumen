@@ -17,10 +17,11 @@ use std::time::Duration;
 use flumen_calendar::google::sync::{SyncInput, apply};
 use flumen_calendar::google::{ApiError, Client, Endpoints, TASK_CALENDAR, event_of};
 use flumen_calendar::service::{
-    Config, Done, GOOGLE_EVERY_MS, ICS_EVERY_MS, Job, Service, backoff_ms, read_due,
+    Config, Done, GOOGLE_EVERY_MS, ICS_EVERY_MS, Job, KEEPS_GOOGLE_SIGNED_OUT, Service, backoff_ms,
+    read_due, start_signed_out,
 };
 use flumen_calendar::{Event, Occurrence, Zone, ics, occurrences};
-use flumen_model::{CalendarId, Day, Timestamp};
+use flumen_model::{CalendarId, Day, Library, Persist, Timestamp};
 use gpui::{App, AppContext, Context, Entity, Global};
 
 use crate::clock::Clock;
@@ -74,7 +75,9 @@ pub struct Google {
 
 #[derive(Default)]
 struct Cache {
-    rev: Option<u64>,
+    /// The library's calendars the events came from, and whether Google's
+    /// were among them.
+    made_from: Option<(u64, bool)>,
     events: Vec<Event>,
     /// The last few spans asked for, latest last, and their occurrences,
     /// so the pages that show events work them out once per change.
@@ -171,10 +174,7 @@ pub fn init(library: Entity<AppLibrary>, data_dir: PathBuf, setup: GoogleSetup, 
     if !signed_in {
         entity.update(cx, |this, cx| {
             this.library.update(cx, |library, cx| {
-                if library.google_account().is_some()
-                    || library.calendars().iter().any(|c| c.is_google())
-                {
-                    library.sign_out_google();
+                if start_signed_out(library, KEEPS_GOOGLE_SIGNED_OUT) {
                     cx.notify();
                 }
             });
@@ -202,6 +202,27 @@ fn fingerprint(library: &AppLibrary) -> u64 {
         task.repeat().hash(&mut hasher);
     }
     hasher.finish()
+}
+
+/// The events of every calendar that shows. Google's show only while signed
+/// in, so those a Mac keeps without a sign-in wait for it.
+fn shown_events<P: Persist>(library: &Library<P>, signed_in: bool) -> Vec<Event> {
+    let mut events = vec![];
+    for calendar in library.calendars() {
+        if !calendar.shown || (calendar.is_google() && !signed_in) {
+            continue;
+        }
+        for (_, body) in library.calendar_entries(calendar.id) {
+            if calendar.is_google() {
+                if let Some(event) = serde_json::from_str(body).ok().as_ref().and_then(event_of) {
+                    events.push(event);
+                }
+            } else {
+                events.extend(ics::parse(body).events);
+            }
+        }
+    }
+    events
 }
 
 impl Calendars {
@@ -459,29 +480,12 @@ impl Calendars {
     /// Every event of the shown calendars on the days `from` to `to`.
     pub fn occurrences(&self, from: Day, to: Day, cx: &App) -> Vec<Occurrence> {
         let library = self.library.read(cx);
-        let rev = library.calendar_rev();
+        let made_from = Some((library.calendar_rev(), self.google.signed_in));
         let mut cache = self.cache.borrow_mut();
-        if cache.rev != Some(rev) {
-            let mut events = vec![];
-            for calendar in library.calendars() {
-                if !calendar.shown {
-                    continue;
-                }
-                for (_, body) in library.calendar_entries(calendar.id) {
-                    if calendar.is_google() {
-                        if let Some(event) =
-                            serde_json::from_str(body).ok().as_ref().and_then(event_of)
-                        {
-                            events.push(event);
-                        }
-                    } else {
-                        events.extend(ics::parse(body).events);
-                    }
-                }
-            }
+        if cache.made_from != made_from {
             *cache = Cache {
-                rev: Some(rev),
-                events,
+                made_from,
+                events: shown_events(library, self.google.signed_in),
                 spans: vec![],
             };
         }
@@ -519,5 +523,53 @@ impl Calendars {
     pub fn clock_text(&self, ms: i64) -> String {
         let (h, m) = self.zone.to_local(ms, &self.zone).hour_minute();
         format!("{h:02}:{m:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flumen_model::{CalendarRead, Change, ListedCalendar, Snapshot};
+
+    #[test]
+    fn google_s_events_show_only_while_signed_in_and_links_always_do() {
+        let now = Timestamp::from_millis(1000);
+        let mut library: Library<Vec<Vec<Change>>> =
+            Library::open(Snapshot::default(), vec![], now);
+        let team = library
+            .subscribe_ics("https://example.com/team.ics", now)
+            .unwrap();
+        let feed = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Team lunch\r\n\
+            DTSTART;VALUE=DATE:20270111\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let listed = |id: &str, selected| ListedCalendar {
+            id: id.into(),
+            name: id.into(),
+            selected,
+        };
+        library.list_google_calendars(vec![listed("me", true), listed("off", false)], None, now);
+        let event = r#"{"id":"e1","summary":"Standup",
+            "start":{"date":"2027-01-11"},"end":{"date":"2027-01-12"}}"#;
+        let me = library.google_calendar("me").unwrap().id;
+        let off = library.google_calendar("off").unwrap().id;
+        for (id, key, body) in [(team, "", feed), (me, "e1", event), (off, "e1", event)] {
+            let read = CalendarRead {
+                name: None,
+                token: None,
+                full: true,
+                entries: vec![(key.to_owned(), Some(body.to_owned()))],
+            };
+            library.calendar_read(id, read, now);
+        }
+        let titles = |signed_in| -> Vec<String> {
+            let mut titles: Vec<String> = shown_events(&library, signed_in)
+                .into_iter()
+                .map(|e| e.title)
+                .collect();
+            titles.sort();
+            titles
+        };
+        assert_eq!(titles(true), ["Standup", "Team lunch"]);
+        assert_eq!(titles(false), ["Team lunch"]);
+        assert_eq!(library.calendar_entries(me).count(), 1, "hidden, not gone");
     }
 }

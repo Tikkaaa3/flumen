@@ -182,8 +182,10 @@ fn signing_out_removes_google_and_its_links_and_keeps_tasks_and_ics() {
         NOW,
     );
     assert!(lib.task_event(task).is_some());
+    assert!(lib.has_google());
 
     lib.sign_out_google();
+    assert!(!lib.has_google(), "an .ics link isn't Google's");
     assert_eq!(lib.google_account(), None);
     assert!(lib.task_event(task).is_none(), "the link goes");
     assert_eq!(
