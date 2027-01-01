@@ -5,6 +5,7 @@
 use flumen_model::{AiHome, AiScope, FolderId};
 use serde_json::{Value, json};
 
+use super::caller::last_part;
 use super::places::{context_places, places, project_folder};
 use super::{Call, Host, Reply, str_arg, text};
 use crate::shell::AppLibrary;
@@ -96,15 +97,29 @@ pub(super) async fn context<H: Host>(host: &mut H, call: &Call, args: &Value) ->
                 line.strip_suffix(", Flumen setup)").and_then(|s|s.rsplit_once(" (")).filter(|(_,stamp)|stamp.len()==10 && stamp.chars().all(|c|c.is_ascii_digit()||c=='-')).map_or(line.as_str(),|(rule,_)|rule)
             }).collect();
             out["always"]=json!(rules);
-            if !context.topics.is_empty() {
-                out["topics"] = json!(context.topics);
-            }
             if context.always_truncated {
                 out["always_more"] = json!(format!(
                     "{} holds more than 10 lines; only these reach every session",
                     lib.ai_home_join(home, "Preferences/Index")
                 ));
             }
+        }
+        // The topics by name for every app, as its instructions may be older
+        // than a topic. They do tell it of the one named like this project.
+        let here = [
+            context.project.as_deref().and_then(last_part),
+            call.client.cwd.as_deref().and_then(last_part),
+        ];
+        let topics: Vec<&String> = context
+            .topics
+            .iter()
+            .filter(|topic| {
+                let own = |name: &&str| name.to_lowercase() == topic.to_lowercase();
+                !carries_preferences || !here.iter().flatten().any(own)
+            })
+            .collect();
+        if !topics.is_empty() {
+            out["preference_topics"] = json!(topics);
         }
         if let Value::Object(fields) = &mut out {
             if let Some(w)=&call.workspace{let mut details=w.details();for key in ["pages","project_pages","templates"]{details.as_object_mut().expect("workspace details are an object").remove(key);}fields.insert("workspace".into(),details);}

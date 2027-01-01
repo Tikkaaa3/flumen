@@ -751,7 +751,7 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
     assert_eq!(context["always"].as_array().unwrap().len(), 10);
     assert_eq!(context["always"][0], "Rule 1. (2026-11-26, Claude Code)");
     assert!(context["always_more"].is_string());
-    assert_eq!(context["topics"], json!(["3D", "Git"]));
+    assert_eq!(context["preference_topics"], json!(["3D", "Git"]));
     assert_eq!(
         context["project"],
         json!({ "path": "Projects/Elsewhere", "index": "Elsewhere is a test repo.\n\n- Plans go in Plans/" })
@@ -770,11 +770,13 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
     let codex = bench.ok("context", json!({}));
     assert!(codex.get("model").is_none());
     assert_eq!(codex["app"], "Codex");
-    // The MCP server's instructions carried the preferences, the topics,
-    // and the project's Index, so context doesn't send them again.
-    for carried in ["always", "topics", "always_more"] {
+    // The MCP server's instructions carried the preferences and the
+    // project's Index, so context doesn't send them again. The topics come
+    // by name all the same.
+    for carried in ["always", "always_more"] {
         assert!(codex.get(carried).is_none(), "{carried}: {codex}");
     }
+    assert_eq!(codex["preference_topics"], json!(["3D", "Git"]));
     assert_eq!(codex["project"], json!({ "path": "Projects/Elsewhere" }));
     // A command app whose instructions file Connect wrote the block into
     // gets the project's Index, which the block doesn't hold, and not the
@@ -790,7 +792,17 @@ fn context_gives_setup_the_preferences_the_project_and_what_is_allowed() {
         blocked["project"]["index"],
         "Elsewhere is a test repo.\n\n- Plans go in Plans/"
     );
+    // A topic named like the project is in the block already; an app without
+    // one still hears of it.
+    bench.ok(
+        "create_page",
+        json!({ "title": "elsewhere", "folder": "Preferences", "markdown": "- Ask before a release." }),
+    );
+    let blocked = bench.ok("context", json!({}));
+    assert_eq!(blocked["preference_topics"], json!(["3D", "Git"]));
     bench.settings.connected.clear();
+    let bare = bench.ok("context", json!({}));
+    assert_eq!(bare["preference_topics"], json!(["3D", "elsewhere", "Git"]));
     // A request without a client is an unknown app over the MCP, whose
     // instructions may hold nothing: it gets the preferences.
     bench.client = Value::Null;

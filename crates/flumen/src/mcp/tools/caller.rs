@@ -191,7 +191,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// The last folder of a path, as `Flumen` of `C:\Users\me\Workspace\Flumen`.
-fn last_part(path: &str) -> Option<&str> {
+pub(super) fn last_part(path: &str) -> Option<&str> {
     path.trim_end_matches(['\\', '/'])
         .rsplit(['\\', '/'])
         .next()
