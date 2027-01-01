@@ -14,6 +14,10 @@
 # way. The uninstall must quit it, remove the files, the Start menu shortcut,
 # and the Settings > Apps entry, and keep the data.
 #
+# During the update and the last uninstall another program has Flumen's exe open
+# for some seconds, one that setup can't close, as a service of Windows that
+# inspects a new exe does. Both must wait for it.
+#
 # The earlier setup holds this build's exes, with a few bytes added that tell
 # them apart. To update from a real build of an earlier release, pass the
 # folder of a checkout of it, built in release with its bins, as -OldSource.
@@ -174,6 +178,41 @@ function Start-HiddenFlumen([bool]$turnIconOff, [string]$On = $dataDir, [string]
     $run
 }
 
+# Holds the exe open for $seconds in a program that gives nobody the right to end
+# it. Restart Manager says of it what it says of a service of Windows: permission
+# denied. Returns once the file is held.
+function Start-Holder([int]$seconds) {
+    $code = @'
+$d = [IntPtr]::Zero
+$rights = Add-Type -PassThru -Name Rights -Namespace Check -MemberDefinition @"
+[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string text, uint revision, out IntPtr descriptor, IntPtr size);
+[DllImport("advapi32.dll", SetLastError = true)] public static extern bool SetKernelObjectSecurity(IntPtr handle, uint part, IntPtr descriptor);
+[DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
+"@
+# Everyone may ask what it is and wait for it, and nothing else.
+if (-not $rights::ConvertStringSecurityDescriptorToSecurityDescriptor('D:P(A;;0x101000;;;WD)', 1, [ref]$d, [IntPtr]::Zero)) { throw 'no descriptor' }
+if (-not $rights::SetKernelObjectSecurity($rights::GetCurrentProcess(), 4, $d)) { throw 'rights not set' }
+$file = [IO.File]::Open($env:FLUMEN_CHECK_HOLD, 'Open', 'Read', 'Read')
+'held'
+Start-Sleep ([int]$env:FLUMEN_CHECK_HOLD_FOR)
+$file.Dispose()
+'@
+    $psi = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    foreach ($a in '-NoProfile', '-NonInteractive', '-Command', $code) { $psi.ArgumentList.Add($a) }
+    $psi.Environment['FLUMEN_CHECK_HOLD'] = $exe
+    $psi.Environment['FLUMEN_CHECK_HOLD_FOR'] = "$seconds"
+    $psi.RedirectStandardOutput = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $holder = [Diagnostics.Process]::Start($psi)
+    if ($holder.StandardOutput.ReadLine() -ne 'held') { throw "nothing holds $exe" }
+}
+function Check-Waited([string]$log, [string]$by) {
+    $line = Select-String -Path "$Data\$log" -Pattern 'Waited (\d+) ms for the file' | Select-Object -First 1
+    $waited = if ($line) { [int]$line.Matches[0].Groups[1].Value } else { 0 }
+    Check ($waited -ge 1000) "$by waited for the program it can't close to let go of the exe ($waited ms)"
+}
+
 function Assert-Quit($run, [string]$by) {
     $p = $run.Process
     $quit = $p.WaitForExit(10000)
@@ -236,8 +275,10 @@ try {
     $kept = 'Kept through the update'
     $running = Start-HiddenFlumen $true $oldDataDir $kept
     Check (-not $running.Process.HasExited) "the installed $oldVersion runs hidden to the tray"
+    Start-Holder 10
     $code = Install-Silently $setup 'update.log'
     Check ($code -eq 0) "setup over the running $oldVersion exits 0 ($code)"
+    Check-Waited 'update.log' 'the update'
     Assert-Quit $running 'the update'
     $running = $null
     Check ((Test-Path $exe) -and -not (Test-Path $defaultApp)) "the update stays in the folder the person chose ($((Get-ItemProperty $entryKey -ErrorAction SilentlyContinue).InstallLocation))"
@@ -281,8 +322,10 @@ try {
 
     $running = Start-HiddenFlumen $false
     Check (-not $running.Process.HasExited) "the upgraded Flumen runs hidden to the tray with its icon off"
+    Start-Holder 5
     $p = Start-Process "$app\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$Data\uninstall.log`""
     Check ($p.ExitCode -eq 0) "uninstall exits 0 ($($p.ExitCode))"
+    Check-Waited 'uninstall.log' 'the uninstall'
     Assert-Quit $running 'uninstall'
     $rmFailures = @(Select-String -Path "$Data\uninstall.log" -SimpleMatch 'Restart Manager failed' | ForEach-Object { $_.Line.Trim() })
     Check ($rmFailures.Count -eq 0) "the uninstall logged no Restart Manager failure ($($rmFailures -join '; '))"
