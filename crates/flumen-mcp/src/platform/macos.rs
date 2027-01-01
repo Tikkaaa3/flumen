@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use crate::pipe::refused;
+
 /// Maximum IPC frame size (16 MiB, as on Windows).
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
@@ -61,10 +63,21 @@ fn user_cache_dir() -> PathBuf {
     // The length counts the NUL at the end.
     match buf.get(..len.saturating_sub(1)) {
         Some(path) if !path.is_empty() => PathBuf::from(OsStr::from_bytes(path)),
-        // Nothing can be made in there, so the server says it can't start and
-        // a client finds none.
-        _ => PathBuf::from("/var/empty"),
+        // Nothing can be made in `/var/empty`, so the server says it can't
+        // start and a client finds none.
+        _ => std::env::var_os("TMPDIR")
+            .and_then(|temporary| cache_beside(Path::new(&temporary)))
+            .unwrap_or_else(|| PathBuf::from("/var/empty")),
     }
+}
+
+/// The cache folder beside the temporary one, `C` beside `T`. An AI app's
+/// sandbox can keep macOS from naming it, and a command there then finds the
+/// socket, to say that the sandbox is in the way or to use it where the
+/// sandbox allows that.
+fn cache_beside(temporary: &Path) -> Option<PathBuf> {
+    let cache = temporary.with_file_name("C");
+    (temporary.file_name()? == "T" && cache.is_dir()).then_some(cache)
 }
 
 /// The account this process runs as.
@@ -225,16 +238,18 @@ impl PipeClient {
 
     /// `user` is the account Flumen must run as.
     fn connect(pipe_name: &str, user: u32) -> io::Result<PipeClient> {
-        Link::new(UnixStream::connect(pipe_name)?, user, None).map(PipeClient)
+        let stream = UnixStream::connect(pipe_name).map_err(in_sandbox)?;
+        Link::new(stream, user, None).map(PipeClient)
     }
 
-    /// Waits up to `timeout` for a Flumen to serve `pipe_name`.
+    /// Waits up to `timeout` for a Flumen to serve `pipe_name`. One that is
+    /// there and can't be used won't change by waiting.
     pub fn wait_and_connect(pipe_name: &str, timeout: Duration) -> io::Result<PipeClient> {
         let deadline = Instant::now() + timeout;
         loop {
             match Self::try_connect(pipe_name, 0) {
                 Ok(client) => return Ok(client),
-                Err(error) if Instant::now() >= deadline => return Err(error),
+                Err(error) if refused(&error) || Instant::now() >= deadline => return Err(error),
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
         }
@@ -258,6 +273,19 @@ impl PipeClient {
             ),
             _ => error,
         })
+    }
+}
+
+/// macOS's "Operation not permitted" for a socket comes from a sandbox this
+/// program runs in, which says nothing to a person or an AI app. Files that
+/// belong to somebody else give "Permission denied", another error.
+fn in_sandbox(error: io::Error) -> io::Error {
+    match error.raw_os_error() {
+        Some(libc::EPERM) => io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "this runs in a sandbox that keeps it from Flumen. Allow it to run outside the sandbox, or connect this app over MCP in Flumen: Settings, AI apps",
+        ),
+        _ => error,
     }
 }
 
@@ -301,12 +329,16 @@ fn open_app(app: &Path, args: &[&OsStr]) -> io::Result<()> {
         .args(args)
         .stdin(Stdio::null())
         .output()?;
-    match opened.status.success() {
-        true => Ok(()),
-        false => Err(io::Error::other(
-            String::from_utf8_lossy(&opened.stderr).trim().to_owned(),
-        )),
+    if opened.status.success() {
+        return Ok(());
     }
+    // In an AI app's sandbox macOS only says that the app's program is
+    // missing. What follows the error's own words is for its programmers.
+    let said = String::from_utf8_lossy(&opened.stderr);
+    let said = said.split(" UserInfo=").next().unwrap_or_default().trim();
+    Err(io::Error::other(format!(
+        "macOS didn't open it, and a sandbox this runs in may be why. Open Flumen, then try again. macOS said: {said}"
+    )))
 }
 
 /// Starts `program` in a session of its own, with nothing of this process's
@@ -380,10 +412,77 @@ fn spawn_detached(program: &Path, args: &[&OsStr]) -> io::Result<libc::pid_t> {
 /// macOS ends a process without asking a window of it first.
 pub fn quit_when_asked() {}
 
-/// The names of this process's parents, nearest first, tell which AI app
-/// started the bridge. A Mac doesn't read them yet.
+/// The names of this process's parents, nearest first, at most 32 of them:
+/// each one's file name, then the app it is in.
 pub fn parent_process_names() -> Vec<String> {
-    Vec::new()
+    let mut names = Vec::new();
+    let mut process = parent_of(std::process::id());
+    for _ in 0..32 {
+        // 0 is the kernel, and 1 starts every app.
+        let Some(id) = process.filter(|id| *id > 1) else {
+            break;
+        };
+        if let Some(program) = program_of(id) {
+            names.extend(names_of(&program));
+        }
+        process = parent_of(id);
+    }
+    names
+}
+
+/// The process that started `process`, or the one that took it over.
+fn parent_of(process: u32) -> Option<u32> {
+    // The short form, which macOS gives for another account's process too:
+    // Terminal starts each shell through `login`, which runs as root.
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
+    let size = size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+    // SAFETY: the call is told the size of the place it fills in, and plain
+    // numbers that are zero or filled in are a whole value.
+    let (filled, info) = unsafe {
+        let filled = libc::proc_pidinfo(
+            process as libc::c_int,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        );
+        (filled, info.assume_init())
+    };
+    (filled == size).then_some(info.pbsi_ppid)
+}
+
+/// The file `process` runs, as the disk has it, so never the link to it.
+fn program_of(process: u32) -> Option<PathBuf> {
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the call is told the buffer's own length.
+    let length = unsafe {
+        libc::proc_pidpath(
+            process as libc::c_int,
+            path.as_mut_ptr().cast(),
+            path.len() as u32,
+        )
+    };
+    let path = path.get(..usize::try_from(length).ok()?)?;
+    (!path.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(path)))
+}
+
+/// A program's file name, and the name of the outermost app it is in when
+/// that is another: an app's own helpers and its main program often have
+/// names that don't tell which app it is.
+fn names_of(program: &Path) -> Vec<String> {
+    let text = |name: Option<&OsStr>| name.map(|name| name.to_string_lossy().into_owned());
+    let app = program
+        .ancestors()
+        .skip(1)
+        .filter(|folder| folder.extension().is_some_and(|ending| ending == "app"))
+        .last()
+        .and_then(Path::file_stem);
+    let mut names: Vec<String> = [text(program.file_name()), text(app)]
+        .into_iter()
+        .flatten()
+        .collect();
+    names.dedup();
+    names
 }
 
 #[cfg(test)]
@@ -543,6 +642,116 @@ mod tests {
         ] {
             assert_eq!(app_of(&root.join(alone)), None, "{alone}");
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_parent_is_named_by_its_program_and_its_app() {
+        let names = |path: &str| names_of(Path::new(path));
+        for (program, expected) in [
+            ("/bin/zsh", vec!["zsh"]),
+            (
+                "/Applications/Cursor.app/Contents/MacOS/Cursor",
+                vec!["Cursor"],
+            ),
+            (
+                "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin)",
+                vec!["Cursor Helper (Plugin)", "Cursor"],
+            ),
+            (
+                "/Applications/Some Chat.app/Contents/Resources/codex",
+                vec!["codex", "Some Chat"],
+            ),
+        ] {
+            assert_eq!(names(program), expected, "{program}");
+        }
+    }
+
+    #[test]
+    fn parents_are_found_whoever_they_run_as() {
+        let own = std::process::id();
+        let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let parent = parent_of(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(parent, Some(own));
+        assert_eq!(
+            program_of(own),
+            std::env::current_exe().unwrap().canonicalize().ok()
+        );
+        // Root's, as the `login` between Terminal and its shell is.
+        assert_eq!(parent_of(1), Some(0));
+        assert_eq!(program_of(1), Some(PathBuf::from("/sbin/launchd")));
+
+        let names = parent_process_names();
+        assert!(!names.iter().any(|name| name == "launchd"), "{names:?}");
+        if let Some(parent) = parent_of(own).filter(|id| *id > 1).and_then(program_of) {
+            assert_eq!(names[..names_of(&parent).len()], names_of(&parent));
+        }
+    }
+
+    #[test]
+    fn the_cache_folder_is_found_beside_the_temporary_one_alone() {
+        let root = scratch("beside");
+        let temporary = root.join("T");
+        assert_eq!(cache_beside(&temporary), None, "there is none");
+        std::fs::create_dir(root.join("C")).unwrap();
+        assert_eq!(cache_beside(&temporary), Some(root.join("C")));
+        assert_eq!(cache_beside(&root.join("T/")), Some(root.join("C")));
+        // A folder of an AI app's own says nothing.
+        assert_eq!(cache_beside(&root.join("mine")), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_app_macos_wont_open_says_what_to_do() {
+        let missing = Path::new("/nowhere/Flumen.app");
+        let error = open_app(missing, &[]).unwrap_err().to_string();
+        assert!(error.contains("Open Flumen, then try again"), "{error}");
+        assert!(error.contains("/nowhere/Flumen.app"), "{error}");
+    }
+
+    /// Set only for the helper process of the test below.
+    const SANDBOXED: &str = "FLUMEN_MCP_SANDBOX_TEST_SOCKET";
+
+    /// The command in an AI app's sandbox.
+    #[test]
+    #[ignore = "a helper process of a_sandbox_in_the_way_is_named_at_once"]
+    fn sandbox_test_command() {
+        let Some(socket) = std::env::var_os(SANDBOXED) else {
+            return;
+        };
+        let before = Instant::now();
+        let socket = socket.to_str().unwrap();
+        let error = match PipeClient::wait_and_connect(socket, Duration::from_secs(20)) {
+            Ok(_) => panic!("the sandbox let it through"),
+            Err(error) => error,
+        };
+        assert!(before.elapsed() < Duration::from_secs(10));
+        assert!(refused(&error));
+        println!("it said: {error}");
+    }
+
+    #[test]
+    fn a_sandbox_in_the_way_is_named_at_once() {
+        let root = scratch("sandbox");
+        let socket = root.join("s");
+        let _server = UnixListener::bind(&socket).unwrap();
+        let output = Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", "(version 1)(allow default)(deny network-outbound)"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "platform::macos::tests::sandbox_test_command",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(SANDBOXED, &socket)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{output:?}");
+        assert!(said.contains("it said: this runs in a sandbox"), "{said}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

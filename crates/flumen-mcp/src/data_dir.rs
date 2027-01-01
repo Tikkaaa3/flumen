@@ -8,6 +8,9 @@
 //! `--data-dir` ([`take_legacy`]). The bridge and the command never move
 //! anything: they use the Flumen folder when it exists, else the old one
 //! ([`default_dir`]), so they reach the notes before the app first starts.
+//!
+//! On a Mac the folder is in `~/Library/Application Support`, by the same
+//! names, and there was never an older one.
 
 use std::path::{Path, PathBuf};
 
@@ -34,6 +37,26 @@ pub fn legacy_folder_name() -> &'static str {
         Some("1") => "Focus",
         _ => "Focus-dev",
     }
+}
+
+/// Why there is no default folder, for the error that asks for
+/// `--data-dir`.
+pub const NO_DEFAULT: &str = match cfg!(target_os = "macos") {
+    true => "this user has no home folder",
+    false => "APPDATA is not set",
+};
+
+/// The default folder on a Mac, `~/Library/Application Support/Flumen` or
+/// `Flumen-dev`. Flumen never had another name there, so a `Focus` folder
+/// beside it is another program's.
+#[cfg(target_os = "macos")]
+pub fn home_default_dir() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| in_home(&home))
+}
+
+#[cfg(target_os = "macos")]
+fn in_home(home: &Path) -> PathBuf {
+    home.join("Library/Application Support").join(folder_name())
 }
 
 /// The default folder in `appdata`: the Flumen folder, or the old Focus one
@@ -108,6 +131,19 @@ pub fn taken_note(dir: &Path, taken: &Taken) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program called Focus can have its own folder there.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_macs_default_folder_is_never_a_focus_one() {
+        let home = std::env::temp_dir().join(format!("flumen-home-{}", std::process::id()));
+        let support = home.join("Library/Application Support");
+        for name in ["Focus", "Focus-dev"] {
+            std::fs::create_dir_all(support.join(name)).unwrap();
+        }
+        assert_eq!(in_home(&home), support.join("Flumen-dev"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()

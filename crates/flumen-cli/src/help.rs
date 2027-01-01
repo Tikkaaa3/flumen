@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::args::{first_required, properties};
 
-pub const OPTIONS: &str = "\
+const OPTIONS: &str = "\
 Options:
   --json            print the whole reply as JSON, a picture as its file's path
   --out <file>      save a picture the tool sends back there (default: a temp file)
@@ -24,6 +24,14 @@ same.
 
 Exit codes: 0 done, 1 the tool said error, 2 a usage error, 3 Flumen can't be
 reached, AI apps are off in Flumen, or there is no Flumen data folder there.";
+
+/// [`OPTIONS`] as this system needs them: a Mac has no drives.
+pub fn options() -> String {
+    match cfg!(target_os = "macos") {
+        true => OPTIONS.replace(" or a drive path such as C:\\temp", ""),
+        false => OPTIONS.to_owned(),
+    }
+}
 
 pub const USAGE: &str = "\
 Usage:
@@ -51,7 +59,7 @@ pub fn overview(tools: &[Value]) -> String {
     out.push_str("\nEvery tool also takes model=<your model's name>, for note history.");
     out.push_str("\nA reply with needs_confirmation: ask the user; only on a yes, run it again with confirm=<the token>.");
     out.push_str("\nRun flumen help <tool> for its arguments.\n\n");
-    out.push_str(OPTIONS);
+    out.push_str(&options());
     out.push('\n');
     out
 }
@@ -325,6 +333,17 @@ const NAMES_MAX: usize = 12;
 mod tests {
     use super::*;
     use crate::args::tests::{todays_tools, tool};
+
+    #[test]
+    fn the_options_name_a_drive_only_where_there_are_drives() {
+        let options = options();
+        if cfg!(target_os = "macos") {
+            assert!(options.contains("any other backslash; then it"));
+            assert!(!options.contains("drive") && !options.contains("C:"));
+        } else {
+            assert_eq!(options, OPTIONS);
+        }
+    }
 
     #[test]
     fn the_overview_lists_every_tool_with_one_line() {

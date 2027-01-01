@@ -2,11 +2,12 @@
 //! a terminal.
 //!
 //! It asks Flumen for `tools/list` over the same user-private named pipe the
-//! MCP bridge uses, builds each tool's arguments from its schema, and sends
-//! `tools/call`, so every tool is a command and `flumen help` is always
-//! current. Like the bridge, it starts Flumen in the tray when Flumen is
-//! closed, and refuses without starting it when AI apps are off. Every
-//! request carries a `client` object naming the app that ran the command.
+//! MCP bridge uses, a socket on a Mac, builds each tool's arguments from its
+//! schema, and sends `tools/call`, so every tool is a command and `flumen
+//! help` is always current. Like the bridge, it starts Flumen in the tray
+//! when Flumen is closed, with no window on a Mac, and refuses without
+//! starting it when AI apps are off. Every request carries a `client` object
+//! naming the app that ran the command.
 
 mod args;
 mod cli;
@@ -21,7 +22,8 @@ use std::time::Duration;
 use base64::Engine;
 use flumen_mcp::detect;
 use flumen_mcp::pipe::{
-    ANSWER_WAIT, MAX_FRAME_BYTES, PipeClient, local_ai_enabled, mcp_pipe_name, spawn_flumen_in_tray,
+    ANSWER_WAIT, FLUMEN_ICON, MAX_FRAME_BYTES, PipeClient, local_ai_enabled, mcp_pipe_name,
+    refused, spawn_flumen_in_tray,
 };
 use serde_json::{Value, json};
 
@@ -62,9 +64,10 @@ fn run(args: Vec<OsString>) -> i32 {
     let Some(data_dir) = resolve_data_dir(
         inv.data_dir.clone(),
         std::env::var_os("FLUMEN_DATA_DIR"),
-        std::env::var_os("APPDATA"),
+        default_data_dir,
     ) else {
-        return usage_error(&mut err, "APPDATA is not set, so pass --data-dir");
+        let why = flumen_mcp::data_dir::NO_DEFAULT;
+        return usage_error(&mut err, &format!("{why}, so pass --data-dir"));
     };
     let env = |name: &str| std::env::var(name).ok();
     let parents = detect::parent_process_names();
@@ -115,24 +118,39 @@ fn usage_error(err: &mut dyn Write, msg: &str) -> i32 {
 fn resolve_data_dir(
     flag: Option<PathBuf>,
     env_dir: Option<OsString>,
-    appdata: Option<OsString>,
+    default: impl FnOnce() -> Option<PathBuf>,
 ) -> Option<PathBuf> {
     let dir = flag
         .or_else(|| env_dir.filter(|d| !d.is_empty()).map(PathBuf::from))
-        .or_else(|| {
-            appdata
-                .filter(|a| !a.is_empty())
-                .map(|a| flumen_mcp::data_dir::default_dir(Path::new(&a)))
-        })?;
+        .or_else(default)?;
     Some(std::path::absolute(&dir).unwrap_or(dir))
 }
 
-/// The Flumen app to start in the tray: `..\flumen.exe` from an installed
+#[cfg(target_os = "macos")]
+fn default_data_dir() -> Option<PathBuf> {
+    flumen_mcp::data_dir::home_default_dir()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn default_data_dir() -> Option<PathBuf> {
+    default_in(std::env::var_os("APPDATA"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn default_in(appdata: Option<OsString>) -> Option<PathBuf> {
+    appdata
+        .filter(|a| !a.is_empty())
+        .map(|a| flumen_mcp::data_dir::default_dir(Path::new(&a)))
+}
+
+/// Where the Flumen app can be: `..\flumen.exe` from an installed
 /// `bin\flumen.exe`, or `flumen.exe` beside this program in a dev build's
-/// `target\release`. Never this program itself, which is also called
-/// `flumen.exe` once installed.
-fn find_flumen_app(own_exe: &Path) -> Option<PathBuf> {
-    let dir = own_exe.parent()?;
+/// `target\release`.
+#[cfg(not(target_os = "macos"))]
+fn app_candidates(own_exe: &Path) -> Vec<PathBuf> {
+    let Some(dir) = own_exe.parent() else {
+        return Vec::new();
+    };
     let mut candidates = Vec::new();
     if dir
         .file_name()
@@ -142,8 +160,32 @@ fn find_flumen_app(own_exe: &Path) -> Option<PathBuf> {
         candidates.push(install.join("flumen.exe"));
     }
     candidates.push(dir.join("flumen.exe"));
+    candidates
+}
+
+/// Where the Flumen app can be: `Contents/MacOS/Flumen` in the app that holds
+/// this command as `Contents/Helpers/flumen`, or `flumen` beside this program
+/// in a dev build's `target/release`. macOS names the link this program was
+/// started by, so the link is followed first.
+#[cfg(target_os = "macos")]
+fn app_candidates(own_exe: &Path) -> Vec<PathBuf> {
+    let own_exe = std::fs::canonicalize(own_exe).unwrap_or_else(|_| own_exe.to_owned());
+    let Some(dir) = own_exe.parent() else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    if dir.ends_with("Contents/Helpers") {
+        candidates.push(dir.with_file_name("MacOS").join("Flumen"));
+    }
+    candidates.push(dir.join("flumen"));
+    candidates
+}
+
+/// The Flumen app to start in the tray. Never this program itself, which has
+/// the app's own name once installed.
+fn find_flumen_app(own_exe: &Path) -> Option<PathBuf> {
     let own = std::fs::canonicalize(own_exe).ok();
-    candidates.into_iter().find(|candidate| {
+    app_candidates(own_exe).into_iter().find(|candidate| {
         candidate.is_file()
             && match (&own, std::fs::canonicalize(candidate).ok()) {
                 (Some(own), Some(found)) => *own != found,
@@ -151,6 +193,17 @@ fn find_flumen_app(own_exe: &Path) -> Option<PathBuf> {
             }
     })
 }
+
+/// Words of [`Reach::Unreachable`] that don't fit a Mac, which has no tray and
+/// no named pipes.
+const NOT_STARTED: &str = match cfg!(target_os = "macos") {
+    true => "couldn't start Flumen",
+    false => "couldn't start Flumen in the tray",
+};
+const CONNECTION: &str = match cfg!(target_os = "macos") {
+    true => "connection",
+    false => "pipe",
+};
 
 /// Why a request didn't reach Flumen.
 #[derive(Debug)]
@@ -205,6 +258,7 @@ impl PipeFlumen {
                 return PipeClient::wait_and_connect(&self.pipe_name, LAUNCH_WAIT)
                     .map_err(|e| Reach::Unreachable(format!("Flumen stayed busy: {e}")));
             }
+            Err(e) if refused(&e) => return Err(Reach::Unreachable(e.to_string())),
             Err(_) => {}
         }
         // Flumen isn't listening. Check the folder is Flumen's, and mcp.json,
@@ -221,7 +275,7 @@ impl PipeFlumen {
             ));
         };
         spawn_flumen_in_tray(exe, &self.data_dir)
-            .map_err(|e| Reach::Unreachable(format!("couldn't start Flumen in the tray: {e}")))?;
+            .map_err(|e| Reach::Unreachable(format!("{NOT_STARTED}: {e}")))?;
         PipeClient::wait_and_connect(&self.pipe_name, LAUNCH_WAIT).map_err(|e| {
             Reach::Unreachable(format!(
                 "Flumen started but didn't answer within 15 seconds: {e}"
@@ -242,9 +296,9 @@ impl Flumen for PipeFlumen {
             .round_trip_within(payload, ANSWER_WAIT)
             .map_err(|e| match e.kind() {
                 io::ErrorKind::TimedOut => Reach::Unreachable(format!(
-                    "{e}; it may be stuck. Quit Flumen from its tray icon, then try again"
+                    "{e}; it may be stuck. Quit Flumen from {FLUMEN_ICON}, then try again"
                 )),
-                _ => Reach::Unreachable(format!("the pipe to Flumen broke: {e}")),
+                _ => Reach::Unreachable(format!("the {CONNECTION} to Flumen broke: {e}")),
             })?;
         serde_json::from_slice(&reply)
             .map_err(|e| Reach::Unreachable(format!("Flumen sent a reply that isn't JSON: {e}")))
@@ -437,7 +491,7 @@ fn execute(
         Ok(tools) => tools,
         Err((code, msg)) => {
             if inv.command == Command::Help(None) {
-                let _ = writeln!(out, "{}\n\n{}", help::USAGE, help::OPTIONS);
+                let _ = writeln!(out, "{}\n\n{}", help::USAGE, help::options());
             }
             let _ = writeln!(err, "flumen: {msg}");
             return code;
@@ -1099,10 +1153,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "AI apps can't reach Flumen on a Mac yet"
-    )]
     fn a_flumen_file_goes_once_the_call_is_done_and_stays_after_a_refusal() {
         let tmp = scratch("handoff");
         let handoff = tmp.join(".flumen-k7q2xa.md");
@@ -1178,16 +1228,16 @@ mod tests {
         ] {
             assert!(!crate::args::is_handoff_file(name), "{name}");
         }
-        assert!(crate::args::is_handoff_file(r"C:\w\.flumen-a1.json"));
+        let whole = match cfg!(windows) {
+            true => r"C:\w\.flumen-a1.json",
+            false => "/w/.flumen-a1.json",
+        };
+        assert!(crate::args::is_handoff_file(whole));
         assert!(crate::args::is_handoff_file(".flumen-K7q2xa.MD"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "AI apps can't reach Flumen on a Mac yet"
-    )]
     fn real_files_are_capped_and_must_be_text() {
         let tmp = scratch("files");
         let mut files = RealFiles::default();
@@ -1200,7 +1250,17 @@ mod tests {
         assert!(files.read_text(tmp.to_str().unwrap()).is_err(), "a folder");
         assert!(files.read_text(tmp.join("none").to_str().unwrap()).is_err());
         // Devices would wait for input forever; they are refused at once.
-        for device in ["NUL", "CON", r"\\.\NUL"] {
+        #[cfg(windows)]
+        let devices = ["NUL", "CON", r"\\.\NUL"];
+        #[cfg(not(windows))]
+        let fifo = tmp.join("fifo");
+        #[cfg(not(windows))]
+        let devices = {
+            let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+            assert!(made.unwrap().success());
+            ["/dev/null", "/dev/tty", fifo.to_str().unwrap()]
+        };
+        for device in devices {
             let msg = files.read_text(device).unwrap_err();
             assert!(msg.contains("isn't a plain file"), "{device}: {msg}");
         }
@@ -1214,34 +1274,148 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        target_os = "macos",
-        ignore = "AI apps can't reach Flumen on a Mac yet"
-    )]
-    fn the_data_folder_comes_from_the_flag_then_the_variable_then_appdata() {
-        let flag = Some(PathBuf::from(r"C:\a"));
-        let env = Some(OsString::from(r"C:\b"));
-        let appdata = Some(OsString::from(r"C:\Users\me\AppData\Roaming"));
+    fn the_data_folder_comes_from_the_flag_then_the_variable_then_the_default() {
+        let [a, b, c] = match cfg!(windows) {
+            true => [r"C:\a", r"C:\b", r"C:\c"],
+            false => ["/a", "/b", "/c"],
+        };
+        let flag = Some(PathBuf::from(a));
+        let env = Some(OsString::from(b));
+        let default = || Some(PathBuf::from(c));
         assert_eq!(
-            resolve_data_dir(flag, env.clone(), appdata.clone()).unwrap(),
-            PathBuf::from(r"C:\a")
+            resolve_data_dir(flag, env.clone(), default).unwrap(),
+            PathBuf::from(a)
         );
         assert_eq!(
-            resolve_data_dir(None, env, appdata.clone()).unwrap(),
-            PathBuf::from(r"C:\b")
+            resolve_data_dir(None, env, default).unwrap(),
+            PathBuf::from(b)
         );
         assert_eq!(
-            resolve_data_dir(None, Some(OsString::new()), appdata).unwrap(),
-            PathBuf::from(r"C:\Users\me\AppData\Roaming\Flumen-dev")
+            resolve_data_dir(None, Some(OsString::new()), default).unwrap(),
+            PathBuf::from(c)
         );
-        assert!(resolve_data_dir(None, None, None).is_none());
+        assert!(resolve_data_dir(None, None, || None).is_none());
         assert!(
-            resolve_data_dir(Some(PathBuf::from("rel")), None, None)
+            resolve_data_dir(Some(PathBuf::from("rel")), None, default)
                 .unwrap()
                 .is_absolute()
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_default_data_folder_is_in_appdata() {
+        let appdata = OsString::from(r"C:\Users\me\AppData\Roaming");
+        assert_eq!(
+            default_in(Some(appdata)),
+            Some(PathBuf::from(r"C:\Users\me\AppData\Roaming\Flumen-dev"))
+        );
+        assert_eq!(default_in(Some(OsString::new())), None);
+        assert_eq!(default_in(None), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_app_is_found_around_the_command_or_beside_it_and_never_is_the_command() {
+        let tmp = std::fs::canonicalize(scratch("findapp")).unwrap();
+        let contents = tmp.join("My Flumen.app/Contents");
+        for folder in ["Helpers", "MacOS"] {
+            std::fs::create_dir_all(contents.join(folder)).unwrap();
+        }
+        let command = contents.join("Helpers/flumen");
+        std::fs::write(&command, b"command").unwrap();
+        // A link a person made, such as one in a folder on their PATH.
+        let link = tmp.join("flumen");
+        std::os::unix::fs::symlink(&command, &link).unwrap();
+        for own in [&command, &link] {
+            assert_eq!(find_flumen_app(own), None, "only the command is there");
+        }
+        let app = contents.join("MacOS/Flumen");
+        std::fs::write(&app, b"app").unwrap();
+        for own in [&command, &link] {
+            assert_eq!(find_flumen_app(own).as_ref(), Some(&app));
+        }
+
+        let dev = tmp.join("release");
+        std::fs::create_dir_all(&dev).unwrap();
+        let dev_command = dev.join("flumen-cli");
+        std::fs::write(&dev_command, b"command").unwrap();
+        assert_eq!(find_flumen_app(&dev_command), None);
+        std::fs::write(dev.join("flumen"), b"app").unwrap();
+        assert_eq!(find_flumen_app(&dev_command), Some(dev.join("flumen")));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A closed Flumen is started with no window on the same folder, and the
+    /// call goes to it. One that is there and refuses this command isn't
+    /// started again, and nothing waits for it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_closed_flumen_is_started_and_one_that_refuses_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        use std::time::Instant;
+
+        use flumen_mcp::pipe::{Link, current_user};
+
+        let tmp = std::fs::canonicalize(scratch("start")).unwrap();
+        let data = tmp.join("notes");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::write(data.join("flumen.db"), b"").unwrap();
+        std::fs::write(data.join("mcp.json"), r#"{"enabled": true}"#).unwrap();
+        // The app is a script that only writes what it was started with.
+        let app = tmp.join("flumen");
+        let started = tmp.join("started");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}.new'\nmv '{0}.new' '{0}'\n",
+            started.display()
+        );
+        std::fs::write(&app, script).unwrap();
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let socket = PathBuf::from(mcp_pipe_name(&data));
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let (at, waits_for) = (socket.clone(), started.clone());
+        let answers = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !waits_for.exists() {
+                assert!(Instant::now() < until, "nothing was started");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let server = UnixListener::bind(&at).unwrap();
+            let end = server.accept().unwrap().0;
+            let mut link = Link::new(end, current_user(), None).unwrap();
+            let asked = link.receive(until).unwrap();
+            link.send(br#"{"ok": true}"#, until).unwrap();
+            (server, asked)
+        });
+        let mut flumen = PipeFlumen::new(data.clone(), Some(app));
+        let request = json!({ "method": "tools/list" });
+        assert_eq!(flumen.send(&request).unwrap(), json!({ "ok": true }));
+        let (server, asked) = answers.join().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&asked).unwrap(), request);
+        assert_eq!(
+            std::fs::read_to_string(&started).unwrap(),
+            format!("--tray\n--data-dir\n{}\n", data.display())
+        );
+
+        std::fs::remove_file(&started).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let before = Instant::now();
+        let refused = flumen.send(&request);
+        let took = before.elapsed();
+        drop(server);
+        let _ = std::fs::remove_file(&socket);
+        let Err(Reach::Unreachable(why)) = refused else {
+            panic!("{refused:?}");
+        };
+        // What it says once it has started Flumen begins with that.
+        assert!(!why.contains("Flumen started"), "{why}");
+        assert!(took < Duration::from_secs(5), "it waited {took:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_app_is_found_beside_or_above_bin_and_never_is_this_command() {
         let tmp = scratch("findapp");

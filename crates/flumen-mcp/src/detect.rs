@@ -39,7 +39,8 @@ pub fn app_name(key: &str) -> Option<&'static str> {
 }
 
 /// The app key for this run: `env` reads one environment variable and
-/// `parents` holds the parent processes' file names, nearest first.
+/// `parents` holds the parent processes' file names, nearest first. On a Mac
+/// each is followed by the name of the app it is in.
 pub fn detect(env: &dyn Fn(&str) -> Option<String>, parents: &[String]) -> &'static str {
     env_apps(env)
         .first()
@@ -119,30 +120,32 @@ fn from_ai_agent(value: &str) -> Option<&'static str> {
     found.or_else(|| (v == "pi" || v.starts_with("pi-") || v.starts_with("pi_")).then_some("pi"))
 }
 
-/// A parent process's file name, such as `Codex.exe`.
+/// A parent process's file name, such as `Codex.exe`, or its app's name on a
+/// Mac.
 fn from_process(name: &str) -> Option<&'static str> {
     let lower = name.trim().to_lowercase();
     let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
     Some(match stem {
         "claude" => "claude",
-        "codex" => "codex",
+        // The second is the program's name in the download for a Mac.
+        "codex" | "codex-aarch64-apple-darwin" => "codex",
         "antigravity" | "agy" => "antigravity",
         "opencode" => "opencode",
         "gemini" => "gemini-cli",
         "cursor" | "cursor-agent" => "cursor",
         "windsurf" => "windsurf",
-        "code" | "code - insiders" => "copilot",
+        "code" | "code - insiders" | "visual studio code" | "visual studio code - insiders" => {
+            "copilot"
+        }
         "pi" => "pi",
         _ => return None,
     })
 }
 
 /// Walks up from `pid`, at most 32 steps, stopping at a loop (a parent id
-/// that Windows has since given to another process can make one).
-#[cfg_attr(
-    all(target_os = "macos", not(test)),
-    expect(dead_code, reason = "a Mac doesn't read the running processes yet")
-)]
+/// that Windows has since given to another process can make one). A Mac gives
+/// a process whose parent ends another parent, and asks for one at a time.
+#[cfg(any(windows, test))]
 pub(crate) fn parent_chain(
     pid: u32,
     table: &std::collections::HashMap<u32, (u32, String)>,
@@ -269,6 +272,11 @@ mod tests {
             detect(&none, &names(&["pwsh.exe", "WindowsTerminal.exe"])),
             "terminal"
         );
+        // A Mac gives the app's name after each program's.
+        let helper = ["zsh", "Code Helper (Plugin)", "Visual Studio Code"];
+        assert_eq!(detect(&none, &names(&helper)), "copilot");
+        let download = ["zsh", "codex-aarch64-apple-darwin"];
+        assert_eq!(detect(&none, &names(&download)), "codex");
         let marker = env_of(&[("GEMINI_CLI", "1")]);
         assert_eq!(
             detect(&marker, &names(&["Code.exe"])),
@@ -288,7 +296,8 @@ mod tests {
         assert_eq!(parent_chain(10, &table), names(&["pwsh.exe", "Codex.exe"]));
         assert!(parent_chain(5, &table).is_empty());
         // A real walk runs and stops.
-        assert!(parent_process_names().len() <= 32);
+        let most = if cfg!(target_os = "macos") { 64 } else { 32 };
+        assert!(parent_process_names().len() <= most);
     }
 
     #[test]

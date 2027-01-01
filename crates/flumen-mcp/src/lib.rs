@@ -54,6 +54,18 @@ pub mod pipe {
     #[cfg(target_os = "macos")]
     pub use crate::platform::{Link, current_user, ready};
 
+    /// Where a person quits a Flumen that is stuck.
+    pub const FLUMEN_ICON: &str = match cfg!(target_os = "macos") {
+        true => "its icon in the Dock",
+        false => "its tray icon",
+    };
+
+    /// Whether a Flumen is there that this program may not use, so there is
+    /// none to start. Only a Mac can tell.
+    pub fn refused(error: &std::io::Error) -> bool {
+        cfg!(target_os = "macos") && error.kind() == std::io::ErrorKind::PermissionDenied
+    }
+
     /// Whether AI apps are on in `<data_dir>/mcp.json`. A missing or broken
     /// file is off, so nothing starts Flumen for a folder that never turned it on.
     pub fn local_ai_enabled(data_dir: &std::path::Path) -> bool {
@@ -191,7 +203,8 @@ impl Config {
                 }
             }
         }
-        let data_dir = data_dir.ok_or("APPDATA is not set; pass --data-dir")?;
+        let data_dir =
+            data_dir.ok_or_else(|| format!("{}; pass --data-dir", data_dir::NO_DEFAULT))?;
         Ok(Parsed::Run(Config {
             data_dir,
             flumen_exe,
@@ -296,7 +309,8 @@ fn round_trip(client: PipeClient, request: &Value) -> Result<Value, String> {
         .round_trip_within(payload, platform::ANSWER_WAIT)
         .map_err(|e| match e.kind() {
             io::ErrorKind::TimedOut => {
-                format!("{e}; it may be stuck. Quit Flumen from its tray icon and try again.")
+                let icon = pipe::FLUMEN_ICON;
+                format!("{e}; it may be stuck. Quit Flumen from {icon} and try again.")
             }
             _ => format!("IPC error with Flumen: {e}"),
         })?;
@@ -308,8 +322,11 @@ const INSTRUCTIONS_WAIT: Duration = Duration::from_secs(3);
 
 impl Pipe {
     fn try_running(&self, request: &Value) -> Option<Result<Value, String>> {
-        let client = PipeClient::try_connect(&self.pipe_name, 500).ok()?;
-        Some(round_trip(client, request))
+        match PipeClient::try_connect(&self.pipe_name, 500) {
+            Ok(client) => Some(round_trip(client, request)),
+            Err(e) if pipe::refused(&e) => Some(Err(format!("Can't reach Flumen: {e}"))),
+            Err(_) => None,
+        }
     }
 }
 
@@ -351,10 +368,20 @@ impl Transport for Pipe {
                 self.flumen_exe.display()
             ));
         }
+        let (not_started, no_answer) = match cfg!(target_os = "macos") {
+            true => (
+                "Couldn't start Flumen",
+                "Flumen started but didn't answer within 15 seconds",
+            ),
+            false => (
+                "Failed to launch Flumen silently in tray",
+                "Timed out waiting for Flumen's pipe after tray launch",
+            ),
+        };
         spawn_flumen_in_tray(&self.flumen_exe, &self.data_dir)
-            .map_err(|e| format!("Failed to launch Flumen silently in tray: {e}"))?;
+            .map_err(|e| format!("{not_started}: {e}"))?;
         let client = PipeClient::wait_and_connect(&self.pipe_name, LAUNCH_WAIT_TIMEOUT)
-            .map_err(|e| format!("Timed out waiting for Flumen's pipe after tray launch: {e}"))?;
+            .map_err(|e| format!("{no_answer}: {e}"))?;
         round_trip(client, request)
     }
 }
@@ -1709,6 +1736,27 @@ mod tests {
             text.contains("Git → `read {\"note\": \"AI/Preferences/Git\"}`"),
             "{text}"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_flumen_that_refuses_the_bridge_is_not_started_again() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch_dir("refuses");
+        std::fs::write(dir.join("mcp.json"), r#"{"enabled": true}"#).unwrap();
+        let socket = dir.join("s");
+        let _server = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let closed = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(&socket, closed).unwrap();
+        let mut pipe = Pipe {
+            pipe_name: socket.to_str().unwrap().to_owned(),
+            data_dir: dir.clone(),
+            flumen_exe: dir.join("nonexistent-flumen"),
+        };
+        let error = pipe.ask(&json!({ "method": "tools/list" })).unwrap_err();
+        assert!(error.starts_with("Can't reach Flumen: "), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

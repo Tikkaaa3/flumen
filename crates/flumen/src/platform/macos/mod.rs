@@ -127,10 +127,7 @@ pub fn open_link(url: &flumen_model::WebUrl) -> Result<(), String> {
 /// `Flumen-dev` there in every other, so a build of work in progress never
 /// opens the person's real notes. `None` without a home folder.
 pub fn default_data_dir() -> Option<PathBuf> {
-    std::env::home_dir().map(|home| {
-        home.join("Library/Application Support")
-            .join(flumen_mcp::data_dir::folder_name())
-    })
+    flumen_mcp::data_dir::home_default_dir()
 }
 
 /// The app's own start without `--data-dir`. There was never an older
