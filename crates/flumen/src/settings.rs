@@ -859,13 +859,18 @@ impl SettingsPage {
     /// Shows `section`, as a click on its entry does.
     pub fn show(&mut self, section: Section, cx: &mut Context<SettingsPage>) {
         self.section = section;
+        // A question left unanswered isn't there on the way back.
+        if let Some(ai) = &self.local_ai {
+            ai.update(cx, |ai, cx| ai.drop_question(cx));
+        }
         self.set_recorder(Recorder::Idle, cx);
         cx.notify();
     }
 
     /// Ahead of every key binding, so `Ctrl+1` while recording is a
     /// hotkey and not a page change. `Escape` closes the page when the
-    /// recorder is idle, and cancels the restore confirm.
+    /// recorder is idle, and cancels the restore confirm and the AI apps'
+    /// question.
     fn watch_keys(main: AnyWindowHandle, cx: &mut Context<SettingsPage>) -> Subscription {
         let page = cx.entity().downgrade();
         cx.intercept_keystrokes(move |event, window, cx| {
@@ -885,7 +890,7 @@ impl SettingsPage {
     fn key(
         &mut self,
         keystroke: &Keystroke,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<SettingsPage>,
     ) -> bool {
         let escape = keystroke.key == "escape" && !keystroke.modifiers.modified();
@@ -922,7 +927,12 @@ impl SettingsPage {
             let keyed = self.focus.contains_focused(window, cx)
                 || self.nav_focus.contains_focused(window, cx);
             let escape = escape && keyed && !typing && !keys::held(window, cx);
-            if escape {
+            let asked = escape
+                && self
+                    .local_ai
+                    .as_ref()
+                    .is_some_and(|ai| ai.update(cx, |ai, cx| ai.cancel_question(window, cx)));
+            if escape && !asked {
                 cx.emit(Dismissed);
             }
             return escape;
@@ -1886,46 +1896,17 @@ impl SettingsPage {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Flumen".into());
-        let restart = crate::ui::button_frame(
-            keys::tab_stop(
-                div().id("settings-restore-yes"),
-                Role::Button,
-                tr("Restore and restart"),
-                theme,
-            ),
-            crate::ui::Kind::Primary,
-            crate::ui::Size::Small,
-            true,
-            theme,
-        )
-        .child(probe("settings-restore-yes", 0))
-        .child(tr("Restore and restart"))
-        .on_click(
-            cx.listener(|page, _, _, cx| page.jobs.update(cx, |jobs, cx| jobs.confirm_restore(cx))),
+        let cancel = button("settings-restore-cancel", tr("Cancel"), theme).on_click(
+            cx.listener(|page, _, _, cx| page.jobs.update(cx, |jobs, cx| jobs.cancel_confirm(cx))),
         );
-        div()
-            .id("settings-confirm")
-            .role(Role::AlertDialog)
-            .aria_label(tr("Restore this backup?"))
+        let restart = primary_button("settings-restore-yes", tr("Restore and restart"), theme)
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.jobs.update(cx, |jobs, cx| jobs.confirm_restore(cx))
+            }));
+        question_card("settings-confirm", tr("Restore this backup?"), theme)
             .track_focus(&self.confirm_keys)
-            .flex()
-            .flex_col()
-            .gap(px(8.))
             .mt(px(20.))
-            .p(px(16.))
-            .rounded(px(crate::ui::R4))
-            .border_1()
-            .border_color(theme.line)
-            .bg(theme.raised)
-            .shadow(theme.shadow(1))
-            .relative()
             .child(probe("settings-restore-confirm", 0))
-            .child(
-                div()
-                    .text_size(px(crate::ui::TEXT_MD))
-                    .font_weight(crate::ui::SEMIBOLD)
-                    .child(tr("Restore this backup?")),
-            )
             .child(
                 div()
                     .text_size(px(crate::ui::TEXT_SM))
@@ -1937,28 +1918,8 @@ impl SettingsPage {
                         images = info.images
                     )),
             )
-            .child(
-                div()
-                    .text_size(px(crate::ui::TEXT))
-                    .line_height(gpui::relative(1.45))
-                    .text_color(theme.ink_2)
-                    .child(platform::restore_question(&folder)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(6.))
-                    .mt(px(4.))
-                    .child(
-                        button("settings-restore-cancel", tr("Cancel"), theme)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.jobs.update(cx, |jobs, cx| jobs.cancel_confirm(cx))
-                            })),
-                    )
-                    .child(restart),
-            )
+            .child(question_text(platform::restore_question(&folder), theme))
+            .child(question_answers(cancel, restart))
             .into_any_element()
     }
 }
@@ -2221,6 +2182,72 @@ pub(crate) fn button(
     )
     .child(probe(id, 0))
     .child(label)
+}
+
+/// `button` in the accent, for a question's yes.
+pub(crate) fn primary_button(
+    id: &'static str,
+    label: &'static str,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    crate::ui::button_frame(
+        keys::tab_stop(div().id(id), Role::Button, label, theme),
+        crate::ui::Kind::Primary,
+        crate::ui::Size::Small,
+        true,
+        theme,
+    )
+    .child(probe(id, 0))
+    .child(label)
+}
+
+/// The card a page asks a question in, under its `title`.
+pub(crate) fn question_card(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let title = title.into();
+    div()
+        .id(id)
+        .role(Role::AlertDialog)
+        .aria_label(title.clone())
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .p(px(16.))
+        .rounded(px(crate::ui::R4))
+        .border_1()
+        .border_color(theme.line)
+        .bg(theme.raised)
+        .shadow(theme.shadow(1))
+        .relative()
+        .child(
+            div()
+                .text_size(px(crate::ui::TEXT_MD))
+                .font_weight(crate::ui::SEMIBOLD)
+                .child(title),
+        )
+}
+
+/// What a yes to a `question_card` does.
+pub(crate) fn question_text(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
+    div()
+        .text_size(px(crate::ui::TEXT))
+        .line_height(gpui::relative(1.45))
+        .text_color(theme.ink_2)
+        .child(text.into())
+}
+
+/// A `question_card`'s buttons, at its end.
+pub(crate) fn question_answers(no: impl IntoElement, yes: impl IntoElement) -> gpui::Div {
+    div()
+        .flex()
+        .justify_end()
+        .gap(px(6.))
+        .mt(px(4.))
+        .child(no)
+        .child(yes)
 }
 
 fn bytes_text(bytes: u64) -> String {

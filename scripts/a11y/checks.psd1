@@ -250,8 +250,8 @@
         @{ Name = 'A PDF, the page to go to'; Keys = @('enter', 'wait:page-field'); Quick = $true; Focus = 'Edit "Go to page"' }
         @{ Name = 'A PDF, back from the page to go to'; Keys = @('escape'); Quick = $true; Focus = 'Document "PDF"' }
     ) }
-    # AI apps: the page off and on, a tag it refuses, and a folder's menu
-    # with its Share with AI.
+    # AI apps: the page off and on, a tag it refuses, a folder's menu with
+    # its Share with AI, and the question before AI apps see a note in it.
     @{ Name = 'ai'; Seed = '2'; Stops = @(
         @{ Name = 'AI apps, off'; Keys = @('ctrl-p', 'wait:palette-field', 'type:AI apps', 'pause:200', 'enter', 'wait:settings-mcp-enabled')
             Has = 'Button "Let AI apps use Flumen" off', 'Button "Shared notes, Read" disabled collapsed', 'Group "Claude Code"', 'Button "Connect all"', 'Button "Look for AI apps again"' }
@@ -267,6 +267,11 @@
         @{ Name = 'A folder''s menu, by Shift+F10'; Keys = @('shift-f10', 'wait:folder-delete')
             Has = 'MenuItem "Share with AI"'
             Focus = 'MenuItem "New note page"'; Last = 'MenuItem "Delete folder…"'; First = 'MenuItem "New note page"'; Back = 'Button "Work folder options" collapsed' }
+        # Past New note page, New drawing, New folder and Rename is Share with AI.
+        @{ Name = 'AI apps, on again with a note shared'; Keys = @('enter', 'wait:folder-share', 'tab*4', 'enter', 'pause:300', 'shift-f10', 'wait:folder-new-page', 'enter', 'pause:300', 'ctrl-p', 'wait:palette-field', 'type:AI apps', 'pause:200', 'enter', 'wait:settings-mcp-enabled', 'tab', 'enter', 'pause:900', 'enter', 'wait:settings-mcp-on-ask')
+            Has = 'Window "Share 1 note with AI apps? #ai is the tag*"', 'Button "Turn on and share"', 'Button "Let AI apps use Flumen" off'
+            Focus = 'Button "Cancel"' }
+        @{ Name = 'AI apps, still off after Escape'; Keys = @('escape'); Quick = $true; Focus = 'Button "Let AI apps use Flumen" off' }
     ) }
     # A note's page: its details, its History, its cover's place, and Vim's
     # mode, which the page says as it changes.

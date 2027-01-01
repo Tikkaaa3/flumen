@@ -2026,21 +2026,8 @@ impl SpacesPage {
         let shares =
             super::ai_share::tag_rename_shares(self.library.read(cx), tag, name.as_str(), &scope);
         if shares > 0 {
-            let question = (
-                trn!(
-                    "Share {count} note with AI apps?",
-                    "Share {count} notes with AI apps?",
-                    shares
-                ),
-                trn!(
-                    "#{tag} is the tag that shares notes with AI apps, so connected AI apps will see the {count} note this tag is on.",
-                    "#{tag} is the tag that shares notes with AI apps, so connected AI apps will see the {count} notes this tag is on.",
-                    shares,
-                    tag = name.as_str()
-                ),
-            );
             self.ask_share(
-                question,
+                Self::share_question(name.as_str(), shares),
                 super::ai_share::ShareMove::RenameTag { tag, name },
                 window,
                 cx,
@@ -2048,6 +2035,24 @@ impl SpacesPage {
             return;
         }
         self.rename_tag_now(tag, name, window, cx);
+    }
+
+    /// The title and the text of the question asked before AI apps see `count`
+    /// notes by `tag`, the sharing tag.
+    pub(crate) fn share_question(tag: &str, count: usize) -> (String, String) {
+        (
+            trn!(
+                "Share {count} note with AI apps?",
+                "Share {count} notes with AI apps?",
+                count
+            ),
+            trn!(
+                "#{tag} is the tag that shares notes with AI apps, so connected AI apps will see the {count} note this tag is on.",
+                "#{tag} is the tag that shares notes with AI apps, so connected AI apps will see the {count} notes this tag is on.",
+                count,
+                tag = tag
+            ),
+        )
     }
 
     /// Renames `tag` to `name`, merging it into a tag of that name.

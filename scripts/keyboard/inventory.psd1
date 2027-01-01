@@ -677,6 +677,14 @@
                 @{ Page = 'Notes bar'; Action = 'Make a note in a folder'; Pointer = 'folder-new-page'
                     Keys = 'enter', 'wait:folder-new-page', 'enter', 'pause:300'
                     Expect = '^space-tags snapshot=\d+ space="Untitled" ' }
+                # The note's folder shares it, so AI apps, turned off, ask
+                # before they are on again, with the keys on Cancel. Cancel
+                # and Escape both give them back to the switch.
+                @{ Page = 'Settings'; Action = 'Keep a shared note from AI apps'; Pointer = 'settings-mcp-on-cancel'
+                    Keys = 'ctrl-p', 'wait:palette-field', 'type:AI apps', 'pause:200', 'enter', 'wait:settings-mcp-enabled', 'tab', 'enter', 'pause:900', 'enter', 'wait:settings-mcp-on-cancel', 'enter', 'pause:300', 'enter', 'wait:settings-mcp-on-ask', 'escape', 'pause:300', 'enter', 'wait:settings-mcp-on-ask' }
+                @{ Page = 'Settings'; Action = 'Turn AI apps on and share it'; Pointer = 'settings-mcp-on-yes'
+                    Keys = 'tab', 'enter', 'pause:900'
+                    Dump = '^mcp.json .*"enabled": true' }
             )
         }
         # The Trash. A note moved there or back leaves the keys on the bar,
@@ -1067,7 +1075,7 @@
         'settings-reminder-mode',
         # A board's parts, a card's labels and steps, and the filters' lists.
         'board', 'board-column', 'board-column-end', 'board-column-title', 'board-scrollbar', 'board-scrollbar-thumb', 'board-menu',
-        'board-filter-labels', 'card-label', 'card-step', 'history-list', 'tab-actions-menu', 'settings-language-menu', 'settings-mcp-choice',
+        'board-filter-labels', 'card-label', 'card-step', 'history-list', 'tab-actions-menu', 'settings-language-menu', 'settings-mcp-choice', 'settings-mcp-on-ask',
         'space-row', 'outline', 'outline-current', 'spaces-empty',
         # The Orbit overhaul's dialogs, tree rows and head, and marks: the
         # note details, rename, and tags dialogs, Timer settings and its

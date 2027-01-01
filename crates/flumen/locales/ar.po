@@ -91,7 +91,7 @@ msgstr "أكمل تسجيل الدخول في متصفحك."
 #. A button that closes a dialog or confirm bar without changing anything: in
 #. Settings, the Trash, export, tags, covers, PDFs and calendars. A verb; keep
 #. it short.
-#: calendars/settings.rs editor/cover.rs mcp/tools/review.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
+#: calendars/settings.rs editor/cover.rs mcp/settings_ui.rs mcp/tools/review.rs open_file.rs pdf/annotate.rs pdf/view.rs settings.rs spaces/ai_share.rs spaces/tags.rs spaces.rs
 msgid "Cancel"
 msgstr "إلغاء"
 
@@ -4927,6 +4927,12 @@ msgstr "عندما تغيّر تطبيقات الذكاء الاصطناعي ت�
 msgid "How the app reaches Flumen"
 msgstr "كيف يصل التطبيق إلى Flumen"
 
+#. A button in the question "Share {count} notes with AI apps?" in Settings, AI
+#. apps: turns AI apps on, so they see those notes. Keep it short.
+#: mcp/settings_ui.rs
+msgid "Turn on and share"
+msgstr "تشغيل ومشاركة"
+
 #. Shown in Settings, AI apps, after Flumen was disconnected from several AI
 #. apps. {apps} is their names joined by the list separator, such as "Claude
 #. Code, Codex".
@@ -8934,7 +8940,8 @@ msgid "A tag name holds at most {max} characters."
 msgstr "لا يزيد اسم الوسم على {max} من الأحرف."
 
 #. The title of the confirm before a tag is renamed to the tag that shares
-#. notes with AI apps. {count} is how many notes have the tag.
+#. notes with AI apps, and before AI apps are turned on in Settings. {count} is
+#. how many notes have the tag.
 #: spaces/tags.rs
 msgid "Share {count} note with AI apps?"
 msgid_plural "Share {count} notes with AI apps?"
