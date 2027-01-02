@@ -85,7 +85,13 @@ fi
 notices="$out/THIRD-PARTY-NOTICES.html"
 cargo about generate --locked --config installer/about.toml --target aarch64-apple-darwin \
     --manifest-path crates/flumen/Cargo.toml --fail -o "$notices" installer/mac/about.hbs
-as_html() { sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' "$1"; }
+# FreeType's license is in Latin-1. Where the locale is UTF-8, as on GitHub's
+# machines, sed stops at a byte that isn't.
+as_html() {
+    from=UTF-8
+    iconv -f UTF-8 -t UTF-8 "$1" >/dev/null 2>&1 || from=ISO-8859-1
+    iconv -f "$from" -t UTF-8 "$1" | LC_ALL=C sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
+}
 {
     echo '<h2 id="pdfium">PDFium</h2>'
     echo '<p>Flumen uses the build of PDFium from <a href="https://github.com/bblanchon/pdfium-binaries">pdfium-binaries</a>, unchanged. These are its license, the license of that build, and those of the libraries in it.</p>'
