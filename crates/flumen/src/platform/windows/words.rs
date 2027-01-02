@@ -9,6 +9,11 @@ pub const SYSTEM_LANGUAGE: &str = tx("System follows the Windows display languag
 /// After an export of notes that show PDFs from elsewhere on the disk.
 pub const LINKED_PDFS_STAY: &str = tx("Linked PDFs stay where they are on your PC.");
 
+/// Above the Google sign-in in Settings.
+pub const GOOGLE_DATA: &str = tx(
+    "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google.",
+);
+
 /// When a restore still waits for another Flumen to end.
 pub const RESTORE_STILL_CLOSING: &str = tx("Another Flumen window is still open, so your \
      backup has not been restored yet. Close every Flumen window, then start \

@@ -58,13 +58,6 @@ msgstr "添加 .ics 链接"
 msgid "Google account"
 msgstr "Google 账号"
 
-#. In Settings' Calendars section, above the Google sign-in. What Flumen does
-#. with the person's Google Calendar. "its own calendar" is the separate calendar
-#. Flumen makes in the person's Google account.
-#: calendars/settings.rs
-msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google."
-msgstr "Flumen 会在任务旁显示你的 Google 日程，并将带日期的任务添加到自己的日历。你的 Google 数据只在这台电脑和 Google 之间传输。"
-
 #. A button in Settings' Calendars section, beside the text about Google data. It
 #. opens Flumen's privacy policy in the web browser. Keep it short.
 #: calendars/settings.rs
@@ -6197,6 +6190,13 @@ msgstr "“跟随系统”使用 Mac 的语言。"
 msgid "Linked PDFs stay where they are on your Mac."
 msgstr "已链接的 PDF 仍保留在 Mac 上的原位置。"
 
+#. On a Mac, in Settings' Calendars section, above the Google sign-in. What
+#. Flumen does with the person's Google Calendar. "its own calendar" is the
+#. separate calendar Flumen makes in the person's Google account.
+#: platform/macos/words.rs
+msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this Mac and Google."
+msgstr "Flumen 会在任务旁显示你的 Google 日程，并将带日期的任务添加到自己的日历。你的 Google 数据只在这台 Mac 和 Google 之间传输。"
+
 #. On a Mac, a message box shown when Flumen starts while a restore of a backup
 #. waits and another Flumen still runs, maybe with no window open.
 #: platform/macos/words.rs
@@ -6295,6 +6295,13 @@ msgstr "“跟随系统”使用 Windows 显示语言。"
 #: platform/windows/words.rs
 msgid "Linked PDFs stay where they are on your PC."
 msgstr "已链接的 PDF 仍保留在电脑上的原位置。"
+
+#. In Settings' Calendars section, above the Google sign-in. What Flumen does
+#. with the person's Google Calendar. "its own calendar" is the separate calendar
+#. Flumen makes in the person's Google account.
+#: platform/windows/words.rs
+msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google."
+msgstr "Flumen 会在任务旁显示你的 Google 日程，并将带日期的任务添加到自己的日历。你的 Google 数据只在这台电脑和 Google 之间传输。"
 
 #. A message box shown when Flumen starts while a restore of a backup waits and
 #. another Flumen window is still open.

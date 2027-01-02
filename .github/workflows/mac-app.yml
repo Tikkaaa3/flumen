@@ -7,9 +7,12 @@
 # The disk image is kept as a build artifact for one day. While the repository
 # is public, anyone signed in to GitHub can download it on that day.
 #
-# It uses no secret. Nothing is signed with an Apple account, so macOS stops
-# the app the first time it is opened, and "installer/mac/Read me first.txt"
-# says how to allow it.
+# The build step gets the repository secrets FLUMEN_GOOGLE_CLIENT_ID and
+# FLUMEN_GOOGLE_CLIENT_SECRET, the Google sign-in client built into the app, as
+# the Windows setup's build does. It stops without them and never prints them.
+#
+# Nothing is signed with an Apple account, so macOS stops the app the first
+# time it is opened, and "installer/mac/Read me first.txt" says how to allow it.
 name: Mac app
 
 on:
@@ -44,7 +47,12 @@ jobs:
         run: cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked --features cli
 
       - name: Build the app
+        env:
+          FLUMEN_GOOGLE_CLIENT_ID: ${{ secrets.FLUMEN_GOOGLE_CLIENT_ID }}
+          FLUMEN_GOOGLE_CLIENT_SECRET: ${{ secrets.FLUMEN_GOOGLE_CLIENT_SECRET }}
         run: |
+          : "${FLUMEN_GOOGLE_CLIENT_ID:?the secret is missing}"
+          : "${FLUMEN_GOOGLE_CLIENT_SECRET:?the secret is missing}"
           sh scripts/build-mac-app.sh target/mac
           cat target/mac/SHA256SUMS.txt
 

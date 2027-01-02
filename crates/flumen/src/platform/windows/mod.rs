@@ -67,8 +67,8 @@ pub use version::{
     caption_font, draws_top_line, pretend_windows_build, pretends_older_windows, windows_build,
 };
 pub use words::{
-    LINKED_PDFS_STAY, NOT_KEPT_AS_FILE, RESTORE_STILL_CLOSING, SYSTEM_LANGUAGE, graphics_failure,
-    pdfium_missing, restore_question, sharing_tag_left_off,
+    GOOGLE_DATA, LINKED_PDFS_STAY, NOT_KEPT_AS_FILE, RESTORE_STILL_CLOSING, SYSTEM_LANGUAGE,
+    graphics_failure, pdfium_missing, restore_question, sharing_tag_left_off,
 };
 
 /// Whether the app's menus are in a bar of the system's, which stays with no

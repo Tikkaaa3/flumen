@@ -47,8 +47,8 @@ pub use system::{
 pub use time::{Instant, local_day, local_time, local_to_timestamp, wall_timer};
 pub use window::{Hwnd, apply, is_hidden, out_of_sight, request_close};
 pub use words::{
-    LINKED_PDFS_STAY, NOT_KEPT_AS_FILE, RESTORE_STILL_CLOSING, SYSTEM_LANGUAGE, graphics_failure,
-    pdfium_missing, restore_question, sharing_tag_left_off,
+    GOOGLE_DATA, LINKED_PDFS_STAY, NOT_KEPT_AS_FILE, RESTORE_STILL_CLOSING, SYSTEM_LANGUAGE,
+    graphics_failure, pdfium_missing, restore_question, sharing_tag_left_off,
 };
 
 /// The folder of the `flumen` command stays out of the PATH, which on a Mac
@@ -64,9 +64,8 @@ pub mod path_env {
 /// here. A launch on a Mac is one with `--no-companion`.
 pub const HAS_COMPANION: bool = false;
 
-/// Whether Flumen reads calendars here and shows their events. A Mac leaves
-/// what notes from Windows hold of them as it is.
-pub const HAS_CALENDARS: bool = false;
+/// Whether Flumen reads calendars here and shows their events.
+pub const HAS_CALENDARS: bool = true;
 
 /// Whether AI apps can reach Flumen here.
 pub const HAS_AI_APPS: bool = true;

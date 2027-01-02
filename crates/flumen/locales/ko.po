@@ -58,13 +58,6 @@ msgstr ".ics 링크 추가"
 msgid "Google account"
 msgstr "Google 계정"
 
-#. In Settings' Calendars section, above the Google sign-in. What Flumen does
-#. with the person's Google Calendar. "its own calendar" is the separate calendar
-#. Flumen makes in the person's Google account.
-#: calendars/settings.rs
-msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google."
-msgstr "Flumen은 Google 일정을 작업 옆에 표시하고 날짜가 있는 작업을 전용 캘린더에 추가합니다. Google 데이터는 이 PC와 Google 사이에서만 전송됩니다."
-
 #. A button in Settings' Calendars section, beside the text about Google data. It
 #. opens Flumen's privacy policy in the web browser. Keep it short.
 #: calendars/settings.rs
@@ -6197,6 +6190,13 @@ msgstr "시스템은 Mac의 언어를 따릅니다."
 msgid "Linked PDFs stay where they are on your Mac."
 msgstr "연결된 PDF는 Mac의 원래 위치에 그대로 있습니다."
 
+#. On a Mac, in Settings' Calendars section, above the Google sign-in. What
+#. Flumen does with the person's Google Calendar. "its own calendar" is the
+#. separate calendar Flumen makes in the person's Google account.
+#: platform/macos/words.rs
+msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this Mac and Google."
+msgstr "Flumen은 Google 일정을 작업 옆에 표시하고 날짜가 있는 작업을 전용 캘린더에 추가합니다. Google 데이터는 이 Mac과 Google 사이에서만 전송됩니다."
+
 #. On a Mac, a message box shown when Flumen starts while a restore of a backup
 #. waits and another Flumen still runs, maybe with no window open.
 #: platform/macos/words.rs
@@ -6295,6 +6295,13 @@ msgstr "시스템은 Windows 표시 언어를 따릅니다."
 #: platform/windows/words.rs
 msgid "Linked PDFs stay where they are on your PC."
 msgstr "연결된 PDF는 PC의 원래 위치에 그대로 있습니다."
+
+#. In Settings' Calendars section, above the Google sign-in. What Flumen does
+#. with the person's Google Calendar. "its own calendar" is the separate calendar
+#. Flumen makes in the person's Google account.
+#: platform/windows/words.rs
+msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google."
+msgstr "Flumen은 Google 일정을 작업 옆에 표시하고 날짜가 있는 작업을 전용 캘린더에 추가합니다. Google 데이터는 이 PC와 Google 사이에서만 전송됩니다."
 
 #. A message box shown when Flumen starts while a restore of a backup waits and
 #. another Flumen window is still open.

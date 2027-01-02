@@ -21,9 +21,13 @@ Only do this for a copy that came straight from the person who makes Flumen.
 
 Good to know
 
-- This is an early version. Calendars and the floating companion aren't in the
-  Mac version yet, so Flumen doesn't show them. A backup from Windows keeps what
-  it holds for them.
+- This is an early version. The floating companion isn't in the Mac version yet,
+  so Flumen doesn't show it. A backup from Windows keeps its settings.
+- Calendars are in Settings, Calendars. When you sign in to Google, its page may
+  say that Google hasn't verified Flumen yet.
+- After you replace Flumen with a new test version, sign in to Google again in
+  the same place. Until then your Google calendars stay hidden, and tasks don't
+  sync with Google. Nothing is lost.
 - AI apps can read the notes you share, once you turn that on in Settings, AI
   apps. Flumen has to be in Applications before you connect one.
 - When you set your first reminder, macOS asks at the top right whether Flumen

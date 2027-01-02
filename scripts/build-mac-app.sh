@@ -16,6 +16,8 @@
 #
 # Needs the command line tools of Xcode 27, Rust 1.98.1 and cargo-about:
 #   cargo install cargo-about --version 0.9.3 --locked --features cli
+# For the Google sign-in, set FLUMEN_GOOGLE_CLIENT_ID and
+# FLUMEN_GOOGLE_CLIENT_SECRET too, as for the Windows setup.
 # .github/workflows/mac-app.yml runs this on GitHub's machines.
 set -eu
 cd "$(dirname "$0")/.."

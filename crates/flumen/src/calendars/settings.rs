@@ -280,10 +280,12 @@ impl Render for CalendarSettings {
                     .gap(px(16.))
                     .px(px(16.))
                     .py(px(10.))
-                    .child(div().flex_1().min_w_0().child(detail_text(
-                        tr("Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google."),
-                        &theme,
-                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(detail_text(tr(platform::GOOGLE_DATA), &theme)),
+                    )
                     .child(
                         button("google-privacy", tr("Privacy policy"), &theme)
                             .flex_none()

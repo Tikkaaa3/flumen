@@ -58,13 +58,6 @@ msgstr ".ics リンクを追加"
 msgid "Google account"
 msgstr "Google アカウント"
 
-#. In Settings' Calendars section, above the Google sign-in. What Flumen does
-#. with the person's Google Calendar. "its own calendar" is the separate calendar
-#. Flumen makes in the person's Google account.
-#: calendars/settings.rs
-msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google."
-msgstr "Flumen は Google の予定をタスクの横に表示し、日付のあるタスクを専用のカレンダーに追加します。Google のデータは、この PC と Google の間でのみやり取りされます。"
-
 #. A button in Settings' Calendars section, beside the text about Google data. It
 #. opens Flumen's privacy policy in the web browser. Keep it short.
 #: calendars/settings.rs
@@ -6197,6 +6190,13 @@ msgstr "「システム」は Mac の言語に従います。"
 msgid "Linked PDFs stay where they are on your Mac."
 msgstr "リンクされた PDF は Mac 上の元の場所に残ります。"
 
+#. On a Mac, in Settings' Calendars section, above the Google sign-in. What
+#. Flumen does with the person's Google Calendar. "its own calendar" is the
+#. separate calendar Flumen makes in the person's Google account.
+#: platform/macos/words.rs
+msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this Mac and Google."
+msgstr "Flumen は Google の予定をタスクの横に表示し、日付のあるタスクを専用のカレンダーに追加します。Google のデータは、この Mac と Google の間でのみやり取りされます。"
+
 #. On a Mac, a message box shown when Flumen starts while a restore of a backup
 #. waits and another Flumen still runs, maybe with no window open.
 #: platform/macos/words.rs
@@ -6295,6 +6295,13 @@ msgstr "「システム」は Windows の表示言語に従います。"
 #: platform/windows/words.rs
 msgid "Linked PDFs stay where they are on your PC."
 msgstr "リンクされた PDF は PC 上の元の場所に残ります。"
+
+#. In Settings' Calendars section, above the Google sign-in. What Flumen does
+#. with the person's Google Calendar. "its own calendar" is the separate calendar
+#. Flumen makes in the person's Google account.
+#: platform/windows/words.rs
+msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google."
+msgstr "Flumen は Google の予定をタスクの横に表示し、日付のあるタスクを専用のカレンダーに追加します。Google のデータは、この PC と Google の間でのみやり取りされます。"
 
 #. A message box shown when Flumen starts while a restore of a backup waits and
 #. another Flumen window is still open.

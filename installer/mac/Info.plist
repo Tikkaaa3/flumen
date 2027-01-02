@@ -81,6 +81,11 @@
 	<key>NSNetworkVolumesUsageDescription</key>
 	<string>Flumen opens the PDFs and files your notes use, and saves your files and backups.</string>
 
+	<!-- macOS asks once before an app reaches another device on the person's
+	     own network, which a calendar link can lead to. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Flumen reads the calendars you linked that are on your own network.</string>
+
 	<!-- macOS lets an app read no http:// link unless it says so here, and a
 	     calendar can have one, as on Windows. Flumen still takes no HTTPS
 	     older than TLS 1.2 and follows no redirect from https to http

@@ -876,8 +876,6 @@ fn is_windows_only(file: &str) -> bool {
         "platform/windows/",
         "platform/tray.rs",
         "float/",
-        "calendars/",
-        "calendars.rs",
         "mcp/words/windows.rs",
     ]
     .iter()

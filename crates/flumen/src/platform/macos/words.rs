@@ -9,6 +9,11 @@ pub const SYSTEM_LANGUAGE: &str = tx("System follows the language of your Mac.")
 /// After an export of notes that show PDFs from elsewhere on the disk.
 pub const LINKED_PDFS_STAY: &str = tx("Linked PDFs stay where they are on your Mac.");
 
+/// Above the Google sign-in in Settings.
+pub const GOOGLE_DATA: &str = tx(
+    "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this Mac and Google.",
+);
+
 /// When a restore still waits for another Flumen to end. Closing its window
 /// wouldn't end it here.
 pub const RESTORE_STILL_CLOSING: &str = tx("Another Flumen is still running, so your backup \

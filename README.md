@@ -30,14 +30,11 @@ Flumen is made for Windows 11. It also works on Windows 10 (version 1903 or late
 
 ## On a Mac
 
-The Mac version isn't finished, so for now it runs only when you [build it from source](#build-from-source). It needs a Mac with Apple silicon and macOS 15 or later. Notes, spaces, ink, PDFs, flashcards, tasks, reminders and the focus timer are there. These parts are not:
+The Mac version isn't finished, so for now it runs only when you [build it from source](#build-from-source). It needs a Mac with Apple silicon and macOS 15 or later. Notes, spaces, ink, PDFs, flashcards, tasks, calendars, reminders and the focus timer are there. The companion, with its shortcut to capture from another app, is not, and the Mac version shows no buttons or settings for it. Shortcuts take **Command** in place of `Ctrl`, with a few exceptions, and Command+/ lists them all.
 
-- calendars, both `.ics` feeds and Google Calendar
-- the companion, with its shortcut to capture from another app
+Your Google sign-in is kept in the Mac's Keychain. macOS lets only the version that saved it read it, so after an update you sign in to Google again. Until then your Google calendars stay hidden and tasks don't sync with Google. Nothing is lost.
 
-The Mac version shows no buttons or settings for them. Shortcuts take **Command** in place of `Ctrl`, with a few exceptions, and Command+/ lists them all.
-
-Backups work on both systems. The Mac version leaves your calendars and your companion settings as Windows saved them, so they are still there when you go back. The notes you share with AI apps stay shared, but AI apps see them only after you turn that on in Settings. A backup never holds your Google sign-in, so on another PC you sign in to Google Calendar again.
+Backups work on both systems. The Mac version leaves your companion settings as Windows saved them, so they are still there when you go back. The notes you share with AI apps stay shared, but AI apps see them only after you turn that on in Settings. A backup never holds your Google sign-in, so on another computer you sign in to Google Calendar again.
 
 ## First steps
 
@@ -200,7 +197,7 @@ cargo build --release --locked -p flumen
 ./target/release/flumen --data-dir /tmp/flumen-test
 ```
 
-A normal source build uses `~/Library/Application Support/Flumen-dev`. macOS only shows notifications from an app, so a Flumen started this way shows no reminders.
+A normal source build uses `~/Library/Application Support/Flumen-dev`. macOS only shows notifications from an app, so a Flumen started this way shows no reminders. Google Calendar sign-in needs the same two variables as on Windows, and you sign in again after each build.
 
 ### Tests and checks
 

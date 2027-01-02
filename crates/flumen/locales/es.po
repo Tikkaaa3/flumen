@@ -60,13 +60,6 @@ msgstr "Agregar enlace .ics"
 msgid "Google account"
 msgstr "Cuenta de Google"
 
-#. In Settings' Calendars section, above the Google sign-in. What Flumen does
-#. with the person's Google Calendar. "its own calendar" is the separate calendar
-#. Flumen makes in the person's Google account.
-#: calendars/settings.rs
-msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google."
-msgstr "Flumen muestra tus eventos de Google junto a tus tareas y añade las tareas con fecha a su propio calendario. Tus datos de Google solo circulan entre este PC y Google."
-
 #. A button in Settings' Calendars section, beside the text about Google data. It
 #. opens Flumen's privacy policy in the web browser. Keep it short.
 #: calendars/settings.rs
@@ -6277,6 +6270,13 @@ msgstr "Sistema usa el idioma de tu Mac."
 msgid "Linked PDFs stay where they are on your Mac."
 msgstr "Los PDF vinculados se quedan donde están en tu Mac."
 
+#. On a Mac, in Settings' Calendars section, above the Google sign-in. What
+#. Flumen does with the person's Google Calendar. "its own calendar" is the
+#. separate calendar Flumen makes in the person's Google account.
+#: platform/macos/words.rs
+msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this Mac and Google."
+msgstr "Flumen muestra tus eventos de Google junto a tus tareas y añade las tareas con fecha a su propio calendario. Tus datos de Google solo circulan entre este Mac y Google."
+
 #. On a Mac, a message box shown when Flumen starts while a restore of a backup
 #. waits and another Flumen still runs, maybe with no window open.
 #: platform/macos/words.rs
@@ -6375,6 +6375,13 @@ msgstr "Sistema usa el idioma de pantalla de Windows."
 #: platform/windows/words.rs
 msgid "Linked PDFs stay where they are on your PC."
 msgstr "Los PDF vinculados se quedan donde están en tu equipo."
+
+#. In Settings' Calendars section, above the Google sign-in. What Flumen does
+#. with the person's Google Calendar. "its own calendar" is the separate calendar
+#. Flumen makes in the person's Google account.
+#: platform/windows/words.rs
+msgid "Flumen shows your Google events beside your tasks and adds tasks with a date to its own calendar. Your Google data goes only between this PC and Google."
+msgstr "Flumen muestra tus eventos de Google junto a tus tareas y añade las tareas con fecha a su propio calendario. Tus datos de Google solo circulan entre este PC y Google."
 
 #. A message box shown when Flumen starts while a restore of a backup waits and
 #. another Flumen window is still open.
