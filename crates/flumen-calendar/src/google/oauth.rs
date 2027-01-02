@@ -162,7 +162,7 @@ impl SignIn {
 }
 
 const PAGE: &str = "<!doctype html><meta charset=utf-8><title>Flumen</title>\
-    <body style=\"font-family:Segoe UI,sans-serif;margin:48px\"><h2>{}</h2>\
+    <body style=\"font-family:Segoe UI,system-ui,sans-serif;margin:48px\"><h2>{}</h2>\
     <p>You can close this tab and go back to Flumen.</p></body>";
 
 /// Reads one request to the listener, giving up at `until`. `None` for one

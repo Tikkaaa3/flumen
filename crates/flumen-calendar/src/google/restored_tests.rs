@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::fake::Fake;
 use super::sync::{SyncInput, SyncOutcome, apply, sync};
-use super::{Api, ApiError, Client, Endpoints, event_id_for, task_of};
+use super::{Api, ApiError, Client, Endpoints, credential, event_id_for, task_of};
 use crate::net::WinHttp;
 use crate::service::{Config, Done, Job, KEEPS_GOOGLE_SIGNED_OUT, Service, start_signed_out};
 
@@ -269,6 +269,7 @@ fn only_a_mac_keeps_google_without_a_sign_in() {
 
 #[test]
 fn a_restored_backup_keeps_all_of_google_on_a_mac_and_calls_nobody() {
+    let _turn = credential::IN_CREDENTIAL_MANAGER.lock();
     let pc = Pc::new();
     let mut mac = pc.restored(MAC);
     assert_eq!(mac.google(), pc.flumen.google());
@@ -406,6 +407,81 @@ fn a_sign_in_lost_with_a_new_build_goes_on_where_it_was() {
         events_of(&pc.google, pc.report)[0]["start"]["date"],
         "2027-01-18"
     );
+    pc.assert_one_event_each();
+}
+
+/// The whole way with the sign-in kept in a keychain: none after a restore,
+/// then one, then one that only another build can read, and then none again.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_new_build_that_cant_read_the_sign_in_touches_nothing_until_the_next_one() {
+    let _turn = credential::IN_CREDENTIAL_MANAGER.lock();
+    let pc = Pc::new();
+    let mut mac = pc.restored(MAC);
+    let target = credential::target(&mac.data);
+    let config = Config {
+        data_dir: mac.data.clone(),
+        endpoints: Endpoints::local(&pc.google.base()),
+        client: Some(client()),
+        task_calendar: "Flumen".into(),
+    };
+    // Starts the calendars again, syncs, and says whether it was signed in.
+    let start_and_sync = |mac: &mut Flumen| {
+        let service = Service::start(config.clone());
+        let signed_in = service.signed_in();
+        service.send(Job::SyncGoogle {
+            input: SyncInput::read(&mac.library, "Flumen"),
+            generation: 1,
+        });
+        let Ok(Done::Google { outcome, .. }) = service.done.recv_blocking() else {
+            panic!("the sync's answer");
+        };
+        let error = (!signed_in).then_some(ApiError::SignedOut);
+        assert_eq!(outcome.error, error);
+        apply(&mut mac.library, outcome, now(&pc.google));
+        signed_in
+    };
+
+    // Before the sign-in.
+    let restored = mac.google();
+    assert!(!start_and_sync(&mut mac));
+    assert_eq!(mac.google(), restored);
+    assert!(pc.google.with(|s| s.log.is_empty()));
+
+    // After it.
+    credential::save(&target, "refresh").unwrap();
+    assert!(start_and_sync(&mut mac));
+    assert!(pc.google.with(|s| !s.log.is_empty()));
+    assert_eq!(changes(&pc.google), Vec::<String>::new());
+    pc.assert_one_event_each();
+
+    // A new build can't read it.
+    credential::tests::save_as_another_build(&target, "refresh");
+    let before = mac.google();
+    let mut mac = mac.reopen_signed_out(MAC);
+    let new = mac.add("New on the Mac", day(5), &pc.google);
+    assert!(!start_and_sync(&mut mac));
+    assert_eq!(mac.google(), before);
+    assert!(pc.google.with(|s| s.log.is_empty()));
+
+    // Signed in again, it sends what is new and nothing twice.
+    credential::save(&target, "refresh").unwrap();
+    assert!(start_and_sync(&mut mac));
+    let calls = changes(&pc.google);
+    assert_eq!(calls.len(), 1, "only the new task: {calls:?}");
+    assert!(calls[0].starts_with("POST "));
+    assert_eq!(events_of(&pc.google, new).len(), 1);
+    pc.assert_one_event_each();
+
+    // Signing out also removes a sign-in only another build can read.
+    credential::tests::save_as_another_build(&target, "refresh");
+    let service = Service::start(config.clone());
+    service.send(Job::SignOut);
+    assert!(matches!(service.done.recv_blocking(), Ok(Done::SignedOut)));
+    mac.library.sign_out_google();
+    assert!(!credential::tests::is_there(&target));
+    assert!(!start_and_sync(&mut mac));
+    assert!(pc.google.with(|s| s.log.is_empty()));
     pc.assert_one_event_each();
 }
 

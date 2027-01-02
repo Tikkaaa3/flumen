@@ -133,7 +133,7 @@ pub struct TaskEvent {
 }
 
 /// The signed-in Google account. The sign-in itself is in Windows
-/// Credential Manager, never in the file.
+/// Credential Manager or the Mac's Keychain, never in the file.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GoogleAccount {
     /// The address of the account's primary calendar.
